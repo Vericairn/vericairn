@@ -143,6 +143,7 @@ internal sealed partial class RunAdmissionService
             (string path, string root) = Workspace(session.Manifest.Estate, branch);
             WorkspaceHistory history = workspace.CheckHistory(clone, branch, @base, path, root);
             exposure.WorkspaceBase = history.Head;
+            exposure.CheckoutProblem = history.CheckoutProblem;
             CheckInstructions(model, resource, history, exposure);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
             string source = resource.Reference.ToString();
@@ -156,12 +157,7 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
-        exposure.Custody = custody ?? MachineDeviceInventory.Read();
-        if (exposure.Reads || confinement is not null)
-        {
-            exposure.MachineDevices = exposure.Custody.Held;
-            if (exposure.Reads && !confinedReads) exposure.ListedDevices = exposure.MachineDevices;
-        }
+        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(), confinement is not null);
 
         return exposure;
     }
