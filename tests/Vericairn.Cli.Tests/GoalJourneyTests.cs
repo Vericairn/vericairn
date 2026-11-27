@@ -270,8 +270,8 @@ public partial class GoalJourneyTests
             CliHarness.Outcome refused = CliHarness.Run(step);
             Assert.Equal(2, refused.Code);
             string unfolded = CliHarness.Unfold(refused.Err);
-            Assert.Contains($"W-1 is routed to Builder through {original.Launcher}", unfolded, StringComparison.Ordinal);
-            Assert.Contains($", and its run cannot start: The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence on this machine (design/goals.md § 10): Device {operatorDevice}", unfolded, StringComparison.Ordinal);
+            Assert.Contains($"The worker cannot launch an agent for goal {goal} while another person's device can sign unattended", unfolded, StringComparison.Ordinal);
+            Assert.Contains($"Device {operatorDevice}", unfolded, StringComparison.Ordinal);
             Assert.Contains("Nothing was recorded.", refused.Err, StringComparison.Ordinal);
             Assert.False(File.Exists(report));
             Assert.DoesNotContain("assignment ", CliHarness.Ok("--estate", root, "work", "observe", "W-1").Out, StringComparison.Ordinal);
