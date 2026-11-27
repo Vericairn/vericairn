@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Vericairn.Protocol;
+
+namespace Vericairn.Remote;
+
+/// <summary>Presentation and categories for one paired account on this phone.</summary>
+public sealed record RemoteNotificationPreferences(string Privacy, IReadOnlyList<string> Categories)
+{
+    /// <summary>Disable delivery, show a generic notice, or include an attention category.</summary>
+    public static IReadOnlyList<string> PrivacyOptions { get; } = ["Off", "Private", "Show category"];
+
+    internal static RemoteNotificationPreferences Default { get; } = new("Off", EventVocabulary.Categories.ToArray());
+
+    internal bool Valid => PrivacyOptions.Contains(Privacy, StringComparer.Ordinal) && Categories is not null &&
+        Categories.Count == Categories.Distinct(StringComparer.Ordinal).Count() &&
+        Categories.All(EventVocabulary.Categories.Contains);
+}
+
+/// <summary>A phone notice holds an opaque event key and presentation text. It never holds an estate subject or authority.</summary>
+public sealed record RemoteNotification(string Key, string Text);
+
+/// <summary>A category choice for the selected account.</summary>
+public sealed class RemoteNotificationCategory(string category, bool enabled) : Vericairn.Presentation.Observable
+{
+    private bool selected = enabled;
+
+    /// <summary>An attention category.</summary>
+    public string Category { get; } = category;
+
+    /// <summary>Whether Remote follows this category.</summary>
+    public bool Selected { get => selected; set => Set(ref selected, value); }
+}

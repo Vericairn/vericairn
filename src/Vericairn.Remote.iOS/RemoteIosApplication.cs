@@ -6,6 +6,7 @@ using Avalonia.iOS;
 using Foundation;
 using ObjCRuntime;
 using UIKit;
+using UserNotifications;
 using Vericairn.Records.Signing;
 
 namespace Vericairn.Remote.iOS;
@@ -17,6 +18,9 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
+        var notifications = new IosNotifications();
+        UNUserNotificationCenter.Current.Delegate = notifications;
+        RemoteApp.NotificationPresenter = notifications;
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), Keys(), PresenceKeys());
         // Dynamic Type: the body text style's size against its default of 17 points.
         RemoteApp.TextScale = (UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Body)?.PointSize ?? 17) / 17;

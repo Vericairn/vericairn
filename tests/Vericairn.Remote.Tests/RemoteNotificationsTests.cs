@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Threading.Channels;
+using Vericairn.Protocol;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Sdk;
+
+namespace Vericairn.Remote.Tests;
+
+public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
+{
+    [Fact]
+    public async Task CheckedNotificationsArePrivateAndAccountSwitchClearsViewsAndCancelsTheOldSubscription()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection first = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        RuntimeConnection second = first with { Id = Ulid.NewUlid().Value, Principal = estate.BuilderId };
+        connections.Kept.Add(second);
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        var subscribed = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var presenter = new TestPresenter();
+        connections.NotificationStream = (connection, _, categories, token) =>
+        {
+            Assert.Equal(first.Id, connection.Id);
+            Assert.Equal(EventVocabulary.Categories, categories);
+            subscribed.SetResult(token);
+            return arrivals.Reader.ReadAllAsync(token);
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            Assert.False(subscribed.Task.IsCompleted);
+            model.NotificationPrivacy = "Private";
+            await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+            CancellationToken old = await subscribed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, presenter.Requests);
+
+            EventEnvelope owned = new(EventVocabulary.Format, "owned", "cursor", "attention", "raised",
+                "2026-11-23T00:00:00Z", new("subject", "sensitive-subject"), [], first.Principal, "information");
+            await arrivals.Writer.WriteAsync(new("cursor", owned with { To = second.Principal, Key = "wrong-person" }));
+            await arrivals.Writer.WriteAsync(new("cursor", owned));
+            await arrivals.Writer.WriteAsync(new("cursor", owned));
+            Assert.Equal("owned", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+            RemoteNotification notice = Assert.Single(model.Notifications);
+            Assert.Equal("Vericairn has an update.", notice.Text);
+
+            var calls = new List<string>();
+            connections.BeforeApiCall = calls.Add;
+            model.SelectedNotification = notice;
+            await model.OpenNotificationCommand.ExecuteAsync();
+            Assert.Contains(nameof(IEstateApi.EventGetAsync), calls);
+            Assert.Contains("no longer available", model.NotificationMessage, StringComparison.Ordinal);
+            Assert.DoesNotContain(nameof(IEstateApi.AttentionAcknowledgeAsync), calls);
+
+            model.Selected = model.Estates[1];
+            Assert.True(old.IsCancellationRequested);
+            Assert.Empty(model.Notifications);
+            Assert.Null(model.SelectedNotification);
+            Assert.Equal("Off", model.NotificationPrivacy);
+            Assert.Null(presenter.Latest);
+            Assert.Equal("Private", connections.NotificationPreferences[first.Id].Privacy);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task SignOutReviewsOutstandingWorkAndRequiresFreshPairing()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        _ = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections);
+            model.ConfirmSignOut = true;
+            Assert.False(model.SignOutCommand.CanExecute(null));
+            await model.ReviewSignOutCommand.ExecuteAsync();
+            Assert.Contains("0 decision submission", model.AccessMessage, StringComparison.Ordinal);
+            Assert.Contains("Remote work continues", model.AccessMessage, StringComparison.Ordinal);
+            model.ConfirmSignOut = true;
+            await model.SignOutCommand.ExecuteAsync();
+            Assert.Empty(model.Estates);
+            Assert.Null(model.Selected);
+            Assert.True(model.Pairing);
+            Assert.Contains("new code", model.PairingMessage!, StringComparison.Ordinal);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task PreferencesBindToTheExactPairedDeviceAndSignOutForgetsItsAppData()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var fake = new FakeConnections(estate.Root);
+        RuntimeConnection connection = await fake.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-phone-notifications-");
+        try
+        {
+            var keys = new FileKeyStore(home.FullName);
+            _ = keys.Create(connection.Device);
+            DirectoryInfo saved = home.CreateSubdirectory("connections");
+            File.WriteAllText(Path.Combine(saved.FullName, connection.Id + ".json"), JsonSerializer.Serialize(connection, ProtocolJson.Options));
+            var storage = new LocalNetworkConnections(home.FullName, keys);
+            storage.SaveNotificationPreferences(connection, new("Show category", ["incident"]));
+            var restarted = new LocalNetworkConnections(home.FullName, keys);
+            Assert.Equal("Show category", restarted.LoadNotificationPreferences(connection).Privacy);
+            Assert.Equal(["incident"], restarted.LoadNotificationPreferences(connection).Categories);
+            Assert.Equal("Off", restarted.LoadNotificationPreferences(connection with { Principal = estate.BuilderId }).Privacy);
+            Assert.Equal("Off", restarted.LoadNotificationPreferences(connection with { Device = Ulid.NewUlid().Value }).Privacy);
+            restarted.SignOut();
+            Assert.False(keys.Has(connection.Device));
+            Assert.Empty(restarted.List());
+            Assert.Equal("Off", restarted.LoadNotificationPreferences(connection).Privacy);
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    private sealed class TestPresenter : IRemoteNotificationPresenter
+    {
+        public Channel<string> Deliveries { get; } = Channel.CreateUnbounded<string>();
+        public int Requests { get; private set; }
+        public string? Latest { get; private set; }
+        public void RequestPermission() => Requests++;
+        public void Show(string key)
+        {
+            Latest = key;
+            Deliveries.Writer.TryWrite(key);
+        }
+        public void Clear() => Latest = null;
+    }
+}

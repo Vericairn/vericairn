@@ -15,6 +15,17 @@ public partial class RemoteApp : Application
     /// <summary>The phone's connections, which the platform head supplies before the application starts: its storage and key store.</summary>
     public static Func<IRemoteConnections>? Connections { get; set; }
 
+    /// <summary>The phone's native notification surface.</summary>
+    public static IRemoteNotificationPresenter? NotificationPresenter { get; set; }
+
+    private static WeakReference<RemoteViewModel>? activeModel;
+
+    /// <summary>Routes a native notification tap to a checked read by the currently selected account.</summary>
+    public static void OpenNotification(string key) => Dispatcher.UIThread.Post(() =>
+    {
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true) model.OpenPhoneNotification(key);
+    });
+
     /// <summary>The phone's text-size setting as a scale of the default, which the platform head reads before the application starts.</summary>
     public static double TextScale { get; set; } = 1;
 
@@ -38,10 +49,26 @@ public partial class RemoteApp : Application
         {
             IRemoteConnections connections = (Connections ?? throw new InvalidOperationException("The platform head supplies the phone's connections."))();
             ApplyTextScale(Resources, TextScale);
-            var model = new RemoteViewModel(connections);
+            var model = new RemoteViewModel(connections, presenter: NotificationPresenter);
+            activeModel = new(model);
             single.MainView = new RemoteView { DataContext = model };
-            // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
-            if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
+                    Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+            };
+
+            // Returning after suspension refreshes access and reconnects a stopped watch.
+            if (TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+            {
+                activatable.Activated += (_, args) =>
+                {
+                    if (args.Kind == ActivationKind.Background)
+                        Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+                };
+            }
+
+            Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
         }
 
         base.OnFrameworkInitializationCompleted();

@@ -34,8 +34,8 @@
     <StackPanel Grid.Row="0" Margin="12,8,12,4" Spacing="6">
       <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
       <Grid ColumnDefinitions="*,Auto,Auto" IsVisible="{Binding ShowHome}">
-        <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}"
-                  AutomationProperties.Name="Estate">
+        <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
+                  AutomationProperties.Name="Paired estate and account">
           <ComboBox.ItemTemplate>
             <DataTemplate x:DataType="vm:RemoteEstate">
               <StackPanel>
@@ -63,6 +63,44 @@
             <TextBlock Text="{x:Static vm:RemoteViewModel.WorkLater}" />
           </StackPanel>
         </ScrollViewer>
+      </Expander>
+      <Expander Header="Preferences and access" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Notification preferences and phone access">
+        <ScrollViewer MaxHeight="260">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Local-network notifications for this account" />
+            <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}" SelectedItem="{Binding NotificationPrivacy}"
+                      AutomationProperties.Name="Notification privacy" />
+            <ItemsControl ItemsSource="{Binding NotificationCategories}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:RemoteNotificationCategory">
+                  <CheckBox Content="{Binding Category}" IsChecked="{Binding Selected}" AutomationProperties.Name="{Binding Category}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
+            <TextBlock Text="Lost or replaced phone? Ask an administrator to revoke its request and presence devices. Pair a replacement with a new code." />
+            <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+            <TextBlock Text="{Binding AccessMessage}" />
+            <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+            <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+          </StackPanel>
+        </ScrollViewer>
+      </Expander>
+      <Expander Header="Notifications" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Notifications for the selected account">
+        <StackPanel Spacing="6">
+          <TextBlock Text="{Binding NotificationMessage}" />
+          <ListBox MaxHeight="120" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:RemoteNotification">
+                <TextBlock Text="{Binding Text}" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <WrapPanel>
+            <Button Content="Open notice" AutomationProperties.Name="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
+            <Button Content="Dismiss on this phone" AutomationProperties.Name="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
+          </WrapPanel>
+        </StackPanel>
       </Expander>
     </StackPanel>
 

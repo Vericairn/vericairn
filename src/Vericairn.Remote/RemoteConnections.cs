@@ -56,6 +56,19 @@ public interface IRemoteConnections
 
     /// <summary>Durably retains input or reserves a prepared identity before signing. An attempted identity cannot be replaced or cleared.</summary>
     void SaveDecision(RuntimeConnection connection, RemoteDecisionDraft draft) => throw new NotSupportedException("This connection cannot retain decision drafts and submission identities.");
+
+    /// <summary>Follows this account's runtime-selected notifications. Older hosts cannot follow notifications.</summary>
+    IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
+        CancellationToken cancellationToken) => throw new NotSupportedException("This connection cannot follow notifications.");
+
+    /// <summary>Loads this account's private settings for this phone.</summary>
+    RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection) => RemoteNotificationPreferences.Default;
+
+    /// <summary>Keeps this account's private settings for this phone.</summary>
+    void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) => throw new NotSupportedException("This connection cannot keep notification preferences.");
+
+    /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
+    void SignOut() => throw new NotSupportedException("This host cannot sign out.");
 }
 
 /// <summary>

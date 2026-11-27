@@ -15,7 +15,8 @@ This guide covers what is built and labels what is planned:
 | The displaced-holder refusal and the displaced label | Built in 0.9.4 (`ID-11`) |
 | Availability and quiet hours on a person's communication setting | Built in 0.9.4 (`GOAL-11`) |
 | Routing past an away person, the session route, the widened hand-over | Built in 0.9.4 (`GOAL-11`) |
-| Remote's notifications and reminders, which apply quiet hours | Planned for 0.9.5 (`REMOTE-05`, `WATCH-04`) |
+| Remote's local-network notifications | Built in 0.9.5 (`REMOTE-05`) |
+| Pre-deadline reminders | Planned for 0.9.5 (`WATCH-04`) |
 | The carrier's reassignment after a lapse | Planned for 0.9.6 (`GOAL-10`) |
 | Signed, filtered webhooks | Planned (`CODE-50`, the `future-work` backlog) |
 
@@ -93,12 +94,16 @@ A harness that hides notifications calls `events_read` with the cursor it last r
 versions show notifications is recorded per version as a qualification; none is claimed here. See
 [the MCP server](mcp.md#subscriptions-and-notifications-092).
 
-### Remote notifications and reminders (planned)
+### Remote notifications and reminders (0.9.5)
 
-Planned for 0.9.5 (`REMOTE-05`, `WATCH-04`): Remote subscribes to this stream for its person, and the
-runtime decides what becomes a phone notification from events, communication settings and quiet hours,
-coalescing per subject within two minutes and keeping three asks per delivery. Until then nothing sends a
-notification outside the estate; Remote refreshes when asked.
+Remote follows the local-network stream for the signed device's principal and the categories you choose
+in **Preferences and access**. The runtime applies communication settings and quiet hours, coalesces
+by subject within two minutes, and keeps at most three asks in a delivery. The phone's system alert
+contains generic text and an opaque event key. Opening it checks your current access and reads the event.
+The app needs permission from the phone's operating system to show system alerts. Delivery depends on
+the running app and the local connection. Open Remote and refresh Attention for current state.
+
+Pre-deadline reminders build on this path in `WATCH-04`. Off-network wakes are planned for `REMOTE-08`.
 
 ### Webhooks (planned)
 

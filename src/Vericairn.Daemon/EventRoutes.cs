@@ -58,7 +58,7 @@ internal static class EventRoutes
     /// </summary>
     internal static readonly TimeSpan McpTurn = TimeSpan.FromSeconds(5);
 
-    private static readonly string[] SingleParameters = ["principal", "after", "wait"];
+    private static readonly string[] SingleParameters = ["principal", "after", "wait", "delivery"];
 
     public static void Map(IEndpointRouteBuilder app, DaemonHost host)
     {
@@ -198,6 +198,18 @@ internal static class EventRoutes
         // A reconnecting event source sends the newest id it saw, which supersedes the cursor its first request named.
         string? after = context.Request.Headers.TryGetValue("Last-Event-ID", out StringValues last) && !StringValues.IsNullOrEmpty(last) ? last.ToString() : Single(query, "after");
         var filter = new EventFilter(Many(query, "kind"), Many(query, "type"), Many(query, "subject"), Many(query, "to"), Many(query, "category"));
+        string? delivery = Single(query, "delivery");
+        bool remote = delivery == "remote";
+        if (delivery is not null && (!remote || device?.LocalNetwork != true || !AcceptsStream(context.Request) ||
+            filter.Categories is not { Count: > 0 }))
+        {
+            return Refused(context, device, StatusCodes.Status400BadRequest,
+                new Problem("invalid", "Remote delivery requires a paired local-network stream and at least one notification category.", []));
+        }
+
+        if (remote)
+            filter = filter with { To = [device!.Principal] };
+
         using IDisposable? slot = host.EventStreams.TryAcquire(device?.Identity, device?.Principal ?? principal ?? EventStreamSlots.LocalSocket);
         if (slot is null)
         {
@@ -222,7 +234,7 @@ internal static class EventRoutes
         host.EventStreamOpened?.Invoke();
         if (AcceptsStream(context.Request))
         {
-            await StreamAsync(context, host, subscription, signed: device is not null).ConfigureAwait(false);
+            await StreamAsync(context, host, subscription, signed: device is not null, remote ? device : null).ConfigureAwait(false);
             return Results.Empty;
         }
 
@@ -269,19 +281,22 @@ internal static class EventRoutes
         }
     }
 
-    private static async Task StreamAsync(HttpContext context, DaemonHost host, EventSubscription subscription, bool signed)
+    private static async Task StreamAsync(HttpContext context, DaemonHost host, EventSubscription subscription, bool signed, AuthenticatedDevice? remote)
     {
         HttpResponse response = context.Response;
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = EventVocabulary.StreamMediaType + "; charset=utf-8";
         response.Headers.CacheControl = "no-cache, no-store";
+        if (remote is not null) response.Headers["Vericairn-Event-Delivery"] = "remote";
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
         using var limit = signed ? new CancellationTokenSource(SignedStreamLimit, host.Time) : new CancellationTokenSource();
         using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, host.Stopping, limit.Token);
         try
         {
             // The opening message carries where the stream starts, so a client that sees no event before a drop still resumes there.
-            await WriteAsync(response, subscription.Reset ? Reset(subscription.Cursor) : "retry: 5000\nid: " + subscription.Cursor + "\n\n", end.Token).ConfigureAwait(false);
+            string checkpoint = subscription.Cursor;
+            await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
+            RemoteEventDelivery? delivery = remote is null ? null : new();
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
@@ -300,31 +315,59 @@ internal static class EventRoutes
 
                 if (batch.Reset)
                 {
-                    await WriteAsync(response, Reset(subscription.Cursor), end.Token).ConfigureAwait(false);
+                    checkpoint = subscription.Cursor;
+                    if (remote is not null) delivery = new();
+                    await WriteAsync(response, Reset(checkpoint), end.Token).ConfigureAwait(false);
                     continue;
                 }
 
-                if (batch.Events.Count > 0)
+                IReadOnlyList<EventEnvelope> events = batch.Events;
+                if (delivery is not null && (events.Count > 0 || delivery.Holding))
+                {
+                    CommunicationProfile profile = host.Service.Communication(subscription.Principal);
+                    events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
+                        host.Service.EventByKeyFor(envelope.Key, subscription.Principal, remote!.Identity, remote.PublicKey,
+                            RequestAuthenticator.LocalNetworkProfile).Event is not null);
+                }
+
+                if (events.Count > 0)
                 {
                     var text = new StringBuilder();
-                    foreach (EventEnvelope envelope in batch.Events)
+                    foreach (EventEnvelope envelope in events)
                     {
-                        text.Append("id: ").Append(envelope.Cursor).Append("\nevent: ").Append(envelope.Kind).Append("\ndata: ")
-                            .Append(JsonSerializer.Serialize(envelope, ProtocolJson.Options)).Append("\n\n");
+                        // During Remote delivery a breakthrough may pass a held envelope. Seal the safe checkpoint until
+                        // the whole batch is written and all held events can be replayed from a later position.
+                        EventEnvelope delivered = delivery is null ? envelope : envelope with { Cursor = checkpoint };
+                        text.Append("id: ").Append(delivered.Cursor).Append("\nevent: ").Append(delivered.Kind).Append("\ndata: ")
+                            .Append(JsonSerializer.Serialize(delivered, ProtocolJson.Options)).Append("\n\n");
                     }
 
                     await WriteAsync(response, text.ToString(), end.Token).ConfigureAwait(false);
                 }
 
+                if (delivery is not null && !delivery.Holding)
+                {
+                    checkpoint = subscription.Cursor;
+                    if (events.Count > 0)
+                        await WriteAsync(response, "id: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
+                }
+
                 TimeSpan untilKeepAlive = nextKeepAlive - DateTimeOffset.UtcNow;
+                TimeSpan pauseFor = untilKeepAlive;
+                if (delivery?.NextDelivery is DateTimeOffset due)
+                {
+                    TimeSpan untilDue = due - host.Time.GetUtcNow();
+                    if (untilDue <= TimeSpan.Zero) continue;
+                    if (untilDue < pauseFor) pauseFor = untilDue;
+                }
                 if (untilKeepAlive > TimeSpan.Zero)
                 {
                     using var pause = CancellationTokenSource.CreateLinkedTokenSource(end.Token);
                     Task arrived = subscription.WaitAsync(pause.Token);
-                    Task alive = Task.Delay(untilKeepAlive, pause.Token);
+                    Task alive = Task.Delay(pauseFor, pauseFor < untilKeepAlive ? host.Time : TimeProvider.System, pause.Token);
                     Task first = await Task.WhenAny(arrived, alive).ConfigureAwait(false);
                     await pause.CancelAsync().ConfigureAwait(false);
-                    if (first == arrived && arrived.IsCompletedSuccessfully)
+                    if (first == arrived && arrived.IsCompletedSuccessfully || pauseFor < untilKeepAlive)
                     {
                         continue;
                     }
@@ -342,7 +385,7 @@ internal static class EventRoutes
                 }
 
                 // An id-only message dispatches no event; its cursor is sealed afresh, so it says nothing about what was withheld.
-                await WriteAsync(response, ": keep-alive\nid: " + subscription.Cursor + "\n\n", end.Token).ConfigureAwait(false);
+                await WriteAsync(response, ": keep-alive\nid: " + (delivery is null ? subscription.Cursor : checkpoint) + "\n\n", end.Token).ConfigureAwait(false);
                 nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             }
         }

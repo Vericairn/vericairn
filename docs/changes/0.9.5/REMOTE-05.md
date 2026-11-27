@@ -1,0 +1,21 @@
+# REMOTE-05: Local-network phone notifications and shared-device sign-out
+
+## docs/operator-guide.md
+
+### In "19. Pairing, local-network connections and revocation", after the paragraph beginning "Revocation is checked"
+
+> From 0.9.5 (REMOTE-05), Remote follows notifications for the selected paired account over the local network. Open **Preferences and access** to turn them on, choose attention categories and choose whether the in-app notice shows a category. The phone's system alert uses a fixed message. Tapping an alert checks the event under the selected account's current access. Dismissing it in Remote changes only the phone's list. The runtime uses the person's communication settings, coalesces updates to each subject within two minutes, keeps at most three asks in a delivery and releases held notices together after quiet hours. Incident notices break through by default.
+>
+> Select a paired estate and account in the Remote header and refresh it before relying on its views. For a shared phone, review **Sign out of this phone** before handing it over. This clears local data and access. Outstanding requests remain on the estate for reconciliation and remote work continues. For a lost or retired phone, an administrator revokes both its request and presence devices. Pair a replacement with a new code.
+
+## docs/limitations-and-platforms.md
+
+### In "Pairing and the local-network profile", after the opening paragraph
+
+> From 0.9.5 (REMOTE-05), Remote delivers best-effort notifications while the app can follow the direct local-network stream. The phone's operating system can restrict delivery when the app is suspended or when permission is withheld. Refresh Attention for current state when returning to Remote. Relay wakes require REMOTE-08.
+
+## docs/api-v1.md
+
+### In "The event stream (0.9.2)", after the paragraph beginning "The SDK adds"
+
+> From 0.9.5 (REMOTE-05), a signed local-network device can follow `GET /v1/events?delivery=remote` with `Accept: text/event-stream` and at least one `category`. The runtime binds this subscription to the device's principal, applies communication settings and quiet hours and confirms delivery mode with `Vericairn-Event-Delivery: remote`. Notifications keep the content-free event envelope. During a quiet-hours hold the stream uses a replay-safe checkpoint; a later breakthrough can arrive before the held event. Continue from the latest stream cursor and deduplicate by event key. The SDK's `WatchRemoteNotificationsAsync` checks the delivery mode on each connection.
