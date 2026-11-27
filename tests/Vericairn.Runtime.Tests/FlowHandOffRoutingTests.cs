@@ -102,7 +102,7 @@ public class FlowHandOffRoutingTests
     [Trait("Journey", "J87")]
     public void AReviewerLeaseLapseLeadsToAHandoverARefusedResultAndAStoppedRun()
     {
-        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var run = new RunEstate(recordFormat: 3);
         string op = run.Estate.OperatorId;
         string reviewer = run.Estate.BuilderId;
         string replacement = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("principal", op, RunEstate.Json("""
@@ -118,7 +118,6 @@ public class FlowHandOffRoutingTests
             body["roles"]![0] = FlowFixture.Role("writer", op);
             body["roles"]!.AsArray().RemoveAt(1);
         });
-        StandingAgentRoutingTests.AllowStandInWithFixtureKey(run, goal);
         var clock = new SteppedClock(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
         run.Service.EnableEvents(Path.Combine(run.Scratch, "live"), clock);
         GoalStepResponse writing = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));

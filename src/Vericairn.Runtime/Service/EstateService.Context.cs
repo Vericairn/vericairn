@@ -179,6 +179,8 @@ public sealed partial class EstateService
                     return new ContextReadResponse(null, null, new Problem("denied", ContextDenied, []));
                 }
 
+                if (!RunMcpCanReadPin(model, pin))
+                    return new ContextReadResponse(null, null, new Problem("mcp.record-reach", "The requested original is outside the run's brief.", []));
                 JsonElement pinned = ContextRetrieval.Decode(pin, model.Manifest!.Estate);
                 identity = pinned;
                 string kind = pinned.GetProperty("kind").GetString()!;
@@ -225,15 +227,15 @@ public sealed partial class EstateService
                     string id = pinned.GetProperty("attempt").GetString()!;
                     if (!model.ById.TryGetValue(id, out RecordEnvelope? attempt) || attempt.Type != "attempt"
                         || !model.Counts(attempt) || attempt.ComputedHash != pinned.GetProperty("hash").GetString()
-                        || session.Live.Meta("work-progress:" + id) is not string note)
+                        || session.Live.Meta(ProgressExposure.LivePrefix + id) is not string note)
                         return Unavailable(null);
 
                     WorkProgressClaim? claim = JsonSerializer.Deserialize<WorkProgressClaim>(note, ProtocolJson.Options);
                     if (claim is null || claim.Attempt != attempt.Id || claim.By != attempt.By || claim.Record is not null)
                         return Unavailable(null);
-                    original = System.Text.Encoding.UTF8.GetBytes(note);
+                    original = JsonSerializer.SerializeToUtf8Bytes(claim, ProtocolJson.Options);
                     exact = attempt;
-                    if (McpActive && (McpWithholds(model, attempt) || session.Live.Meta("work-progress-exposure:" + id) != "clean:" + ProgressBytesHash(note)))
+                    if (McpActive && (McpWithholds(model, attempt) || ProgressExposure.OutsideNote(model, McpOrigins(model), note)))
                         outside = attempt;
                 }
 

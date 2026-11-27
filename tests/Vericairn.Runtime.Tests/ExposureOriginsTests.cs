@@ -76,6 +76,45 @@ public sealed class ExposureOriginsTests
         Assert.Contains(outside.Id, exposure.Document.ToJsonString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ARecordedRuleCarriesTheExactOutsideRecordTheRuleRead()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        RecordEnvelope outside = Record("observation", estate.OperatorId, """{"kind":"conversation"}""");
+        RecordEnvelope rule = Record("observation", estate.OperatorId,
+            $$"""{"kind":"flow-decision","facts":{"read":["observation {{outside.Id}} {{outside.ComputedHash}}"]} }""");
+        RecordEnvelope order = Record("work-order", estate.OperatorId, "{}");
+        RecordEnvelope assignment = Record("assignment", estate.OperatorId,
+            $$"""{"brief":{"sources":[{"type":"observation","id":"{{rule.Id}}","hash":"{{rule.ComputedHash}}"}]} }""");
+        EstateModel model = Model(estate, outside, rule, order, assignment);
+        var exposure = new RunExposure();
+
+        exposure.FromRecords(model, new ExposureOrigins(model, _ => null), false, false, assignment, order, null, default);
+
+        Assert.True(exposure.Reads);
+        Assert.Contains(outside.ComputedHash, exposure.Document.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APositiveWriteObservationCarriesForwardOnlyForItsExactRecordHash()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        string device = Ulid.NewUlid().Value;
+        RecordEnvelope intent = Record("operation", estate.OperatorId,
+            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},"execution":{"exposure":{"listedDevices":["{{device}}"],"facts":[{"kind":"holds","state":"present"},{"kind":"reads","state":"present"}]} } }""");
+        RecordEnvelope original = Record("decision", estate.OperatorId, "{}", device: device);
+        RecordEnvelope different = Record("decision", estate.OperatorId, """{"note":"Different bytes."}""", device: device, id: original.Id);
+        var writing = new ExposureOrigins(Model(estate, intent), record => record.Id == intent.Id ? 10 : null);
+        IReadOnlyList<ExposureOrigins.Evidence> evidence = writing.AtWrite(original, 11);
+        var reader = new ExposureOrigins(Model(estate, original), _ => null)
+        {
+            WrittenEvidence = record => ProgressExposure.WriteKey(record) == ProgressExposure.WriteKey(original) ? evidence : [],
+        };
+
+        Assert.Equal(intent.Reference.ToString(), Assert.Single(reader.Of(original)).Source);
+        Assert.Empty(reader.Of(different));
+    }
+
     private static EstateModel Model(TestEstate estate, params RecordEnvelope[] extra)
     {
         RecordEnvelope[] records = [.. estate.Load().CountingRecords, .. extra];

@@ -276,13 +276,18 @@ public partial class GoalJourneyTests
             Assert.False(File.Exists(report));
             Assert.DoesNotContain("assignment ", CliHarness.Ok("--estate", root, "work", "observe", "W-1").Out, StringComparison.Ordinal);
 
-            // The sponsor records an exception for the goal, with its reason and expiry; the step is routed to the builder and run by the stand-in.
-            string exception = CliHarness.Ok("--estate", root, "--json", "goal", "custody-exception", goal, "--by", op, "--reason", "The operator watches this machine through the release.", "--expires", Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1))).Id;
-            Assert.Contains($"custody here: an unattended run is allowed under the custody exception {exception}", CliHarness.Ok("--estate", root, "goal", "next").Out, StringComparison.Ordinal);
+            // The goal's custody exception leaves the launch guard in force. Remove the fixture's unattended key before dispatch.
+            CliHarness.Ok("--estate", root, "--json", "goal", "custody-exception", goal, "--by", op, "--reason", "The operator watches this machine through the release.", "--expires", Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1)));
+            CliHarness.Outcome held = CliHarness.Run(step);
+            Assert.Equal(2, held.Code);
+            Assert.Contains("can sign unattended", CliHarness.Unfold(held.Err), StringComparison.Ordinal);
+            Assert.False(File.Exists(report));
+            var keys = new FileKeyStore(VericairnHome.Path());
+            Assert.True(keys.Has(operatorDevice));
+            keys.Remove(operatorDevice);
             CliHarness.Outcome ran = CliHarness.Run(step);
             Assert.True(ran.Code == 0, ran.Out + ran.Err + string.Join('\n', File.Exists(report) ? File.ReadAllLines(report).Select(l => l[..Math.Min(l.Length, 400)]) : []));
             Assert.StartsWith($"step W-1  agent  run  {builder}\n  Routing assigned W-1 to its agent (assignment ", ran.Out, StringComparison.Ordinal);
-            Assert.Contains($"It was launched under the custody exception {exception}", ran.Out, StringComparison.Ordinal);
             Assert.Contains("observed-success  claude-code as " + builder, ran.Out, StringComparison.Ordinal);
             JsonElement execution = Assert.Single(CliHarness.Ok("--estate", root, "--json", "worker", "runs").Json.GetProperty("runs").EnumerateArray()).GetProperty("execution");
             Assert.Equal("model-b", execution.GetProperty("requested").GetProperty("model").GetString());
@@ -307,7 +312,7 @@ public partial class GoalJourneyTests
             Assert.Equal("active", shown.GetProperty("status").GetString());
             Assert.False(shown.GetProperty("ready").GetBoolean());
             Assert.Equal(0, CliHarness.Run("--estate", root, "estate", "check").Code);
-            Assert.True(new FileKeyStore(VericairnHome.Path()).Has(operatorDevice));
+            Assert.False(keys.Has(operatorDevice));
         }
         finally
         {

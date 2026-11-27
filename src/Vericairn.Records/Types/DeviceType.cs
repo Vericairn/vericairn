@@ -101,6 +101,11 @@ public sealed class DeviceType : IRecordType
             context.Error("device.purpose", "A run device belongs to an agent.");
         }
 
+        if (purpose == "run" && (profiles ?? []).Any(profile => profile is not ("embedded" or "local-socket")))
+        {
+            context.Error("device.purpose", "A run device has only embedded or local-socket profiles.");
+        }
+
         if (purpose == "recovery" && !context.HasRole(principal, Roles.Operator))
         {
             context.Error("device.purpose", "A recovery device belongs to an operator.");

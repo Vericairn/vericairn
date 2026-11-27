@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
@@ -68,6 +69,9 @@ public sealed class WorkspaceCommitCoverageTests
     {
         using var run = new RunEstate(recordFormat: 3);
         string root = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+        var source = new GitCommandAdapter();
+        string estate = run.Service.Session.Manifest.Estate;
+        Assert.True(RepositoryBaselines.Remember(estate, source.Inspect(run.Clone)));
         string added = Commit(run.Clone, "intermediate.txt", "outside text that disappears at the head");
         File.Delete(Path.Combine(run.Clone, "intermediate.txt"));
         RunEstate.Git(run.Clone, "commit", "-aq", "-m", "remove the intermediate file");
@@ -84,6 +88,10 @@ public sealed class WorkspaceCommitCoverageTests
         string rendered = RepositoryCommitCoverage.RenderedHash(resource, range, history)!;
         Assert.Contains("outside text that disappears at the head", history.RenderRange!(root, head), StringComparison.Ordinal);
         var baseline = new RepositoryReviewRange(null, root, null, root);
+        var lateBaseline = baseline with { Head = head };
+        Assert.True(RepositoryBaselines.Remember(estate, source.Inspect(run.Clone)));
+        Assert.Contains(Review(lateBaseline, RepositoryCommitCoverage.RenderedHash(resource, lateBaseline, history)!).Problem!.Findings,
+            finding => finding.Code == "review.range-baseline");
         Assert.Equal(new[] { head, added, root }, Check().Uncovered);
         RunEstate.Ok(Review(range, "sha256:" + new string('0', 64)));
         Assert.Equal(new[] { head, added, root }, Check().Uncovered);
@@ -114,6 +122,106 @@ public sealed class WorkspaceCommitCoverageTests
             return run.Service.NewRecord(new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body),
                 $"resource:{resource.Id}:{resource.ComputedHash}"));
         }
+    }
+
+    [Fact]
+    public void WorkerCreatedCommitContainsOnlyObservedPermittedChanges()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var git = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        string directory = Path.Combine(run.Scratch, "workspace");
+        PreparedWorkspace workspace = git.PrepareClean(run.Clone, "work/clean", null, directory, run.Scratch);
+        WorkspaceSnapshot baseline = git.Capture(workspace);
+        Assert.Null(baseline.Problem);
+        File.Delete(Path.Combine(directory, "README.md"));
+        File.WriteAllText(Path.Combine(directory, "changed.txt"), "observed contents");
+        string[] permitted = ["path:README.md", "path:changed.txt"];
+        var scope = git.CheckScope(workspace, baseline, permitted);
+        Assert.Equal(2, scope.Changed);
+        Assert.Equal(0, scope.OutsideCount);
+
+        string created = Assert.IsType<string>(git.CommitCleanChanges(workspace, baseline, permitted, []));
+        Assert.Equal(created, RunEstate.Git(directory, "rev-parse", "HEAD"));
+        Assert.Equal(workspace.Commit, RunEstate.Git(directory, "rev-parse", "HEAD^"));
+        Assert.Equal("observed contents", RunEstate.Git(directory, "show", "HEAD:changed.txt"));
+        Assert.Equal(new WorkspaceCommits(workspace.Commit, created), git.SettlementCommits(workspace));
+        Assert.Null(git.RetainForReview(workspace));
+        Assert.Equal(created, RunEstate.Git(run.Clone, "rev-parse", "work/clean"));
+    }
+
+    [Fact]
+    public void AnAlreadyCommittedChangeCannotBecomeTheWorkersObservedCommit()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var git = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        string directory = Path.Combine(run.Scratch, "workspace");
+        PreparedWorkspace workspace = git.PrepareClean(run.Clone, "work/clean", null, directory, run.Scratch);
+        WorkspaceSnapshot baseline = git.Capture(workspace);
+        string injected = Commit(directory, "injected.txt", "not created by this worker");
+        string[] permitted = ["path:injected.txt", "path:changed.txt"];
+        File.WriteAllText(Path.Combine(directory, "changed.txt"), "observed contents");
+        Assert.Equal(0, git.CheckScope(workspace, baseline, permitted).OutsideCount);
+        Assert.Null(git.CommitCleanChanges(workspace, baseline, permitted, []));
+        Assert.Equal(new WorkspaceCommits(workspace.Commit, injected), git.SettlementCommits(workspace));
+    }
+
+    [Fact]
+    public void OnlyAnExactLocallyObservedCleanSettlementCoversItsSingleCommit()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string baseline = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+        string clean = Commit(run.Clone, "observed.txt", "the worker observed this");
+        string unknown = Commit(run.Clone, "unobserved.txt", "no recorded worker observation");
+        RecordEnvelope repository = run.Estate.Load().ById[run.Resource];
+        var git = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        WorkspaceHistory history = git.CheckCommitHistory(run.Clone, unknown);
+        string estate = run.Service.Session.Manifest.Estate;
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        RecordEnvelope qualification = FoundationPolicyTests.R("harness-qualification", Ulid.NewUlid().ToString(), new
+        {
+            launcher = "claude-code", version = "1.2.3", status = "qualified",
+            confinement = new
+            {
+                platform = HarnessConfinementProbe.Platform, reads = "blocked", writes = "blocked",
+                keyCustody = HarnessConfinementRecord.KeyCustodies(HarnessConfinementProbe.Platform).ToDictionary(key => key, _ => "blocked"),
+            },
+        }, at: RecordParser.FormatTimestamp(now));
+        RecordEnvelope intent = FoundationPolicyTests.R("operation", Ulid.NewUlid().ToString(), new
+        {
+            action = OperationType.AgentRun, provider = "claude-code",
+            target = new { repository = run.Resource },
+            execution = new
+            {
+                toolSet = "edit", harnessVersion = "1.2.3",
+                confinement = new { record = qualification.Id, hash = qualification.ComputedHash },
+                exposure = new
+                {
+                    facts = new[]
+                    {
+                        new { kind = "holds", name = "same-user file reach", state = "absent", source = qualification.Reference.ToString() },
+                        new { kind = "reads", name = "uncovered workspace commits", state = "absent", source = repository.Reference.ToString() },
+                        new { kind = "sends", name = "standard tool outward channels", state = "absent", source = "claude-code launcher" },
+                    },
+                },
+            }
+        }, at: RecordParser.FormatTimestamp(now.AddSeconds(1)));
+        RecordEnvelope settled = FoundationPolicyTests.R("operation", Ulid.NewUlid().ToString(), new
+        {
+            action = OperationType.AgentRun, status = "observed-success", dispatchedAt = intent.At, commits = new { @base = baseline, head = clean },
+        }, at: RecordParser.FormatTimestamp(now.AddSeconds(2)), supersedes: intent.Id);
+        EstateModel model = PolicyBasisTests.Model([repository, qualification, intent, settled]);
+        model.Manifest = run.Service.Session.Manifest;
+
+        Assert.Equal(new[] { unknown, clean, baseline }, Check().Uncovered);
+        WorkerCommitObservation.Remember(estate, intent.Id, new(settled.ExpectedPath, settled.Id, settled.ComputedHash), clean);
+        Assert.Equal(new[] { unknown, baseline }, Check().Uncovered);
+        Assert.Equal(settled.Id, Assert.Single(Check().Observations).Id);
+
+        HarnessConfinement.MarkUnverified(estate, qualification.Id);
+        Assert.Equal(new[] { unknown, clean, baseline }, Check().Uncovered);
+
+        RepositoryCommitCoverage.Coverage Check() => RepositoryCommitCoverage.Check(model, repository, history, _ => false);
     }
 
     private static string Commit(string directory, string file, string text)

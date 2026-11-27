@@ -102,6 +102,7 @@ internal sealed partial class RunAdmissionService(
         }
 
         RunPlan plan;
+        bool deferredConfinement = false;
         lock (gate)
         {
             if (checkBasis?.Invoke() is Problem changed)
@@ -134,7 +135,11 @@ internal sealed partial class RunAdmissionService(
             plan = planned;
             RunExposure exposure = Exposure(model, plan, launcher, request.Base);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
-                return ExposureResponse(pending, refused);
+            {
+                deferredConfinement = !prepareOnly && launcher is IHarnessConfinementProbe
+                    && (exposure.ProbeCanResolveRestriction || exposure.Restriction is null && refused.Code is "operation.exposure" or "operation.exposure-unknown");
+                if (!deferredConfinement) return ExposureResponse(pending, refused);
+            }
             plan = plan with { Exposure = exposure };
         }
 
@@ -232,6 +237,8 @@ internal sealed partial class RunAdmissionService(
             WorkspaceSetupConfiguration? configured = new WorkerConfigurationStore().ReadSetup(launcher.Launcher, plan.RepositoryIds);
             if (configured is not null)
             {
+                if (deferredConfinement)
+                    return Refused(ExposureResponse(pending, plan.Exposure!.Refusal!));
                 if (baseline.Problem is not null)
                 {
                     throw new ProviderRefusedException($"Its setup command was not run, because what it would change in the workspace at '{workspace.Path}' could not be checked: {baseline.Problem}");
@@ -273,6 +280,8 @@ internal sealed partial class RunAdmissionService(
         // A run never shares the user's temporary directory, where other processes keep their files; it gets its own inside its run
         // directory. Vericairn's MCP server, which runs outside the harness's sandbox, keeps the user's.
         RunDirectory.UseTemporary(environment, serverEnvironment, directory.Temporary);
+        if (plan.Exposure!.RunDevice is not null)
+            serverEnvironment[RunMcpBinding.TicketVariable] = RunMcpBinding.TicketFile(directory);
         environment["VERICAIRN_RUN"] = run;
         environment["VERICAIRN_STOP_FILE"] = directory.StopFile;
         environment["VERICAIRN_BRIEF"] = brief;
@@ -285,6 +294,8 @@ internal sealed partial class RunAdmissionService(
         try
         {
             directory.Create();
+            if (plan.Exposure!.RunDevice is string runDevice)
+                RunMcpBinding.Create(directory, run, plan.Agent, runDevice);
             // The run's search log exists from the start, so settlement can tell a run that searched nothing from a missing log.
             Search.ObservedSearches.Start(directory);
             // A retrieval run's source log exists from the start too, so settlement can tell a run that retrieved nothing (RUN-04).
@@ -302,7 +313,7 @@ internal sealed partial class RunAdmissionService(
                     },
                 },
             };
-            File.WriteAllText(directory.McpConfiguration, mcp.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+            OwnerOnlyState.WriteAllBytes(directory.McpConfiguration, Encoding.UTF8.GetBytes(mcp.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"));
             launch = launcher.Prepare(new LaunchContext(workspace.Path, plan.Condition, brief, directory.McpConfiguration, server, serverEnvironment, settings, environment, limits, Element(plan.Selection)));
             if (plan.Selection["adapter"]?.GetValue<string>() != "disabled")
             {
@@ -367,17 +378,31 @@ internal sealed partial class RunAdmissionService(
                 return Refused(RunProblem(pending, "not-started", "refused", held + " Nothing was recorded."));
             }
 
-            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base);
+            HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
+            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base);
+            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
-            if (!JsonNode.DeepEquals(plan.Exposure?.Document, currentExposure.Document) || currentExposure.WorkspaceBase != workspace.Commit)
+            if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure)));
             try { workspaces.CheckPreparedHistory(workspace); }
             catch (ProviderRefusedException exception)
             {
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, exception.Message)));
             }
-            if (session.Manifest.RecordFormat >= 3) plan.Selection["exposure"] = currentExposure.Document;
+            if (session.Manifest.RecordFormat >= 3)
+            {
+                plan.Selection["exposure"] = currentExposure.Document;
+                if (confinement is not null) plan.Selection["confinement"] = confinement.Document;
+            }
+            else
+            {
+                plan.Selection.Remove("toolSet");
+                plan.Selection.Remove("recordReach");
+                plan.Selection.Remove("triage");
+            }
+            plan = plan with { Exposure = currentExposure };
+            launch = launch with { Execution = Element(plan.Selection) };
 
             IReadOnlyList<(string Code, string Message)> refusals = goal is null ? [("operation.goal", $"Goal {plan.Goal} is gone.")] : AgentRuns.StartRefusals(model, goal, plan.Assignment.Id, Element(plan.Cap));
             if (refusals.Count > 0)
@@ -590,6 +615,17 @@ internal sealed partial class RunAdmissionService(
                 || dispatchPreflight.LocalBindingHash != admittedBinding)
             {
                 throw new ProviderRefusedException("The effective inventory or model resolution changed after admission; no harness was dispatched.");
+            }
+            HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow());
+            if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
+                throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
+            if (session.Manifest.RecordFormat >= 3)
+            {
+                RunExposure current = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components);
+                if (current.Refusal is Problem refused)
+                    throw new ProviderRefusedException(refused.Message);
+                if (current.RunDevice != plan.Exposure?.RunDevice)
+                    throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
             }
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
             admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
@@ -828,8 +864,6 @@ internal sealed partial class RunAdmissionService(
             return (null, exception.Message, null);
         }
 
-        if (AssignmentType.PermitsRetrieval(assignment)) selection["retrieval"] = RetrievalAdmission.Public;
-
         // This snapshot includes the signed pending assignment. The run's existing grouped-write preflight
         // must admit it with the intent before launch. A stranded older batch is reconciled by that write;
         // ordinary briefs and hand-overs still refuse while the batch remains incomplete.
@@ -860,6 +894,10 @@ internal sealed partial class RunAdmissionService(
             return (null, "The supplied context-package identity differs from the package assembled for this run.", null);
         }
 
+        RunBoundaries boundaries = RunBoundaries.FromSelection(selection).ForAssignment(model, assignment, contextBrief.Json);
+        if (model.Manifest!.RecordFormat < 3 && boundaries != new RunBoundaries("standard", "estate"))
+            return (null, "Upgrade to record format 3 before selecting narrower run tools, brief record reach, or triage.", null);
+        boundaries.KeepIn(selection);
         selection["contextPackage"] = packageHash;
         // The intent records each dispatch-time search, with only the candidates every reader of the record may read.
         if (EstateService.RecordedSelections(package) is { Count: > 0 } searched) selection["contextSelections"] = searched;
@@ -884,11 +922,14 @@ internal sealed partial class RunAdmissionService(
         ? [plan.Selection["requested"]!["destination"]!.GetValue<string>(), "estate", "local"]
         : [plan.Selection["requested"]!["destination"]!.GetValue<string>(), "estate", "local", RetrievalAdmission.Destination];
 
+    private static HarnessConfinement? UsableConfinement(EstateModel model, IAgentLauncher launcher, RunPreflight observed, DateTimeOffset now) =>
+        HarnessConfinement.Resolve(model, launcher, observed, now) is { } evidence && (evidence.Reads || evidence.Writes) ? evidence : null;
+
     private static string? RetrievalChanged(EstateModel model, RunPlan plan)
     {
         RecordEnvelope assignment = model.Latest(plan.Assignment);
         bool admitted = plan.Selection["retrieval"] is not null;
-        return AssignmentType.PermitsRetrieval(assignment) == admitted ? null
+        return !admitted || AssignmentType.PermitsRetrieval(assignment) ? null
             : $"The retrieval permission in the brief of assignment {assignment.Id} changed. Start a newly admitted run.";
     }
 
@@ -908,7 +949,9 @@ internal sealed partial class RunAdmissionService(
             if (latest is null || latest.Launcher != configuration.Launcher || latest.Name != configuration.Name) return false;
             JsonObject current = RunSelection.Resolve(latest, launcher.ExecutionCapabilities, RunSelection.Sources(model, goal, model.Latest(plan.Assignment)), request.Execution, Element(plan.Cap));
             string role = Routing.RoleOf(model, model.Latest(plan.Assignment)) ?? Routing.DefaultRole;
-            return JsonNode.DeepEquals(current["requested"], plan.Selection["requested"])
+            RunBoundaries currentBoundaries = RunBoundaries.FromSelection(current).ForAssignment(model, model.Latest(plan.Assignment), plan.Context);
+            return (model.Manifest!.RecordFormat < 3 || currentBoundaries == RunBoundaries.FromSelection(plan.Selection))
+                && JsonNode.DeepEquals(current["requested"], plan.Selection["requested"])
                 && role == plan.Selection["role"]!.GetValue<string>()
                 && JsonNode.DeepEquals(current["provenance"], plan.Selection["provenance"])
                 && JsonNode.DeepEquals(current["configurationHash"], plan.Selection["configurationHash"]);
@@ -943,8 +986,12 @@ internal sealed partial class RunAdmissionService(
             : (int)launcher.StallLimit.TotalSeconds;
     }
 
-    private static IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string agent) =>
-        CustodyGuard.Exposed(model, CustodyGuard.GuardedPeople(model, agent), DeviceKeyStores.All(), Environment.UserName);
+    private static IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string agent)
+    {
+        IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
+        return [.. CustodyGuard.Exposed(model, CustodyGuard.GuardedPeople(model, agent), stores, Environment.UserName),
+            .. MachineDeviceInventory.UnattendedBeyond(model, stores)];
+    }
 
     internal static string CustodyRefusal(string goal, IReadOnlyList<(string Device, string Reason)> exposed) =>
         $"The worker cannot launch an agent for goal {goal} while another person's device can sign unattended on this machine. "

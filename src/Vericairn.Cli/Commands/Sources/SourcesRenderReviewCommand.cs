@@ -62,6 +62,8 @@ internal sealed class SourcesRenderReviewCommand : Command
             }
 
             var range = new RepositoryReviewRange(@base, head, remote, rootCommit);
+            if (@base is null && !RepositoryBaselines.Matches(api.Health().Estate, range))
+                return context.Fail("Use the exact baseline head captured at registration or release adoption, or supply a base for a range review.");
             if (RepositoryCommitCoverage.Render(repository, range, history) is not string rendered)
                 return context.Fail("The exact commit range could not be rendered.");
             using JsonDocument document = JsonDocument.Parse(rendered);

@@ -71,7 +71,12 @@ public sealed record WriteOutcome(RecordWritten? Written, Problem? Problem)
 /// <param name="RecordFormat">Record format.</param>
 /// <param name="StartedAt">When the daemon started.</param>
 /// <param name="ProcessId">Process id.</param>
-public sealed record HealthResponse(string Api, string Vericairn, string Estate, string Root, string Profile, long RecordFormat, string StartedAt, int ProcessId);
+public sealed record HealthResponse(string Api, string Vericairn, string Estate, string Root, string Profile, long RecordFormat, string StartedAt, int ProcessId)
+{
+    /// <summary>The run whose MCP binding this request authenticated, where supplied.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BoundRun { get; init; }
+}
 
 /// <summary>The estate's status: human text and canonical JSON. Compact attention derives from records alone; policy and writing sections identify their complete record and repository basis.</summary>
 /// <param name="Text">Rendered status.</param>
@@ -257,7 +262,11 @@ public sealed record DeviceRow(string Id, string Principal, string? PrincipalNam
 /// <param name="Custody">Custody: default (the strongest this machine offers), file, cng on Windows, secure-enclave on a Mac, or secret-service on Linux.</param>
 /// <param name="Profiles">Permitted profiles.</param>
 /// <param name="Presence">Whether every signature needs the owner's presence, where the custody enforces it; when omitted, a person's device needs it wherever its custody enforces it and an agent's or a service's never does.</param>
-public sealed record DeviceCreateRequest(string Principal, string Name, string? Custody = null, IReadOnlyList<string>? Profiles = null, bool? Presence = null);
+public sealed record DeviceCreateRequest(string Principal, string Name, string? Custody = null, IReadOnlyList<string>? Profiles = null, bool? Presence = null)
+{
+    /// <summary>Use run for an agent device restricted to bound worker MCP servers.</summary>
+    public string? Purpose { get; init; }
+}
 
 /// <summary>Admit a device.</summary>
 /// <param name="Device">Device id.</param>

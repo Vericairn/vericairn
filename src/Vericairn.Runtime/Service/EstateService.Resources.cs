@@ -61,6 +61,7 @@ public sealed partial class EstateService
         {
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is not null) return ResourceProblem(new("denied", ContextDenied, []));
+            if (!RunMcpCanReadResource(model, request)) return ResourceMissing();
             if (request.Estate is not null && request.Estate != model.Manifest!.Estate) return ResourceMissing();
             return ReadResourceLocked(request);
         }

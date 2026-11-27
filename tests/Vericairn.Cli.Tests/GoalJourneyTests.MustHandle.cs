@@ -89,14 +89,21 @@ public partial class GoalJourneyTests
             Assert.Contains(desktop, File.ReadAllText(Path.Combine(b, resumed.Json.GetProperty("path").GetString()!.Replace('/', Path.DirectorySeparatorChar))), StringComparison.Ordinal);
             Assert.Contains("Status: active since", CliHarness.Ok("--estate", b, "goal", "show", goal).Out, StringComparison.Ordinal);
 
-            // Routed from the build machine, W-1 reaches the builder there; the operator's key there signs without presence, so the sponsor
-            // records a custody exception for the goal, and the step's run starts there.
+            // Routed from the build machine, W-1 reaches the builder there. The launch waits until that machine no longer holds
+            // an unattended operator key, including when the goal records a custody exception.
             string next = CliHarness.Ok("--estate", b, "goal", "next").Out;
             Assert.Contains($"    builder: agent, Builder [principal {builder}] through claude-code\n", next, StringComparison.Ordinal);
             Assert.Contains($"      custody here: an unattended run is refused: Device {desktop} (Operator's build machine, admitted) of Operator ({op})", next, StringComparison.Ordinal);
             CliHarness.Ok("--estate", b, "--json", "goal", "custody-exception", goal, "--by", op, "--reason", "The operator watches the build machine through the release.", "--expires", Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1)));
             string report = Path.Combine(scratch, "stand-in.jsonl");
-            CliHarness.Outcome ran = CliHarness.Run("--estate", b, "goal", "step", goal, "--by", op, "--repository", resource, "--setting", "command=" + FakeHarness.Setting("mcp", report));
+            string[] step = ["--estate", b, "goal", "step", goal, "--by", op, "--repository", resource,
+                "--setting", "command=" + FakeHarness.Setting("mcp", report)];
+            CliHarness.Outcome held = CliHarness.Run(step);
+            Assert.Equal(2, held.Code);
+            Assert.Contains("can sign unattended", CliHarness.Unfold(held.Err), StringComparison.Ordinal);
+            Assert.False(File.Exists(report));
+            new FileKeyStore(VericairnHome.Path()).Remove(desktop);
+            CliHarness.Outcome ran = CliHarness.Run(step);
             Assert.True(ran.Code == 0, ran.Out + ran.Err + string.Join('\n', File.Exists(report) ? File.ReadAllLines(report).Select(l => l[..Math.Min(l.Length, 400)]) : []));
             Assert.StartsWith($"step W-1  agent  run  {builder}\n", ran.Out, StringComparison.Ordinal);
             Assert.Contains("observed-success  claude-code as " + builder, ran.Out, StringComparison.Ordinal);

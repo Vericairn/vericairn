@@ -6,6 +6,10 @@
 
 > From 0.9.5 (RUN-06), the worker checks what a run can hold, what outside material it reads and what it can send on its own. The three together refuse as `operation.exposure`, or as `operation.exposure-unknown` when a category depends on unknown evidence. The refusal names the contributing sources. The worker also checks every person's unattended device key on the machine. A sponsor's custody exception does not authorize a worker launch under this guard.
 >
+> The worker selects an admitted agent device created with `devices create --purpose run` when it holds the key. Its local MCP server authenticates to that exact run and device. Brief and triage reach require the binding.
+>
+> A repository's first baseline uses the history head observed on this machine at registration or release adoption. Later commits need a cutting range review or exact observation of a commit the worker created at settlement for a qualified clean edit run.
+>
 > A new run starts from its work branch's committed head in an isolated checkout. Save anything you need from the previous checkout before starting it again. The machine's configured setup command runs again before dispatch.
 >
 > `goal step --check` previews routing, the assignment brief, and exposure with a basis. A check identifies the sources and risks it could not probe. Supply its basis to the dispatching command to refuse an outdated check before the step acts.
@@ -14,7 +18,7 @@
 
 ### In the worker's limits
 
-> Exact-version read, write and key-custody confinement and the binding of MCP calls to their run devices remain planned. An unqualified shell counts as a sending channel. The inference destination remains governed by the execution policy. Workbench exposure, MCP filtering, instruction-file review and outward-effect approval are separate planned work.
+> The worker uses confinement evidence for the exact launcher version, platform and installed probe digests. An unqualified shell counts as a sending channel. Live platform qualification remains with OPS-25. The inference destination stays under execution policy.
 
 ## docs/api-v1.md
 
