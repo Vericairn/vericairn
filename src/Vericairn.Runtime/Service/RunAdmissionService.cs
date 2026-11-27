@@ -451,6 +451,8 @@ internal sealed partial class RunAdmissionService(
                 ["worker"] = AgentRuns.WorkerContract,
                 ["stallSeconds"] = plan.StallSeconds.ToString(CultureInfo.InvariantCulture),
             };
+            if (session.Manifest.RecordFormat >= 3 && WorkerInstallation.ReadOrCreate(session.Home, session.Manifest.Estate) is string machine)
+                target["machine"] = machine;
             target["capMode"] = "soft";
             target["watch"] = JsonSerializer.Serialize(plan.Watch, ProtocolJson.Options);
             if (RunWatchSettings.Roster(model, goal!) is RecordEnvelope watchRoster)

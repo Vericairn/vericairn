@@ -63,6 +63,10 @@ internal static class RunConsole
     {
         context.Output.WriteLine($"run {row.Run}  {row.Status}  {row.Launcher} as {row.Agent}  assignment {row.Assignment}  goal {row.Goal}");
         context.Output.WriteLine($"  workspace {row.Workspace}");
+        if (row.Machine is string machine) context.Output.WriteLine($"  worker installation {machine}");
+        JsonElement? exposure = row.Execution is { ValueKind: JsonValueKind.Object } execution && execution.TryGetProperty("exposure", out JsonElement report)
+            ? report : null;
+        foreach (string line in RunExposurePresentation.Facts(exposure)) context.Output.WriteLine("  " + line);
         context.Output.WriteLine($"  cap {Units(row.Cap)}");
         context.Output.WriteLine(row.Usage is JsonElement usage ? $"  usage {Units(usage)}" : "  usage: not settled yet, so charged at its cap");
         context.Output.WriteLine($"  charged {Units(row.Charged)}");
@@ -86,6 +90,17 @@ internal static class RunConsole
         if (row.Generic)
         {
             context.Output.WriteLine("  " + Vericairn.Runtime.Workers.IAgentLauncher.GenericLabel);
+        }
+    }
+
+    internal static void PrintRefusals(CommandContext context, IReadOnlyList<ExposureRefusalRow> refusals)
+    {
+        if (refusals.Count == 0) return;
+        context.Output.WriteLine("Recent exposure refusals (this machine)");
+        foreach (ExposureRefusalRow refusal in refusals)
+        {
+            context.Output.WriteLine(RunExposurePresentation.Refusal(refusal));
+            foreach (FindingDto fact in refusal.Facts) context.Output.WriteLine($"    {fact.Message} Source {fact.Location}.");
         }
     }
 

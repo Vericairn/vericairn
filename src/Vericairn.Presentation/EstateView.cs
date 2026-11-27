@@ -218,6 +218,9 @@ public sealed class EstateView
     /// <summary>The runs of flows status shows, each with its stops.</summary>
     public IReadOnlyList<FlowRunRow> Runs { get; private set; } = [];
 
+    /// <summary>Outward effects stopped for exposure, from the same status observation.</summary>
+    public IReadOnlyList<ExposureStopView> ExposureStops { get; private set; } = [];
+
     /// <summary>From 0.9.4, the standing agents status shows, each as of the estate's newest record.</summary>
     public IReadOnlyList<StandingRow> Standing { get; private set; } = [];
 
@@ -301,6 +304,7 @@ public sealed class EstateView
                 Decisions = DecisionRow.From(e.TryGetProperty("decisions", out JsonElement decisions) ? decisions : default),
             };
         });
+        view.ExposureStops = ExposureStopView.From(document);
         view.Standing = StandingRow.From(document.TryGetProperty("standingAgents", out JsonElement standing) ? standing : default);
         view.PossibleTodos = document.TryGetProperty("operatorRequests", out JsonElement requests) && requests.ValueKind == JsonValueKind.Object
             ? Rows(requests, "optional", e =>

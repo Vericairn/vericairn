@@ -163,10 +163,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             RefuseMcpView(model);
             PolicySections sections = SharedPolicySections(model, observe);
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, ChecksWithBatches(model), sections), observe);
+            IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
+            RunExposureRow[] exposures = runs.Select(RunExposureStatus.Of).ToArray();
+            IReadOnlyList<ReadingRunsRow> reading = RunExposureStatus.ReadingRuns(runs);
+            IReadOnlyList<ExposureStopRow> stops = RunExposureStatus.Stops(model);
             JsonObject json = MeasureStatus("status-json", () =>
             {
                 JsonObject result = JsonNode.Parse(EstateStatus.RenderJson(model, checks))!.AsObject();
                 AddPolicySections(result, sections);
+                result["agentRuns"] = JsonSerializer.SerializeToNode(exposures, ProtocolJson.Options);
+                result["readingRunsByMachine"] = JsonSerializer.SerializeToNode(reading, ProtocolJson.Options);
+                result["exposureStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
                 return result;
             }, observe);
             // Status is portable: neither the progress projection nor the run projection may read local worker state, and nothing in its
@@ -174,11 +181,20 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             json["attention"] = MeasureStatus("attention", () => JsonSerializer.SerializeToNode(RequiredAttention(model,
                 () => new ProgressResponse(string.Empty, JsonSerializer.Deserialize<JsonElement>(ProgressReport.RenderJson(model, null)), model.Findings.HasErrors),
                 includeLocalObservations: false, requestsAt: FlowStops.RecordedTime(model)), ProtocolJson.Options), observe);
-            var adapters = AgentRuns.All(model).Where(r => r.Latest.Body.TryGetProperty("executionObserved", out JsonElement facts)
+            var adapters = runs.Where(r => r.Latest.Body.TryGetProperty("executionObserved", out JsonElement facts)
                 && facts.TryGetProperty("adapter", out _)).Select(r => new { run = r.Id, measurement = r.Latest.Body.GetProperty("executionObserved").GetProperty("adapter") }).ToArray();
             if (adapters.Length > 0) json["efficiencyAdapters"] = JsonSerializer.SerializeToNode(adapters, ProtocolJson.Options);
             string adapterText = adapters.Length == 0 ? string.Empty : "\nRecorded efficiency measurements:\n" + string.Join('\n', adapters.Select(a => "  run " + a.run + " " + AdapterPresentation.Describe(a.measurement))) + "\n";
-            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + adapterText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false) + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false) + "\nWhat waits on the operator\n" + OperatorDutyText(sections), Element(json), model.Findings.HasErrors || checks.HasErrors) { RequestedProgress = CurrentRequestedProgress(model) }, observe);
+            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(
+                EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + RunExposureStatus.Render(exposures, reading, stops)
+                + adapterText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
+                + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
+                + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
+                Element(json), model.Findings.HasErrors || checks.HasErrors)
+            {
+                RequestedProgress = CurrentRequestedProgress(model),
+                ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
+            }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
             return journal is null ? status : status with { EventsCursor = EventsCursorLocked(model, null, new EventPass()) };
         }

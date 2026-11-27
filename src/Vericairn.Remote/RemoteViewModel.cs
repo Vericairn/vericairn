@@ -235,6 +235,18 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>True while a run in the last observation has a stop to show.</summary>
     public bool HasStops => Stops.Count > 0;
 
+    private IReadOnlyList<ExposureStopView> exposureStops = [];
+
+    /// <summary>The last observed outward effects stopped for exposure.</summary>
+    public IReadOnlyList<ExposureStopView> ExposureStops
+    {
+        get => exposureStops;
+        private set { if (Set(ref exposureStops, value)) Raise(nameof(HasExposureStops)); }
+    }
+
+    /// <summary>Whether the last observation contains an exposure stop.</summary>
+    public bool HasExposureStops => ExposureStops.Count > 0;
+
     /// <summary>
     /// From 0.9.4 (GOAL-07), the estate's standing agents from the last observation: each one's state, next occurrence, deferrals and
     /// period spend. Remote shows them; it carries no occurrence, which goal step does through the runtime that serves the estate.
@@ -466,6 +478,7 @@ public sealed partial class RemoteViewModel : Observable
         SelectedAssignment = Assignments.FirstOrDefault(a => a.Id == assignmentId);
         Products = observation?.Products ?? [];
         Stops = view?.Stops ?? [];
+        ExposureStops = view?.ExposureStops ?? [];
         Standing = view?.Standing ?? [];
         PossibleTodos = view?.PossibleTodos ?? [];
         Due = view?.Due ?? [];

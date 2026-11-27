@@ -38,7 +38,9 @@ internal sealed partial class RunDispatchService(
     internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned, Func<Problem?>? checkBasis = null)
     {
         RunResponse? refusal = runAdmission.Prepare(request, routed, out RunAdmissionService.AdmittedRun? admitted, out assigned, checkBasis: checkBasis);
-        return refusal ?? Dispatch(admitted!);
+        if (refusal is null) return Dispatch(admitted!);
+        RememberExposureRefusal(refusal.Problem, request.Goal, request.Assignment);
+        return refusal;
     }
 
     private RunResponse Dispatch(RunAdmissionService.AdmittedRun admitted)
@@ -179,11 +181,12 @@ internal sealed partial class RunDispatchService(
                     unavailable.Add("The local stop request could not be read; the supervising worker treats an unreadable request as a stop, but transmission and containment are unconfirmed.");
                 }
             }
-            IReadOnlyList<RunSignal>? signals = run.Latest.Body.TryGetProperty("signals", out JsonElement recordedSignals)
-                ? JsonSerializer.Deserialize<RunSignal[]>(recordedSignals, ProtocolJson.Options) : observed?.Signals;
-            if (signals?.Any(s => s is null) == true)
+            bool hasRecordedSignals = run.Latest.Body.TryGetProperty("signals", out JsonElement recordedSignals);
+            IReadOnlyList<RunSignal>? signals = hasRecordedSignals ? RunExposureStatus.RecordedSignals(recordedSignals) : observed?.Signals;
+            if (hasRecordedSignals && (recordedSignals.ValueKind != JsonValueKind.Array || recordedSignals.GetArrayLength() != signals!.Count)
+                || signals?.Any(signal => signal is null) == true)
             {
-                signals = signals.Where(s => s is not null).ToArray();
+                signals = signals?.OfType<RunSignal>().ToArray();
                 unavailable.Add("The run observation contains unreadable signals; only the readable signals are shown.");
             }
             if (!run.InFlight && observed is { Settled: not null, Problem: string problem })
@@ -229,7 +232,10 @@ internal sealed partial class RunDispatchService(
                 run.Latest.Body.TryGetProperty("scope", out JsonElement scope) ? JsonSerializer.Deserialize<RunScope>(scope, ProtocolJson.Options) : null,
                 signals,
                 run.Intent.Body.TryGetProperty("execution", out JsonElement execution) ? execution.Clone() : null,
-                run.Latest.Body.TryGetProperty("executionObserved", out JsonElement executionObserved) ? executionObserved.Clone() : observed?.Execution));
+                run.Latest.Body.TryGetProperty("executionObserved", out JsonElement executionObserved) ? executionObserved.Clone() : observed?.Execution)
+            {
+                Machine = RunExposureStatus.Machine(run),
+            });
         }
 
         var ledgers = new List<LedgerRow>();
@@ -244,11 +250,19 @@ internal sealed partial class RunDispatchService(
 
             List<LedgerUnit> units = AgentRuns.ChargedUnits.Where(ledger.Budget.ContainsKey)
                 .Select(u => new LedgerUnit(u, ledger.Budget[u], ledger.Spent.GetValueOrDefault(u), ledger.Remaining(u)!.Value, u == "currency" ? ledger.Currency : null)).ToList();
-            List<string> fenced = AgentRuns.StartRefusals(model, goal, null, Element(AgentRuns.CapFor(ledger))).Select(r => r.Message).ToList();
-            ledgers.Add(new LedgerRow(goal.Id, EstateModel.BodyString(goal, "title"), status, units, ledger.InFlight, ledger.Concurrency, ledger.AttemptsPerStep, fenced));
+            RunFence[] refusals = AgentRuns.StartRefusals(model, goal, null, Element(AgentRuns.CapFor(ledger)))
+                .Select(refusal => new RunFence(refusal.Code, refusal.Message)).ToArray();
+            ledgers.Add(new LedgerRow(goal.Id, EstateModel.BodyString(goal, "title"), status, units, ledger.InFlight, ledger.Concurrency,
+                ledger.AttemptsPerStep, refusals.Select(refusal => refusal.Reason).ToArray()) { Refusals = refusals });
         }
 
-        return new RunsResponse(rows, ledgers);
+        return new RunsResponse(rows, ledgers)
+        {
+            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(runs, includeLocalObservations
+                ? run => ObservedMcpWrites.HasRead(WorkerOptions.OpenRunDirectory(estate, run.Id)) : null),
+            ExposureStops = RunExposureStatus.Stops(model),
+            ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],
+        };
     }
 
     /// <summary>Requests a stop and reports only the containment the worker has observed.</summary>

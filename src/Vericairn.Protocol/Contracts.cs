@@ -88,6 +88,10 @@ public sealed record StatusResponse(string Text, JsonElement Json, bool HasError
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RequestedProgress>? RequestedProgress { get; init; }
 
+    /// <summary>Recent exposure refusals observed locally, separate from the canonical status document.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ExposureRefusalRow>? ExposureRefusals { get; init; }
+
     /// <summary>The event journal's position as of this read, sealed for the reader, so a stream from it leaves no gap (0.9.2); null when the runtime keeps no journal.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? EventsCursor { get; init; }
@@ -949,6 +953,10 @@ public sealed record RunSignal(string Code, string Severity, string At, string S
 /// <param name="ExecutionObserved">Reported execution facts, adapter byte measurements and unknowns; local observations while running, recorded facts at settlement.</param>
 public sealed record RunRow(string Run, string Identity, string Launcher, string? Agent, string? Assignment, string? Goal, string? Workspace, string Status, JsonElement Cap, JsonElement? Usage, JsonElement Charged, RunStop? Stop, string? Heartbeat, bool Observed, bool Generic, RunLiveness? Liveness = null, RunScope? Scope = null, IReadOnlyList<RunSignal>? Signals = null, JsonElement? Execution = null, JsonElement? ExecutionObserved = null)
 {
+    /// <summary>The recorded worker installation. Older intents do not name their machine.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Machine { get; init; }
+
     /// <summary>The agent's reporting status beside, never substituted for, worker liveness.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RequestedProgress? RequestedProgress { get; init; }
@@ -971,12 +979,26 @@ public sealed record LedgerUnit(string Unit, long Budget, long Spent, long Remai
 /// <param name="Concurrency">How many may be in flight at once.</param>
 /// <param name="AttemptsPerStep">How many runs each step may have.</param>
 /// <param name="Fenced">Why a new run of it would not start now; empty when one would.</param>
-public sealed record LedgerRow(string Goal, string? Title, string Status, IReadOnlyList<LedgerUnit> Units, int InFlight, int Concurrency, int AttemptsPerStep, IReadOnlyList<string> Fenced);
+public sealed record LedgerRow(string Goal, string? Title, string Status, IReadOnlyList<LedgerUnit> Units, int InFlight, int Concurrency, int AttemptsPerStep, IReadOnlyList<string> Fenced)
+{
+    /// <summary>The same fences with stable refusal codes.</summary>
+    public IReadOnlyList<RunFence> Refusals { get; init; } = [];
+}
 
 /// <summary>The agent runs and the ledgers of the goals they are charged to.</summary>
 /// <param name="Runs">Every run, oldest first.</param>
 /// <param name="Goals">The ledger of every goal with a run or active now.</param>
-public sealed record RunsResponse(IReadOnlyList<RunRow> Runs, IReadOnlyList<LedgerRow> Goals);
+public sealed record RunsResponse(IReadOnlyList<RunRow> Runs, IReadOnlyList<LedgerRow> Goals)
+{
+    /// <summary>Open reading runs, grouped by the worker installation recorded at intent.</summary>
+    public IReadOnlyList<ReadingRunsRow> ReadingRunsByMachine { get; init; } = [];
+
+    /// <summary>Recorded outward effects waiting on an operator's review.</summary>
+    public IReadOnlyList<ExposureStopRow> ExposureStops { get; init; } = [];
+
+    /// <summary>Recent exposure refusals observed by the responding worker installation.</summary>
+    public IReadOnlyList<ExposureRefusalRow> ExposureRefusals { get; init; } = [];
+}
 
 /// <summary>Plan or apply an upgrade.</summary>
 /// <param name="Version">Target version.</param>
