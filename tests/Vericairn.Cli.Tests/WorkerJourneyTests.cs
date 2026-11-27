@@ -22,10 +22,15 @@ namespace Vericairn.Cli.Tests;
 public sealed class WorkerJourneyTests : IDisposable
 {
     private readonly IReadOnlyList<Vericairn.Runtime.Workers.IAgentLauncher> originalLaunchers;
+    private readonly string? previousHome;
+    private readonly string scratchHome;
 
     public WorkerJourneyTests()
     {
         _ = CliHarness.Run("--help");
+        previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
+        scratchHome = CliHarness.TempDirectory("worker-home");
+        Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, scratchHome);
         var registry = Vericairn.Runtime.Providers.ProviderRegistry.Current;
         originalLaunchers = registry.Launchers.ToArray();
         foreach (var launcher in originalLaunchers) registry.Register(new ReportedLauncher(launcher));
@@ -34,6 +39,8 @@ public sealed class WorkerJourneyTests : IDisposable
     public void Dispose()
     {
         foreach (var launcher in originalLaunchers) Vericairn.Runtime.Providers.ProviderRegistry.Current.Register(launcher);
+        Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
+        CliHarness.Delete(scratchHome);
     }
 
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";

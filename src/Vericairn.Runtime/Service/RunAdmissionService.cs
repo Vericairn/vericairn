@@ -29,8 +29,7 @@ internal sealed partial class RunAdmissionService(
     Func<ProviderRegistry> providers,
     Func<WorkerOptions> workerOptions,
     Func<EstateModel, IReadOnlyList<RecordFile>, RecordEnvelope, RecordEnvelope, long?, string?, string?, JsonObject?, IReadOnlyList<string>?, string?, BriefResponse> assembleBrief,
-    Func<EstateModel, string, PromptSelection, string?, (JsonObject? Use, Problem? Problem)> preparePrompt,
-    Func<EstateModel, RecordEnvelope, long?>? observeExposureRecord = null)
+    Func<EstateModel, string, PromptSelection, string?, (JsonObject? Use, Problem? Problem)> preparePrompt)
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;
@@ -383,8 +382,9 @@ internal sealed partial class RunAdmissionService(
             }
 
             HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
-            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base);
-            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components);
+            MachineDeviceInventory custody = MachineDeviceInventory.Read();
+            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: custody);
+            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, custody);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
@@ -618,23 +618,28 @@ internal sealed partial class RunAdmissionService(
             HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow());
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
-            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components);
+            MachineDeviceInventory custody = MachineDeviceInventory.Read();
+            lapsed = custody.Refusals(dispatchModel, plan.Agent);
+            if (lapsed.Count != 0) return null;
+            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components, custody);
             if (dispatchExposure.Refusal is Problem refused) throw new ProviderRefusedException(refused.Message);
-            if (session.Manifest.RecordFormat >= 3 && dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
-                throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
+            if (session.Manifest.RecordFormat >= 3)
+            {
+                if (dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
+                    throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
+                if (!dispatchExposure.MachineDevices.SequenceEqual(plan.Exposure?.MachineDevices ?? [], StringComparer.Ordinal)
+                    || !dispatchExposure.ListedDevices.SequenceEqual(plan.Exposure?.ListedDevices ?? [], StringComparer.Ordinal))
+                    throw new ProviderRefusedException("The machine's device custody changed after intent; no harness was dispatched.");
+            }
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
             if (PreparedInstructions(admitted.Workspaces, admitted.Workspace, dispatchExposure) is string changedInstructions)
                 throw new ProviderRefusedException(changedInstructions);
             admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
-            lapsed = Lapsed(dispatchModel, plan.Agent);
-            if (lapsed.Count == 0)
-            {
-                // Record timestamps have second precision. Keep identities too, so an earlier attempt in the same second cannot count.
-                priorAttempts = dispatchModel.OfType("attempt").Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
-                // Every subsequent run also starts from a clean checkout of the branch's then-current committed head.
-                admitted.Preparation?.Remove();
-                supervisor = start(command);
-            }
+            // Record timestamps have second precision. Keep identities too, so an earlier attempt in the same second cannot count.
+            priorAttempts = dispatchModel.OfType("attempt").Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+            // Every subsequent run also starts from a clean checkout of the branch's then-current committed head.
+            admitted.Preparation?.Remove();
+            supervisor = start(command);
         }
         return supervisor;
     }
@@ -983,15 +988,8 @@ internal sealed partial class RunAdmissionService(
             : (int)launcher.StallLimit.TotalSeconds;
     }
 
-    private static IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string agent)
-    {
-        IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-        return [.. CustodyGuard.Exposed(model, CustodyGuard.GuardedPeople(model, agent), stores, Environment.UserName),
-            .. MachineDeviceInventory.UnattendedBeyond(model, stores)];
-    }
-
     internal static string CustodyRefusal(string goal, IReadOnlyList<(string Device, string Reason)> exposed) =>
-        $"The worker cannot launch an agent for goal {goal} while another person's device can sign unattended on this machine. "
+        $"The worker cannot launch an agent for goal {goal} until it establishes that no person's device can sign unattended on this machine. "
         + string.Join(" ", exposed.Select(e => e.Reason));
 
     /// <summary>The units in which the goal's settled runs alone reached its budget: a cap crossed, not one held by runs in flight.</summary>
