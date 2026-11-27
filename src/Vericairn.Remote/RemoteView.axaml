@@ -78,7 +78,27 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
             <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
-            <TextBlock Text="Lost or replaced phone? Ask an administrator to revoke its request and presence devices. Pair a replacement with a new code." />
+            <TextBlock Classes="heading" Text="Your devices" />
+            <TextBlock Text="{Binding AccessDeviceMessage}" />
+            <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"
+                     IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:RemoteAccessDevice">
+                  <StackPanel>
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                    <TextBlock Text="{Binding Standing}" />
+                    <TextBlock Classes="muted" Text="{Binding Id}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
+            <TextBox Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
+                     IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
+                     AutomationProperties.Name="Requested access change for the selected device" />
+            <Button Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
+                    AutomationProperties.Name="Send an access request to the estate administrator" />
+            <TextBlock Text="{Binding AccessRequestMessage}" />
             <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
             <TextBlock Text="{Binding AccessMessage}" />
             <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />

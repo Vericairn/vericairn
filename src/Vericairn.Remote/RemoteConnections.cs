@@ -44,6 +44,10 @@ public interface IRemoteConnections
     /// <summary>Whether this phone holds the connection's presence key, the only key it signs a decision with. Older implementations hold none.</summary>
     bool HasPresenceKey(RuntimeConnection connection) => false;
 
+    /// <summary>Sends an access ask with this phone's paired request device after checking the prepared record.</summary>
+    Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review) =>
+        Task.FromResult(WriteOutcome.Fail(new("unsupported", "This connection cannot send an access request.", [])));
+
     /// <summary>
     /// Adds a presence key to an existing connection with a new pairing code the administrator issued for the same principal, and
     /// returns the connection as kept. Older implementations cannot add one.
@@ -121,6 +125,18 @@ public sealed partial class LocalNetworkConnections : IRemoteConnections
     {
         ArgumentNullException.ThrowIfNull(connection);
         return connection.PresenceDevice is string device && presenceKeys?.Has(device) == true;
+    }
+
+    /// <inheritdoc />
+    public async Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(ask);
+        ArgumentNullException.ThrowIfNull(review);
+        if (ask.Type != "ask" || ask.By != connection.Principal)
+            return WriteOutcome.Fail(new("refused", "The phone's request device sends only its own account's access ask.", []));
+        using VericairnClient client = store.Connect(connection);
+        return await DeviceSignedRecords.WriteAsync(client, ask, keys, connection.Device, review).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

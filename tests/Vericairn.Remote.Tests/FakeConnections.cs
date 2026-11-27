@@ -61,6 +61,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     /// <summary>The phone's presence store: file keys recorded as the iPhone Secure Enclave custody, asking nobody.</summary>
     public PresenceKeyStandIn PresenceKeys => presenceKeys ??= new(phoneHome.FullName);
     private PresenceKeyStandIn? presenceKeys;
+    public FileKeyStore RequestKeys => new(phoneHome.FullName);
 
     /// <summary>Pairs like a phone whose custody cannot require presence: only the request key is registered.</summary>
     public bool WithoutPresenceKey { get; set; }
@@ -105,6 +106,12 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     }
 
     public bool HasPresenceKey(RuntimeConnection connection) => connection.PresenceDevice is string device && PresenceKeys.Has(device);
+
+    public async Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review)
+    {
+        using EstateService.RequestDeviceScope device = service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network");
+        return await DeviceSignedRecords.WriteAsync(service, ask, RequestKeys, connection.Device, review).ConfigureAwait(false);
+    }
 
     public Task<RuntimeConnection> AddPresenceKeyAsync(RuntimeConnection connection, string code, string deviceName, CancellationToken cancellationToken)
     {

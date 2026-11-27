@@ -91,6 +91,7 @@ public sealed partial class RemoteViewModel : Observable
         InitializeInspectionCommands();
         InitializePolicyCommands();
         InitializeNotificationCommands();
+        InitializeDeviceAccessCommands();
         foreach (RuntimeConnection connection in connections.List())
         {
             Estates.Add(Restore(connection));
@@ -126,6 +127,7 @@ public sealed partial class RemoteViewModel : Observable
             if (!Set(ref selected, value)) return;
             if (value is not null) value.Current = false;
             ChangeNotificationAccount();
+            ClearDeviceAccess();
             SetDecision(null);
             SetPolicyDetail(null);
             SetAnswerChoices([], false);
@@ -184,6 +186,7 @@ public sealed partial class RemoteViewModel : Observable
             NotifyAnswerCommands();
             NotifyActCommands();
             NotifyNotificationCommands();
+            RequestAccessChangeCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -403,6 +406,9 @@ public sealed partial class RemoteViewModel : Observable
         if (Selected is not RemoteEstate estate) return;
         Busy = true;
         estate.Current = false;
+        AccessDevices = [];
+        SelectedAccessDevice = null;
+        AccessDeviceMessage = "Checking your devices.";
         detailCurrent = false;
         policyCurrent = false;
         NotifyPolicy();
@@ -432,12 +438,17 @@ public sealed partial class RemoteViewModel : Observable
                 estate.Current = true;
                 Keep(estate);
                 StartNotifications(estate, observedAttention.EventsCursor);
+                await ReadAccessDevicesAsync(estate).ConfigureAwait(true);
             }
             if (Selected == estate)
             {
                 Show(estate);
                 ShowNode(estate, status.State, status.Message);
-                if (!estate.Current) SuspendNotifications();
+                if (!estate.Current)
+                {
+                    SuspendNotifications();
+                    AccessDeviceMessage = "Device standing is unavailable. Refresh when the runtime is reachable.";
+                }
             }
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null || exception is NotSupportedException or JsonException or IOException or UnauthorizedAccessException)
@@ -446,6 +457,7 @@ public sealed partial class RemoteViewModel : Observable
             if (Selected == estate)
             {
                 SuspendNotifications();
+                AccessDeviceMessage = "Device standing is unavailable. Refresh when the runtime is reachable.";
                 Show(estate);
                 ShowNode(estate, ClientFailure.FromException(exception)?.Code == "refused" ? ConnectionStates.Denied : estate.Observation is null ? ConnectionStates.Unavailable : ConnectionStates.Cached,
                     ClientFailure.FromException(exception)?.Message ?? "The runtime did not provide a complete readable observation. Update the runtime if needed and refresh.");
