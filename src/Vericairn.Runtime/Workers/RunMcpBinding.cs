@@ -71,7 +71,13 @@ public sealed record RunMcpBinding(string Run, string Principal, string Device)
     internal static bool OwnWrite(RunDirectory directory, string id, string? hash = null)
     {
         if (!Ulid.IsValid(id)) return false;
-        try { return ObservedMcpWrites.Contains(directory, id, hash); }
+        try
+        {
+            if (ObservedMcpWrites.Contains(directory, id, hash)) return true;
+            string path = Path.Combine(directory.Path, "mcp-writes", id);
+            return File.Exists(path) && OwnerOnlyState.IsOwnRegularFile(path) != false && new FileInfo(path).Length == 71
+                && (hash is null || File.ReadAllText(path) == hash);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
     }
 

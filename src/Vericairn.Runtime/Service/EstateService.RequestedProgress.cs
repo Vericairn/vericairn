@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -142,7 +142,7 @@ public sealed partial class EstateService
         RecordEnvelope? recorded = model.Current("work-progress").Where(r => r.Subject?.Id == attempt.Id)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
         WorkProgressClaim? claim = recorded is null || McpWithholds(model, recorded) ? null : Claim(recorded);
-        if (session.Live.Meta("work-progress:" + attempt.Id) is string live)
+        if (session.Live.Meta(ProgressExposure.LivePrefix + attempt.Id) is string live)
         {
             try
             {
@@ -151,7 +151,7 @@ public sealed partial class EstateService
                 {
                     bool withheld = latest.Record is string recordedId
                         ? !model.ById.TryGetValue(recordedId, out RecordEnvelope? exact) || McpWithholds(model, exact)
-                        : session.Live.Meta("work-progress-exposure:" + attempt.Id) != "clean:" + ProgressBytesHash(live) || McpWithholds(model, attempt);
+                        : ProgressExposure.OutsideNote(model, McpOrigins(model), live) || McpWithholds(model, attempt);
                     if (withheld) return claim;
                 }
                 if (latest is not null && latest.Attempt == attempt.Id && latest.By == attempt.By && ParseAt(latest.At) is not null
@@ -162,15 +162,4 @@ public sealed partial class EstateService
         return claim;
     }
 
-    private static string ProgressBytesHash(string note) =>
-        Vericairn.Records.Hashing.ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(note));
-
-    private static JsonObject ProgressContext(WorkProgressClaim claim)
-    {
-        var context = new JsonObject { ["phase"] = claim.Phase, ["note"] = claim.Note, ["at"] = claim.At, ["completed"] = claim.Completed };
-        if (claim.Record is not null) context["record"] = claim.Record;
-        if (claim.Progress is { } value) context["progress"] = JsonNode.Parse(value.GetRawText());
-        if (claim.StatusText is not null) context["statusText"] = claim.StatusText;
-        return context;
-    }
 }

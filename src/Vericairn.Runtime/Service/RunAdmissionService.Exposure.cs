@@ -17,7 +17,7 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunAdmissionService
 {
     internal RunExposure Exposure(EstateModel model, RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal,
-        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null)
+        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null)
     {
         if (boundaries is null)
         {
@@ -46,7 +46,7 @@ internal sealed partial class RunAdmissionService
         {
             string source = $"{flow.Reference} step {step}";
             if (declaration.Reserved == "use-credential") exposure.Hold("reserved credential use", source);
-            if (declaration.Kind == "effect") exposure.Send("outward step effect", source);
+            if (declaration.Kind is "effect" or "exchange") exposure.Send("outward step effect", source);
             if (RunExposure.Text(declaration.Element, "route") == "browser")
             {
                 exposure.Hold("browser sign-in", source, unknown: true, unprobed: true);
@@ -65,6 +65,7 @@ internal sealed partial class RunAdmissionService
         string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
         bool shellless = boundaries.ToolSet != "standard" && launcher?.ShelllessToolSets == true;
         bool confinedReads = confinement?.Reads == true && (shellless || confinement.Commands);
+        exposure.ConfinedReads = confinedReads;
         if (confinedReads)
             exposure.Absent("holds", "same-user file reach", confinement!.Qualification.Reference.ToString());
         else
@@ -93,6 +94,14 @@ internal sealed partial class RunAdmissionService
             exposure.Send("web tools", assignment.Reference.ToString());
         }
 
+        foreach (RunComponent component in inventory ?? [])
+        {
+            if (component.Kind != "tool" || !component.Destinations.Contains(RetrievalAdmission.Destination, StringComparer.Ordinal)) continue;
+            string source = $"{launcherSource} tool {component.Id} at {component.Hash}";
+            exposure.Read("web tools", source);
+            exposure.Send("web tools", source);
+        }
+
         bool workspaceIsEstate = resource is not null && estateRepository is not null
             && model.Chain(estateRepository).Contains(resource.Id, StringComparer.Ordinal);
         bool diskReads = !confinedReads || workspaceIsEstate;
@@ -103,7 +112,21 @@ internal sealed partial class RunAdmissionService
             if (!original && recordOrigins.Length == 0) continue;
             if (origins.Cut(record) is { } cut) exposure.Handoff(cut);
             else
-                exposure.Read("outside text on disk", record.Reference.ToString(), unknown: !original && recordOrigins.All(origin => origin.Unknown));
+                exposure.Read(diskReads ? "outside text on disk" : "outside text at estate record reach", record.Reference.ToString(), unknown: !original && recordOrigins.All(origin => origin.Unknown));
+        }
+        if (!confinedReads) ProgressExposure.ReadDiskNotes(session.Live, model, origins, exposure);
+
+        if (!confinedReads)
+        {
+            foreach (AgentRuns.Run earlier in AgentRuns.All(model))
+            {
+                var directory = new RunDirectory(session.Manifest.Estate, earlier.Id);
+                switch (RunSources.HasRetainedOriginals(directory))
+                {
+                    case true: exposure.Read("retained outside text on disk", earlier.Intent.Reference.ToString()); break;
+                    case null: exposure.Read("retained outside text on disk", earlier.Intent.Reference.ToString(), unknown: true, unprobed: true); break;
+                }
+            }
         }
 
         if (resource is null || clone is null || branch is null || Providers.Workspace("git") is not { } workspace)
@@ -126,13 +149,13 @@ internal sealed partial class RunAdmissionService
             else
                 exposure.Absent("reads", "uncovered workspace commits", $"{source} at {history.Head}");
             foreach (RecordEnvelope review in coverage.Reviews) exposure.Handoff(review);
+            foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
         if (exposure.Reads || confinement is not null)
         {
             IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-            exposure.MachineDevices = [.. model.Current("device").Select(device => model.Chain(device)[0])
-                .Where(identity => stores.Any(store => store.Has(identity))).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            exposure.MachineDevices = MachineDeviceInventory.Held(model, stores);
             if (exposure.Reads && !confinedReads) exposure.ListedDevices = exposure.MachineDevices;
         }
 
@@ -161,14 +184,25 @@ internal sealed partial class RunAdmissionService
         return estateResources.Length == 1 ? estateResources[0] : null;
     }
 
-    internal ExposureOrigins Origins(EstateModel model) => new(model, record => observeExposureRecord?.Invoke(model, record), observeUnlaunchedWrites?.Invoke());
+    internal ExposureOrigins Origins(EstateModel model)
+    {
+        var keys = new Lazy<HashSet<string>>(() => session.Live.MetaKeys(ProgressExposure.WritePrefix).ToHashSet(StringComparer.Ordinal));
+        return new(model, record => observeExposureRecord?.Invoke(model, record), observeUnlaunchedWrites?.Invoke())
+        {
+            WrittenEvidence = record =>
+            {
+                string key = ProgressExposure.WriteKey(record);
+                return keys.Value.Contains(key) ? ProgressExposure.ReadWrites(session.Live, key) : [];
+            },
+        };
+    }
 
-    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base, HarnessConfinement? confinement = null)
+    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null)
     {
         RecordEnvelope assignment = model.Latest(plan.Assignment);
         RecordEnvelope order = WorkView.OrderOfAssignment(model, assignment) is { } pinned ? model.Latest(pinned) : assignment;
         return Exposure(model, assignment, order, AgentRuns.GoalAt(model, plan.Goal), Latest(model, plan.Resource, "resource"),
-            launcher, plan.ClonePath, plan.Branch, @base, plan.Context, boundaries: RunBoundaries.FromSelection(plan.Selection), confinement: confinement);
+            launcher, plan.ClonePath, plan.Branch, @base, plan.Context, boundaries: RunBoundaries.FromSelection(plan.Selection), confinement: confinement, inventory: inventory);
     }
 
     // Both admission passes and the check use this verdict. Additional admission evidence belongs here.

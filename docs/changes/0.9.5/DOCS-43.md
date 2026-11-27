@@ -15,8 +15,7 @@
 ### With launcher confinement and outward effects
 
 > The [holds, reads and sends guide](holds-reads-sends.md) identifies the built worker admission and public
-> push checks. Live qualification of native launchers, automatic coverage of a qualified clean run's observed
-> commits, general rendered exposure cuts and read-only triage tokens remain planned. ID-18 places those
+> push checks. Live qualification of native launchers, general rendered exposure cuts and read-only triage tokens remain planned. ID-18 places those
 > tokens in 0.9.6.
 
 ## docs/api-compatibility-0.9.5.md

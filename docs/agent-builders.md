@@ -75,7 +75,7 @@ From 0.9.5, `worker run` checks what the run holds, reads and can send before it
 
 A worker launch starts with a clean checkout of its branch's committed head. Its configured setup command runs again after checkout. `goal step --check` previews the route, brief, exposure and the basis for the decision. Give that basis to `goal step` to catch a changed dependency before the step acts.
 
-The worker checks exact repository instruction bytes and supports restricted tools, brief-only record reach and run-bound signing. Live native confinement qualification and general outward-effect approval are planned. See [holds, reads and sends](holds-reads-sends.md) for the gates, refusal remedies and how a person reviews a repository.
+The worker checks exact repository instruction bytes and uses matching confinement evidence for the installed launcher. An admitted agent device created with `devices create --purpose run` binds local MCP calls to that run. Brief reach and triage require the binding. See [holds, reads and sends](holds-reads-sends.md) for the refusal remedies and review procedure.
 
 ## After your agent records its result
 

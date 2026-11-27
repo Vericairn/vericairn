@@ -107,6 +107,9 @@ public interface IWorkspaceProvider
     /// <summary>The exact base and head of a completed workspace audit. Absence establishes no commit coverage.</summary>
     WorkspaceCommits? SettlementCommits(PreparedWorkspace workspace) => null;
 
+    /// <summary>Creates one commit from audited changes in an eligible clean run. Returns only the commit this worker created.</summary>
+    string? CommitCleanChanges(PreparedWorkspace workspace, WorkspaceSnapshot baseline, IReadOnlyList<string> permitted, IReadOnlyList<string> excluded) => null;
+
     /// <summary>Captures tracked and non-ignored workspace files before launch for the settlement's scope audit.</summary>
     WorkspaceSnapshot Capture(PreparedWorkspace workspace) => new(new Dictionary<string, string>(StringComparer.Ordinal), "This workspace provider supplies no file inventory.");
 

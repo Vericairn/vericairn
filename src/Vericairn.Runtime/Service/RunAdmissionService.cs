@@ -385,11 +385,16 @@ internal sealed partial class RunAdmissionService(
 
             HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
             RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base);
-            RunExposure currentExposure = confinement is null ? unchangedBasis : Exposure(model, plan, launcher, request.Base, confinement);
+            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure)));
+            try { workspaces.CheckPreparedHistory(workspace); }
+            catch (ProviderRefusedException exception)
+            {
+                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, exception.Message)));
+            }
             if (PreparedInstructions(workspaces, workspace, currentExposure) is string changedInstructions)
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, changedInstructions)));
             if (session.Manifest.RecordFormat >= 3)
@@ -403,6 +408,7 @@ internal sealed partial class RunAdmissionService(
                 plan.Selection.Remove("recordReach");
                 plan.Selection.Remove("triage");
             }
+            plan = plan with { Exposure = currentExposure };
             launch = launch with { Execution = Element(plan.Selection) };
 
             IReadOnlyList<(string Code, string Message)> refusals = goal is null ? [("operation.goal", $"Goal {plan.Goal} is gone.")] : AgentRuns.StartRefusals(model, goal, plan.Assignment.Id, Element(plan.Cap));
@@ -620,7 +626,7 @@ internal sealed partial class RunAdmissionService(
             HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow());
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
-            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement);
+            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components);
             if (dispatchExposure.Refusal is Problem refused)
                 throw new ProviderRefusedException(refused.Message);
             if (session.Manifest.RecordFormat >= 3 && dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
@@ -628,6 +634,7 @@ internal sealed partial class RunAdmissionService(
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
             if (PreparedInstructions(admitted.Workspaces, admitted.Workspace, dispatchExposure) is string changedInstructions)
                 throw new ProviderRefusedException(changedInstructions);
+            admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
             lapsed = Lapsed(dispatchModel, plan.Agent);
             if (lapsed.Count == 0)
             {
@@ -985,8 +992,12 @@ internal sealed partial class RunAdmissionService(
             : (int)launcher.StallLimit.TotalSeconds;
     }
 
-    private static IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string agent) =>
-        CustodyGuard.Exposed(model, CustodyGuard.GuardedPeople(model, agent), DeviceKeyStores.All(), Environment.UserName);
+    private static IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string agent)
+    {
+        IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
+        return [.. CustodyGuard.Exposed(model, CustodyGuard.GuardedPeople(model, agent), stores, Environment.UserName),
+            .. MachineDeviceInventory.UnattendedBeyond(model, stores)];
+    }
 
     internal static string CustodyRefusal(string goal, IReadOnlyList<(string Device, string Reason)> exposed) =>
         $"The worker cannot launch an agent for goal {goal} while another person's device can sign unattended on this machine. "

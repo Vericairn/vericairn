@@ -707,7 +707,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 if (Latest(model, request.Attempt, "attempt") is { } attempt && LatestProgressClaim(model, attempt) is { } claim)
                 {
                     JsonObject retained = JsonNode.Parse(body.GetRawText())!.AsObject();
-                    retained["progressClaim"] = ProgressContext(claim);
+                    retained["progressClaim"] = ProgressExposure.Retain(claim);
                     body = Element(retained);
                 }
             }
@@ -833,6 +833,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 store.Remove(id);
             }
+            else
+            {
+                MachineDeviceInventory.Remember(id, person, presence);
+            }
 
             return outcome;
         }
@@ -925,6 +929,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 current.Remove(identity!);
             }
+            bool person = model.CurrentPrincipal(EstateModel.BodyString(device!, "principal")!) is { } owner
+                && EstateModel.BodyString(owner, "kind") == "human";
+            MachineDeviceInventory.Remember(identity!, person, presence);
 
             return outcome;
         }
@@ -2112,6 +2119,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 UpgradeStage?.Invoke("staged");
+                IReadOnlyList<RepositoryObservation> exposureBaselines = RepositoryHeadsAtExposureAdoption(model, plan);
                 // The migration record comes before the manifest: a run that stops between them leaves a record that says what to finish,
                 // never a moved manifest with nothing recording the move.
                 (IReadOnlyList<RecordWritten> written, Problem? storageProblem) = StoreTogetherLocked(proposed, "Pin a published Vericairn release and record its migration.", null, null,
@@ -2138,6 +2146,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 if (instructionRequestNeeded && !written.Any(record => proposed.Any(proposal => proposal.Envelope.Id == record.Id
                     && proposal.Envelope.Type == "operator-request")))
                     return (null, new Problem("reconcile-required", "The migration was recorded but its instruction-file review request was not. Reconcile the interrupted batch and retry the upgrade.", []));
+                foreach (RepositoryObservation baseline in exposureBaselines)
+                    RepositoryBaselines.Remember(session.Manifest.Estate, baseline);
                 UpgradeStage?.Invoke("recorded");
                 try
                 {
@@ -2930,7 +2940,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 GeneratedOutputStore.Validate(session.Root, generated.Changes);
                 outputJournal = BatchJournal.Begin(session, "Store the record and its generated companions.", null, [record], generated.Changes, generated.RetiredDirectories);
             }
-            session.Write(record);
+            StoreWithExposure(record, current);
             stored = true;
             if (outputJournal is not null)
             {
@@ -3099,7 +3109,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
         Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs)
     {
-        if (RequestDeviceRefusal(session.Load()) is Problem denied)
+        EstateModel current = session.Load();
+        if (RequestDeviceRefusal(current) is Problem denied)
         {
             return ([], denied);
         }
@@ -3109,7 +3120,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return ([], rejected);
         }
 
-        DocumentChangePlan generated = PrepareDocuments(session.Load(), records);
+        DocumentChangePlan generated = PrepareDocuments(current, records);
         if (generated.Status != DocumentGenerationStatus.Success)
             return ([], new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));
 
@@ -3140,7 +3151,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             try
             {
                 BeforeStoringTogether?.Invoke(record);
-                session.Write(record);
+                StoreWithExposure(record, current);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -3155,6 +3166,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             written.Add(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash));
+            if (written.Count < records.Count && record.Envelope.Type == "operation"
+                && EstateModel.BodyString(record.Envelope, "action") == "agent-run") current = session.Load();
         }
 
         try
@@ -3341,6 +3354,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList relevant = Invalid(proposed, records);
             AttemptWaits(proposed, records, relevant);
             ConcurrentPathsStart(proposed, records, relevant);
+            if (!relevant.HasErrors)
+            {
+                foreach (AuthoredRecord record in records)
+                {
+                    if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
+                        && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
+                        relevant.Error("review.range-baseline", record.RelativePath,
+                            "A baseline names the exact head captured at repository registration or release adoption. Supply a base to review any other range.");
+                }
+            }
             return relevant.HasErrors
                 ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
                 : JudgePolicySources(records, proposed);

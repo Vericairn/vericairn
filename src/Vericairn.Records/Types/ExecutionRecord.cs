@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Representation;
 using Vericairn.Records.Search;
@@ -333,7 +334,7 @@ internal static class ExecutionRecord
 
         foreach (string device in exposure.StringArray("listedDevices", true, allowEmpty: true, maxItemLength: 26) ?? [])
         {
-            context.RequireReference("execution.exposure.listedDevices", device, "device");
+            if (!Ulid.IsValid(device)) context.Error("operation.exposure", "A listed machine device has a ULID identity.");
             if (!present.Contains("reads"))
                 context.Error("operation.exposure", "Only a reading run lists devices it could reach.");
         }
@@ -345,7 +346,7 @@ internal static class ExecutionRecord
                 context.Error("operation.exposure", "A workspace base is an exact Git commit object id.");
         }
         foreach (string machineDevice in exposure.StringArray("machineDevices", false, allowEmpty: true, maxItemLength: 26) ?? [])
-            context.RequireReference("execution.exposure.machineDevices", machineDevice, "device");
+            if (!Ulid.IsValid(machineDevice)) context.Error("operation.exposure", "A machine device has a ULID identity.");
         if (exposure.Has("runDevice") && exposure.Element.GetProperty("runDevice").ValueKind == JsonValueKind.Null) exposure.Allow("runDevice");
         else if (exposure.Ulid("runDevice", false) is string device
             && context.RequireReference("execution.exposure.runDevice", device, "device") is { } runDevice

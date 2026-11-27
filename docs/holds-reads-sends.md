@@ -26,11 +26,12 @@ runs the configured setup again. Preserve earlier uncommitted work before restar
 snapshots and separate operating-system identities for reading runs are **planned**.
 
 A reading run stays open from intent until its termination is recorded. With unconfined custody the intent lists
-estate device identities that the worker finds on the machine, including people's keys. A write observed from a
+device identities that the worker finds in the estate and its local inventory of installed keys, including people's keys. A write observed from a
 listed device during that interval is outside-derived and cannot cut a hand-off. The runtime uses its own
 observation of the exact signed record, including when the interval cannot be ruled out. Unsettled runs stay open.
-A qualification later judged unverified counts the affected run's machine reach from intent. Key inventory across
-other estates and full write-time provenance for all paths are **planned**.
+A qualification later judged unverified counts the affected run's machine reach from intent. The runtime keeps
+positive write-time evidence by exact record hash and derives it again on reads. The inventory includes keys
+created for another estate through this runtime. Older external keys may need to be rotated through it to be seen.
 
 Any session the runtime did not launch, including ordinary stdio and signed MCP sessions, has unknown exposure.
 Its MCP writes and an agent's writes outside a bound run count as outside-derived. MCP withholds outside text and
@@ -133,8 +134,8 @@ required presence cannot sign a cut. Windows presence is **planned in ID-03**.
 
 ### Establish one baseline
 
-A baseline accepts a repository's history through an exact head as the estate's own. Choose the head you are ready
-to accept. Use the repository's current resource id and a clone registered on the runtime's machine. Adopted
+A baseline accepts a repository's history through the exact head observed at registration or at the release upgrade
+that introduces exposure admission. Use the repository's current resource id and a clone registered on the runtime's machine. Adopted
 repository history reads until covered, just as other uncovered history does. A setup plan and an agent review
 supply no baseline.
 
@@ -165,9 +166,8 @@ Omit `remote` for a local repository when the rendered range omits it.
 vericairn records new review --by <person-id> --subject <rendered-subject> --body review.json
 ```
 
-The baseline is bound to root and origin. Re-registering the same repository cannot establish a second baseline.
-Offering a baseline as part of repository registration or adoption is **planned**. Until then, use the explicit
-review.
+The baseline is bound to root and origin. Re-registering the repository cannot widen the observed head or establish
+a second baseline. Record the explicit review to accept it.
 
 ### Review later commits and instruction files
 
@@ -175,9 +175,10 @@ After the baseline, render a range with `vericairn --json sources render-review 
 --head <head-commit>`. Inspect each commit's patch, including material added and removed within the range. Use the
 same passing-review procedure with the returned `range` and `renderedHash`. That review covers only the commits
 reachable from the head that are outside the base's ancestry. Commits arriving through unreviewed pushes, merges,
-sessions or agent runs remain reads until covered. Audited settlements can record their base and head. Automatic
-coverage is **planned** for the commits the worker actually observes a qualified clean run make. A qualified clean
-run in that design reads nothing, has no sends of its own and has qualified confined reads.
+sessions or other agent runs remain reads until covered. A qualified clean edit run reads nothing, has no sends of
+its own, and has qualified confined reads. The worker can cover the exact commit it creates for that run when the
+scope audit, prepared head and local settlement observation qualify. Commits already present in the workspace
+need their own evidence.
 
 Review the repository's instruction files separately. The gate refuses missing or changed bytes before an agent
 run. Run `vericairn --json sources render-review <resource-id> --head <head-commit> --instructions` and inspect

@@ -7,6 +7,7 @@ using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
@@ -189,7 +190,17 @@ internal sealed class RunEstate : IDisposable
     public void Dispose()
     {
         Service.Dispose();
-        Estate.Dispose();
+        try
+        {
+            var keys = new FileKeyStore(VericairnHome.Path());
+            EstateModel model = Estate.Load();
+            foreach (RecordEnvelope device in model.Current("device"))
+                keys.Remove(model.Chain(device)[0]);
+        }
+        finally
+        {
+            Estate.Dispose();
+        }
         try
         {
             WorkspaceCleanup.Delete(Scratch);

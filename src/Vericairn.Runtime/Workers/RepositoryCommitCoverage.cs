@@ -14,7 +14,10 @@ namespace Vericairn.Runtime.Workers;
 /// <summary>Derives a workspace's reviewed commit coverage from its exact Git ancestry and the cuts this runtime recognizes.</summary>
 internal static class RepositoryCommitCoverage
 {
-    internal sealed record Coverage(IReadOnlyList<string> Uncovered, IReadOnlyList<RecordEnvelope> Reviews, string? Problem);
+    internal sealed record Coverage(IReadOnlyList<string> Uncovered, IReadOnlyList<RecordEnvelope> Reviews, string? Problem)
+    {
+        internal IReadOnlyList<RecordEnvelope> Observations { get; init; } = [];
+    }
 
     internal static Coverage Check(EstateModel model, RecordEnvelope? repository, WorkspaceHistory history, Func<RecordEnvelope, bool> cuts)
     {
@@ -46,7 +49,8 @@ internal static class RepositoryCommitCoverage
                 string[] roots = history.Roots.Where(commits.Contains).Take(2).ToArray();
                 string? root = RepositoryReviewRange.RootOf(reviewedRepository) ?? (roots.Length == 1 ? roots[0] : null);
                 if (root is null || range.Root != root || !history.Roots.Contains(root) || !commits.Contains(root)
-                    || RepositoryReviewRange.NormalizeRemote(range.Remote) != remote)
+                    || RepositoryReviewRange.NormalizeRemote(range.Remote) != remote
+                    || !RepositoryBaselines.Matches(model.Manifest?.Estate, range))
                     continue;
             }
 
@@ -57,9 +61,16 @@ internal static class RepositoryCommitCoverage
             reviews.Add(review);
         }
 
-        // The current launchers cannot prove exact-launcher confined reads. Their settlements identify the compared interval
-        // but no commit is attributed to a qualified clean run merely because its hash is in that interval.
-        return new([.. history.Commits.Where(c => !covered.Contains(c))], reviews, null);
+        var observations = new List<RecordEnvelope>();
+        foreach (string commit in WorkerCommitObservation.Available(model.Manifest?.Estate) ? history.Commits : [])
+        {
+            if (!covered.Contains(commit) && WorkerCommitObservation.Find(model, lineage, history, commit) is { } observation)
+            {
+                covered.Add(commit);
+                observations.Add(observation);
+            }
+        }
+        return new([.. history.Commits.Where(c => !covered.Contains(c))], reviews, null) { Observations = observations };
     }
 
     internal static bool MatchesRepository(RecordEnvelope repository, WorkspaceHistory history) =>
