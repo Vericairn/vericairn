@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Runtime.Service;
+
+namespace Vericairn.Runtime.Tests;
+
+[Collection("home")]
+public sealed class RunExposureStatusTests
+{
+    [Fact]
+    public void AnOpenReadingIntentShowsItsFactsAndMachineOnBothSurfaces()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var admitted = RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object()));
+        JsonElement status = run.Service.Status().Json;
+        JsonElement listed = JsonSerializer.SerializeToElement(run.Service.Runs(), ProtocolJson.Options);
+
+        JsonElement recorded = Assert.Single(status.GetProperty("agentRuns").EnumerateArray());
+        JsonElement worker = Assert.Single(listed.GetProperty("runs").EnumerateArray());
+        string? machine = recorded.GetProperty("machine").GetString();
+        Assert.NotNull(machine);
+        Assert.Equal(machine, worker.GetProperty("machine").GetString());
+        Assert.Equal("pass", recorded.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Contains(recorded.GetProperty("exposure").GetProperty("facts").EnumerateArray(),
+            fact => fact.GetProperty("kind").GetString() == "reads" && fact.GetProperty("source").GetString() is { Length: > 0 });
+        Assert.Equal(recorded.GetProperty("exposure").GetRawText(), worker.GetProperty("execution").GetProperty("exposure").GetRawText());
+        foreach (JsonElement surface in new[] { status, listed })
+        {
+            JsonElement group = Assert.Single(surface.GetProperty("readingRunsByMachine").EnumerateArray());
+            Assert.Equal(machine, group.GetProperty("machine").GetString());
+            Assert.Equal(admitted.Run, Assert.Single(group.GetProperty("runs").EnumerateArray()).GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "operation.exposure")]
+    [InlineData(null, "operation.exposure-unknown")]
+    public void AnAdmissionRefusalRemainsVisibleAfterReopenWithoutChangingCanonicalStatus(bool? standardToolsSend, string code)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string before = run.Service.Status().Json.GetRawText();
+        run.Service.Providers.Register(new ReportedLauncher(new GenericLauncher()) { StandardToolsSend = standardToolsSend });
+        RunResponse response = run.Start("generic", "generic", run.Report("refused"));
+
+        Assert.Equal(code, response.Problem?.Code);
+        Assert.Null(response.Operation);
+        run.Reopen();
+        StatusResponse status = run.Service.Status();
+        Assert.Equal(before, status.Json.GetRawText());
+        Assert.Empty(run.Service.Runs().Runs);
+
+        JsonElement listed = JsonSerializer.SerializeToElement(run.Service.Runs(), ProtocolJson.Options);
+        JsonElement refused = Assert.Single(listed.GetProperty("exposureRefusals").EnumerateArray());
+        Assert.Equal(run.Assignment, refused.GetProperty("assignment").GetString());
+        Assert.Equal(code, refused.GetProperty("code").GetString());
+        Assert.Contains(code, JsonSerializer.Serialize(status, ProtocolJson.Options), StringComparison.Ordinal);
+        Assert.False(File.Exists(run.Report("refused")));
+    }
+
+    [Fact]
+    public void AnExposureStopNamesItsOpenRequestAndExactOperation()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string by = run.Estate.OperatorId;
+        var operation = run.Estate.Add("operation", by,
+            """{"action":"push","provider":"git","intent":"Push the test changes.","target":{"branch":"main"},"status":"not-started","exposure":{"verdict":"stop","facts":[{"kind":"holds","name":"private paths","source":"fixture repository","state":"present"}]},"evidence":[{"summary":"Test intent."}]}""");
+        string request = """{"to":"PERSON","askedBy":"PERSON","action":"Review the push.","why":"The push carries outside text and private material.","recommendation":"Review the exact changes.","consequence":"The push waits.","kind":"action","destination":"fixture repository","content":[{"kind":"file","name":"review.md","hash":"HASH"}]}"""
+            .Replace("PERSON", by, StringComparison.Ordinal).Replace("HASH", operation.ComputedHash, StringComparison.Ordinal);
+        var open = run.Estate.Add("operator-request", by, request, operation.Reference);
+        run.Estate.Add("operator-request", by, request, operation.Reference with { Hash = "sha256:" + new string('0', 64) });
+
+        StatusResponse status = run.Service.Status();
+        JsonElement stop = Assert.Single(status.Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal("operation.exposure", stop.GetProperty("code").GetString());
+        Assert.Equal(operation.ComputedHash, stop.GetProperty("operation").GetProperty("hash").GetString());
+        Assert.Equal(open.Id, stop.GetProperty("request").GetProperty("id").GetString());
+        Assert.Contains("The push carries outside text and private material.", status.Text, StringComparison.Ordinal);
+        JsonElement worker = JsonSerializer.SerializeToElement(run.Service.Runs(), ProtocolJson.Options);
+        Assert.Equal(open.Id, Assert.Single(worker.GetProperty("exposureStops").EnumerateArray()).GetProperty("request").GetProperty("id").GetString());
+    }
+}

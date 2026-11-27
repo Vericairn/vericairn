@@ -34,7 +34,7 @@ public sealed partial class EstateService
         }
     }
 
-    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true)
+    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false)
     {
         NextEligible.Route? route = step?.Route;
         bool launches = route is { State: "agent", Session: null };
@@ -101,6 +101,7 @@ public sealed partial class EstateService
         {
             RecordEnvelope subject = assignment ?? InspectionAssignment(Element(new JsonObject
             {
+                ["step"] = step.Step is { } instance ? new JsonObject { ["key"] = instance.Step.Key, ["instance"] = instance.Instance } : null,
                 ["brief"] = new JsonObject
                 {
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Where(input => input.Projection is null).Select(input => input.Carrier?.Reference), ProtocolJson.Options),
@@ -126,15 +127,19 @@ public sealed partial class EstateService
             else if (launches)
             {
                 Problem? custody = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!);
-                verdict = localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custody;
+                verdict = preview
+                    ? facts.Refusal ?? custody ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : localProblem)
+                    : localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custody;
                 exposureProblem = request.Check ? verdict : runEffects ?? custody;
             }
 
-            if (!includeBasis) return new(null, null, null, null, exposureProblem);
+            if (!includeBasis && !preview) return new(null, null, null, null, exposureProblem);
             JsonObject report = facts.Document;
             report["verdict"] = verdict?.Code ?? "pass";
             exposure = Element(report);
         }
+
+        if (!includeBasis) return new(null, null, null, exposure, exposureProblem);
 
         var grants = new SortedDictionary<string, string>(StringComparer.Ordinal);
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -264,6 +269,20 @@ public sealed partial class EstateService
                     changed.Add(kind + " " + name);
             }
         }
+    }
+
+    private static Problem? StepPathProblem(EstateModel model, RecordEnvelope goal, Taken step, FlowPosition.StepInstance instance,
+        out IReadOnlyList<string>? permitted)
+    {
+        IReadOnlyList<string> paths = FlowPermissions.For(model, goal, step.Order, instance.Step);
+        permitted = paths.Count > 0 ? paths : FlowPermissions.Prose(step.Order);
+        if (step.Route.State != "agent") return null;
+        if (paths.Count == 0) return new Problem(FlowPermissions.Code, FlowPermissions.Message(step.Key), []);
+        if (step.Route.Assignment is not { } previous) return null;
+        if (FlowPermissions.Carried(paths, previous) is not { } carried)
+            return new Problem(FlowPermissions.Code, $"Assignment {previous.Id} of flow step {step.Key} needs a brief with permitted paths within the step's current path declarations.", []);
+        permitted = carried;
+        return null;
     }
 
     private (JsonObject Body, IReadOnlyList<string> Notices, IReadOnlyList<string> Held) RoutedStepBody(

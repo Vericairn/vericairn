@@ -684,6 +684,17 @@
                         </DataTemplate>
                       </ListBox.ItemTemplate>
                     </ListBox>
+                    <TextBlock Text="Run cards" FontWeight="SemiBold" IsVisible="{Binding HasRunCards}" />
+                    <ListBox ItemsSource="{Binding RunCards}" IsVisible="{Binding HasRunCards}" Focusable="True" MaxHeight="420" AutomationProperties.Name="Run cards">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="pres:RunCardRow">
+                          <StackPanel MinHeight="32" Spacing="4">
+                            <TextBlock Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
                     <TextBlock Text="Proposed work orders, waiting for the sponsor's approval before they join the goal" FontWeight="SemiBold" IsVisible="{Binding HasProposed}" />
                     <ListBox ItemsSource="{Binding Proposed}" Focusable="True" MaxHeight="240" IsVisible="{Binding HasProposed}" AutomationProperties.Name="Proposed work orders">
                       <ListBox.ItemTemplate>

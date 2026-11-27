@@ -41,8 +41,8 @@ public sealed partial class EstateService
             {
                 StandingAgents.Agent agent = StandingAgents.Derive(model, current, FlowClock.GetUtcNow(), Duties(model, current, FlowClock.GetUtcNow()));
                 NextEligible.StandingRoutes standing = NextEligible.Standing(model, agent, Machine(model));
-                using JsonDocument rendered = JsonDocument.Parse(NextEligible.RenderJson(model, standing));
-                return new NextResponse(NextEligible.RenderText(model, standing), rendered.RootElement.Clone());
+                return new NextResponse(NextEligible.RenderText(model, standing),
+                    WithRunCards(model, current, NextEligible.RenderJson(model, standing), standing.Ledger, StandingCardSteps(standing)));
             }
 
             // A run's steps are its flow's, routed by each step's role (design/flow.md § 6). From 0.9.4 (CODE-73) the overlaps of the goal's
@@ -52,23 +52,16 @@ public sealed partial class EstateService
                 NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model));
                 (string runOverlaps, JsonArray runJson) = GoalOverlaps(model, flow.Position.Work is { } work ? [work] : [],
                     flow.Position.Work is { } order && flow.Next is NextEligible.FlowStepRoute { Route.Assignment: null } step ? (order, step.Name, FlowPermissions.For(model, current, order, step.Step.Step)) : null);
-                return new NextResponse(NextEligible.RenderText(model, flow) + runOverlaps, WithOverlaps(NextEligible.RenderJson(model, flow), runJson));
+                return new NextResponse(NextEligible.RenderText(model, flow) + runOverlaps,
+                    WithRunCards(model, current, NextEligible.RenderJson(model, flow), flow.Ledger, FlowCardSteps(flow), runJson));
             }
 
             NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model));
             (string overlaps, JsonArray overlapJson) = GoalOverlaps(model, [.. GoalRules.Work(model, current)],
                 routes.Next is NextEligible.GoalStep { Route.Assignment: null } next ? (next.Order, EstateModel.BodyString(next.Order, "key") ?? next.Order.Id, null) : null);
-            return new NextResponse(NextEligible.RenderText(model, routes) + overlaps, WithOverlaps(NextEligible.RenderJson(model, routes), overlapJson));
+            return new NextResponse(NextEligible.RenderText(model, routes) + overlaps,
+                WithRunCards(model, current, NextEligible.RenderJson(model, routes), routes.Ledger, GoalCardSteps(routes), overlapJson));
         }
-    }
-
-    // The goal's routes in JSON, with its overlaps when there are any.
-    private static JsonElement WithOverlaps(string routes, JsonArray overlaps)
-    {
-        JsonObject json = JsonNode.Parse(routes)!.AsObject();
-        if (overlaps.Count > 0) json["overlaps"] = overlaps;
-        using JsonDocument document = JsonDocument.Parse(json.ToJsonString());
-        return document.RootElement.Clone();
     }
 
     /// <summary>
@@ -202,29 +195,7 @@ public sealed partial class EstateService
             IReadOnlyList<string>? permitted = null;
             Problem? pathsProblem = null;
             if (taken.Step is { } routedStep && route.State is not ("rule" or "request" or "attention"))
-            {
-                IReadOnlyList<string> paths = FlowPermissions.For(model, current, taken.Order, routedStep.Step);
-                if (route.State == "agent")
-                {
-                    if (paths.Count == 0)
-                    {
-                        pathsProblem = new Problem(FlowPermissions.Code, FlowPermissions.Message(key), []);
-                    }
-                    else if (route.Assignment is RecordEnvelope previous)
-                    {
-                        if (FlowPermissions.Carried(paths, previous) is not { } carriedPaths)
-                        {
-                            pathsProblem = new Problem(FlowPermissions.Code, $"Assignment {previous.Id} of flow step {key} needs a brief with permitted paths within the step's current path declarations.", []);
-                        }
-                        else
-                        {
-                            paths = carriedPaths;
-                        }
-                    }
-                }
-
-                permitted = paths.Count > 0 ? paths : FlowPermissions.Prose(taken.Order);
-            }
+                pathsProblem = StepPathProblem(model, current, taken, routedStep, out permitted);
 
             bool carriesBasis = request.Check || request.Basis is not null;
             StepInspection? inspection = carriesBasis || route.State == "agent"
@@ -246,6 +217,7 @@ public sealed partial class EstateService
             if (pathsProblem is not null || route.Session is not null && inspection?.Problem is not null)
             {
                 Problem problem = pathsProblem ?? inspection!.Problem!;
+                runDispatch.RememberExposureRefusal(problem, goalId, route.Assignment?.Id, key);
                 return new GoalStepResponse(goalId, "none", problem.Message, false, key, route.State, route.Principal, Problem: problem);
             }
 

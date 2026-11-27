@@ -33,7 +33,7 @@ public sealed partial class EstateService
     /// <inheritdoc />
     public RunsResponse Runs()
     {
-        lock (gate) return Runs(session.Load());
+        lock (gate) return Runs(session.Load(), includeLocalObservations: !McpActive);
     }
 
     private RunsResponse Runs(EstateModel model, bool includeLocalObservations = true)

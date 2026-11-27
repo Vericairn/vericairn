@@ -119,6 +119,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public Action? BeforeReview { get; set; }
     public Action? AfterWrite { get; set; }
     public Action<string>? BeforeApiCall { get; set; }
+    public Func<StatusResponse, StatusResponse>? RewriteStatus { get; set; }
     public Func<Task>? WaitBeforeReview { get; set; }
     public Func<RecordPrepared, RecordPrepared>? ChangePrepared { get; set; }
     public int PreparedCalls { get; private set; }
@@ -131,6 +132,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         ((CountingApi)client).Inner = service;
         ((CountingApi)client).Called = () => ApiCalls++;
         ((CountingApi)client).BeforeCall = name => BeforeApiCall?.Invoke(name);
+        ((CountingApi)client).StatusRead = status => RewriteStatus?.Invoke(status) ?? status;
         ((CountingApi)client).LoseAcknowledgmentResponse = () => LoseAcknowledgmentResponse;
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
         ((CountingApi)client).RecordRead = record =>
@@ -150,6 +152,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         public Func<bool> LoseAcknowledgmentResponse { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
+        public Func<StatusResponse, StatusResponse> StatusRead { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             Called();
@@ -158,6 +161,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
             try
             {
                 object? result = targetMethod!.Invoke(Inner, args);
+                if (targetMethod.Name == nameof(IEstateApi.StatusAsync) && result is Task<StatusResponse> status) return ReadStatus(status);
                 if (targetMethod.Name == nameof(IEstateApi.RecordAsync) && result is Task<RecordResponse?> record) return ReadRecord(record);
                 return result is Task<AttentionAcknowledgeResponse> acknowledgment && LoseAcknowledgmentResponse()
                     ? LostResponse(acknowledgment) : result;
@@ -165,6 +169,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
             catch (TargetInvocationException exception) when (exception.InnerException is not null)
             { ExceptionDispatchInfo.Capture(exception.InnerException).Throw(); throw; }
         }
+        private async Task<StatusResponse> ReadStatus(Task<StatusResponse> response) => StatusRead(await response.ConfigureAwait(false));
         private async Task<RecordResponse?> ReadRecord(Task<RecordResponse?> response) => RecordRead(await response.ConfigureAwait(false));
         private static async Task<AttentionAcknowledgeResponse> LostResponse(Task<AttentionAcknowledgeResponse> response)
         {

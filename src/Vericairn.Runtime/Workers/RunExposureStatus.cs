@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text;
+using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using static Vericairn.Runtime.Workers.RunExposure;
+
+namespace Vericairn.Runtime.Workers;
+
+/// <summary>The record-derived exposure shared by status and the worker's run listing.</summary>
+internal static class RunExposureStatus
+{
+    internal static RunExposureRow Of(AgentRuns.Run run)
+    {
+        JsonElement exposure = Child(Child(run.Intent.Body, "execution"), "exposure");
+        JsonElement recorded = Child(run.Latest.Body, "signals");
+        return new RunExposureRow(run.Id, run.Status, run.Goal, run.Assignment, Machine(run),
+            exposure.ValueKind == JsonValueKind.Object ? exposure : null,
+            RecordedSignals(recorded));
+    }
+
+    internal static RunSignal[] RecordedSignals(JsonElement recorded)
+    {
+        var signals = new List<RunSignal>();
+        foreach (JsonElement item in Items(recorded))
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            try
+            {
+                if (item.Deserialize<RunSignal>(ProtocolJson.Options) is { Code.Length: > 0, Severity.Length: > 0, At.Length: > 0, Summary.Length: > 0 } signal)
+                    signals.Add(signal);
+            }
+            catch (JsonException) { }
+        }
+
+        return signals.ToArray();
+    }
+
+    internal static string? Machine(AgentRuns.Run run) => WorkerInstallation.ValidId(run.Target("machine"));
+
+    internal static IReadOnlyList<ReadingRunsRow> ReadingRuns(IReadOnlyList<AgentRuns.Run> runs, Func<AgentRuns.Run, bool>? readHere = null) =>
+        [.. runs.Where(run => run.InFlight && (ExposureOrigins.Counted(Child(Child(run.Intent.Body, "execution"), "exposure"), "reads")
+            || Items(Child(run.Latest.Body, "signals")).Any(signal => Text(signal, "code") == "outside-read")
+            || readHere?.Invoke(run) == true))
+            .GroupBy(Machine, StringComparer.Ordinal)
+            .OrderBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => new ReadingRunsRow(group.Key, group.Select(run => run.Id).ToArray()))];
+
+    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model)
+    {
+        var stops = new List<ExposureStopRow>();
+        foreach (RecordEnvelope request in model.Current("operator-request"))
+        {
+            // Merely requesting a review of a push must not make it an exposure stop.
+            if (request.Subject is not { Type: "operation", Hash: { } hash } subject
+                || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.Type != "operation" || operation.ComputedHash != hash
+                || Text(Child(operation.Body, "exposure"), "verdict") != "stop"
+                || EstateModel.BodyString(model.Latest(operation), "status") is not ("not-started" or "dispatched" or "uncertain")
+                || OperatorRequests.Closures(model, request).Any())
+                continue;
+
+            JsonElement exposure = Child(operation.Body, "exposure");
+            stops.Add(new ExposureStopRow(new(operation.Type, operation.Id, operation.ComputedHash),
+                new(request.Type, request.Id, request.ComputedHash), EstateModel.BodyString(operation, "action") ?? "Outward effect",
+                Text(exposure, "code") ?? "operation.exposure", EstateModel.BodyString(request, "why") ?? "The effect awaits review of its exposure.",
+                exposure));
+        }
+
+        return stops.OrderBy(stop => stop.Request.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    internal static string Render(IReadOnlyList<RunExposureRow> runs, IReadOnlyList<ReadingRunsRow> reading, IReadOnlyList<ExposureStopRow> stops)
+    {
+        var text = new StringBuilder();
+        if (runs.Count > 0)
+        {
+            text.Append("\nAgent run exposure\n");
+            foreach (RunExposureRow run in runs)
+            {
+                text.Append("  Run ").Append(run.Run).Append(" · ").Append(run.Status).Append('\n');
+                foreach (string fact in RunExposurePresentation.Facts(run.Exposure)) text.Append("    ").Append(fact).Append('\n');
+                foreach (RunSignal signal in run.Signals) text.Append("    Audit ").Append(signal.Severity).Append(' ').Append(signal.Code)
+                    .Append(" · ").Append(signal.Summary).Append('\n');
+            }
+        }
+
+        if (reading.Count > 0)
+        {
+            text.Append("\nOpen reading runs by machine\n");
+            foreach (ReadingRunsRow machine in reading) text.Append(RunExposurePresentation.ReadingRuns(machine)).Append('\n');
+        }
+
+        if (stops.Count > 0)
+        {
+            text.Append("\nExposure stops\n");
+            foreach (ExposureStopRow stop in stops)
+            {
+                text.Append(RunExposurePresentation.Stop(stop)).Append('\n');
+                foreach (string fact in RunExposurePresentation.Facts(stop.Exposure)) text.Append("    ").Append(fact).Append('\n');
+            }
+        }
+
+        return text.ToString();
+    }
+}

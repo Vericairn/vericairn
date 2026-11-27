@@ -71,6 +71,13 @@ internal sealed class EstateViews(CommandContext context)
 
         string text = CommandPresentation.Status(api, status, presentation);
         context.Output.Write(text);
+        if (status.ExposureRefusals is { Count: > 0 } refusals)
+        {
+            context.Output.Write(text.Length == 0 || text.EndsWith('\n') ? "\n" : "\n\n");
+            RunConsole.PrintRefusals(context, refusals);
+            text = "\n";
+        }
+
         // From 0.9.4 (OPS-20): the observers declared on this machine, each with its latest report, labelled as this machine's.
         if (Observers(api) is { Count: > 0 } observers)
         {
