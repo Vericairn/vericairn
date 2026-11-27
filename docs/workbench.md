@@ -59,6 +59,10 @@ The setting is reread at Workbench's next hourly check or when it is reopened. S
 - Theme: the brand's token contract is bound in one resource (`Theme.axaml`): eight color roles in light and dark variants, four type roles, three scale roles and two motion roles. The first values were adopted on October 14, 2026 (design/brand.md revision 2): Inter for title, heading and body and JetBrains Mono for identifiers, both bundled under the SIL Open Font License, one accent blue, one attention amber used only for the attention kinds, neutral surfaces and outlines. The probe measures the contrast ratio of every pair the roles form in both variants (text and muted text on the surfaces at 4.5 or better, outlines at 3 or better) and reports it beside the target sizes. The mark and the wordmark (`brand/`) appear on the arrival page; the shell binds roles, never values.
 - Records: open any record by id.
 
+## Run exposure in Goals (0.9.5)
+
+A step's card shows holds, reads and sends with sources, exact hand-offs, unknowns and the verdict. For recorded agent runs it shows exposure at intent and retained audit signals from settlement. The card previews without the final workspace selection. Use [the full step check](holds-reads-sends.md#preview-and-act-on-a-refusal) to resolve the selected repository and configuration.
+
 ## Readable views (0.8.0)
 
 **Work → Readable views**, or Ctrl+Shift+V (Cmd+Shift+V on macOS), opens the installed

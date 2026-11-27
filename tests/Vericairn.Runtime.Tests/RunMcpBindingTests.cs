@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Protocol;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Workers;
 
@@ -9,8 +10,10 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class RunMcpBindingTests
 {
-    [Fact]
-    public void BriefReachBindsTheExactRunAndDeviceAndServesOnlyPinsAndItsWrites()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BriefReachBindsTheExactRunAndDeviceAndServesOnlyPinsAndItsWrites(bool localDaemonScope)
     {
         using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string agent = estate.Estate.BuilderId;
@@ -39,7 +42,9 @@ public sealed class RunMcpBindingTests
         Assert.Contains("A widget", RunMcpBinding.ReadBrief(admitted.Directory, description.Value.Run), StringComparison.Ordinal);
         Assert.Equal("mcp.record-reach", estate.Service.ForRunMcpOperation(ticket, "GET /v1/status").Problem?.Code);
 
-        using (IDisposable? binding = estate.Service.ForRunMcp(ticket))
+        using (IDisposable? binding = localDaemonScope
+            ? estate.Service.ForRunMcpOperation(ticket, "POST /v1/work/attempt").Scope
+            : estate.Service.ForRunMcp(ticket))
         {
             Assert.NotNull(binding);
             Assert.NotNull(estate.Service.Record(estate.Assignment));
@@ -48,6 +53,9 @@ public sealed class RunMcpBindingTests
             var write = RunEstate.Ok(estate.Service.Attempt(new AttemptRequest(estate.Assignment, agent, "Fixture bound run", "The bound run's attempt.")));
             RecordResponse attempt = Assert.IsType<RecordResponse>(estate.Service.Record(write.Id));
             Assert.Contains(attempt.Envelope.GetProperty("signatures").EnumerateArray(), signature => signature.GetProperty("device").GetString() == runDevice);
+            var observed = ObservedMcpWrites.Read(admitted.Directory);
+            Assert.Equal(1, observed.Count);
+            Assert.Equal(new RecordReference("attempt", write.Id, write.Hash), Assert.Single(observed.Records));
         }
 
         Assert.NotNull(estate.Service.Record(previous));

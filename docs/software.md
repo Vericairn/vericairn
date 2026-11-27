@@ -912,6 +912,9 @@ adapter and GitHub provider still ship inside the command line; they are not sep
 
 ## Coding agents: the worker and its launchers
 
+From 0.9.5, see [holds, reads and sends](holds-reads-sends.md) for the admission rule,
+current restrictions and the procedure for reviewing a repository's history and instruction files. The custody exception and reach observations described below are the 0.9.4 behavior.
+
 **Workspace behavior in 0.7.3.** FIX-19 gives each workspace its own repository and writable Git
 administration, then retains the audited branch with a guarded update. The seventh live Codex run
 committed successfully on macOS. Earlier linked worktrees require preservation and removal before

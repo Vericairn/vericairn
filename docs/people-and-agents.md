@@ -332,6 +332,10 @@ the operator's authority. Follow the
 [worker's stop and custody rules](software.md#coding-agents-the-worker-and-its-launchers)
 when agents are running.
 
+## Run exposure (0.9.5)
+
+See [operating under holds, reads and sends](holds-reads-sends.md#operate-before-a-launcher-qualifies) for the worker's admission gate, repository baselines and when a person needs to take the step.
+
 ## Planned, not available
 
 The accepted operating-mode design separates the intended arrangement from today's

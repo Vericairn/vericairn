@@ -144,6 +144,10 @@ describes the diagnostic codes, and the [release guide](operator-guide.md) expla
 
 The record schemas and authority rules are described in [record format 3](record-format-v3.md), and the evaluation contract in [Policy evaluator](policy-evaluator.md).
 
+## Run exposure (0.9.5)
+
+The [holds, reads and sends admission rule](holds-reads-sends.md) is built into the runtime. Execution policies may narrow a run's `toolSet` and `recordReach`. Policy exceptions and grants cannot waive the built-in gate. General outward-effect stops are planned.
+
 ## Blocked terms (0.9.0)
 
 An estate can keep words out of its records and out of the documents generated from them, such as the names of the models

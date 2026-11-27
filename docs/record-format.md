@@ -13,6 +13,8 @@ artifact contracts and are not additional record formats.
   recurring-duty evidence, decision requirements, typed work placement, checked
   repository changes and the generated-document `pathPattern` contract.
 
+The [0.9.5 exposure additions](record-format-v3.md#holds-reads-and-sends-095) describe fields for run evidence, repository reviews, assignment inputs, credentials, devices and launcher qualification.
+
 A record keeps the format in its own envelope, its original bytes, hash and signatures. Format-2 rules extend format 1, and
 format-3 rules extend format 2. The admission rule is estate-wide: at format 2 or 3 an admission or revocation counts only when
 it is signed by a device that an admission that counts admitted at the time it was signed, tracing back to the estate's first

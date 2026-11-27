@@ -37,6 +37,10 @@ and offer no release acceptance operation. See [Inspecting estate policies](poli
 
 Agents built with LangGraph, CrewAI or AutoGen connect through their frameworks' MCP clients: [Vericairn for agent builders](agent-builders.md) and its guides show each connection, run as written against a scratch estate.
 
+## Run-bound access and outside text (0.9.5)
+
+The worker can bind its stdio server to the exact run, principal and admitted run device. Brief reach serves the retained brief, its exact pins and projections, and the run's observed writes. An unbound session's exposure counts as unknown. General MCP views withhold outside-derived text. A bound run can request an allowed exact pin through `context_read`, subject to its holds and sending channels. Otherwise the runtime returns `mcp.exposure`. General record and outward-effect cuts are planned. The [holds, reads and sends guide](holds-reads-sends.md) describes the complete admission procedure.
+
 ## Search (0.9.2)
 
 The `search` read tool searches the estate's machine-local keyword index of records, pinned documents and knowledge drafts.

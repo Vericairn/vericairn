@@ -75,7 +75,7 @@ From 0.9.5, `worker run` checks what the run holds, reads and can send before it
 
 A worker launch starts with a clean checkout of its branch's committed head. Its configured setup command runs again after checkout. `goal step --check` previews the route, brief, exposure and the basis for the decision. Give that basis to `goal step` to catch a changed dependency before the step acts.
 
-Exact-version confinement qualification, run-bound signing, instruction-file review and outward-effect approval remain planned.
+The worker checks exact repository instruction bytes and supports restricted tools, brief-only record reach and run-bound signing. Live native confinement qualification and general outward-effect approval are planned. See [holds, reads and sends](holds-reads-sends.md) for the gates, refusal remedies and how a person reviews a repository.
 
 ## After your agent records its result
 

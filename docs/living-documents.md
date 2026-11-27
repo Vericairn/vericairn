@@ -431,3 +431,18 @@ The API provides `GET /v1/documents/pass/{version}?product=<id or slug>` and
 pins. Both return typed responses, including problems; SDK callers use `DocumentPass`
 and `DocumentPassAssign`, or their cancellable asynchronous counterparts. See
 [API compatibility](api-compatibility-0.8.4.md#publication-documentation-pass-docs-12).
+
+## Holds, reads and sends (0.9.5)
+
+In the release's living-document pass, compare the [operator procedure](holds-reads-sends.md),
+the [format-3 additions](record-format-v3.md#holds-reads-and-sends-095), and the CLI, MCP and Workbench
+claims against the release's build and qualification results. Follow a refused check to its source and
+remedy. Check that the instructions describe a supported cut by exact rendering and presence, and that
+effect-wide approvals, phone cuts and clean-run commit attribution remain labeled planned until their
+journeys have run. Read-only triage tokens are planned for 0.9.6 (ID-18).
+
+After publication, use `vericairn docs pass 0.9.5` to see the declared documents still due for that
+release. For each one, review the exact revised bytes and run its declared checks. Record the outcome
+with `docs review <path>` under the declaration's required independence, then inspect `docs living`
+to verify the clearance. An ordinary living-document review keeps the guide current. It does not
+supply a repository baseline or a cutting review for an exposed run.
