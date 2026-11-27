@@ -106,6 +106,7 @@ public sealed partial class EstateService
         {
             RecordEnvelope subject = assignment ?? InspectionAssignment(Element(new JsonObject
             {
+                ["step"] = step.Step is { } selectedStep ? new JsonObject { ["key"] = selectedStep.Step.Key, ["instance"] = selectedStep.Instance } : null,
                 ["brief"] = new JsonObject
                 {
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Select(input => input.Carrier?.Reference), ProtocolJson.Options),
