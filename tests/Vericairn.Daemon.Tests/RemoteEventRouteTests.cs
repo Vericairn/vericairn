@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.IO.Pipelines;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Vericairn.Protocol;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Events;
+using Vericairn.Runtime.Service;
+
+namespace Vericairn.Daemon.Tests;
+
+[Collection("daemon")]
+public sealed class RemoteEventRouteTests
+{
+    private static readonly QuietHoursSetting Quiet = new("UTC", [new(["tue"], "12:00", "12:01")]);
+
+    public RemoteEventRouteTests() => DaemonTestHome.Ensure();
+
+    [Fact]
+    public async Task RemoteDeliveryBindsToTheAuthenticatedRecipientEvenWhenTheQuerySaysOtherwise()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["decision-needed"], token, to: fixture.Estate.BuilderId, kind: "ask"));
+        Assert.Null((await follower.NextAsync()).Event);
+
+        RecordEnvelope own = fixture.Ask(fixture.Estate.OperatorId);
+        fixture.Service.DeriveEvents();
+        EventEnvelope received = await follower.NextEventAsync();
+        Assert.Equal((fixture.Estate.OperatorId, own.Id), (received.To, received.Subject.Id));
+    }
+
+    [Fact]
+    public async Task ABreakthroughKeepsTheHeldCheckpointAndAResumedStreamWakesAtTheEndOfQuietHours()
+    {
+        await using var fixture = new DeliveryRoute();
+        fixture.SetQuiet(Quiet with { Breakthrough = ["decision-needed"] });
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        Task firstTimer = fixture.WhenQuietTimerStarts();
+
+        string checkpoint;
+        string failure;
+        await using (var follower = new EventFollower(token => fixture.FollowAsync(["failed-check", "decision-needed"], token)))
+        {
+            Assert.False((await follower.NextAsync()).Reset);
+            failure = AttentionApiTests.SeedFailure(fixture.Estate);
+            fixture.Service.DeriveEvents();
+            await firstTimer.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+
+            RecordEnvelope marker = fixture.Ask(fixture.Estate.OperatorId);
+            fixture.Service.DeriveEvents();
+            EventEnvelope breakthrough = await follower.NextEventAsync();
+            Assert.Equal(("decision-needed", marker.Id), (breakthrough.Category, breakthrough.Subject.Id));
+            checkpoint = breakthrough.Cursor;
+            EventsResponse replay = fixture.Service.Events(after: checkpoint,
+                filter: new EventFilter(Categories: ["failed-check"]), principal: fixture.Estate.OperatorId);
+            Assert.False(replay.Reset);
+            Assert.Contains(replay.Events, envelope => envelope.Subject.Id == failure);
+        }
+
+        Task resumedTimer = fixture.WhenQuietTimerStarts();
+        await using var resumed = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint));
+        Assert.False((await resumed.NextAsync()).Reset);
+        fixture.Service.DeriveEvents();
+        await resumedTimer.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+
+        // Changing only the controlled clock wakes the held delivery, with no further journal event.
+        fixture.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(failure, (await resumed.NextEventAsync()).Subject.Id);
+    }
+
+    [Fact]
+    public async Task TheRouteDeliversAnIncidentBeforeInformationOnTheSameSubjectInQuietHours()
+    {
+        await using var fixture = new DeliveryRoute();
+        fixture.SetQuiet(Quiet);
+        Task timer = fixture.WhenQuietTimerStarts();
+
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["incident", "information"], token));
+        Assert.Null((await follower.NextAsync()).Event);
+        PendingEvent incident = fixture.Notice("incident", 'a');
+        PendingEvent information = fixture.Notice("information", 'b');
+        fixture.Append(incident, information);
+        Assert.Equal(incident.Key, (await follower.NextEventAsync()).Key);
+
+        await timer.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        fixture.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(information.Key, (await follower.NextEventAsync()).Key);
+    }
+
+    [Fact]
+    public async Task TheRouteDeliversAnIncidentThirtySecondsAfterInformationOnTheSameSubject()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["incident", "information"], token));
+        Assert.Null((await follower.NextAsync()).Event);
+        PendingEvent information = fixture.Notice("information", 'a');
+        fixture.Append(information);
+        Assert.Equal(information.Key, (await follower.NextEventAsync()).Key);
+
+        fixture.Time.Advance(TimeSpan.FromSeconds(30));
+        PendingEvent incident = fixture.Notice("incident", 'b');
+        fixture.Append(incident);
+        Assert.Equal(incident.Key, (await follower.NextEventAsync()).Key);
+    }
+
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("withdrawn")]
+    public async Task ADecisionNoticeHeldInQuietHoursIsDiscardedIfTheAskCloses(string state)
+    {
+        await using var fixture = new DeliveryRoute();
+        fixture.SetQuiet(Quiet);
+        Task timer = fixture.WhenQuietTimerStarts();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["decision-needed"], token, kind: "ask"));
+        Assert.Null((await follower.NextAsync()).Event);
+
+        RecordEnvelope held = fixture.Ask(fixture.Estate.OperatorId);
+        fixture.Service.DeriveEvents();
+        await timer.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        fixture.CloseAsk(held, state);
+        fixture.Service.DeriveEvents();
+
+        fixture.Time.Advance(TimeSpan.FromSeconds(5));
+        RecordEnvelope next = fixture.Ask(fixture.Estate.OperatorId);
+        fixture.Service.DeriveEvents();
+        Assert.Equal(next.Id, (await follower.NextEventAsync()).Subject.Id);
+    }
+
+    [Fact]
+    public async Task UnavailableDeliverySaysSoOnTheStreamAndStillDeliversBreakthrough()
+    {
+        await using var fixture = new DeliveryRoute(person: false);
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["incident"], token));
+        Assert.Null((await follower.NextAsync()).Event);
+        Assert.True((await follower.NextAsync()).DeliveryUnavailable);
+        PendingEvent incident = fixture.Notice("incident", 'a');
+        fixture.Append(incident);
+        Assert.Equal(incident.Key, (await follower.NextEventAsync()).Key);
+    }
+
+    /// <summary>Exercises the mapped route and a real journal without a socket, beginning after device authentication.</summary>
+    private sealed class DeliveryRoute : IAsyncDisposable
+    {
+        private static readonly string[] DecisionEffects = ["Continue."];
+        private readonly ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        private readonly RouteEndpoint endpoint;
+        private readonly AuthenticatedDevice device;
+
+        public DeliveryRoute(bool person = true)
+        {
+            Estate = new TestEstate(3);
+            Service = EstateService.Open(Estate.Root);
+            Time = new ManualTime(new DateTimeOffset(2026, 10, 13, 12, 0, 55, TimeSpan.Zero));
+            DeviceStanding authority = Admit(Estate.OperatorId);
+            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId);
+            device = new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
+
+            Service.EnableEvents(Estate.Root, Time);
+            var host = (DaemonHost)Activator.CreateInstance(typeof(DaemonHost), BindingFlags.Instance | BindingFlags.NonPublic, binder: null,
+                args: [Service, Path.Combine(Estate.Root, "test-endpoint"), Estate.Root, new DaemonOptions { Time = Time }, null, null], culture: null)!;
+            var routes = new MemoryRoutes(services);
+            EventRoutes.Map(routes, host);
+            endpoint = Assert.Single(routes.DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>(), e => e.RoutePattern.RawText == "/v1/events");
+        }
+
+        public TestEstate Estate { get; }
+        public EstateService Service { get; }
+        public ManualTime Time { get; }
+
+        private DeviceStanding Admit(string principal)
+        {
+            WriteOutcome created = Service.DeviceCreate(new(principal, "Remote fixture", "file", ["local-network"]));
+            Assert.True(created.Ok, created.Problem?.Message);
+            WriteOutcome admitted = Service.DeviceAdmit(new(created.Written!.Id, Estate.OperatorId, "Fixture admission."));
+            Assert.True(admitted.Ok, admitted.Problem?.Message);
+            return Service.Standing(created.Written.Id)!;
+        }
+
+        public RecordEnvelope Ask(string to) => Estate.Add("ask", Estate.BuilderId, JsonSerializer.Serialize(new
+        {
+            to, question = "Approve the test?", recommendation = "Review the test.", consequence = "The test waits.", state = "open",
+        }));
+
+        public void CloseAsk(RecordEnvelope ask, string state)
+        {
+            if (state == "withdrawn")
+            {
+                var body = System.Text.Json.Nodes.JsonNode.Parse(ask.Body.GetRawText())!.AsObject();
+                body["state"] = "withdrawn";
+                Estate.Add("ask", ask.By, body.ToJsonString(), supersedes: ask.Id);
+            }
+            else
+            {
+                Estate.Add("decision", Estate.OperatorId, JsonSerializer.Serialize(new
+                {
+                    title = "Continue the work", statement = "Continue.", summary = "The operator reviewed the question.",
+                    synthesis = "Continue the work.", effects = DecisionEffects, affects = Array.Empty<string>(),
+                    decidedBy = Estate.OperatorId, decidedAt = ask.At, stake = "low", notAuthorized = Array.Empty<string>(), answers = new[] { ask.Id },
+                }));
+            }
+        }
+
+        public void SetQuiet(QuietHoursSetting quiet)
+        {
+            WriteOutcome preference = Service.CommunicationSet(new(Estate.OperatorId, "person", new CommunicationValues { QuietHours = quiet }, Estate.OperatorId));
+            Assert.True(preference.Ok, preference.Problem?.Message);
+        }
+
+        public Task WhenQuietTimerStarts()
+        {
+            TaskCompletionSource timer = TestTiming.Signal();
+            Time.TimerCreated = due => { if (due == TimeSpan.FromSeconds(5)) timer.TrySetResult(); };
+            return timer.Task;
+        }
+
+        public PendingEvent Notice(string category, char key) => new("sha256:" + new string(key, 64), "attention", "raised",
+            new("estate", Estate.Estate.Id, Estate.Estate.ComputedHash), [], device.Principal, category, true, []);
+
+        public void Append(params PendingEvent[] entries)
+        {
+            var journal = Assert.IsType<EventJournal>(typeof(EstateService).GetField("journal", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(Service));
+            journal.Commit(RecordParser.FormatTimestamp(Time.GetUtcNow()), entries, [], [], [], []);
+        }
+
+        public async IAsyncEnumerable<EventStreamItem> FollowAsync(string[] categories, [EnumeratorCancellation] CancellationToken cancellationToken,
+            string? after = null, string? to = null, string? kind = null)
+        {
+            var context = new DefaultHttpContext { RequestServices = services, RequestAborted = cancellationToken };
+            context.Request.Method = "GET";
+            context.Request.Path = "/v1/events";
+            var query = new List<KeyValuePair<string, string?>> { new("delivery", "remote") };
+            query.AddRange(categories.Select(category => new KeyValuePair<string, string?>("category", category)));
+            if (after is not null) query.Add(new("after", after));
+            if (to is not null) query.Add(new("to", to));
+            if (kind is not null) query.Add(new("kind", kind));
+            context.Request.QueryString = QueryString.Create(query);
+            context.Request.Headers.Accept = EventVocabulary.StreamMediaType;
+            context.Items[RequestAuthenticator.DeviceItem] = device;
+            var body = new Pipe();
+            using var output = body.Writer.AsStream(leaveOpen: true);
+            context.Response.Body = output;
+
+            Task serve = ServeAsync();
+            try
+            {
+                using var reader = new StreamReader(body.Reader.AsStream());
+                string? cursor = null;
+                string? kindName = null;
+                EventEnvelope? envelope = null;
+                bool? unavailable = null;
+                while (await reader.ReadLineAsync(cancellationToken) is string line)
+                {
+                    Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+                    if (line.StartsWith("id: ", StringComparison.Ordinal)) cursor = line[4..];
+                    else if (line.StartsWith("event: ", StringComparison.Ordinal)) kindName = line[7..];
+                    else if (line.StartsWith("data: ", StringComparison.Ordinal))
+                    {
+                        if (kindName == "remote-delivery") unavailable = bool.Parse(line[6..]);
+                        else if (kindName != "reset") envelope = JsonSerializer.Deserialize<EventEnvelope>(line[6..], ProtocolJson.Options);
+                    }
+                    else if (line.Length == 0 && cursor is not null)
+                    {
+                        yield return new EventStreamItem(cursor, envelope, kindName == "reset") { DeliveryUnavailable = unavailable };
+                        cursor = null;
+                        kindName = null;
+                        envelope = null;
+                        unavailable = null;
+                    }
+                }
+            }
+            finally
+            {
+                await serve;
+            }
+
+            async Task ServeAsync()
+            {
+                try { await endpoint.RequestDelegate!(context); }
+                finally { await body.Writer.CompleteAsync(); }
+            }
+
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Service.Dispose();
+            Estate.Dispose();
+            await services.DisposeAsync();
+        }
+
+        private sealed class MemoryRoutes(IServiceProvider services) : IEndpointRouteBuilder
+        {
+            public IServiceProvider ServiceProvider => services;
+            public ICollection<EndpointDataSource> DataSources { get; } = [];
+            public IApplicationBuilder CreateApplicationBuilder() => new ApplicationBuilder(services);
+        }
+    }
+}
