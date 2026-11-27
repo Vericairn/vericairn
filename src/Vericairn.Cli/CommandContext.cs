@@ -128,7 +128,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     /// this command hosts itself is one-shot, judging the estate once for the command, unless <paramref name="longLived"/> says the
     /// command serves calls until it is stopped (mcp serve, a worker run in the foreground), whose runtime judges at every call.
     /// </summary>
-    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived)
+    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived, bool mcpServing = false)
     {
         try
         {
@@ -142,6 +142,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             if (BorrowedApi is not null)
             {
                 if (BorrowedApi is VericairnClient borrowedClient) _ = IsAlive(borrowedClient);
+                using IDisposable? borrowedMcp = mcpServing ? (BorrowedApi as EstateService)?.ForMcpRequest() : null;
                 using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command();
                 return Showing(new CancellationBoundApi(BorrowedApi, CancellationToken), operation, readOnly || !presence);
             }
@@ -153,6 +154,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 using var client = new VericairnClient(endpoint);
                 if (IsAlive(client))
                 {
+                    if (mcpServing) client.EnableMcpScope();
                     UsingDaemon = true;
                     served = (root, endpoint, lastHealth!);
                     return Showing(new CancellationBoundApi(client, CancellationToken), operation, readOnly || !presence);
@@ -166,6 +168,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             UsingDaemon = false;
             // From 0.9.4 (FIX-152) the command's calls share one derivation of the repository checks, policy sections and progress.
             using IDisposable command = service.Command();
+            using IDisposable? mcp = mcpServing ? service.ForMcpRequest() : null;
             return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
         }
         catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException or JsonException) && exception is not IClientOperationFailure)

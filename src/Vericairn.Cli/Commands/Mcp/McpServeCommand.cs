@@ -56,7 +56,7 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
         server.RunAsync(Console.In, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
         return Clean;
     // A server answers calls until it is stopped, so its runtime judges at every call rather than keeping one command's judgment (FIX-148).
-    }, readOnly: false, upgrade: false, presence: false, longLived: true);
+    }, readOnly: false, upgrade: false, presence: false, longLived: true, mcpServing: true);
 
     /// <summary>
     /// Registers this session's presence and keeps its lease, or null when the runtime keeps none (the embedded runtime) or refuses it

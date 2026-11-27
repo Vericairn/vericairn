@@ -962,6 +962,8 @@ public sealed class ChangesFlowTests
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) { PathReads++; return Paths; }
         internal Dictionary<(string Commit, string Path), string> Files { get; } = [];
         internal int FileReads { get; private set; }
+        public string? ChangedFileText(string directory, PushPlan plan, string commit, string path) =>
+            Files.TryGetValue((commit, path), out string? text) ? text : null;
         public string? FileText(string directory, PushPlan plan, string commit, string path)
         {
             FileReads++;

@@ -179,7 +179,7 @@ public sealed class OperatorRequestType : IRecordType
         FlowStep? declared = flow.Step(key);
         if (declared?.Reserved is null)
             context.Error("operator-request.flow-step", declared is null ? $"Flow {flow.Pin.Id} has no step '{key}'." : $"Step {key} is not a reserved act; only a reserved step waits on the operator as a request.");
-        else if (declared.Each is not null && (instance is null || !FlowRuns.Items(current, declared.Each).Contains(instance, StringComparer.Ordinal)))
+        else if (declared.Each is not null && (instance is null || !FlowRuns.Items(context.Model, current, declared.Each).Contains(instance, StringComparer.Ordinal)))
             context.Error("operator-request.flow-step", $"Step {key} runs once for each of the run's {declared.Each}; the request names one of them as its instance.");
         else if (declared.Each is null && instance is not null)
             context.Error("operator-request.flow-step", $"Step {key} runs once; its request names no instance.");

@@ -157,14 +157,15 @@ internal sealed class RunExposure
     }
 
     internal static bool OutsideOriginal(RecordEnvelope record) => record.Type is "exchange-answer" or "web-source" or "conversation"
+        || (record.Type == "operation" && Child(record.Body, "sourcesObserved").ValueKind == JsonValueKind.Object)
         || (record.Type == "observation" && EstateModel.BodyString(record, "kind") is "conversation" or "web-source" or "exchange-answer");
 
-    private static bool Private(RecordEnvelope record) => record.Type is "security-report" or "held-finding" or "custody"
+    internal static bool Private(RecordEnvelope record) => record.Type is "security-report" or "held-finding" or "custody"
         || EstateModel.BodyString(record, "visibility") is "private" or "held"
         || EstateModel.BodyString(record, "status") == "held" || EstateModel.BodyString(record, "disclosure") == DisclosureHolds.Held
         || (record.Type == "observation" && EstateModel.BodyString(record, "kind") == "security-triage");
 
-    private static IEnumerable<RecordReference> References(JsonElement body)
+    internal static IEnumerable<RecordReference> References(JsonElement body)
     {
         switch (body.ValueKind)
         {

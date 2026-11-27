@@ -34,6 +34,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
+            RefuseMcpView(model);
             RecordEnvelope? current = GoalView.Find(model, goal);
             if (current is null && model.IsUnreadable(goal))
             {

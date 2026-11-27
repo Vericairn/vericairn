@@ -88,8 +88,9 @@ public sealed partial class EstateService
             {
                 try
                 {
-                    KeywordIndex index = SearchStore();
-                    SearchSnapshot snapshot = Snapshot(model, files);
+                    using KeywordIndex? scoped = McpActive ? KeywordIndex.Open(null) : null;
+                    KeywordIndex index = scoped ?? SearchStore();
+                    SearchSnapshot snapshot = McpActive ? McpSearchSnapshot(judged(), files) : Snapshot(model, files);
                     bool current = Freshen(index, snapshot, request.AllowStale ? DateTimeOffset.UtcNow + SearchBudget : null);
                     SearchReader reader = Reader(judged, index, request.Principal);
                     SearchRunner.Found found = SearchRunner.Run(index, snapshot, query!, reader, limit);
@@ -277,6 +278,19 @@ public sealed partial class EstateService
     private static SearchSnapshot Snapshot(EstateModel model, IReadOnlyDictionary<string, RecordFile> files) =>
         new(model, files, SearchSnapshot.CurrentPins(model), pin => ContextSelection.LocalOriginal(model.Root, pin.Path, pin.ByteHash, null, pin.HashMode));
 
+    private SearchSnapshot McpSearchSnapshot(EstateModel model, IReadOnlyDictionary<string, RecordFile> files)
+    {
+        RecordEnvelope[] visible = model.Records.Where(record => !McpWithholds(model, record)).ToArray();
+        var view = new EstateModel(model.Root, visible, visible.ToDictionary(record => record.Id, StringComparer.Ordinal),
+            model.SupersededBy, new FindingList()) { Manifest = model.Manifest };
+        HashSet<string> unreadable = visible.Where(record => !model.Counts(record)).Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
+        view.ApplyCounting(model.Trust, unreadable, model.SupersededBy);
+        var paths = visible.Select(record => record.ExpectedPath).ToHashSet(StringComparer.Ordinal);
+        var safeFiles = files.Where(pair => paths.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal);
+        IReadOnlyList<KeywordIndex.Pin> pins = SearchSnapshot.CurrentPins(model).Where(pin => visible.Any(record => record.Id == pin.Revision)).ToArray();
+        return new SearchSnapshot(view, safeFiles, pins, pin => ContextSelection.LocalOriginal(model.Root, pin.Path, pin.ByteHash, null, pin.HashMode));
+    }
+
     // Before answering, the index is compared with the snapshot and updated incrementally; a deadline answers from what is indexed.
     private static bool Freshen(KeywordIndex index, SearchSnapshot snapshot, DateTimeOffset? deadline)
     {
@@ -294,7 +308,7 @@ public sealed partial class EstateService
         IReadOnlyList<string>? forCaller = SearchAudienceRule(judged, caller);
         IReadOnlyList<string>? effective = forPrincipal is null ? forCaller : forCaller is null ? forPrincipal : forPrincipal.Intersect(forCaller, StringComparer.Ordinal).ToList();
         IEnumerable<string> audiences = effective ?? index.Audiences().Concat(SearchAudiences.Standard);
-        return new SearchReader(principal ?? caller, SearchAudiences.Ordered(audiences).ToList(), effective is null);
+        return new SearchReader(principal ?? caller, SearchAudiences.Ordered(audiences).ToList(), effective is null && !McpActive);
     }
 
     // The commit the indexed records and pins equal, when the clone is clean at it; otherwise uncommitted. A reader that cannot read
@@ -363,12 +377,13 @@ public sealed partial class EstateService
         }
 
         Dictionary<string, RecordFile> byPath = files.ToDictionary(f => f.Path, StringComparer.Ordinal);
+        using KeywordIndex? scoped = McpActive ? KeywordIndex.Open(null) : null;
         KeywordIndex index;
         SearchSnapshot snapshot;
         try
         {
-            index = SearchStore();
-            snapshot = Snapshot(model, byPath);
+            index = scoped ?? SearchStore();
+            snapshot = McpActive ? McpSearchSnapshot(model, byPath) : Snapshot(model, byPath);
             if (!Freshen(index, snapshot, null)) throw new InvalidDataException("The index did not reach the snapshot.");
         }
         catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException)

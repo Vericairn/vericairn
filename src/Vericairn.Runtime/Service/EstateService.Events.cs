@@ -72,7 +72,7 @@ public sealed partial class EstateService
             // From 0.9.4 (ID-11) presence is kept beside the journal, judged by the same clock.
             PresenceClock = eventClock;
             journal = EventJournal.Open(Path.Combine(directory, EventJournal.FileName), eventClock, capacity, retention);
-            session.Written = record =>
+            session.Written += record =>
             {
                 writtenHere.TryAdd(record.Id, (record.ComputedHash, eventClock.GetUtcNow().UtcTicks));
                 presenceWritten.Enqueue(record.Id);
@@ -181,6 +181,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
+            if (McpViewProblem(model) is { } exposure) return (null, exposure);
             if (EventReader(model, ref principal, device, devicePublicKey, profile) is Problem denied)
             {
                 return (null, denied);
@@ -244,6 +245,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
+            if (McpViewProblem(model) is { } exposure) return (null, exposure);
             try
             {
                 DeriveEventsLocked(model, new EventPass());
@@ -378,6 +380,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
+            if (McpViewProblem(model) is { } exposure) return (null, exposure);
             if (EventReader(model, ref principal, device, devicePublicKey, profile) is Problem denied)
             {
                 return (null, denied);

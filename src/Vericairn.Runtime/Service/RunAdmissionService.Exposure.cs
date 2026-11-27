@@ -23,18 +23,7 @@ internal sealed partial class RunAdmissionService
         {
             Labels = ["inference destination is governed by execution policy", "dependency restores and unregistered outside text are not inventoried"],
         };
-        RecordEnvelope[] estateResources = [];
-        try
-        {
-            if (Providers.Source("git")?.Inspect(session.Root) is { } estate)
-                estateResources = RetrievalAdmission.EstateResources(model, estate);
-        }
-        catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            // An unobserved estate resource cannot establish public visibility.
-        }
-
-        RecordEnvelope? estateRepository = estateResources.Length == 1 ? estateResources[0] : null;
+        RecordEnvelope? estateRepository = EstateRepository(model);
         string? estateVisibility = estateRepository is null ? null : EstateModel.BodyString(estateRepository, "visibility");
         bool unknownEstate = estateVisibility is null or "n/a";
         if (estateVisibility != "public")
@@ -114,7 +103,29 @@ internal sealed partial class RunAdmissionService
         return exposure;
     }
 
-    internal ExposureOrigins Origins(EstateModel model) => new(model, record => observeExposureRecord?.Invoke(model, record));
+    internal bool PublicEstate(EstateModel model) =>
+        EstateRepository(model) is { } resource && EstateModel.BodyString(resource, "visibility") == "public";
+
+    internal bool IsEstateRepository(EstateModel model, RecordEnvelope resource) =>
+        EstateRepository(model) is { } estate && model.Chain(estate).Contains(resource.Id, StringComparer.Ordinal);
+
+    private RecordEnvelope? EstateRepository(EstateModel model)
+    {
+        RecordEnvelope[] estateResources = [];
+        try
+        {
+            if (Providers.Source("git")?.Inspect(session.Root) is { } estate)
+                estateResources = RetrievalAdmission.EstateResources(model, estate);
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // An unobserved estate resource cannot establish public visibility.
+        }
+
+        return estateResources.Length == 1 ? estateResources[0] : null;
+    }
+
+    internal ExposureOrigins Origins(EstateModel model) => new(model, record => observeExposureRecord?.Invoke(model, record), observeUnlaunchedWrites?.Invoke());
 
     private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base)
     {

@@ -493,6 +493,25 @@ public static partial class FlowContract
                 fromSteps++;
                 string? source = input.Text("step", true, 100, Patterns.Slug, "a step key");
                 string? output = input.Text("output", true, 60, Patterns.Slug, "an output name");
+                string? projection = input.Enum("projection", false, FlowProjections.Forms);
+                if (projection is not null && kind == "review")
+                    input.Error("flow.input", "projection", "A review requires the exact record it reviews.");
+                if (projection == "measure")
+                {
+                    IReadOnlyList<BodyReader> measures = input.NestedArray("measures", true, allowEmpty: false) ?? [];
+                    if (measures.Count > FlowProjections.MaxMeasures) input.Error("flow.input", "measures", "A measure projects at most eight integers.");
+                    var fields = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (BodyReader measure in measures)
+                    {
+                        string? field = measure.Text("field", true, 60, Patterns.Slug, "a named numeric fact");
+                        long? minimum = measure.Number("min", true, long.MinValue, long.MaxValue);
+                        long? maximum = measure.Number("max", true, long.MinValue, long.MaxValue);
+                        if (minimum > maximum) measure.Error("flow.input", "min", "The minimum must not exceed the maximum.");
+                        if (field is not null && !fields.Add(field)) measure.Error("flow.input", "field", "Each measure is declared once.");
+                        measure.NoOtherKeys();
+                    }
+                }
+
                 StepShape? producer = earlier.FirstOrDefault(e => e.Key == source);
                 if (source is not null && producer is null && !extension)
                 {

@@ -93,7 +93,14 @@ public static partial class FlowPosition
     /// <param name="Hash">Its exact hash now: a file's or a record's.</param>
     /// <param name="Pinned">The record the step's brief pinned for it; null when none did.</param>
     /// <param name="Change">How it changed after the step used it; null when it did not.</param>
-    public sealed record Input(string Name, string From, string Source, RecordEnvelope? Carrier, string? Hash, RecordReference? Pinned, string? Change);
+    public sealed record Input(string Name, string From, string Source, RecordEnvelope? Carrier, string? Hash, RecordReference? Pinned, string? Change)
+    {
+        /// <summary>The typed form this input receives in place of its carrier.</summary>
+        public string? Projection { get; init; }
+
+        /// <summary>The runtime's attributed, bounded projection; absent while its source cannot establish it.</summary>
+        public JsonObject? Projected { get; init; }
+    }
 
     /// <summary>A record predicate of a step, bound to the run, with its verdict.</summary>
     /// <param name="Predicate">The bound predicate.</param>
@@ -620,7 +627,7 @@ public static partial class FlowPosition
             // earlier step, and enters a branch whose steps are otherwise off.
             foreach (FlowStep step in flow.Steps.Where(s => s.Kind == "work" && !configuration.Off.ContainsKey(s.Key)))
             {
-                foreach (string? item in step.Each is null ? [null] : FlowRuns.Items(goal, step.Each).Select(i => (string?)i))
+                foreach (string? item in step.Each is null ? [null] : FlowRuns.Items(model, goal, step.Each).Select(i => (string?)i))
                 {
                     if (FailureOf(step, item) is Failure failure)
                     {
@@ -705,7 +712,7 @@ public static partial class FlowPosition
         {
             foreach (FlowStep step in flow.Steps)
             {
-                IReadOnlyList<string> items = step.Each is null ? [] : FlowRuns.Items(goal, step.Each);
+                IReadOnlyList<string> items = step.Each is null ? [] : FlowRuns.Items(model, goal, step.Each);
                 if (step.Each is null)
                 {
                     Add(Derive(step, null));
@@ -2324,7 +2331,7 @@ public static partial class FlowPosition
                 if (name.StartsWith("input.", StringComparison.Ordinal) && name.Split('.') is [_, string input, string part])
                 {
                     Input? handed = inputs.FirstOrDefault(i => i.Name == input);
-                    value = part == "id" ? handed?.Carrier?.Id : part == "hash" ? handed?.Hash : null;
+                    value = handed?.Projection is not null ? null : part == "id" ? handed?.Carrier?.Id : part == "hash" ? handed?.Hash : null;
                 }
                 else
                 {
@@ -3011,8 +3018,13 @@ public static partial class FlowPosition
                 return new Input(input.Name, "subject", "subject " + input.Field, record, record?.ComputedHash, null, null);
             }
 
-            Output? now = Producer(input, item)?.Outputs.FirstOrDefault(o => o.Name == input.Output);
-            return new Input(input.Name, "step", input.Step + " output " + input.Output, now?.Carrier, now?.Hash, null, null);
+            StepInstance? producer = Producer(input, item);
+            Output? now = producer?.Outputs.FirstOrDefault(o => o.Name == input.Output);
+            return new Input(input.Name, "step", input.Step + " output " + input.Output, now?.Carrier, now?.Hash, null, null)
+            {
+                Projection = input.Projection,
+                Projected = now is null ? null : FlowProjections.Of(input, producer, now.Carrier),
+            };
         }).ToList();
 
         /// <summary>The record that carries an input now: the subject field's record, or the producing step instance's output.</summary>
@@ -3070,7 +3082,11 @@ public static partial class FlowPosition
                     change = $"its input {input.Name} changed after use: {source} is now {now.Carrier.Type} {now.Carrier.Id} of {now.Carrier.At}, after the step was done at {Time(used)}";
                 }
 
-                inputs.Add(new Input(input.Name, "step", source, now?.Carrier, now?.Hash, pinned, change));
+                inputs.Add(new Input(input.Name, "step", source, now?.Carrier, now?.Hash, pinned, change)
+                {
+                    Projection = input.Projection,
+                    Projected = now is null ? null : FlowProjections.Of(input, producer, now.Carrier),
+                });
             }
 
             return inputs;
@@ -3511,8 +3527,9 @@ public static partial class FlowPosition
                 ["name"] = i.Name,
                 ["from"] = i.From,
                 ["source"] = i.Source,
-                ["hash"] = i.Hash,
-                ["carrier"] = Reference(i.Carrier),
+                ["hash"] = i.Projection is null ? i.Hash : null,
+                ["carrier"] = i.Projection is null ? Reference(i.Carrier) : null,
+                ["projection"] = i.Projected?.DeepClone(),
                 ["pinned"] = i.Pinned is null ? null : new JsonObject { ["type"] = i.Pinned.Type, ["id"] = i.Pinned.Id, ["hash"] = i.Pinned.Hash },
                 ["change"] = i.Change,
             }).ToArray()),

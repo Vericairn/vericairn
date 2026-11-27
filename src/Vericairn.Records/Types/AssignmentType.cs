@@ -189,9 +189,10 @@ public sealed class AssignmentType : IRecordType
             foreach (BodyReader input in step.NestedArray("inputs", false, allowEmpty: false) ?? [])
             {
                 string? name = input.Text("name", true, 60, Patterns.Slug, "an input name");
-                string? type = input.Text("type", true, 100, Patterns.Slug, "a record type");
-                string? id = input.Ulid("id", true);
-                string? hash = input.Hash("hash", true);
+                string? projection = input.Enum("projection", false, FlowProjections.Forms);
+                string? type = projection is null ? input.Text("type", true, 100, Patterns.Slug, "a record type") : null;
+                string? id = projection is null ? input.Ulid("id", true) : null;
+                string? hash = projection is null ? input.Hash("hash", true) : null;
                 input.NoOtherKeys();
                 if (name is not null && !names.Add(name))
                 {
