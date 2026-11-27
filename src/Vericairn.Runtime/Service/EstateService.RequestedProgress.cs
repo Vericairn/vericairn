@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -139,7 +140,7 @@ public sealed partial class EstateService
         RecordEnvelope? recorded = model.Current("work-progress").Where(r => r.Subject?.Id == attempt.Id)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
         WorkProgressClaim? claim = recorded is null ? null : Claim(recorded);
-        if (session.Live.Meta("work-progress:" + attempt.Id) is string live)
+        if (session.Live.Meta(ProgressExposure.LivePrefix + attempt.Id) is string live)
         {
             try
             {
@@ -152,12 +153,4 @@ public sealed partial class EstateService
         return claim;
     }
 
-    private static JsonObject ProgressContext(WorkProgressClaim claim)
-    {
-        var context = new JsonObject { ["phase"] = claim.Phase, ["note"] = claim.Note, ["at"] = claim.At, ["completed"] = claim.Completed };
-        if (claim.Record is not null) context["record"] = claim.Record;
-        if (claim.Progress is { } value) context["progress"] = JsonNode.Parse(value.GetRawText());
-        if (claim.StatusText is not null) context["statusText"] = claim.StatusText;
-        return context;
-    }
 }

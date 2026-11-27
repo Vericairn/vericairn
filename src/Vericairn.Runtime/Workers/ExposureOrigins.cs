@@ -14,15 +14,37 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 {
     internal sealed record Origin(string Source, bool Holds, bool Reads, bool Unknown, AgentRuns.Run? Run = null);
 
+    internal sealed record Evidence(string Source, bool Holds, bool Reads, bool Unknown);
+
+    internal Func<RecordEnvelope, IReadOnlyList<Evidence>>? WrittenEvidence { get; init; }
+
     private sealed record Interval(AgentRuns.Run Run, HashSet<string> Devices, string? RunDevice, bool Legacy, bool Holds, bool Reads);
 
-    private readonly Interval[] intervals = AgentRuns.All(model).Select(run =>
+    private readonly Interval[] intervals = Intervals(model);
+
+    private static Interval[] Intervals(EstateModel model)
     {
-        JsonElement exposure = Child(Child(run.Intent.Body, "execution"), "exposure");
-        return new Interval(run, Items(Child(exposure, "listedDevices"))
-            .Where(device => device.ValueKind == JsonValueKind.String).Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal),
-            Text(exposure, "runDevice"), exposure.ValueKind != JsonValueKind.Object, Counted(exposure, "holds"), Counted(exposure, "reads"));
-    }).ToArray();
+        var qualifications = new Dictionary<(string?, string?), bool>();
+        return AgentRuns.All(model).Select(run =>
+        {
+            JsonElement execution = Child(run.Intent.Body, "execution");
+            JsonElement exposure = Child(execution, "exposure");
+            JsonElement confinement = Child(execution, "confinement");
+            bool unverified = false;
+            if (confinement.ValueKind == JsonValueKind.Object)
+            {
+                var qualification = (Text(confinement, "record"), Text(confinement, "hash"));
+                if (!qualifications.TryGetValue(qualification, out unverified))
+                    qualifications.Add(qualification, unverified = HarnessConfinement.IsUnverified(model, confinement));
+            }
+            JsonElement devices = Child(exposure, unverified ? "machineDevices" : "listedDevices");
+            if (devices.ValueKind != JsonValueKind.Array) devices = Child(exposure, "listedDevices");
+            return new Interval(run, Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
+                .Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal), Text(exposure, "runDevice"),
+                exposure.ValueKind != JsonValueKind.Object || unverified && devices.ValueKind != JsonValueKind.Array,
+                unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"));
+        }).ToArray();
+    }
 
     private readonly Dictionary<string, long?> stamps = new(StringComparer.Ordinal);
 
@@ -34,8 +56,65 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     public IEnumerable<Origin> Of(RecordEnvelope record)
     {
-        bool agent = model.CurrentPrincipal(record.By) is { } principal && EstateModel.BodyString(principal, "kind") == "agent";
-        string[] signers = record.Signatures.Select(signature => SignatureChecks.IdentityOf(model, signature.Device) ?? signature.Device).ToArray();
+        var counted = new HashSet<Evidence>();
+        foreach (Origin origin in Derive(record))
+            if (counted.Add(new(origin.Source, origin.Holds, origin.Reads, origin.Unknown))) yield return origin;
+        if (ProgressExposure.RetainedRecord(model, record) is { } retained && model.ById.TryGetValue(retained.Id, out RecordEnvelope? progress))
+            foreach (Origin origin in Of(progress))
+            {
+                Origin inherited = origin with { Source = retained + " via " + origin.Source };
+                if (counted.Add(new(inherited.Source, inherited.Holds, inherited.Reads, inherited.Unknown))) yield return inherited;
+            }
+        foreach (Evidence evidence in WrittenEvidence?.Invoke(record) ?? [])
+            if (counted.Add(evidence))
+                yield return new(evidence.Source, evidence.Holds, evidence.Reads, evidence.Unknown,
+                    intervals.FirstOrDefault(interval => interval.Run.Intent.Reference.ToString() == evidence.Source)?.Run);
+    }
+
+    // The local write keeps positive observations only. It can never confer clean or bound authority on a subsequent reader.
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, long stamp, RunMcpBinding? binding = null)
+    {
+        string[] signers = Signers(record);
+        var evidence = Listed(signers, stamp, record.Id).Select(origin => new Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
+        if (IsAgent(record.By))
+        {
+            Interval? bound = binding is { } verified && verified.Principal == record.By && signers.Length > 0 && signers.All(signer => signer == verified.Device)
+                ? intervals.FirstOrDefault(interval => interval.Run.Id == verified.Run && interval.RunDevice == verified.Device) : null;
+            if (bound is null) evidence.Add(new("unbound agent " + record.By, true, true, true));
+            else if (bound.Holds || bound.Reads) evidence.Add(new(bound.Run.Intent.Reference.ToString(), bound.Holds, bound.Reads, false));
+        }
+        return evidence.Distinct().ToArray();
+    }
+
+    internal IEnumerable<Origin> OfNote(string author, IReadOnlyList<string> devices, long? stamp)
+    {
+        foreach (Origin origin in Listed(devices.Select(Identity), stamp, null)) yield return origin;
+        if (IsAgent(author)) yield return new("unbound agent " + author, true, true, true);
+    }
+
+    private IEnumerable<Origin> Listed(IEnumerable<string> devices, long? stamp, string? record)
+    {
+        var signers = devices.ToHashSet(StringComparer.Ordinal);
+        foreach (Interval interval in intervals)
+        {
+            if (interval.Run.Intent.Id == record || !PossiblyOpen(interval.Run, stamp)) continue;
+            string source = interval.Run.Intent.Reference.ToString();
+            if (signers.Overlaps(interval.Devices)) yield return new(source, interval.Holds, true, false, interval.Run);
+            else if (signers.Count > 0 && interval.Legacy) yield return new(source, true, true, true, interval.Run);
+        }
+    }
+
+    private string Identity(string device) => SignatureChecks.IdentityOf(model, device) ?? device;
+
+    private string[] Signers(RecordEnvelope record) => record.Signatures.Select(signature => Identity(signature.Device)).ToArray();
+
+    private bool IsAgent(string author) => model.CurrentPrincipal(author) is { } principal && EstateModel.BodyString(principal, "kind") == "agent";
+
+    private IEnumerable<Origin> Derive(RecordEnvelope record)
+    {
+        bool agent = IsAgent(record.By);
+        string[] signers = Signers(record);
+        bool attributed = false;
         foreach (Interval interval in intervals)
         {
             AgentRuns.Run run = interval.Run;
@@ -43,21 +122,38 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             bool listed = signers.Any(interval.Devices.Contains);
             bool ownsDevice = agent && run.Principal == record.By && interval.RunDevice is not null && signers.Contains(interval.RunDevice, StringComparer.Ordinal);
             bool legacy = interval.Legacy && signers.Length > 0;
-            if ((!listed && !ownsDevice && !legacy) || !PossiblyOpen(run, record)) continue;
+            if ((!listed && !ownsDevice && !legacy) || !PossiblyOpen(run, Observed(record))) continue;
 
             string source = run.Intent.Reference.ToString();
-            if (listed || ownsDevice && interval.Reads)
+            if (listed)
                 yield return new(source, interval.Holds, true, false, run);
-            else
+            if (ownsDevice && signers.All(signer => signer == interval.RunDevice) && HasBoundWrite(run, record))
+            {
+                attributed = true;
+                if (interval.Holds || interval.Reads) yield return new(source, interval.Holds, interval.Reads, false, run);
+            }
+            else if (!listed && ownsDevice && interval.Reads)
+                yield return new(source, interval.Holds, true, false, run);
+            else if (!listed)
                 yield return new(source, true, true, true, run);
         }
         // A run device by itself cannot establish that the run's MCP server logged this signature.
-        if (agent) yield return new("unbound agent " + record.By, true, true, true);
+        if (agent && !attributed) yield return new("unbound agent " + record.By, true, true, true);
     }
 
-    private bool PossiblyOpen(AgentRuns.Run run, RecordEnvelope record)
+    private bool HasBoundWrite(AgentRuns.Run run, RecordEnvelope record)
     {
-        long? write = Observed(record);
+        if (model.Manifest is not { } manifest) return false;
+        try
+        {
+            return RunMcpBinding.OwnWrite(new RunDirectory(manifest.Estate, run.Id), record.Id, record.ComputedHash)
+                && SignatureChecks.IsAuthentic(model, record);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private bool PossiblyOpen(AgentRuns.Run run, long? write)
+    {
         long? start = Observed(run.Intent);
         RecordEnvelope? end = run.Revisions.FirstOrDefault(revision =>
             EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled");
@@ -90,7 +186,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             && review.Subject?.Hash == input.ComputedHash && EstateModel.BodyString(review, "outcome") == "pass"
             && EstateModel.BodyString(review, "renderedHash") == input.ComputedHash && CanCut(review)) : null;
 
-    private static bool Counted(JsonElement exposure, string kind) =>
+    internal static bool Counted(JsonElement exposure, string kind) =>
         exposure.ValueKind != JsonValueKind.Object || Items(Child(exposure, "facts"))
             .Any(fact => Text(fact, "kind") == kind && Text(fact, "state") != "absent");
 }

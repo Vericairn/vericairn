@@ -210,8 +210,11 @@ public static class RunSelection
             }
         }
 
+        RunBoundaries boundaries = RunBoundaries.Resolve(layers.Select(source => source.Policy));
         return new JsonObject
         {
+            ["toolSet"] = boundaries.ToolSet,
+            ["recordReach"] = boundaries.RecordReach,
             ["configuration"] = configuration.Name,
             ["configurationHash"] = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(CanonicalJson.Serialize(JsonSerializer.SerializeToElement(configuration)))),
             ["requested"] = requested,

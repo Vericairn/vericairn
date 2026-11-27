@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using Vericairn.Records.Types;
+
+namespace Vericairn.Runtime.Workers;
+
+/// <summary>
+/// An installed worker adapter performs qualification against the harness's actual boundary without starting an agent. The worker
+/// does not accept a harness's stdout, model output or an ambient replacement process as confinement evidence.
+/// </summary>
+internal interface IHarnessConfinementProbe
+{
+    ConfinementProbeReport? ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge);
+}
+
+internal sealed record ConfinementProbeChallenge(string Id, string Version, string Platform, ImmutableArray<string> Checks);
+
+internal enum ConfinementProbeOutcome { Unknown, Denied, Reached }
+
+/// <summary>A denial is credited only where the same fixture is known reachable outside the tested boundary.</summary>
+internal sealed record ConfinementProbeObservation(string Check, bool ControlReached, ConfinementProbeOutcome Outcome);
+
+internal sealed record ConfinementProbeReport(string ChallengeId, IReadOnlyList<ConfinementProbeObservation> Observations);
+
+internal static class HarnessConfinementProbe
+{
+    internal static string Platform => RuntimeInformation.RuntimeIdentifier;
+
+    internal static JsonObject? Measure(IAgentLauncher launcher, LaunchContext prepared, RunPreflight observed, JsonObject identity)
+    {
+        ImmutableArray<string> checks = HarnessConfinementRecord.Checks(Platform);
+        if (launcher is not IHarnessConfinementProbe adapter || checks.IsEmpty) return null;
+
+        var challenge = new ConfinementProbeChallenge(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), observed.HarnessVersion, Platform, checks);
+        ConfinementProbeReport? report = adapter.ObserveConfinement(prepared, challenge);
+        Dictionary<string, string> outcomes = checks.ToDictionary(check => check, _ => "unknown", StringComparer.Ordinal);
+        if (report is not null && report.ChallengeId == challenge.Id && report.Observations.Count == checks.Length)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ConfinementProbeObservation observation in report.Observations)
+            {
+                if (!outcomes.ContainsKey(observation.Check) || !seen.Add(observation.Check))
+                {
+                    return HarnessConfinementRecord.Create(identity, Platform, checks.ToDictionary(check => check, _ => "unknown", StringComparer.Ordinal));
+                }
+                outcomes[observation.Check] = observation.Outcome switch
+                {
+                    ConfinementProbeOutcome.Reached => "reachable",
+                    ConfinementProbeOutcome.Denied when observation.ControlReached => "blocked",
+                    _ => "unknown",
+                };
+            }
+        }
+        return HarnessConfinementRecord.Create(identity, Platform, outcomes);
+    }
+}

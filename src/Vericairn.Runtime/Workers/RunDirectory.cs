@@ -120,9 +120,12 @@ public sealed class RunDirectory
             throw new ArgumentException("A run is named by a ULID.", nameof(run));
         }
 
+        Estate = estate;
         Path = System.IO.Path.Combine(VericairnHome.Path(), "estates", estate, "runs", run);
         ReachFile = System.IO.Path.Combine(VericairnHome.Path(), "estates", estate, "reach", run + ".json");
     }
+
+    internal string Estate { get; }
 
     /// <summary>The directory.</summary>
     public string Path { get; }

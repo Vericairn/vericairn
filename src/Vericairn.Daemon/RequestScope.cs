@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Daemon;
 
@@ -35,7 +36,15 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ArgumentNullException.ThrowIfNull(next);
         if (!context.HttpContext.Items.TryGetValue(RequestAuthenticator.DeviceItem, out object? item) || item is not AuthenticatedDevice device)
         {
-            return await next(context).ConfigureAwait(false);
+            if (!context.HttpContext.Request.Headers.TryGetValue(RunMcpBinding.Header, out var tickets))
+                return await next(context).ConfigureAwait(false);
+
+            (IDisposable? bound, Problem? refused) = tickets.Count == 1 && tickets[0] is string ticket
+                ? service.ForRunMcpOperation(ticket, RequestAuthenticator.Operation(context.HttpContext))
+                : (null, new Problem("mcp.binding", "A run MCP request carries exactly one binding.", []));
+            using IDisposable? binding = bound;
+            return refused is not null ? Results.Json(refused, ProtocolJson.Options, statusCode: StatusCodes.Status403Forbidden)
+                : await next(context).ConfigureAwait(false);
         }
 
         string operation = RequestAuthenticator.Operation(context.HttpContext);

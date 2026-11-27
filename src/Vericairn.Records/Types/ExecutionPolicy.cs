@@ -56,6 +56,8 @@ public static partial class ExecutionPolicy
                 cost.NoOtherKeys();
             }
 
+            restrictions.Enum("toolSet", false, "standard", "read-only", "edit", "retrieval");
+            restrictions.Enum("recordReach", false, "estate", "brief");
             restrictions.NoOtherKeys();
         }
 

@@ -8,6 +8,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -36,6 +37,9 @@ public sealed partial class EstateService
             {
                 return new WorkProgressResponse(null, Problem: Refuse("Only the principal that made the attempt claims its progress.").Problem);
             }
+
+            if (RunMcpWriteProblem(model, new RecordDraft("work-progress", request.By, default, attempt.Reference), out _) is Problem scope)
+                return new WorkProgressResponse(null, Problem: scope);
 
             RecordEnvelope? completed = model.Records.FirstOrDefault(r => r.Type == "work-progress" && r.Subject?.Id == attempt.Id && EstateModel.BodyString(r, "phase") == request.Phase);
             if (completed is not null)
@@ -113,7 +117,10 @@ public sealed partial class EstateService
 
             var claim = new WorkProgressClaim(attempt.Id, request.By, request.Phase, request.Note, at, request.Completed, written?.Id)
                 { Progress = request.Progress?.Clone(), StatusText = request.StatusText };
-            session.Live.SetMeta("work-progress:" + attempt.Id, JsonSerializer.Serialize(claim, ProtocolJson.Options));
+            string[] devices = requestDevice.Value is { Closed: false } requestScope ? [requestScope.Device]
+                : candidate.Envelope.Signatures.Select(signature => signature.Device).ToArray();
+            session.Live.SetMeta(ProgressExposure.LivePrefix + attempt.Id, ProgressExposure.WriteNote(claim, runAdmission.Origins(model),
+                eventClock.GetUtcNow().UtcTicks, devices.Length > 0 ? devices : ProgressExposure.DevicesOf(model, claim.By)));
             // From 0.9.4 (ID-11): the claimant's live sessions hold the attempt's assignment.
             if (assignment is not null)
             {

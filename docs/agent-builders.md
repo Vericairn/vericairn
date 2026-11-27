@@ -75,7 +75,9 @@ From 0.9.5, `worker run` checks what the run holds, reads and can send before it
 
 A worker launch starts with a clean checkout of its branch's committed head. Its configured setup command runs again after checkout. `goal step --check` previews the route, brief, exposure and the basis for the decision. Give that basis to `goal step` to catch a changed dependency before the step acts.
 
-Exact-version confinement qualification, run-bound signing, instruction-file review and outward-effect approval remain planned.
+The worker uses matching confinement evidence for the installed launcher. An agent's admitted device created with
+`devices create --purpose run` binds its worker-launched MCP server to the exact run. Use a bound run device for
+`brief` reach and triage. Live platform qualification remains with OPS-25.
 
 ## After your agent records its result
 
