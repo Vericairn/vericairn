@@ -55,6 +55,7 @@ public sealed partial class EstateService
         string? targetHead = null;
         string? configuration = null;
         Problem? localProblem = null;
+        RunBoundaries? boundaries = null;
         if (launches && assignment is not null && step is not null)
         {
             string estate = session.Manifest.Estate;
@@ -71,18 +72,22 @@ public sealed partial class EstateService
             branch = RunAdmissionService.Branch(EstateModel.BodyString(step.Order, "key") ?? step.Order.Id, assignment, RequestedStepBranch(step, request));
             try
             {
-                if (includeBasis && launcher is not null && runAdmission.Configuration(launcher, request.Configuration) is { } selected
+                if (launcher is not null && runAdmission.Configuration(launcher, request.Configuration) is { } selected
                     && selected.Launcher == launcher.Launcher && (request.Configuration is null || request.Configuration == selected.Name))
                 {
+                    JsonObject cap = AgentRuns.CapFor(AgentRuns.Of(model, goal), request.WallMinutes);
+                    JsonObject selection = RunSelection.Resolve(selected, launcher.ExecutionCapabilities,
+                        RunSelection.Sources(model, goal, assignment), request.Execution, Element(cap));
+                    boundaries = RunBoundaries.FromSelection(selection).ForAssignment(model, assignment, default);
                     var store = new WorkerConfigurationStore();
-                    configuration = StepHash(new
+                    configuration = includeBasis ? StepHash(new
                     {
                         selected, request.By, request.Settings, request.Execution, request.Allocation, request.WallMinutes,
                         request.Search, request.ContextPackage, request.Repository, branch, request.Base,
                         setup = store.ReadSetup(launcher.Launcher, resource is null ? [] : model.Chain(resource)),
                         workspaceRoot = store.ReadWorkspaceRoot(),
                         adapter = store.ReadAdapter(),
-                    });
+                    }) : null;
                 }
                 else if (includeBasis)
                 {
@@ -106,7 +111,7 @@ public sealed partial class EstateService
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Select(input => input.Carrier?.Reference), ProtocolJson.Options),
                 },
             }));
-            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches);
+            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries);
             targetHead = facts.WorkspaceBase;
             if (launches && targetHead is null) localProblem ??= InspectionProblem("The target workspace's committed head could not be established.");
             Problem? runEffects = facts.Refusal;

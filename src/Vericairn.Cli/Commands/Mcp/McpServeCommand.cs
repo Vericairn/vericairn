@@ -2,9 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using System.Text.Json.Nodes;
 using Vericairn.Mcp;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -17,7 +20,7 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
         : base("serve", "Serve the estate's tools over standard input and output until the input ends; a client of the daemon or the embedded runtime, never a second owner. With --connection, serve a remote estate's network MCP over a paired connection instead.")
     {
         Option<string> asOption = context.McpPrincipalOption;
-        var run = new Option<string?>("--run") { Description = "The agent run this server was configured for by its worker: each search it serves is kept in that run's own machine-local directory, and the run's settlement records them. Set by the worker; never needed by hand." };
+        var run = new Option<string?>("--run") { Description = "The run named by the worker's MCP binding. A run id alone serves with session authority. Set by the worker." };
 
         var connectionOption = new Option<string?>("--connection")
         {
@@ -32,31 +35,73 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
     }
 
     /// <summary>Serves the estate over the Model Context Protocol on standard input and output; diagnostics go to standard error.</summary>
-    private static int Execute(CommandContext context, string root, string? actingAs, string? run) => context.WithApi(root, api =>
+    private static int Execute(CommandContext context, string root, string? actingAs, string? run)
     {
-        var utf8 = new System.Text.UTF8Encoding(false);
-        Console.InputEncoding = utf8;
-        Console.OutputEncoding = utf8;
         if (run is not null && !Records.Identity.Ulid.IsValid(run)) return context.Fail("--run names a run by its ULID.");
-        string? estate = run is null ? null : api.Health().Estate;
-        var registry = new ToolRegistry(api, actingAs)
-        {
-            SearchObserved = estate is null ? null : selection => Vericairn.Runtime.Search.ObservedSearches.Append(estate, run!, selection),
-        };
+        string? ticket;
+        try { ticket = RunMcpBinding.ReadTicket(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        { return context.Fail("The run MCP ticket could not be read."); }
 
-        // From 0.9.2 (MCP-05) the session subscribes to resources when its runtime keeps an event journal: the daemon does.
-        var server = new McpServer(registry, CommandContext.VersionText())
+        return context.WithApi(root, api =>
         {
-            Subscriptions = new McpResourceWatch(new McpApiEventSource(api, actingAs)),
-        };
-        context.Error.WriteLine($"vericairn mcp: serving {Path.GetFullPath(root)} ({(string.IsNullOrWhiteSpace(actingAs) ? "read-only" : "acting as " + actingAs)})");
-        // From 0.9.4 (ID-11): an agent session acting for a principal registers its presence with the daemon, and this server, its
-        // transport, renews the lease while the process lives, never the model. A worker's run is the worker's to watch.
-        using PresenceKeeper? presence = run is null && !string.IsNullOrWhiteSpace(actingAs) ? KeepPresence(context, api, new PresenceRegisterRequest(actingAs, "mcp serve")) : null;
-        server.RunAsync(Console.In, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
-        return Clean;
-    // A server answers calls until it is stopped, so its runtime judges at every call rather than keeping one command's judgment (FIX-148).
-    }, readOnly: false, upgrade: false, presence: false, longLived: true);
+            var utf8 = new System.Text.UTF8Encoding(false);
+            Console.InputEncoding = utf8;
+            Console.OutputEncoding = utf8;
+
+            using EstateService? reader = ticket is null ? null : EstateService.OpenReadOnly(root);
+            var validated = ticket is null ? null : reader!.DescribeRunMcp(ticket);
+            if (ticket is not null && (validated is not { } authenticated || authenticated.Binding.Run != run || authenticated.Binding.Principal != actingAs))
+                return context.Fail("The run MCP binding does not match this run and acting principal, or has ended.");
+
+            HealthResponse? health = validated is null ? null : api.Health();
+            if (validated is not null && health?.BoundRun != run)
+                return context.Fail("The serving runtime did not authenticate this run's MCP binding.");
+            string? estate = health?.Estate;
+            var directory = estate is null ? null : new RunDirectory(estate, run!);
+            RunToolScope? scope = null;
+            if (validated is { } bound)
+            {
+                string? key = bound.Run.Target("workOrder");
+                var sources = RunMcpBinding.BriefOnly(bound.Run) ? RunMcpBinding.Sources(directory!, bound.Run) : [];
+                scope = new RunToolScope(RunMcpBinding.BriefOnly(bound.Run), RunMcpBinding.Triage(bound.Run),
+                    () => reader!.DescribeRunMcp(ticket!) is not null,
+                    (name, arguments) => name switch
+                    {
+                        "context_read" => Argument(arguments, "pin") is string pin && sources.Any(source => RunExposure.Text(source, "pin") == pin),
+                        "record_get" => Argument(arguments, "id") is string id && (RunMcpBinding.OwnWrite(directory!, id)
+                            || sources.Any(source => RunExposure.Text(source, "kind") == "record" && RunExposure.Text(source, "id") == id)),
+                        "work_attempt" => Argument(arguments, "assignment") == bound.Run.Assignment,
+                        "work_progress" or "work_result" => Argument(arguments, "attempt") is string attempt && RunMcpBinding.OwnWrite(directory!, attempt),
+                        _ => false,
+                    },
+                    () => RunMcpBinding.ReadBrief(directory!, bound.Run),
+                    arguments => arguments.Count == 1 && Argument(arguments, "workOrder") is string order
+                        && (string.Equals(order, key, StringComparison.OrdinalIgnoreCase)
+                            || sources.Any(source => RunExposure.Text(source, "type") == "work-order" && RunExposure.Text(source, "id") == order)))
+                { Device = bound.Binding.Device };
+            }
+
+            var registry = new ToolRegistry(api, actingAs)
+            {
+                RunScope = scope,
+                SearchObserved = estate is null ? null : selection => Runtime.Search.ObservedSearches.Append(estate, run!, selection),
+            };
+
+            var server = new McpServer(registry, CommandContext.VersionText())
+            {
+                Subscriptions = scope is null ? new McpResourceWatch(new McpApiEventSource(api, actingAs)) : null,
+            };
+            context.Error.WriteLine($"vericairn mcp: serving {Path.GetFullPath(root)} ({(string.IsNullOrWhiteSpace(actingAs) ? "read-only" : "acting as " + actingAs)})");
+            using PresenceKeeper? presence = scope is null && !string.IsNullOrWhiteSpace(actingAs)
+                ? KeepPresence(context, api, new PresenceRegisterRequest(actingAs, "mcp serve")) : null;
+            server.RunAsync(Console.In, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
+            return Clean;
+        }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket);
+    }
+
+    private static string? Argument(JsonObject? arguments, string name) =>
+        arguments?[name] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
 
     /// <summary>
     /// Registers this session's presence and keeps its lease, or null when the runtime keeps none (the embedded runtime) or refuses it

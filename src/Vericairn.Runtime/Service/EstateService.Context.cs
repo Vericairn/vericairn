@@ -157,6 +157,8 @@ public sealed partial class EstateService
                     return new ContextReadResponse(null, null, new Problem("denied", ContextDenied, []));
                 }
 
+                if (!RunMcpCanReadPin(model, pin))
+                    return new ContextReadResponse(null, null, new Problem("mcp.record-reach", "The requested original is outside the run's brief.", []));
                 JsonElement pinned = ContextRetrieval.Decode(pin, model.Manifest!.Estate);
                 identity = pinned;
                 string kind = pinned.GetProperty("kind").GetString()!;

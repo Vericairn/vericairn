@@ -6,7 +6,10 @@ using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -51,6 +54,41 @@ public sealed class RunExposureAdmissionTests
         Assert.Empty(run.Service.Runs().Runs);
         Assert.False(File.Exists(run.Report("custody")));
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheReadingIntentAndCustodyCheckIncludeDevicesCreatedForAnotherEstate(bool belongsToPerson)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        using var other = new TestEstate(recordFormat: 3);
+        using var service = EstateService.Open(other.Root);
+        string device = RunEstate.Ok(service.DeviceCreate(new DeviceCreateRequest(
+            belongsToPerson ? other.OperatorId : other.BuilderId, "Other estate device", "file"))).Id;
+        var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
+            Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("machine-devices")) });
+
+        try
+        {
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out var admitted, out _);
+
+            if (belongsToPerson)
+            {
+                Assert.Null(admitted);
+                Assert.Contains(device, refused?.Problem?.Message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Null(refused);
+                JsonElement exposure = run.Estate.Load().ById[admitted!.Intent.Id].Body.GetProperty("execution").GetProperty("exposure");
+                Assert.Contains(exposure.GetProperty("listedDevices").EnumerateArray(), entry => entry.GetString() == device);
+            }
+        }
+        finally
+        {
+            new FileKeyStore(VericairnHome.Path()).Remove(device);
+        }
+    }
+
     [Fact]
     public void IntentRechecksCredentialsNamedDuringPreflight()
     {
@@ -74,6 +112,43 @@ public sealed class RunExposureAdmissionTests
         Assert.Contains(credential, refused.Message, StringComparison.Ordinal);
         Assert.Empty(run.Service.Runs().Runs);
         Assert.False(File.Exists(run.Report("credential-at-intent")));
+    }
+
+    [Fact]
+    public void AnUnconfinedRunCountsRetainedOriginalsEvenWhenNoRecordNamesTheText()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        RunResponse earlier = run.Start("generic", "generic", run.Report("earlier"));
+        Assert.True(earlier.Ok, earlier.Message);
+        run.Settled(earlier.Run);
+        var directory = new RunDirectory(run.Service.Session.Manifest.Estate, earlier.Run);
+        RunSources.Start(directory);
+        Assert.True(RunSources.Retrieved(directory, new HarnessToolResult("fixture", "Retained outside words."), DateTimeOffset.UtcNow));
+
+        run.Service.Providers.Register(new ReportedLauncher(new GenericLauncher()) { StandardToolsSend = true });
+        RunResponse refused = run.Start("generic", "generic", run.Report("later"));
+
+        Assert.Equal("operation.exposure", refused.Problem?.Code);
+        Assert.Contains(refused.Problem!.Findings, fact => fact.Location.Contains(earlier.Run, StringComparison.Ordinal)
+            && fact.Message.Contains("retained outside text on disk", StringComparison.Ordinal));
+        Assert.False(File.Exists(run.Report("later")));
+    }
+
+    [Fact]
+    public void AnUnboundAgentsInterimProgressNoteContributesAnOutsideRead()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string attempt = RunEstate.Ok(run.Service.Attempt(new AttemptRequest(run.Assignment, run.Estate.BuilderId, "widget", "Build the widget."))).Id;
+        WorkProgressResponse progress = run.Service.WorkProgress(new WorkProgressRequest(attempt, run.Estate.BuilderId, "build", "This is an interim note."));
+        Assert.True(progress.Ok, progress.Problem?.Message);
+        Assert.Null(progress.Written);
+        run.Service.Providers.Register(new ReportedLauncher(new GenericLauncher()) { StandardToolsSend = true });
+
+        RunResponse refused = run.Start("generic", "generic", run.Report("progress-exposure"));
+
+        Assert.Contains(refused.Problem!.Findings, fact => fact.Location.Contains(attempt, StringComparison.Ordinal)
+            && fact.Message.Contains("outside-derived progress note on disk", StringComparison.Ordinal));
+        Assert.False(File.Exists(run.Report("progress-exposure")));
     }
 
     [Fact]

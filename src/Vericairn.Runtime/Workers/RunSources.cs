@@ -230,6 +230,24 @@ internal static class RunSources
 
     private static string Identity(string? tool) => tool is not null && ExecutionPolicy.IsIdentity(tool) ? tool : "unknown";
 
+    internal static bool? HasRetainedOriginals(RunDirectory directory)
+    {
+        try
+        {
+            var originals = new DirectoryInfo(directory.SourcesDirectory);
+            if ((File.GetAttributes(originals.FullName) & FileAttributes.ReparsePoint) != 0) return null;
+            return originals.EnumerateFiles("*.txt").Any();
+        }
+        catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static long RetainedBytes(RunDirectory directory)
     {
         try
