@@ -28,7 +28,7 @@ internal sealed class RunEstate : IDisposable
 
     private static readonly string[] GitIdentity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
 
-    public RunEstate(string budget = """{"wallMinutes":60,"attemptsPerStep":3}""", bool keepOperatorKey = false, WorkerOptions? options = null, string? brief = null, long recordFormat = 2)
+    public RunEstate(string budget = """{"wallMinutes":60,"attemptsPerStep":3}""", bool keepOperatorKey = false, WorkerOptions? options = null, string? brief = null, long recordFormat = 2, string workspaceVisibility = "private")
     {
         TestPrerequisites.RequireGit();
         Estate = new TestEstate(recordFormat);
@@ -73,7 +73,7 @@ internal sealed class RunEstate : IDisposable
         Git(Clone, "add", "README.md");
         Git(Clone, "commit", "-q", "-m", "The first commit");
         string root = Git(Clone, "rev-parse", "HEAD");
-        Resource = Ok(Service.NewRecord(new NewRecordRequest("resource", Estate.OperatorId, Json($$"""{"kind":"repository","name":"widget","role":"The widget's source.","location":{"rootCommit":"{{root}}"},"visibility":"private"}""")))).Id;
+        Resource = Ok(Service.NewRecord(new NewRecordRequest("resource", Estate.OperatorId, Json($$"""{"kind":"repository","name":"widget","role":"The widget's source.","location":{"rootCommit":"{{root}}"},"visibility":"{{workspaceVisibility}}"}""")))).Id;
         RepositoryClones.Register(Service.Session.Manifest.Estate, Resource, Clone);
         // From 0.9.4 (CODE-73) a format-3 brief with a path pattern names the repository its runs work in.
         Assignment = Ok(Service.Assign(new AssignRequest("W-1", Estate.BuilderId, Estate.OperatorId, Json(brief ?? Brief)) { Repository = Resource })).Id;
@@ -100,16 +100,20 @@ internal sealed class RunEstate : IDisposable
     /// <summary>A report file for the stand-in.</summary>
     public string Report(string name) => Path.Combine(Scratch, name + ".jsonl");
 
-    /// <summary>Stashes known test keys under identities no estate record names, returning an idempotent restore action.</summary>
+    /// <summary>Simulates removing test keys from this machine and returns an idempotent restore action.</summary>
     public static Action WithholdFixtureKeys(params string[] ids)
     {
-        var keys = new FileKeyStore(VericairnHome.Path());
-        (string Device, string Stashed)[] held = ids.Select(id => (id, Ulid.NewUlid().Value)).ToArray();
-        foreach (var (device, stash) in held) keys.Promote(device, stash);
+        string directory = Path.Combine(VericairnHome.Path(), "keys");
+        (string Device, string Stashed)[] held = ids.Select(id =>
+        {
+            string device = Path.Combine(directory, id + ".p8");
+            return (device, device + ".withheld");
+        }).ToArray();
+        foreach (var (device, stash) in held) File.Move(device, stash);
         return () =>
         {
             foreach (var (device, stash) in held)
-                if (keys.Has(stash)) keys.Promote(stash, device);
+                if (File.Exists(stash)) File.Move(stash, device);
         };
     }
 

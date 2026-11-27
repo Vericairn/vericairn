@@ -16,6 +16,9 @@ public sealed record PreparedWorkspace(string Path, string Branch, string Commit
 /// <summary>The read-only Git history of the exact head a new run would start from.</summary>
 public sealed record WorkspaceHistory(string? Head, IReadOnlyList<string> Commits, IReadOnlyList<string> Roots, string? Problem)
 {
+    /// <summary>The checkout's local refusal detail, for the worker's launch response only.</summary>
+    public string? CheckoutProblem { get; init; }
+
     /// <summary>The actual parent edges for each inventoried commit.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Parents { get; init; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 

@@ -57,7 +57,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         runAdmission = new RunAdmissionService(recordAccess, () => Providers, () => WorkerOptions,
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent),
-            PreparePrompt, ExposureObserved);
+            PreparePrompt);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
@@ -811,7 +811,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
             else
             {
-                MachineDeviceInventory.Remember(id, person, presence);
+                MachineDeviceInventory.Remember(id, person, presence, store.Kind);
             }
 
             return outcome;
@@ -907,7 +907,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
             bool person = model.CurrentPrincipal(EstateModel.BodyString(device!, "principal")!) is { } owner
                 && EstateModel.BodyString(owner, "kind") == "human";
-            MachineDeviceInventory.Remember(identity!, person, presence);
+            MachineDeviceInventory.Remember(identity!, person, presence, next.Kind);
 
             return outcome;
         }

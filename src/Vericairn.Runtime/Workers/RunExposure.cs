@@ -19,7 +19,7 @@ internal sealed class RunExposure
     private readonly HashSet<Fact> facts = [];
     private readonly HashSet<RecordReference> handoffs = [];
     private static readonly string[] Required = ["holds", "reads", "sends"];
-    private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace with reviewed history and inputs with a cutting review.";
+    private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace whose history is covered by a repository range review or baseline. Remove outside-text inputs where the run does not need them.";
 
     public bool ProbeCanResolveRestriction { get; set; }
 
@@ -57,11 +57,22 @@ internal sealed class RunExposure
     private Fact[] Ordered => facts.OrderBy(fact => fact.Kind, StringComparer.Ordinal).ThenBy(fact => fact.FactName, StringComparer.Ordinal)
         .ThenBy(fact => fact.Source, StringComparer.Ordinal).ThenBy(fact => fact.State, StringComparer.Ordinal).ToArray();
 
+    internal MachineDeviceInventory? Custody { get; set; }
+
     public string? WorkspaceBase { get; set; }
+
+    internal string? CheckoutProblem { get; set; }
 
     public IReadOnlyList<string> ListedDevices { get; set; } = [];
 
     public IReadOnlyList<string> MachineDevices { get; set; } = [];
+
+    internal void CaptureCustody(MachineDeviceInventory inventory, bool hasConfinement)
+    {
+        Custody = inventory;
+        MachineDevices = Reads || hasConfinement ? inventory.Held : [];
+        ListedDevices = Reads && !ConfinedReads ? MachineDevices : [];
+    }
 
     public string? RunDevice { get; set; }
 
