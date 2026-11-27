@@ -995,6 +995,11 @@ public static class OpenApiDocument
         policyAttention["nullable"] = true;
         policyAttention["description"] = "Optional exact PolicyFindingDto, including its basis digest and time, with the time origin and OperatorDutyDto preparation and linked asks for this principal. The policy read carries the full basis inventory. Missing on older runtimes; no approval or completion is inferred from a notice.";
         attentionNotice["properties"]!["policy"] = policyAttention;
+        JsonObject reminder = Object(("occurrence", "string"), ("kind", "string"), ("opening", "string"), ("closing", "string"),
+            ("zone", "string"), ("due", "string"), ("eventKey", "string"), ("deliverable", "boolean"), ("attempts", "array"));
+        reminder["nullable"] = true;
+        reminder["properties"]!["attempts"]!["items"] = new JsonObject { ["type"] = "string" };
+        attentionNotice["properties"]!["reminder"] = reminder;
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,
@@ -1645,7 +1650,7 @@ public static class OpenApiDocument
 
         foreach ((string name, string description, IReadOnlyList<string>? values) in new (string, string, IReadOnlyList<string>?)[]
         {
-            ("kind", "Event kinds, repeated; due and presence are reserved for later releases.", EventVocabulary.Kinds),
+            ("kind", "Event kinds, repeated, including due reminders and presence leases.", EventVocabulary.Kinds),
             ("type", "Subject types, such as record types, repeated.", null),
             ("subject", "Record ids, repeated; a goal matches its work orders, steps and runs.", null),
             ("to", "Principals concerned, repeated.", null),

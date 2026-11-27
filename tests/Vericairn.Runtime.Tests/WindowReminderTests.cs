@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Events;
+using Vericairn.Runtime.Service;
+
+namespace Vericairn.Runtime.Tests;
+
+/// <summary>The runtime keeps the occurrence and its delivery separate from the work it observes (WATCH-04).</summary>
+public sealed class WindowReminderTests
+{
+    private static readonly EventFilter Due = new(Kinds: ["due"]);
+
+    [Fact]
+    public void ReconciliationKeepsTheOriginalWindowAndRequiresFreshReview()
+    {
+        using var fixture = new FlowFixture(FlowFixture.Timed(When("17:00", "PT1H", "PT15M"), reserved: true));
+        fixture.Marked("PREPARED");
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        var clock = new ReminderClock(Utc("14:59:59"));
+        AttentionNotice advance;
+        string expiredCursor;
+        int recordCount = fixture.Estate.Load().Records.Count;
+
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            string before = service.AttentionGet(principal).EventsCursor!;
+            Assert.Empty(Reminders(service, principal));
+            clock.Now = Utc("15:00:00");
+            service.DeriveEvents();
+            EventEnvelope first = Assert.Single(service.Events(after: before, filter: Due).Events);
+            Assert.Equal(("due", "reminder-advance", principal), (first.Kind, first.Subject.Type, first.To));
+            Assert.DoesNotContain("16:00:00", JsonSerializer.Serialize(first, ProtocolJson.Options), StringComparison.Ordinal);
+            Assert.Null(service.EventGet(first.Key, fixture.Estate.BuilderId));
+            advance = Assert.Single(Reminders(service, principal));
+            Assert.Equal(first.Key, advance.Reminder!.EventKey);
+            Assert.Equal(["2026-10-16T15:00:00Z"], advance.Reminder.Attempts);
+            expiredCursor = first.Cursor;
+        }
+
+        // The original delivery's receipt is unknown when the journal closes uncleanly, so reopening records another delivery
+        // attempt for the same occurrence and event key. At no point is completion or permission inferred.
+        using (var connection = new SqliteConnection("Data Source=" + Path.Combine(journalPath, EventJournal.FileName) + ";Pooling=False"))
+        {
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "UPDATE meta SET value = '0' WHERE key = 'clean';";
+            command.ExecuteNonQuery();
+        }
+
+        clock.Now = Utc("15:01:00");
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            Assert.True(service.Events(after: expiredCursor, filter: Due).Reset);
+            AttentionNotice repeated = Assert.Single(Reminders(service, principal));
+            Assert.Equal(advance.Reminder!.Occurrence, repeated.Reminder!.Occurrence);
+            Assert.Equal(advance.Reminder.EventKey, repeated.Reminder.EventKey);
+            Assert.Equal(["2026-10-16T15:00:00Z", "2026-10-16T15:01:00Z"], repeated.Reminder.Attempts);
+            AttentionAcknowledgeResponse acknowledged = service.AttentionAcknowledge(Ack(principal, repeated));
+            Assert.True(acknowledged.Ok, acknowledged.Problem?.Message);
+            Assert.Equal("reminder", acknowledged.Item!.State);
+            Assert.Equal(recordCount, fixture.Estate.Load().Records.Count);
+
+            // While the person has the original review open, the sponsor revises the goal's window. A follow-up naming the
+            // older view conflicts. Reading the replacement opens no prompt and carries no acknowledgement or authority forward.
+            fixture.Estate.SetClock(Utc("15:01:00"));
+            var options = new JsonObject { ["when.timed"] = When("18:00", "PT1H").ToJsonString() };
+            RecordEnvelope revised = fixture.Add("goal", fixture.GoalBody(options), supersedes: fixture.Goal.Id);
+            Assert.Equal("conflict", service.AttentionAcknowledge(Ack(principal, repeated)).Problem?.Code);
+            Assert.Empty(Reminders(service, principal));
+            fixture.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activate the revised window." }, subject: revised.Reference);
+            recordCount += 2;
+
+            // The runtime cannot observe the start while asleep. It catches up with just the missed alert, using the original window.
+            clock.Now = Utc("18:06:00");
+            string before = service.AttentionGet(principal).EventsCursor!;
+            AttentionNotice missed = Assert.Single(Reminders(service, principal));
+            Assert.Equal(("reminder-missed", "2026-10-16T17:00:00Z", "2026-10-16T18:00:00Z", "Europe/London"),
+                (missed.Reminder!.Kind, missed.Reminder.Opening, missed.Reminder.Closing, missed.Reminder.Zone));
+            Assert.NotEqual(advance.Reminder!.Occurrence, missed.Reminder.Occurrence);
+            Assert.Equal(revised.ComputedHash, missed.Target?.Hash);
+            clock.Now = clock.Now.AddMinutes(6);
+            Assert.Contains(service.AttentionGet(principal).Items, notice => notice.SubjectType == "observer" && notice.State == "silent");
+            Assert.Empty(service.Events(after: before, filter: Due).Events);
+            Assert.True(service.AttentionAcknowledge(Ack(principal, missed)).Ok);
+            Assert.Equal("missed", Assert.Single(Reminders(service, principal)).State);
+            Assert.Equal(recordCount, fixture.Estate.Load().Records.Count);
+            Assert.DoesNotContain(fixture.Estate.Load().OfType("assignment"), row => FlowRuns.StepOf(row) is not null);
+        }
+
+        using EstateService clean = Open(fixture, journalPath, clock);
+        AttentionNotice retained = Assert.Single(Reminders(clean, principal));
+        Assert.Equal("acknowledged", retained.AttentionState);
+        Assert.Single(retained.Reminder!.Attempts);
+        Assert.Equal("missed", retained.State);
+    }
+
+    [Fact]
+    public void QuietHoursReleaseAnOpeningReminderAtTheirStart()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:44:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        WriteOutcome setting = service.CommunicationSet(new(principal, "person", new CommunicationValues
+        {
+            QuietHours = new("UTC", [new(["fri"], "15:45", "16:30")]),
+        }, principal));
+        Assert.True(setting.Ok, setting.Problem?.Message);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        Assert.Empty(Reminders(service, principal));
+
+        clock.Now = Utc("15:45:00");
+        service.DeriveEvents();
+        EventEnvelope opening = Assert.Single(service.Events(after: before, filter: Due).Events);
+        Assert.Equal("reminder-start", opening.Subject.Type);
+        Assert.Equal("2026-10-16T15:45:00Z", opening.At);
+        AttentionNotice shown = Assert.Single(Reminders(service, principal));
+        Assert.Equal("2026-10-16T16:00:00Z", shown.Reminder!.Opening);
+        Assert.True(shown.Reminder.Deliverable);
+
+        clock.Now = Utc("16:00:00");
+        service.DeriveEvents();
+        Assert.Empty(service.Events(after: opening.Cursor, filter: Due).Events);
+    }
+
+    [Fact]
+    public async Task TheRuntimeTicksWhileNobodyFollowsTheJournal()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("14:59:59"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        var ticked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.EventsDerived = () => ticked.TrySetResult();
+        clock.Now = Utc("15:00:00");
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task pump = service.RunEventDerivationAsync(TimeSpan.FromMilliseconds(25), null, cancellation.Token);
+        try
+        {
+            await ticked.Task.WaitAsync(TestTiming.HangTimeout, cancellation.Token);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await pump;
+        }
+
+        Assert.Single(service.Events(after: before, filter: Due).Events);
+    }
+
+    [Fact]
+    public void DatedDutyUsesItsExactScheduleAndCompletesOnlyWithEvidence()
+    {
+        using var fixture = new PolicyFixture();
+        RecordEnvelope credential = fixture.Add("credential-reference",
+            DutyScheduleSourceTests.CredentialBody(fixture, date: "2026-10-17T16:00:00Z"));
+        JsonObject body = DutyScheduleSourceTests.DateBody(fixture, credential, continuing: false);
+        JsonObject parameters = RecurringDutyEvaluationTests.Parameters(body);
+        parameters["graceDays"] = 1;
+        parameters["schedule"]!["reminders"] = new JsonObject
+        {
+            ["zone"] = "Europe/London",
+            ["remindBefore"] = new JsonArray("PT1H"),
+        };
+        RecordEnvelope policy = fixture.Policy(body);
+        fixture.AssertValid();
+
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("14:59:59"));
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        service.EnableEvents(Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        Assert.Empty(Reminders(service, principal));
+        clock.Now = Utc("15:00:00");
+        service.DeriveEvents();
+        EventEnvelope advance = Assert.Single(service.Events(after: before, filter: Due).Events);
+        Assert.Equal(policy.ComputedHash, advance.Sources[0].Hash);
+        Assert.Equal(credential.ComputedHash, advance.Sources[1].Hash);
+        AttentionNotice shown = Assert.Single(Reminders(service, principal));
+        Assert.Equal("2026-10-16T16:00:00Z", shown.Reminder!.Opening);
+        Assert.Equal("2026-10-17T16:00:00Z", shown.Reminder.Closing);
+        Assert.True(service.AttentionAcknowledge(Ack(principal, shown)).Ok);
+
+        clock.Now = clock.Now.AddDays(1).AddHours(2);
+        service.DeriveEvents();
+        EventEnvelope missed = Assert.Single(service.Events(after: advance.Cursor, filter: Due).Events);
+        Assert.Equal("reminder-missed", missed.Subject.Type);
+        Assert.Equal(advance.Subject.Id, missed.Subject.Id);
+        Assert.Equal("unacknowledged", Assert.Single(Reminders(service, principal), item => item.State == "missed").AttentionState);
+    }
+
+    private static AttentionAcknowledgeRequest Ack(string principal, AttentionNotice notice) =>
+        new(principal, notice.Kind, notice.SubjectType, notice.SubjectId, notice.Revision);
+
+    private static AttentionNotice[] Reminders(EstateService service, string principal) =>
+        service.AttentionGet(principal).Items.Where(notice => notice.Reminder is not null).ToArray();
+
+    private static EstateService Open(FlowFixture fixture, string directory, ReminderClock clock)
+    {
+        EstateService service = EstateService.Open(fixture.Estate.Root);
+        service.EnableEvents(directory, clock);
+        return service;
+    }
+
+    private static JsonObject When(string localTime, params string[] offsets) => new()
+    {
+        ["at"] = new JsonObject { ["time"] = "2026-10-16T" + localTime },
+        ["zone"] = "Europe/London",
+        ["deadline"] = "PT1H",
+        ["remindBefore"] = new JsonArray([.. offsets.Select(offset => (JsonNode?)JsonValue.Create(offset))]),
+    };
+
+    private static DateTimeOffset Utc(string time) => DateTimeOffset.Parse("2026-10-16T" + time + "Z", CultureInfo.InvariantCulture);
+
+    private sealed class ReminderClock(DateTimeOffset now) : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}

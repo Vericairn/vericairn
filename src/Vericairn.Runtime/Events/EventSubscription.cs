@@ -134,6 +134,7 @@ public sealed class EventSubscription
             if (service.EventReadable(Principal, entry) && matcher.Matches(entry, Principal, service))
             {
                 delivered.Add(EstateService.Envelope(journal, entry, Principal));
+                service.ObserveReminderRead(entry, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();

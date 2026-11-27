@@ -52,6 +52,26 @@ public sealed partial class LocalNetworkConnections
     }
 
     /// <inheritdoc />
+    public bool RememberReminder(RuntimeConnection connection, string key)
+    {
+        if (key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) || !key.Skip(7).All(Uri.IsHexDigit))
+            throw new ArgumentException("A reminder key must be an event digest.", nameof(key));
+
+        string directory = Path.Combine(NotificationDirectory, Binding(connection));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, key[7..]);
+        try
+        {
+            using var claim = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            return true;
+        }
+        catch (IOException) when (File.Exists(path))
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     public void SignOut()
     {
         foreach (RuntimeConnection connection in store.List())

@@ -124,7 +124,7 @@ public static class EventVocabulary
     /// </summary>
     public const string NoJournal = "no-journal";
 
-    /// <summary>Every kind of event. due and presence are reserved for reminders and presence leases, which later releases raise.</summary>
+    /// <summary>Every kind of event, including due reminders and presence leases.</summary>
     public static ImmutableArray<string> Kinds { get; } = ["record", "attention", "ask", "step", "request", "due", "run", "presence"];
 
     /// <summary>Every change an event names.</summary>

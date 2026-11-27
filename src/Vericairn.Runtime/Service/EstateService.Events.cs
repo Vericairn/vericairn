@@ -112,7 +112,7 @@ public sealed partial class EstateService
 
     /// <summary>
     /// The derivation pump: after a write it derives within a second, never more than once a second, and on each tick it derives what
-    /// time changed (due states, overdue progress) and what was found after a pull; only while a reader listens. A failed pass is told
+    /// time changed (due reminders, overdue progress) and what was found after a pull. A failed pass is told
     /// to the log and tried again on the next signal; it never stops the runtime.
     /// </summary>
     public async Task RunEventDerivationAsync(TimeSpan tick, Action<string>? log, CancellationToken cancellationToken)
@@ -125,11 +125,6 @@ public sealed partial class EstateService
             {
                 // A pass holds the estate's gate, so passes are spaced to hold it at most a fifth of the time, whatever the estate's size.
                 await eventWork.WaitAsync(Max(tick, took * 5), cancellationToken).ConfigureAwait(false);
-                if (listening.IsEmpty)
-                {
-                    continue;
-                }
-
                 TimeSpan spacing = Max(TimeSpan.FromSeconds(1), took * 4);
                 TimeSpan since = Stopwatch.GetElapsedTime(last);
                 if (last != 0 && since < spacing)
@@ -393,6 +388,7 @@ public sealed partial class EstateService
         {
             if (EventReadable(principal!, entry))
             {
+                ObserveReminderRead(entry, profile);
                 return (Envelope(events, entry, principal!), null);
             }
         }
@@ -581,7 +577,8 @@ public sealed partial class EstateService
         EventPassStarting?.Invoke();
         EventJournal events = journal!;
         Volatile.Write(ref audience, EventAudience.From(model));
-        string at = RecordParser.FormatTimestamp(eventClock.GetUtcNow());
+        DateTimeOffset now = eventClock.GetUtcNow();
+        string at = RecordParser.FormatTimestamp(now);
         bool initialize = !events.Initialized;
         var relations = new EventRelations(model);
         var appended = new List<PendingEvent>();
@@ -679,6 +676,11 @@ public sealed partial class EstateService
             Compare("presence", PresenceItems(model, relations), events.Baseline("presence"), initialize);
         }
 
+        // Time-bound reminders derive even if nobody is connected. Persist the attempts before journal append, and confirm
+        // the append afterward so a restart leaves an exact occurrence to reconcile.
+        (List<PendingEvent> reminders, Action reminderCommitted) = ReminderEvents(model, now, events);
+        appended.AddRange(reminders);
+
         var touched = new List<string>();
         foreach ((string named, AttentionResponse? computed) in pass.Attention)
         {
@@ -691,13 +693,15 @@ public sealed partial class EstateService
 
             string projection = AttentionProjection(principal);
             // A projection registering now starts empty, so its first derivation raises every current item, even in an epoch's first pass.
-            Compare(projection, AttentionItems(model, principal, computed ?? AttentionLocked(model, principal), relations), events.Baseline(projection), silent: false);
+            AttentionResponse attention = computed ?? AttentionLocked(model, principal);
+            pass.AttentionResults[principal] = attention;
+            Compare(projection, AttentionItems(model, principal, attention, relations), events.Baseline(projection), silent: false);
             touched.Add(projection);
         }
 
-        long now = eventClock.GetUtcNow().ToUnixTimeSeconds();
+        long stamp = now.ToUnixTimeSeconds();
         var dropped = events.Registrations()
-            .Where(r => now - r.Value > (long)RegistrationLifetime.TotalSeconds && !touched.Contains(r.Key, StringComparer.Ordinal)
+            .Where(r => stamp - r.Value > (long)RegistrationLifetime.TotalSeconds && !touched.Contains(r.Key, StringComparer.Ordinal)
                 && !listening.Keys.Any(s => AttentionProjection(s.Principal) == r.Key))
             .Select(r => r.Key).ToList();
 
@@ -708,6 +712,7 @@ public sealed partial class EstateService
             .Select(g => g.Last()).OrderBy(x => x.index).Select(x => x.e.Event);
         appended.AddRange(collapsed);
         events.Commit(at, appended, observedNow, updates, touched, dropped, initialize: !events.Initialized);
+        reminderCommitted();
         EventsDerived?.Invoke();
     }
 
@@ -731,7 +736,7 @@ public sealed partial class EstateService
     private Dictionary<string, EventItem> AttentionItems(EstateModel model, string principal, AttentionResponse attention, EventRelations relations)
     {
         var items = new Dictionary<string, EventItem>(StringComparer.Ordinal);
-        foreach (AttentionNotice notice in attention.Items)
+        foreach (AttentionNotice notice in attention.Items.Where(notice => notice.Reminder is null))
         {
             EventReference subject = Reference(model, notice.SubjectType, notice.SubjectId, null);
             var sources = new List<EventReference>();
@@ -929,6 +934,8 @@ public sealed partial class EstateService
     /// <summary>What one derivation pass covers.</summary>
     private sealed class EventPass
     {
+        public Dictionary<string, AttentionResponse> AttentionResults { get; } = new(StringComparer.Ordinal);
+
         /// <summary>The asks, as an asks read shows them.</summary>
         public bool Asks { get; init; }
 

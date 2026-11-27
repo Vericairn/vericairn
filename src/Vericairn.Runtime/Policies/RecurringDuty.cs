@@ -55,7 +55,7 @@ internal static class RecurringDuty
 
     internal static IReadOnlyList<RecordEnvelope> History(PolicyRuleContext context) => context.Model.Chain(context.Policy).Select(id => context.Model.ById[id]).ToArray();
 
-    private static IEnumerable<DutyOccurrence> Occurrences(PolicyRuleContext context)
+    internal static IEnumerable<DutyOccurrence> Occurrences(PolicyRuleContext context)
     {
         IReadOnlyList<RecordEnvelope> history = History(context);
         DateTimeOffset now = context.Basis.Time!.Value;

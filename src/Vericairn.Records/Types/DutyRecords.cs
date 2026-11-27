@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 
 namespace Vericairn.Records.Types;
 
@@ -55,6 +56,15 @@ internal static partial class DutyRecords
                     if (Time(at) is { } deadline && lead is { } days && deadline.UtcTicks < TimeSpan.FromDays(days).Ticks) schedule.Error("duty.date", "at", "The lead period must fit in the supported calendar.");
                     DateSource(context, schedule.Nested("dateSource", true), at, subject);
                     break;
+            }
+            if (schedule.Nested("reminders", false) is BodyReader reminders)
+            {
+                if (scheduleKind != "date" || grace is not > 0)
+                    reminders.Error("duty.reminders", "remindBefore", "Reminders require a dated duty with a positive grace period.");
+                if (reminders.Text("zone", true, 64) is string zone && !FlowTiming.KnownZone(zone))
+                    reminders.Error("duty.reminders", "zone", "Name the IANA time zone used to schedule the UTC window.");
+                FlowTiming.CheckReminderOffsets(reminders, required: true);
+                reminders.NoOtherKeys();
             }
             schedule.NoOtherKeys();
         }

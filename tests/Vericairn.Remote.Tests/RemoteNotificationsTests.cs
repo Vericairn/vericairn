@@ -71,6 +71,67 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ReminderCatchUpReadsCurrentStateAcrossResetAndDeduplicatesAttempts()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        var presenter = new TestPresenter();
+        connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
+        string missed = "sha256:" + new string('f', 64);
+        string expired = "sha256:" + new string('e', 64);
+        string opening = "sha256:" + new string('d', 64);
+        AttentionNotice old = Reminder(expired, "reminder-advance", deliverable: false);
+        AttentionNotice missedWindow = Reminder(missed, "reminder-missed", deliverable: true);
+        connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [old, missedWindow]) { EventsCursor = "first" };
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            Assert.Equal(missed, await Next());
+            Assert.Equal("Vericairn has an update.", Assert.Single(model.Notifications).Text);
+
+            connections.NotificationAttention = connections.NotificationAttention with
+            {
+                EventsCursor = "reset-current",
+                Items = [old, missedWindow, Reminder(opening, "reminder-start", deliverable: true)],
+            };
+            await arrivals.Writer.WriteAsync(new("reset", Reset: true));
+            Assert.Equal(opening, await Next());
+
+            await arrivals.Writer.WriteAsync(new("one", Due(missed, "reminder-missed", "blocked")));
+            await arrivals.Writer.WriteAsync(new("two", Due(expired, "reminder-advance", "information")));
+            await arrivals.Writer.WriteAsync(new("three", Due(opening, "reminder-start", "information")));
+            await arrivals.Writer.WriteAsync(new("four", Due("after", "subject", "information") with { Kind = "attention" }));
+            Assert.Equal("after", await Next());
+            Assert.Equal(["after", opening], model.Notifications.Select(notice => notice.Key));
+
+            // A tap can still resolve the reminder through its checked attention view after the journal entry expires.
+            model.SelectedNotification = model.Notifications.Single(notice => notice.Key == opening);
+            await model.OpenNotificationCommand.ExecuteAsync();
+            Assert.Equal("Event retrieved under current access.", model.NotificationMessage);
+            Assert.Equal(0, connections.SignedWrites);
+            model.Selected = null;
+            return true;
+        });
+
+        Task<string> Next() => presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        EventEnvelope Due(string key, string type, string category) => new(EventVocabulary.Format, key, "cursor", "due", "raised",
+            "2026-11-23T19:00:00Z", new(type, "occurrence"), [], phone.Principal, category);
+
+        static AttentionNotice Reminder(string key, string kind, bool deliverable) => new("information", "Supervised step", "Exact UTC window",
+            "reminder", "2026-11-23T18:00:00Z", "Inspect", "reminder", key, key)
+        {
+            Reminder = new("occurrence", kind, "2026-11-23T18:00:00Z", "2026-11-23T19:00:00Z", "UTC", "2026-11-23T18:00:00Z",
+                key, deliverable, ["2026-11-23T18:00:00Z"]),
+        };
+    }
+
+    [Fact]
     public async Task SignOutReviewsOutstandingWorkAndRequiresFreshPairing()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -109,7 +170,11 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
             File.WriteAllText(Path.Combine(saved.FullName, connection.Id + ".json"), JsonSerializer.Serialize(connection, ProtocolJson.Options));
             var storage = new LocalNetworkConnections(home.FullName, keys);
             storage.SaveNotificationPreferences(connection, new("Show category", ["incident"]));
+            string reminderKey = "sha256:" + new string('b', 64);
+            Assert.True(storage.RememberReminder(connection, reminderKey));
             var restarted = new LocalNetworkConnections(home.FullName, keys);
+            Assert.False(restarted.RememberReminder(connection, reminderKey));
+            Assert.True(restarted.RememberReminder(connection with { Principal = estate.BuilderId }, reminderKey));
             Assert.Equal("Show category", restarted.LoadNotificationPreferences(connection).Privacy);
             Assert.Equal(["incident"], restarted.LoadNotificationPreferences(connection).Categories);
             Assert.Equal("Off", restarted.LoadNotificationPreferences(connection with { Principal = estate.BuilderId }).Privacy);

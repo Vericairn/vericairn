@@ -36,6 +36,10 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
     public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
     public EventEnvelope? EventToRetrieve { get; set; }
+    public AttentionResponse? NotificationAttention { get; set; }
+    private readonly HashSet<(string Account, string Key)> rememberedReminders = [];
+
+    public bool RememberReminder(RuntimeConnection connection, string key) => rememberedReminders.Add((connection.Id, key));
 
     public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
         CancellationToken cancellationToken) => (NotificationStream ?? throw new NotSupportedException())(connection, after, categories, cancellationToken);
@@ -52,6 +56,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         observations.Clear();
         decisions.Clear();
         NotificationPreferences.Clear();
+        rememberedReminders.Clear();
     }
 
     public Queue<(string State, string Message)> Checks { get; } = new();
@@ -154,6 +159,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         ((CountingApi)client).BeforeCall = name => BeforeApiCall?.Invoke(name);
         ((CountingApi)client).LoseAcknowledgmentResponse = () => LoseAcknowledgmentResponse;
         ((CountingApi)client).EventRead = () => EventToRetrieve;
+        ((CountingApi)client).AttentionRead = () => NotificationAttention;
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
         ((CountingApi)client).RecordRead = record =>
         {
@@ -172,12 +178,14 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         public Func<bool> LoseAcknowledgmentResponse { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
         public Func<EventEnvelope?> EventRead { get; set; } = null!;
+        public Func<AttentionResponse?> AttentionRead { get; set; } = null!;
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             Called();
             BeforeCall(targetMethod!.Name);
             if (targetMethod!.Name == nameof(IEstateApi.EventGetAsync)) return Task.FromResult(EventRead());
+            if (targetMethod.Name == nameof(IEstateApi.AttentionGetAsync) && AttentionRead() is AttentionResponse attention) return Task.FromResult(attention);
             if (targetMethod.Name == nameof(IEstateApi.DecisionBasisAsync) && Basis() is DecisionBasisResponse basis) return Task.FromResult(basis);
             try
             {

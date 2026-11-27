@@ -152,7 +152,7 @@ public sealed partial class RemoteViewModel : Observable
         {
             if (!Set(ref pairing, value)) return;
             if (value) StopNotifications();
-            else if (Selected is { } estate) StartNotifications(estate, estate.Observation?.Attention.EventsCursor);
+            else if (Selected is { } estate) StartNotifications(estate, null);
             Raise(nameof(ShowHome));
             Raise(nameof(ShowAreas));
             Raise(nameof(HasDecisionReview));
@@ -431,7 +431,7 @@ public sealed partial class RemoteViewModel : Observable
                 { PolicyDetails = estate.Observation?.PolicyDetails ?? new Dictionary<string, RemotePolicyDetail>() };
                 estate.Current = true;
                 Keep(estate);
-                StartNotifications(estate, observedAttention.EventsCursor);
+                StartNotifications(estate, observedAttention);
             }
             if (Selected == estate)
             {

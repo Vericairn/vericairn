@@ -67,6 +67,9 @@ public interface IRemoteConnections
     /// <summary>Keeps this account's private settings for this phone.</summary>
     void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) => throw new NotSupportedException("This connection cannot keep notification preferences.");
 
+    /// <summary>Claims a durable reminder key for one account. False when this phone has already presented it.</summary>
+    bool RememberReminder(RuntimeConnection connection, string key) => true;
+
     /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
     void SignOut() => throw new NotSupportedException("This host cannot sign out.");
 }

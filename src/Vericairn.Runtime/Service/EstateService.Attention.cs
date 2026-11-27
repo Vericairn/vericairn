@@ -20,11 +20,15 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             principal ??= RequestPrincipal(model) ?? (model.CurrentEstate is { } charter ? EstateModel.BodyString(charter, "operator") : null);
             if (AttentionPrincipalRefusal(model, principal) is { } problem) throw new UnauthorizedAccessException(problem.Message);
-            AttentionResponse attention = AttentionLocked(model, principal!);
-            if (journal is null) return attention;
+            if (journal is null) return AttentionLocked(model, principal!);
             var pass = new EventPass();
-            pass.Attention[principal!] = attention;
-            return attention with { EventsCursor = EventsCursorLocked(model, principal, pass) };
+            pass.Attention[principal!] = null;
+            string? cursor = EventsCursorLocked(model, principal, pass);
+            string identity = model.Chain(model.ById[principal!])[0];
+            AttentionResponse attention = pass.AttentionResults.GetValueOrDefault(identity) ?? AttentionLocked(model, principal!);
+            if (cursor is not null && requestDevice.Value is { Closed: false, Profile: "local-network" })
+                ObserveReminderAttentionRead(attention);
+            return attention with { EventsCursor = cursor };
         }
     }
 
@@ -37,6 +41,8 @@ public sealed partial class EstateService
             if (session.IsReadOnly) return new(null, new Problem("denied", "This session is read-only; acknowledgment was not stored.", []));
             EstateModel model = session.Load();
             if (AttentionPrincipalRefusal(model, request.By) is { } problem) return new(null, problem);
+            if (request.SubjectType == "reminder" && journal is not null && EventsCursorLocked(model, request.By, new EventPass()) is null)
+                return new(null, new Problem("unavailable", "The current reminder could not be inspected. Refresh attention before acknowledging it.", []));
             AttentionNotice? item = AttentionLocked(model, request.By).Items.FirstOrDefault(i =>
                 i.Kind == request.Kind && i.SubjectType == request.SubjectType && i.SubjectId == request.SubjectId);
             if (item is null || item.Revision != request.Expected)
@@ -146,6 +152,7 @@ public sealed partial class EstateService
         foreach (var observer in ObserverNotices(model, principal))
             Add(observer.Kind, observer.Subject, observer.Why, observer.State, observer.Next, observer.Type, observer.Id, observer.Hash, observer.At, observer.Target, observer.Basis);
         notices.AddRange(PolicyNotices(progress, principal));
+        notices.AddRange(ReminderAttention(model, principal));
         Dictionary<string, AttentionAcknowledgment> kept = ReadAcknowledgments(principal);
         // Several findings can concern the same kind and subject. Keep every reason in that notice.
         var current = notices.GroupBy(n => n.Key, StringComparer.Ordinal).Select(group =>
@@ -160,7 +167,12 @@ public sealed partial class EstateService
         }).ToDictionary(n => n.Key, StringComparer.Ordinal);
         bool changed = false;
         foreach (string key in kept.Keys.ToArray())
-            if (!current.TryGetValue(key, out AttentionNotice? item) || kept[key] is null || item.Revision != kept[key].Revision) { kept.Remove(key); changed = true; }
+        {
+            bool found = current.TryGetValue(key, out AttentionNotice? item);
+            // A reminder's key pins its exact occurrence and kind. Keep its acknowledgment even while a source or daemon is unavailable.
+            if (!found && (key.StartsWith("information:reminder:", StringComparison.Ordinal) || key.StartsWith("blocker:reminder:", StringComparison.Ordinal))) continue;
+            if (!found || kept[key] is null || item!.Revision != kept[key].Revision) { kept.Remove(key); changed = true; }
+        }
         // Expire obsolete presentation state so an item that disappears and returns is never silently acknowledged again.
         if (changed && !session.IsReadOnly) session.Live.SetMeta("attention:" + principal, JsonSerializer.Serialize(kept, ProtocolJson.Options));
         return new(principal, at, current.Values.Select(i => kept.TryGetValue(i.Key, out AttentionAcknowledgment? ack) ? i with { AcknowledgedAt = ack.At } : i)
