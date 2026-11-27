@@ -44,6 +44,10 @@ public interface IRemoteConnections
     /// <summary>Whether this phone holds the connection's presence key, the only key it signs a decision with. Older implementations hold none.</summary>
     bool HasPresenceKey(RuntimeConnection connection) => false;
 
+    /// <summary>Sends an access ask with this phone's paired request device after checking the prepared record.</summary>
+    Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review) =>
+        Task.FromResult(WriteOutcome.Fail(new("unsupported", "This connection cannot send an access request.", [])));
+
     /// <summary>
     /// Adds a presence key to an existing connection with a new pairing code the administrator issued for the same principal, and
     /// returns the connection as kept. Older implementations cannot add one.
@@ -69,6 +73,21 @@ public interface IRemoteConnections
 
     /// <summary>Claims a durable reminder key for one account. False when this phone has already presented it.</summary>
     bool RememberReminder(RuntimeConnection connection, string key) => true;
+
+    /// <summary>Restores the stream's replay-safe checkpoint for this exact pairing.</summary>
+    string? LoadNotificationCheckpoint(RuntimeConnection connection) => null;
+
+    /// <summary>Durably remembers the stream's replay-safe checkpoint for this exact pairing.</summary>
+    void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) { }
+
+    /// <summary>Restores a bounded history of recently posted alerts for this exact pairing.</summary>
+    IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection) => [];
+
+    /// <summary>Binds the system alert's opaque key to the pairing whose stream received it.</summary>
+    void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) { }
+
+    /// <summary>Whether this exact pairing received the latest posted system alert.</summary>
+    bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) => false;
 
     /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
     void SignOut() => throw new NotSupportedException("This host cannot sign out.");
@@ -124,6 +143,18 @@ public sealed partial class LocalNetworkConnections : IRemoteConnections
     {
         ArgumentNullException.ThrowIfNull(connection);
         return connection.PresenceDevice is string device && presenceKeys?.Has(device) == true;
+    }
+
+    /// <inheritdoc />
+    public async Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(ask);
+        ArgumentNullException.ThrowIfNull(review);
+        if (ask.Type != "ask" || ask.By != connection.Principal)
+            return WriteOutcome.Fail(new("refused", "The phone's request device sends only its own account's access ask.", []));
+        using VericairnClient client = store.Connect(connection);
+        return await DeviceSignedRecords.WriteAsync(client, ask, keys, connection.Device, review).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

@@ -154,6 +154,8 @@ public sealed class DaemonHost : IAsyncDisposable
     /// <summary>The event streams and long polls held now, by device and in all.</summary>
     internal EventStreamSlots EventStreams { get; } = new();
 
+    internal RemoteNoticeRate RemoteNoticeRate { get; } = new();
+
     /// <summary>Signalled when the daemon stops: event streams end, so stopping never waits on a client.</summary>
     internal CancellationToken Stopping => schedule.Token;
 
@@ -372,7 +374,10 @@ public sealed class DaemonHost : IAsyncDisposable
         // Every route is reached through one group, whose filter holds a device-signed request to its device's principal once bound.
         RouteGroupBuilder routes = app.MapGroup(string.Empty);
         routes.AddEndpointFilter(new RequestScope(service, new LocalNetworkLedger(directory), host.Log, () => host.BeforeDeviceWrite?.Invoke()));
-        ApiRoutes.Map(routes, service, () => _ = Task.Run(host.StopAsync));
+        string serverObserverFallback = Guid.NewGuid().ToString("N");
+        ApiRoutes.Map(routes, service, () => _ = Task.Run(host.StopAsync), () =>
+            new RevocationObserver("server", service.RevocationJournalIdentity ?? serverObserverFallback, "write-served",
+                RecordParser.FormatTimestamp(host.Time.GetUtcNow())));
         DaemonRoutes.Map(routes, host);
         EventRoutes.Map(routes, host);
         try

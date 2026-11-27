@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Signing;
 using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
@@ -37,12 +38,53 @@ public sealed partial class LocalNetworkConnections
     {
         ArgumentNullException.ThrowIfNull(preferences);
         if (!preferences.Valid) throw new ArgumentException("Notification preferences are invalid.", nameof(preferences));
-        string path = NotificationPath(connection);
+        SaveNotificationFile(NotificationPath(connection), JsonSerializer.Serialize(preferences, ProtocolJson.Options));
+    }
+
+    /// <inheritdoc />
+    public string? LoadNotificationCheckpoint(RuntimeConnection connection)
+    {
+        string path = NotificationCheckpointPath(connection);
+        return File.Exists(path) ? File.ReadAllText(path) : null;
+    }
+
+    /// <inheritdoc />
+    public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) =>
+        SaveNotificationFile(NotificationCheckpointPath(connection), cursor);
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection)
+    {
+        string path = NotificationHistoryPath(connection);
+        return File.Exists(path) ? File.ReadLines(path).TakeLast(RemoteNotification.RecentSystemKeyLimit).ToArray() : [];
+    }
+
+    /// <inheritdoc />
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap)
+    {
+        SaveNotificationFile(PhoneNotificationPath, JsonSerializer.Serialize(new PhoneNotification(Binding(connection), tap), ProtocolJson.Options));
+        string path = NotificationHistoryPath(connection);
+        var history = new FileInfo(path);
+        // System keys are fixed-length SHA-256 identifiers. Compact in one atomic write when the file reaches its allowance.
+        if (history.Exists && history.Length >= RemoteNotification.RecentSystemKeyLimit * 72)
+            SaveNotificationFile(path, string.Join('\n', LoadRecentPhoneNotificationKeys(connection)
+                .TakeLast(RemoteNotification.RecentSystemKeyLimit / 2).Append(tap.Key)) + "\n");
+        else
+            File.AppendAllText(path, tap.Key + "\n");
+    }
+
+    /// <inheritdoc />
+    public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
+        File.Exists(PhoneNotificationPath) &&
+        JsonSerializer.Deserialize<PhoneNotification>(File.ReadAllText(PhoneNotificationPath), ProtocolJson.Options) == new PhoneNotification(Binding(connection), tap);
+
+    private static void SaveNotificationFile(string path, string content)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(preferences, ProtocolJson.Options));
+            File.WriteAllText(temporary, content);
             File.Move(temporary, path, overwrite: true);
         }
         finally
@@ -74,15 +116,14 @@ public sealed partial class LocalNetworkConnections
     /// <inheritdoc />
     public void SignOut()
     {
-        foreach (RuntimeConnection connection in store.List())
-        {
-            keys.Remove(connection.Device);
-            if (connection.PresenceDevice is string device) presenceKeys?.Remove(device);
-            store.Remove(connection.Id);
-        }
+        if (keys is not IAppDeviceKeyStore appKeys || presenceKeys is not (null or IAppDeviceKeyStore))
+            throw new NotSupportedException("This phone's key custody cannot clear all its local keys.");
 
-        // Include orphaned cache bindings from any older connection replaced during pairing.
-        foreach (string directory in new[] { observations, Path.Combine(HomeStorage, "remote-decisions"), NotificationDirectory })
+        appKeys.RemoveAll();
+        (presenceKeys as IAppDeviceKeyStore)?.RemoveAll();
+
+        // The dedicated connections directory can contain unreadable files, and the other stores can contain orphaned account data.
+        foreach (string directory in new[] { Path.Combine(HomeStorage, "connections"), observations, Path.Combine(HomeStorage, "remote-decisions"), NotificationDirectory })
         {
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
@@ -90,5 +131,10 @@ public sealed partial class LocalNetworkConnections
 
     private string HomeStorage => Path.GetDirectoryName(observations)!;
     private string NotificationDirectory => Path.Combine(HomeStorage, "remote-notifications");
+    private string PhoneNotificationPath => Path.Combine(NotificationDirectory, "phone-alert.json");
+    private string NotificationHistoryPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".history");
+    private string NotificationCheckpointPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".cursor");
+    private sealed record PhoneNotification(string Binding, RemoteNotificationTap Tap);
+
     private string NotificationPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".json");
 }

@@ -10,10 +10,11 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
+    // The journal retains no more than this many events. A replay interval larger than the journal needs a fresh observation.
+    private const int ReplayKeyLimit = 100_000;
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
-    private string? notificationCursor;
     private RemoteNotificationPreferences notificationPreferences = RemoteNotificationPreferences.Default;
     private IReadOnlyList<RemoteNotification> notifications = [];
     private IReadOnlyList<RemoteNotificationCategory> notificationCategories = [];
@@ -97,8 +98,8 @@ public sealed partial class RemoteViewModel
         {
             ReviewSignOut();
             return Task.CompletedTask;
-        }, () => !Busy && HasEstates);
-        SignOutCommand = Command(SignOutAsync, () => !Busy && SignOutReviewed && ConfirmSignOut && HasEstates);
+        }, () => !Busy);
+        SignOutCommand = Command(SignOutAsync, () => !Busy && SignOutReviewed && ConfirmSignOut);
     }
 
     private void NotifyNotificationCommands()
@@ -113,7 +114,6 @@ public sealed partial class RemoteViewModel
     private void ChangeNotificationAccount()
     {
         StopNotifications();
-        notificationCursor = null;
         ClearNotifications();
         NotificationMessage = string.Empty;
         AccessMessage = string.Empty;
@@ -146,10 +146,9 @@ public sealed partial class RemoteViewModel
 
         StopNotifications();
         notificationPreferences = preferences;
-        notificationCursor = null;
         ClearNotifications();
         if (preferences.Privacy != "Off" && preferences.Categories.Count > 0) presenter?.RequestPermission();
-        StartNotifications(estate, null);
+        StartNotifications(estate, estate.Observation?.Attention);
         return Task.CompletedTask;
     }
 
@@ -162,9 +161,17 @@ public sealed partial class RemoteViewModel
             return;
         }
 
+        string? savedCursor;
+        try { savedCursor = connections.LoadNotificationCheckpoint(estate.Connection); }
+        catch (Exception exception) when (StorageFailure(exception))
+        {
+            NotificationMessage = "Could not read the notification checkpoint. Refresh this estate to retry.";
+            return;
+        }
+
         var watch = new CancellationTokenSource();
         notificationWatch = watch;
-        notificationTask = FollowNotificationsAsync(estate, notificationPreferences, notificationCursor, observed, watch);
+        notificationTask = FollowNotificationsAsync(estate, notificationPreferences, observed, savedCursor, watch);
     }
 
     private void StopNotifications()
@@ -174,23 +181,27 @@ public sealed partial class RemoteViewModel
         watch?.Cancel();
     }
 
-    private async Task FollowNotificationsAsync(RemoteEstate estate, RemoteNotificationPreferences preferences, string? cursor,
-        AttentionResponse? observed, CancellationTokenSource watch)
+    private async Task FollowNotificationsAsync(RemoteEstate estate, RemoteNotificationPreferences preferences, AttentionResponse? observed,
+        string? savedCursor, CancellationTokenSource watch)
     {
         // Let the caller install the task before a synchronously refused subscription completes.
         await Task.Yield();
         CancellationToken cancellationToken = watch.Token;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var order = new Queue<string>();
+        bool deliveryUnavailable = false;
         try
         {
+            IReadOnlyList<string> recentKeys = connections.LoadRecentPhoneNotificationKeys(estate.Connection);
+            var recent = new HashSet<string>(recentKeys, StringComparer.Ordinal);
+            var recentOrder = new Queue<string>(recentKeys);
+            string? cursor = savedCursor;
             if (cursor is null)
             {
                 AttentionResponse attention = observed ?? await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
                 if (!IsCurrentWatch()) return;
                 if (attention.Principal != estate.Connection.Principal) throw new InvalidOperationException("Notification attention belongs to another principal.");
                 ShowReminders(attention);
-                notificationCursor = cursor = attention.EventsCursor;
+                cursor = attention.EventsCursor;
             }
 
             while (!cancellationToken.IsCancellationRequested)
@@ -200,39 +211,50 @@ public sealed partial class RemoteViewModel
                     .ConfigureAwait(true))
                 {
                     if (!IsCurrentWatch()) return;
-                    NotificationMessage = "Following local-network notifications.";
-                    notificationCursor = item.Cursor;
+                    if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
+                    NotificationMessage = deliveryUnavailable
+                        ? "The runtime cannot judge notification delivery. Breakthrough notices can still arrive."
+                        : "Following local-network notifications.";
                     if (item.Reset)
                     {
                         NotificationMessage = "Notification history could not be resumed. Reading current attention.";
                         ClearNotifications();
                         AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
-                        if (!IsCurrentWatch()) return;
+                        if (notificationWatch != watch || Selected != estate) return;
                         if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
                             throw new InvalidOperationException("No current notification cursor was returned.");
                         ShowReminders(attention);
-                        notificationCursor = cursor = attention.EventsCursor;
+                        cursor = savedCursor = attention.EventsCursor;
+                        connections.SaveNotificationCheckpoint(estate.Connection, cursor);
+                        seen.Clear();
                         reset = true;
                         break;
                     }
 
-                    if (item.Event is not { } notice || notice.To != estate.Connection.Principal ||
-                        notice.Category is not { } category || !preferences.Categories.Contains(category, StringComparer.Ordinal) ||
-                        !seen.Add(notice.Key)) continue;
-                    order.Enqueue(notice.Key);
-                    if (order.Count > 256) seen.Remove(order.Dequeue());
-
-                    if (notice.Kind == "due")
+                    if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
+                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
+                        !recent.Contains(notice.Key) && !seen.Contains(notice.Key))
                     {
-                        // After an offline period, the journal may still hold an obsolete advance or superseded window. Read
-                        // the recipient's current reminder before presenting it, independently of the event's retained envelope.
-                        AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
-                        if (!IsCurrentWatch()) return;
-                        if (attention.Principal == estate.Connection.Principal) ShowReminders(attention, notice.Key);
-                        continue;
+                        if (notice.Kind == "due")
+                        {
+                            // Check current attention before posting a journaled reminder after an offline period.
+                            AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
+                            if (!IsCurrentWatch()) return;
+                            if (attention.Principal == estate.Connection.Principal) ShowReminders(attention, notice.Key);
+                        }
+                        else
+                        {
+                            ShowNotification(notice.Key, category);
+                        }
                     }
 
-                    ShowNotification(notice.Key, category);
+                    if (savedCursor != item.Cursor)
+                    {
+                        // An id-only checkpoint closes the replay interval. Until then breakthrough keys can repeat on reconnect.
+                        if (item.Event is null) seen.Clear();
+                        connections.SaveNotificationCheckpoint(estate.Connection, item.Cursor);
+                        savedCursor = item.Cursor;
+                    }
                 }
 
                 if (!reset) break;
@@ -240,6 +262,37 @@ public sealed partial class RemoteViewModel
 
             if (notificationWatch == watch)
                 NotificationMessage = "Notification delivery ended. Refresh this estate to reconnect.";
+
+            void ShowReminders(AttentionResponse attention, string? key = null)
+            {
+                foreach (AttentionNotice item in attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
+                    .OrderBy(item => item.AsOf, StringComparer.Ordinal))
+                {
+                    WindowReminder reminder = item.Reminder!;
+                    string category = reminder.Kind == "reminder-missed" ? "blocked" : "information";
+                    if ((key is null || reminder.EventKey == key) && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
+                        !recent.Contains(reminder.EventKey) && !seen.Contains(reminder.EventKey) &&
+                        connections.RememberReminder(estate.Connection, reminder.EventKey))
+                        ShowNotification(reminder.EventKey, category);
+                }
+            }
+
+            void ShowNotification(string key, string category)
+            {
+                if (!seen.Add(key)) return;
+                if (seen.Count > ReplayKeyLimit)
+                    throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
+                Notifications = new[] { new RemoteNotification(key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                if (presenter is null) return;
+                var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
+                connections.RememberPhoneNotification(estate.Connection, tap);
+                presenter.Show(tap);
+                recentOrder.Enqueue(key);
+                recent.Add(key);
+                if (recentOrder.Count > RemoteNotification.RecentSystemKeyLimit)
+                    recent.Remove(recentOrder.Dequeue());
+            }
         }
         catch (Exception exception)
         {
@@ -258,26 +311,6 @@ public sealed partial class RemoteViewModel
         }
 
         bool IsCurrentWatch() => notificationWatch == watch && Selected == estate && !cancellationToken.IsCancellationRequested;
-
-        void ShowReminders(AttentionResponse attention, string? key = null)
-        {
-            foreach (AttentionNotice item in attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
-                .OrderBy(item => item.AsOf, StringComparer.Ordinal))
-            {
-                WindowReminder reminder = item.Reminder!;
-                string category = reminder.Kind == "reminder-missed" ? "blocked" : "information";
-                if ((key is null || reminder.EventKey == key) && preferences.Categories.Contains(category, StringComparer.Ordinal)
-                    && connections.RememberReminder(estate.Connection, reminder.EventKey))
-                    ShowNotification(reminder.EventKey, category);
-            }
-        }
-
-        void ShowNotification(string key, string category)
-        {
-            string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-            Notifications = new[] { new RemoteNotification(key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
-            presenter?.Show(key);
-        }
     }
 
     private void SuspendNotifications()
@@ -294,14 +327,29 @@ public sealed partial class RemoteViewModel
         SelectedNotification = null;
     }
 
-    internal void OpenPhoneNotification(string key)
-    {
-        if (Selected is null || notificationPreferences.Privacy == "Off" || key.Length != 71 ||
-            !key.StartsWith("sha256:", StringComparison.Ordinal) || !key.Skip(7).All(Uri.IsHexDigit))
-            return;
+    internal void OpenPhoneNotification(RemoteNotificationTap tap) => Command(() => OpenPhoneNotificationAsync(tap), () => !Busy).Execute(null);
 
+    internal Task OpenPhoneNotificationAsync(RemoteNotificationTap tap)
+    {
+        string key = tap.Key;
+        if (!Guid.TryParseExact(tap.Id, "N", out _) || key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) ||
+            !key.Skip(7).All(Uri.IsHexDigit))
+            return Task.CompletedTask;
+
+        RemoteEstate? recipient;
+        try { recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap)); }
+        catch (Exception exception) when (StorageFailure(exception))
+        {
+            NotificationMessage = "This phone could not check which account received the notice.";
+            return Task.CompletedTask;
+        }
+
+        if (recipient is null) return Task.CompletedTask;
+        Selected = recipient;
+        if (notificationPreferences.Privacy == "Off") return Task.CompletedTask;
+        Pairing = false;
         SelectedNotification = Notifications.FirstOrDefault(notice => notice.Key == key);
-        Command(() => ReadNotificationAsync(key), () => !Busy).Execute(null);
+        return ReadNotificationAsync(key);
     }
 
     private Task OpenNotificationAsync() => SelectedNotification is { } notice && Notifications.Contains(notice)
@@ -317,23 +365,25 @@ public sealed partial class RemoteViewModel
             estate.Client ??= connections.Connect(estate.Connection);
             EventEnvelope? item = await estate.Client.EventGetAsync(key, estate.Connection.Principal).ConfigureAwait(true);
             if (Selected != estate) return;
+            if (item is not null && (item.To != estate.Connection.Principal || item.Key != key ||
+                item.Category is not string category || !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal)))
+            {
+                NotificationMessage = "This notice is no longer available. Refresh Attention for current state.";
+                return;
+            }
+
             if (item is null or { Kind: "due" })
             {
-                // The journal may have expired a reminder that is still present in the exact, checked attention view.
+                // A reminder can still be checked in current attention after its journal entry expires.
                 AttentionResponse attention = await estate.Client.AttentionGetAsync(estate.Connection.Principal).ConfigureAwait(true);
                 if (Selected != estate) return;
-                if (attention.Principal != estate.Connection.Principal || !attention.Items.Any(notice => notice.Reminder is { } reminder &&
-                    reminder.EventKey == key && notificationPreferences.Categories.Contains(reminder.Kind == "reminder-missed" ? "blocked" : "information", StringComparer.Ordinal)))
+                if (attention.Principal != estate.Connection.Principal || !attention.Items.Any(notice =>
+                    notice.Reminder is { } reminder && reminder.EventKey == key &&
+                    notificationPreferences.Categories.Contains(ReminderCategory(reminder), StringComparer.Ordinal)))
                 {
                     NotificationMessage = "This notice is no longer available. Refresh Attention for current state.";
                     return;
                 }
-            }
-            else if (item.To != estate.Connection.Principal || item.Key != key || item.Category is not string category ||
-                !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal))
-            {
-                NotificationMessage = "This notice is no longer available. Refresh Attention for current state.";
-                return;
             }
             else if (item.Subject.Hash is not null)
             {
@@ -362,6 +412,8 @@ public sealed partial class RemoteViewModel
         }
     }
 
+    private static string ReminderCategory(WindowReminder reminder) => reminder.Kind == "reminder-missed" ? "blocked" : "information";
+
     private void ReviewSignOut()
     {
         int unresolved = 0;
@@ -372,9 +424,10 @@ public sealed partial class RemoteViewModel
             catch (Exception exception) when (StorageFailure(exception)) { incomplete = true; }
         }
 
-        string state = incomplete ? "Some original submissions could not be read on this phone." :
-            $"This phone holds {unresolved} decision submission(s) whose outcomes are unresolved.";
-        AccessMessage = state + " Reconcile outstanding requests on the estate. Signing out clears local data, drafts and keys. Remote work continues. An administrator can revoke the old request and presence devices.";
+        string state = Estates.Count == 0 ? "This phone has no readable pairing to check for outstanding submissions." :
+            incomplete ? "Some original submissions could not be read on this phone." :
+            $"This phone found {unresolved} decision submission(s) whose outcomes are unresolved while reading its paired accounts.";
+        AccessMessage = state + " Signing out clears all pairings, request and presence keys, cached views, drafts and notification data on this phone. Remote work continues, and outstanding requests and estate history remain available on the runtime. Device admissions remain until an administrator revokes them.";
         ConfirmSignOut = false;
     }
 
@@ -393,9 +446,11 @@ public sealed partial class RemoteViewModel
             foreach (RemoteEstate estate in Estates) (estate.Client as IDisposable)?.Dispose();
             Selected = null;
             Estates.Clear();
+            AccessMessage = string.Empty;
+            ConfirmSignOut = false;
             Code = Address = string.Empty;
             DeviceName = "Remote";
-            PairingMessage = "Signed out of this phone. Pair with a new code to establish access. Runtime requests and estate history remain with the estate.";
+            PairingMessage = "Signed out of this phone. Pair with a new code to establish access. Remote work, outstanding requests and estate history remain on the runtime. Device admissions remain until an administrator revokes them.";
             Pairing = true;
         }
         catch (Exception exception) when (DecisionFailure(exception))

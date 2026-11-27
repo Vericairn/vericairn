@@ -61,13 +61,21 @@ public sealed class RemoteActivity : AvaloniaMainActivity
     {
         base.OnCreate(savedInstanceState);
         AndroidNotifications.Activity = new(this);
-        AndroidNotifications.Open(Intent);
     }
+}
 
+/// <summary>The app's private destination for its immutable notification pending intent.</summary>
+[Activity(Exported = false, NoHistory = true, ExcludeFromRecents = true, Theme = "@android:style/Theme.NoDisplay")]
+public sealed class RemoteNotificationActivity : Activity
+{
     /// <inheritdoc />
-    protected override void OnNewIntent(Intent? intent)
+    protected override void OnCreate(Bundle? savedInstanceState)
     {
-        base.OnNewIntent(intent);
-        AndroidNotifications.Open(intent);
+        base.OnCreate(savedInstanceState);
+        AndroidNotifications.Open(Intent);
+        using var main = new Intent(this, typeof(RemoteActivity));
+        main.SetFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
+        StartActivity(main);
+        Finish();
     }
 }

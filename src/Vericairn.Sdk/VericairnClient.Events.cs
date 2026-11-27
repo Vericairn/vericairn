@@ -91,7 +91,7 @@ public sealed partial class VericairnClient
                     continue;
                 }
 
-                EventStreamItem? item = Dispatch(id, name, data);
+                EventStreamItem? item = Dispatch(id, name, data, remote);
                 name = null;
                 data.Clear();
                 if (item is not null)
@@ -174,8 +174,15 @@ public sealed partial class VericairnClient
         _ => false,
     };
 
-    private static EventStreamItem? Dispatch(string? id, string? name, StringBuilder data)
+    private static EventStreamItem? Dispatch(string? id, string? name, StringBuilder data, bool remote)
     {
+        if (remote && name == "remote-delivery")
+        {
+            return id is not null && bool.TryParse(data.ToString().Trim(), out bool unavailable)
+                ? new EventStreamItem(id) { DeliveryUnavailable = unavailable }
+                : null;
+        }
+
         if (name == "reset")
         {
             return id is null ? null : new EventStreamItem(id, Reset: true);

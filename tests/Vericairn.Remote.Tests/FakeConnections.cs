@@ -37,6 +37,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
     public EventEnvelope? EventToRetrieve { get; set; }
     public AttentionResponse? NotificationAttention { get; set; }
+    public List<string> NotificationReads { get; } = [];
     private readonly HashSet<(string Account, string Key)> rememberedReminders = [];
 
     public bool RememberReminder(RuntimeConnection connection, string key) => rememberedReminders.Add((connection.Id, key));
@@ -50,6 +51,29 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) =>
         NotificationPreferences[connection.Id] = preferences;
 
+    private readonly Dictionary<string, string> notificationCheckpoints = [];
+    private (string Connection, RemoteNotificationTap Tap)? postedNotification;
+    private readonly Dictionary<string, List<string>> recentNotificationKeys = [];
+
+    public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
+        notificationCheckpoints.GetValueOrDefault(connection.Id);
+
+    public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) =>
+        notificationCheckpoints[connection.Id] = cursor;
+
+    public IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection) =>
+        recentNotificationKeys.TryGetValue(connection.Id, out List<string>? keys) ? keys.ToArray() : [];
+
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap)
+    {
+        postedNotification = (connection.Id, tap);
+        if (!recentNotificationKeys.TryGetValue(connection.Id, out List<string>? keys)) recentNotificationKeys[connection.Id] = keys = [];
+        keys.Add(tap.Key);
+    }
+
+    public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
+        postedNotification == (connection.Id, tap);
+
     public void SignOut()
     {
         Kept.Clear();
@@ -57,6 +81,9 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         decisions.Clear();
         NotificationPreferences.Clear();
         rememberedReminders.Clear();
+        notificationCheckpoints.Clear();
+        recentNotificationKeys.Clear();
+        postedNotification = null;
     }
 
     public Queue<(string State, string Message)> Checks { get; } = new();
@@ -66,6 +93,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     /// <summary>The phone's presence store: file keys recorded as the iPhone Secure Enclave custody, asking nobody.</summary>
     public PresenceKeyStandIn PresenceKeys => presenceKeys ??= new(phoneHome.FullName);
     private PresenceKeyStandIn? presenceKeys;
+    public FileKeyStore RequestKeys => new(phoneHome.FullName);
 
     /// <summary>Pairs like a phone whose custody cannot require presence: only the request key is registered.</summary>
     public bool WithoutPresenceKey { get; set; }
@@ -110,6 +138,12 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     }
 
     public bool HasPresenceKey(RuntimeConnection connection) => connection.PresenceDevice is string device && PresenceKeys.Has(device);
+
+    public async Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review)
+    {
+        using EstateService.RequestDeviceScope device = service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network");
+        return await DeviceSignedRecords.WriteAsync(service, ask, RequestKeys, connection.Device, review).ConfigureAwait(false);
+    }
 
     public Task<RuntimeConnection> AddPresenceKeyAsync(RuntimeConnection connection, string code, string deviceName, CancellationToken cancellationToken)
     {
@@ -158,8 +192,12 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         ((CountingApi)client).Called = () => ApiCalls++;
         ((CountingApi)client).BeforeCall = name => BeforeApiCall?.Invoke(name);
         ((CountingApi)client).LoseAcknowledgmentResponse = () => LoseAcknowledgmentResponse;
-        ((CountingApi)client).EventRead = () => EventToRetrieve;
         ((CountingApi)client).AttentionRead = () => NotificationAttention;
+        ((CountingApi)client).EventRead = () =>
+        {
+            NotificationReads.Add(connection.Id);
+            return EventToRetrieve;
+        };
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
         ((CountingApi)client).RecordRead = record =>
         {

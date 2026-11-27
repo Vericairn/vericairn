@@ -18,7 +18,7 @@ namespace Vericairn.Remote.Android;
 /// keys need the owner's strong biometric or device credential at every signature (per-use authentication, Android 11 and later),
 /// enforced by the keystore, and exist only while the device has a secure lock screen.
 /// </summary>
-public sealed class AndroidKeystoreDeviceKeyStore : IDeviceKeyStore
+public sealed class AndroidKeystoreDeviceKeyStore : IAppDeviceKeyStore
 {
     private const string Provider = "AndroidKeyStore";
     private readonly string aliasPrefix;
@@ -104,6 +104,26 @@ public sealed class AndroidKeystoreDeviceKeyStore : IDeviceKeyStore
     {
         KeyStore store = Store();
         if (store.ContainsAlias(Alias(deviceId))) store.DeleteEntry(Alias(deviceId));
+    }
+
+    /// <inheritdoc />
+    public void RemoveAll()
+    {
+        try
+        {
+            using KeyStore store = Store();
+            using var aliases = store.Aliases();
+            while (aliases?.HasMoreElements == true)
+            {
+                using Java.Lang.Object? entry = aliases.NextElement();
+                if (entry?.ToString() is string alias && alias.StartsWith(aliasPrefix, StringComparison.Ordinal))
+                    store.DeleteEntry(alias);
+            }
+        }
+        catch (Java.Lang.Exception exception)
+        {
+            throw new InvalidOperationException("Android Keystore could not clear Remote's keys.", exception);
+        }
     }
 
     /// <summary>Rotating a phone's key is not built yet: pair the phone again instead.</summary>

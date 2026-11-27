@@ -193,10 +193,10 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
         public int Requests { get; private set; }
         public string? Latest { get; private set; }
         public void RequestPermission() => Requests++;
-        public void Show(string key)
+        public void Show(RemoteNotificationTap tap)
         {
-            Latest = key;
-            Deliveries.Writer.TryWrite(key);
+            Latest = tap.Key;
+            Deliveries.Writer.TryWrite(tap.Key);
         }
         public void Clear() => Latest = null;
     }
