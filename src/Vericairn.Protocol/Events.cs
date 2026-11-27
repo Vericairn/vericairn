@@ -92,7 +92,11 @@ public sealed record EventSelectResponse(IReadOnlyList<EventEnvelope> Events, IR
 /// <param name="Cursor">The position after this message.</param>
 /// <param name="Event">The event, or null for a reset or a cursor-only message.</param>
 /// <param name="Reset">True when the reader must re-read state before continuing from the cursor.</param>
-public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null, bool Reset = false);
+public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null, bool Reset = false)
+{
+    /// <summary>On a Remote delivery status frame, whether the runtime can currently apply delivery preferences.</summary>
+    public bool? DeliveryUnavailable { get; init; }
+}
 
 /// <summary>The vocabulary of the event envelope and its filters.</summary>
 public static class EventVocabulary

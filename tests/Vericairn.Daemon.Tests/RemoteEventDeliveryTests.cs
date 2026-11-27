@@ -97,6 +97,19 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal([required], delivery.Advance([ordinary with { Change = "acknowledged" }], profile, Midnight.AddHours(1), _ => true));
     }
 
+    [Fact]
+    public void UnavailableSettingsStillDeliverBreakthroughsAndKeepOrdinaryNoticesUntilRecovery()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope incident = Event("incident", "incident", "shared");
+        EventEnvelope ordinary = Event("ordinary", "information", "shared");
+
+        Assert.Equal([incident], delivery.Advance([ordinary, incident], profile with { Unavailable = "unavailable" }, Midnight, _ => true));
+        Assert.True(delivery.Holding);
+        Assert.Equal([ordinary], delivery.Advance([], profile, Midnight.AddSeconds(1), _ => true));
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

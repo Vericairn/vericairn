@@ -181,6 +181,7 @@ public sealed partial class RemoteViewModel
         CancellationToken cancellationToken = watch.Token;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var order = new Queue<string>();
+        bool deliveryUnavailable = false;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -190,7 +191,10 @@ public sealed partial class RemoteViewModel
                     .ConfigureAwait(true))
                 {
                     if (notificationWatch != watch || Selected != estate || cancellationToken.IsCancellationRequested) return;
-                    NotificationMessage = "Following local-network notifications.";
+                    if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
+                    NotificationMessage = deliveryUnavailable
+                        ? "The runtime cannot judge notification delivery. Breakthrough notices can still arrive."
+                        : "Following local-network notifications.";
                     notificationCursor = item.Cursor;
                     if (item.Reset)
                     {

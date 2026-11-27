@@ -62,7 +62,10 @@ internal sealed class RemoteEventDelivery
         foreach (var pending in waiting.ToArray())
         {
             EventEnvelope item = pending.Value;
-            if (profile.Unavailable is not null || !ProgressAllowed(item, profile))
+            bool breakthrough = (profile.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough).Contains(item.Category!, StringComparer.Ordinal);
+            if (profile.Unavailable is not null && !breakthrough)
+                continue;
+            if (!breakthrough && !ProgressAllowed(item, profile))
             {
                 waiting.Remove(pending.Key);
                 continue;

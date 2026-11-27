@@ -297,6 +297,8 @@ internal static class EventRoutes
             string checkpoint = subscription.Cursor;
             await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
             RemoteEventDelivery? delivery = remote is null ? null : new();
+            QuietHoursSetting? lastQuietHours = null;
+            bool? deliveryUnavailable = null;
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
@@ -322,12 +324,23 @@ internal static class EventRoutes
                 }
 
                 IReadOnlyList<EventEnvelope> events = batch.Events;
-                if (delivery is not null && (events.Count > 0 || delivery.Holding))
+                if (delivery is not null)
                 {
-                    CommunicationProfile profile = host.Service.Communication(subscription.Principal);
-                    events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
-                        host.Service.EventByKeyFor(envelope.Key, subscription.Principal, remote!.Identity, remote.PublicKey,
-                            RequestAuthenticator.LocalNetworkProfile).Event is not null);
+                    CommunicationProfile profile = host.Service.RemoteCommunication(subscription.Principal);
+                    bool unavailable = profile.Unavailable is not null;
+                    if (unavailable != deliveryUnavailable)
+                    {
+                        deliveryUnavailable = unavailable;
+                        await WriteAsync(response, "id: " + checkpoint + "\nevent: remote-delivery\ndata: " +
+                            (unavailable ? "true" : "false") + "\n\n", end.Token).ConfigureAwait(false);
+                    }
+                    if (unavailable) profile = profile with { QuietHours = lastQuietHours };
+                    else lastQuietHours = profile.QuietHours;
+
+                    if (events.Count > 0 || delivery.Holding)
+                        events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
+                            host.Service.EventByKeyFor(envelope.Key, subscription.Principal, remote!.Identity, remote.PublicKey,
+                                RequestAuthenticator.LocalNetworkProfile).Event is not null);
                 }
 
                 if (events.Count > 0)
