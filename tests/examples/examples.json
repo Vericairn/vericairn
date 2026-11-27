@@ -4,7 +4,7 @@
     {
       "key": "E1",
       "name": "The software release flow on tally",
-      "journeys": ["J73", "J49", "J162"],
+      "journeys": ["J73", "J49", "J158", "J162"],
       "journey": "e1-release.json",
       "guideRegion": "docs/software.md",
       "repositories": [

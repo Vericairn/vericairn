@@ -2,7 +2,6 @@
 
 ## docs/operator-guide.md
 
-### In "Release procedure", after the paragraph beginning "From 0.9.2 a release can run as a goal"
+### In "The software release and upgrade flows (0.9.2)", after the paragraph beginning "From 0.9.2 (PROC-07) the software pack ships two flows"
 
-> Follow the `tally` release from its prose-scoped carrier and typed paths to its reviewed candidate and sponsor's acceptance.
-> [Worked example of releasing tally 0.2.0](#worked-example-of-releasing-tally-020)
+> From 0.9.5 (DOCS-49), the [tally release walkthrough](software.md#worked-example-of-releasing-tally-020) follows a prose-scoped carrier on the software release flow. It shows a refused activation, a routed brief with typed paths, the documentation and submission gates, review and acceptance of the exact candidate, and withdrawal of its draft.

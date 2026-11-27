@@ -2947,41 +2947,6 @@ off. The profile repository's documents
 count, as `docs-after` does, only once the documentation pass after publication is done. Its
 destinations are that estate's own, so it is never part of the software pack.
 
-#### Worked example of releasing tally 0.2.0
-
-Write the Example Ventures carrier's scope in prose, such as `Release tally 0.2.0 with its accepted work and reviewed guides.`
-Supply the goal's typed paths with `--flow-path` and use `goal step --check` to read the paths of the routed brief. A prose-only
-carrier needs a typed path source for each agent work step. Without it the run is refused with `flow.permitted-paths`.
-
-The smoke checks the shipped flow's trap declarations, then writes and reads back the prose-only carrier. Run these
-commands in a scratch estate. Replace `${operator}` with its operator's identifier and `${carrier}` with the identifier
-returned by `work new`.
-
-<!-- example:E1 -->
-```sh
-vericairn templates show vericairn.software/release --version 1.0.0
-vericairn work new --by '${operator}' --key REL-TALLY --title 'Release tally 0.2.0' --intent 'Publish a reviewed tally release.' --scope 'Release tally 0.2.0 with its accepted work and reviewed guides.' --deliverable 'The accepted and published tally release.' --exit-question 'Is tally 0.2.0 published and its carrier accepted?'
-vericairn records show '${carrier}'
-```
-<!-- /example:E1 -->
-
-Before the builder runs, a person records the repository baseline. Give the independent reviewer `read-only` and have a
-person review the exact range before merging. Pass the prior-version check before freezing the guides, and carry the manifest,
-notes and frozen index forward by hash. When `gate` is next, check submission at the release commit. Reconcile an uncertain
-submission before retrying. After independent review, accept the exact candidate hash to reach `publish`. A withdrawn draft
-has to be deleted and its absence observed before preparing the corrective release's documentation set. After publication,
-observe the release, clear due documents, close the carrier and record the evaluator's verdicts before the sponsor accepts
-the goal. [The tally release walkthrough](software.md#worked-example-of-releasing-tally-020)
-
-The public example records the earlier `tally` 0.1.0 release and its later upgrade in Vericairn 0.9.3. Community steps through
-the walkthrough with `goal step`. The planned `tally` 0.2.0 publication run uses the carrier to dispatch its agent steps.
-[Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
-
-In Workbench, enter the exact release commit in the release workspace and choose **Check submission (nothing recorded)** to
-read the measured basis and any objections. After submission, choose **Observe the run, the draft and the publication**.
-Once the draft is complete, open its candidate in the review workspace to inspect the exact hash before accepting.
-[Workbench release workspace](workbench.md#what-exists)
-
 ## 19. Pairing, local-network connections and revocation
 
 Pairing connects another machine to a serving runtime; it does not clone the estate. The listener is off unless configured. Configure it on the runtime's machine and restart:
