@@ -414,7 +414,8 @@
   ],
   "Vericairn.Records.Types.DeviceType.Purposes": [
     "signing",
-    "recovery"
+    "recovery",
+    "run"
   ],
   "Vericairn.Records.Types.DocumentReviewType.CheckOutcomes": [
     "passed",
