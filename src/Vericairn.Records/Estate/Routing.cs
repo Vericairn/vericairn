@@ -38,7 +38,7 @@ public static partial class Routing
     /// <summary>What this machine offers routing.</summary>
     /// <param name="Launchers">Each coding-agent launcher available here, by id, and the harness it starts, as an agent principal's product names it (Claude Code, Codex); null for a launcher that names no harness, such as the generic one, which serves no agent by itself.</param>
     /// <param name="Holds">Whether a key store of this machine holds a device's key, by the device's identity.</param>
-    /// <param name="Custody">The custody guard here for an unattended run of a goal by an agent: one reason per device of an operator or of the goal's sponsor whose key signs here without its owner's presence; empty when none does.</param>
+    /// <param name="Custody">The custody guard here for an unattended run of a goal by an agent: one reason per key whose custody may let the run sign for a person without presence.</param>
     /// <param name="Now">When availability is judged: the grants and the custody exceptions in force then.</param>
     public sealed record Machine(IReadOnlyList<(string Launcher, string? Harness)> Launchers, Func<string, bool> Holds, Func<RecordEnvelope, string, IReadOnlyList<string>> Custody, DateTimeOffset Now)
     {
@@ -49,7 +49,7 @@ public static partial class Routing
         public Func<RecordEnvelope, bool>? SessionRecordReads { get; init; }
 
         /// <summary>Whether the view applies historical custody exceptions. Runtime launch routing disables them.</summary>
-        public bool AllowsCustodyException { get; init; } = true;
+        public bool AllowsCustodyException { get; init; }
     }
 
     /// <summary>

@@ -760,12 +760,13 @@ public sealed partial class EstateService
     {
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
         var held = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var custody = new Lazy<MachineDeviceInventory>(MachineDeviceInventory.Read);
         IReadOnlyList<Routing.LiveSession> live = LiveSessions(model);
         ExposureOrigins? origins = live.Count == 0 ? null : runAdmission.Origins(model);
         return new Routing.Machine(
             Providers.Launchers.Select(l => (l.Launcher, l.Harness)).ToList(),
             identity => held.TryGetValue(identity, out bool known) ? known : held[identity] = stores.Any(s => s.Has(identity)),
-            (_, agent) => CustodyGuard.Refusals(model, CustodyGuard.GuardedPeople(model, agent), stores, Environment.UserName),
+            (_, agent) => custody.Value.Refusals(model, agent).Select(exposure => exposure.Reason).ToArray(),
             FlowClock.GetUtcNow())
         {
             // From 0.9.4 (GOAL-11): the live sessions registered here, for the session route.

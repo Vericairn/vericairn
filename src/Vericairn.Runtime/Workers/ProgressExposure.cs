@@ -20,20 +20,22 @@ internal static class ProgressExposure
     internal const string WritePrefix = "exposure-write:";
     private const string Observation = "exposureObservation";
 
-    internal sealed record Observed(long Stamp, IReadOnlyList<string> Devices, IReadOnlyList<ExposureOrigins.Evidence> Evidence, string? BoundRun = null);
+    internal sealed record Observed(long? Stamp, IReadOnlyList<string> Devices, IReadOnlyList<ExposureOrigins.Evidence> Evidence,
+        string? BoundRun = null, IReadOnlyList<RecordReference>? Settlements = null);
 
     internal static string WriteKey(RecordEnvelope record) => WritePrefix + record.Id + ":" + record.ComputedHash;
 
-    internal static string WriteNote(WorkProgressClaim claim, ExposureOrigins origins, long stamp, IReadOnlyList<string> devices,
+    internal static string WriteNote(WorkProgressClaim claim, ExposureOrigins origins, long? stamp, IReadOnlyList<string> devices,
         string? boundRun = null, bool unlaunched = false)
     {
         JsonObject value = JsonSerializer.SerializeToNode(claim, ProtocolJson.Options)!.AsObject();
         if (claim.Record is null)
         {
-            var evidence = origins.OfNote(claim.By, devices, stamp, boundRun)
+            var evidence = origins.OfNote(claim.By, devices, stamp, boundRun, writing: true)
                 .Select(origin => new ExposureOrigins.Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
             if (unlaunched) evidence.Add(new("unlaunched session of " + claim.By, true, true, true));
-            value[Observation] = JsonSerializer.SerializeToNode(new Observed(stamp, devices, evidence, boundRun), ProtocolJson.Options);
+            IReadOnlyList<RecordReference> settlements = origins.SettlementsAtWrite(claim.By, devices, stamp);
+            value[Observation] = JsonSerializer.SerializeToNode(new Observed(stamp, devices, evidence, boundRun, settlements), ProtocolJson.Options);
         }
         return value.ToJsonString(ProtocolJson.Options);
     }
@@ -85,7 +87,7 @@ internal static class ProgressExposure
     }
 
     private static IEnumerable<ExposureOrigins.Evidence> EvidenceOf(EstateModel model, ExposureOrigins origins, WorkProgressClaim claim, Observed? observed) =>
-        origins.OfNote(claim.By, observed?.Devices ?? DevicesOf(model, claim.By), observed?.Stamp, observed?.BoundRun)
+        origins.OfNote(claim.By, observed?.Devices ?? DevicesOf(model, claim.By), observed?.Stamp, observed?.BoundRun, observed?.Settlements)
             .Select(origin => new ExposureOrigins.Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown))
             .Concat(observed?.Evidence ?? []).Distinct();
 

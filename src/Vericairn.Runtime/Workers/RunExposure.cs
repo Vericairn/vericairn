@@ -19,7 +19,14 @@ internal sealed class RunExposure
     private readonly HashSet<Fact> facts = [];
     private readonly HashSet<RecordReference> handoffs = [];
     private static readonly string[] Required = ["holds", "reads", "sends"];
-    private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace with reviewed history and inputs with a cutting review.";
+    private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace whose history is covered by a repository range review or baseline. Remove outside-text inputs where the run does not need them.";
+
+    private bool instructionsUnknown;
+    private bool instructionsUnreviewed;
+
+    public IReadOnlyDictionary<string, string> InstructionFiles { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    public bool HasInstructionRefusal => instructionsUnknown || instructionsUnreviewed;
 
     public bool ProbeCanResolveRestriction { get; set; }
 
@@ -35,16 +42,19 @@ internal sealed class RunExposure
     {
         get
         {
-            if (Restriction is { } restriction) return restriction with
+            if (!HasInstructionRefusal && Restriction is { } restriction) return restriction with
             {
                 Message = restriction.Message + " " + DescribeFacts() + " " + Remedies,
                 Findings = [.. restriction.Findings, .. Findings(restriction.Code)],
             };
-            if (!Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"))) return null;
-            bool unknown = Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present"));
+            bool combined = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+            if (!combined && !HasInstructionRefusal) return null;
+            bool unknown = !instructionsUnreviewed && (instructionsUnknown || Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present")));
             string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
-            string message = "Run admission refuses a run that holds private material, reads outside text and can send outward. "
-                + DescribeFacts() + " " + Remedies;
+            string reason = combined ? "Run admission refuses a run that holds private material, reads outside text and can send outward. " : "";
+            if (HasInstructionRefusal)
+                reason += "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. ";
+            string message = reason + DescribeFacts() + (combined ? " " + Remedies : "");
             return new Problem(code, message, Findings(code));
         }
     }
@@ -56,6 +66,8 @@ internal sealed class RunExposure
 
     private Fact[] Ordered => facts.OrderBy(fact => fact.Kind, StringComparer.Ordinal).ThenBy(fact => fact.FactName, StringComparer.Ordinal)
         .ThenBy(fact => fact.Source, StringComparer.Ordinal).ThenBy(fact => fact.State, StringComparer.Ordinal).ToArray();
+
+    internal MachineDeviceInventory? Custody { get; set; }
 
     public string? WorkspaceBase { get; set; }
 
@@ -93,6 +105,18 @@ internal sealed class RunExposure
 
     public void Absent(string kind, string name, string source) =>
         facts.Add(new(kind, name, source, "absent", false));
+
+    public void UnknownInstructions(string source)
+    {
+        instructionsUnknown = true;
+        Read("repository instruction file inventory", source, unknown: true, unprobed: true);
+    }
+
+    public void UnreviewedInstruction(string evidence)
+    {
+        instructionsUnreviewed = true;
+        Read("unreviewed instruction file", evidence);
+    }
 
     public void Handoff(RecordEnvelope review) => handoffs.Add(review.Reference);
 

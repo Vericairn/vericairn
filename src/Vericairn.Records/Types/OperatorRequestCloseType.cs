@@ -65,6 +65,9 @@ public sealed class OperatorRequestCloseType : IRecordType
         if (!direct && (context.Principal(context.Record.By) is not { } agent || EstateModel.BodyString(agent, "kind") != "agent"))
             context.Error("operator-request.author", "Only the addressed operator or an agent citing that operator's words records a close.");
         OperatorRequestRules.Closure(context);
+        if (outcome == "done" && request is not null && InstructionReviewUpgrade.IsRequest(request)
+            && !InstructionReviewUpgrade.Settled(context.Model, request, context.Record))
+            context.Error("operator-request.instructions", "Every instruction file in the upgrade inventory needs its exact review before marking the request done.");
     }
 }
 
@@ -83,6 +86,10 @@ internal static class OperatorRequestRules
                 context.Error("operator-request.time", "A close follows its recorded request.");
             if (OperatorRequests.Closures(context.Model, request).Any(r => r.Id != context.Record.Id))
                 context.Error("operator-request.closed", "The request already has an outcome; a second close is refused.");
+            if (InstructionReviewUpgrade.IsRequest(request)
+                && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(request, "to")
+                    || !GoalRules.IsPerson(context.Model, context.Record.By) || !context.HasRole(context.Record.By, Roles.Operator)))
+                context.Error("operator-request.instructions", "The addressed operator closes the upgrade instruction request directly.");
             // From 0.9.4 (GOAL-08): a standing agent's publication request is closed by an operator who is a person, directly.
             if (request.Type == "operator-request")
                 StandingOutputs.ValidateClosure(context, request);

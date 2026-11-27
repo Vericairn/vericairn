@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+
+namespace Vericairn.Records.Estate;
+
+/// <summary>The one post-upgrade operator request to review the committed instruction files of an existing estate.</summary>
+public static class InstructionReviewUpgrade
+{
+    /// <summary>The request's destination, fixed to distinguish this migration request from other operator requests.</summary>
+    public const string Destination = "registered repository instruction files";
+
+    private const string Empty = "No repository instruction files were found.";
+    private const string Unavailable = "Instruction inventory unavailable for resource ";
+
+    /// <summary>Whether a request has this migration-specific meaning.</summary>
+    public static bool IsRequest(RecordEnvelope request) => request.Type == "operator-request" && request.Subject?.Type == "migration"
+        && EstateModel.BodyString(request, "destination") == Destination;
+
+    /// <summary>The first release upgrade crossing the instruction review requirement.</summary>
+    public static bool Applies(string? fromPin, string? toPin)
+    {
+        System.Version introduced = new(0, 9, 5);
+        return ReleaseVersion(toPin) is { } target && target >= introduced
+            && (ReleaseVersion(fromPin) is not { } previous || previous < introduced);
+
+        static System.Version? ReleaseVersion(string? pin)
+        {
+            if (pin?.StartsWith("release ", StringComparison.Ordinal) != true) return null;
+            string version = pin[8..].Split([' ', '-'], 2)[0];
+            return System.Version.TryParse(version, out System.Version? parsed) ? parsed : null;
+        }
+    }
+
+    /// <summary>An exact repository revision, path, commit and content digest for which upgrade asks for a review.</summary>
+    public sealed record File(RecordReference Repository, RepositoryInstructionReview Pin);
+
+    /// <summary>Formats the operator request's individual inventory items without including repository text.</summary>
+    public static string Text(File file) => $"resource:{file.Repository.Id}:{file.Repository.Hash} {file.Pin.Commit} {file.Pin.Hash} {file.Pin.Path}";
+
+    /// <summary>The plain-text item used when the inventory finds no files.</summary>
+    public static string EmptyText => Empty;
+
+    /// <summary>Names a repository for which this machine cannot establish the instruction inventory.</summary>
+    public static string UnavailableText(string repository) => Unavailable + repository;
+
+    /// <summary>Whether every inventory item has a passing review of its exact pin.</summary>
+    public static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before = null)
+    {
+        if (!IsRequest(request)) return false;
+        var passing = new Dictionary<RecordReference, HashSet<RepositoryInstructionReview>>();
+        return Content(request).All(text =>
+        {
+            if (text == Empty || text.StartsWith(Unavailable, StringComparison.Ordinal) && Ulid.IsValid(text[Unavailable.Length..])) return true;
+            if (Parse(text) is not { } item || !model.ById.TryGetValue(item.Repository.Id, out RecordEnvelope? repository)
+                || item.Repository != repository.Reference) return false;
+            if (!passing.TryGetValue(item.Repository, out HashSet<RepositoryInstructionReview>? pins))
+            {
+                pins = RepositoryInstructionReview.Passing(model, repository, before).Select(review => review.File).ToHashSet();
+                passing.Add(item.Repository, pins);
+            }
+            return pins.Contains(item.Pin);
+        });
+    }
+
+    internal static void Validate(ValidationContext context, string? to)
+    {
+        RecordEnvelope request = context.Record;
+        RecordEnvelope? migration = context.Find(request.Subject?.Id);
+        if (!IsRequest(request) || migration is not { Type: "migration" } || request.Subject != migration.Reference
+            || !Applies(EstateModel.BodyString(migration, "fromPin"), EstateModel.BodyString(migration, "toPin"))
+            || request.By != migration.By || to != context.Model.RootOperator || EstateModel.BodyString(request, "kind") != "action"
+            || request.Body.TryGetProperty("flowStep", out _) || request.Body.TryGetProperty("sourceAsk", out _)
+            || request.Body.TryGetProperty("raisedBy", out _) || OperatorRequestType.Optional(request))
+        {
+            context.Error("operator-request.instructions", "This request pins the upgrade that introduced instruction-file reviews and addresses the root operator.");
+            return;
+        }
+
+        string root = context.Model.Chain(request)[0];
+        if (context.Model.OfType("operator-request").Any(other => IsRequest(other) && context.Model.Chain(other)[0] != root))
+            context.Error("operator-request.instructions", "An estate has one upgrade instruction review request.");
+        foreach (string text in Content(request))
+        {
+            if (text == Empty || text.StartsWith(Unavailable, StringComparison.Ordinal) && Ulid.IsValid(text[Unavailable.Length..])) continue;
+            if (Parse(text) is not { } item || context.Find(item.Repository.Id) is not { Type: "resource" } repository
+                || repository.Reference != item.Repository || EstateModel.BodyString(repository, "kind") != "repository")
+                context.Error("operator-request.instructions", "Each inventory line gives an exact repository resource, commit, and instruction path and hash.");
+        }
+    }
+
+    private static IEnumerable<string> Content(RecordEnvelope request) =>
+        request.Body.TryGetProperty("content", out JsonElement entries) && entries.ValueKind == JsonValueKind.Array
+            ? entries.EnumerateArray().Select(entry => entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("text", out JsonElement text)
+                && text.ValueKind == JsonValueKind.String ? text.GetString()! : "") : [""];
+
+    private static File? Parse(string text)
+    {
+        string[] parts = text.Split(' ', 4);
+        if (parts.Length != 4) return null;
+        string[] resource = parts[0].Split(':', 3);
+        if (resource.Length != 3 || resource[0] != "resource" || !Ulid.IsValid(resource[1]) || !Hashing.ContentHash.IsValid(resource[2])
+            || !Patterns.GitObjectId.IsMatch(parts[1]) || !Hashing.ContentHash.IsValid(parts[2]) || !RepositoryInstructionReview.ValidPath(parts[3])) return null;
+        return new(new RecordReference("resource", resource[1], resource[2]), new(parts[3], parts[2], parts[1]));
+    }
+}

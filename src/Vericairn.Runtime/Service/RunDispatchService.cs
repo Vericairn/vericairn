@@ -103,13 +103,15 @@ internal sealed partial class RunDispatchService(
 
         if (supervisor is null)
         {
-            // The record names the devices. The refusal explains their custody on this machine.
-            string ids = string.Join(", ", lapsed.Select(e => e.Device));
-            string devices = lapsed.Count == 1 ? $"device {ids} of a person signed without its owner's presence" : $"devices {ids} of a person signed without their owners' presence";
+            // The record names the exposed device identities. The refusal explains the custody evidence on this machine.
+            string[] ids = lapsed.Select(e => e.Device).Where(Ulid.IsValid).Distinct(StringComparer.Ordinal).ToArray();
+            string named = string.Join(", ", ids.Take(100));
+            string remainder = ids.Length > 100 ? $", and {ids.Length - 100} more" : "";
+            string devices = ids.Length == 0 ? "" : $" (devices {named}{remainder})";
             WriteOutcome canceled = Revise(run, request.By, previous =>
             {
                 previous["status"] = "canceled";
-                previous["observed"] = new JsonObject { ["summary"] = $"Cancelled before dispatch: when the harness was about to start, {devices} on the machine that ran the worker. Nothing was launched and nothing is charged.", ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow) };
+                previous["observed"] = new JsonObject { ["summary"] = $"Cancelled before dispatch: the final custody check refused launch{devices}. Nothing was launched and nothing is charged.", ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow) };
             });
             string refusal = RunAdmissionService.CustodyRefusal(plan.Goal, lapsed);
             string kept = canceled.Ok

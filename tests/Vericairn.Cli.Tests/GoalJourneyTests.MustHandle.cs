@@ -70,7 +70,7 @@ public partial class GoalJourneyTests
             b = CliHarness.Clone(a, "j49-build");
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, homeB);
             string desktop = CliHarness.Ok("--estate", b, "--json", "devices", "create", "--principal", op, "--name", "Operator's build machine", "--custody", "file").Id;
-            string builderDevice = CliHarness.Ok("--estate", b, "--json", "devices", "create", "--principal", builder, "--name", "Builder's device", "--custody", "file").Id;
+            string builderDevice = CliHarness.Ok("--estate", b, "--json", "devices", "create", "--principal", builder, "--name", "Builder's device", "--custody", "file", "--purpose", "run").Id;
             Assert.Equal(2, CliHarness.MergeRecords(b, a));
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, homeA);
             CliHarness.Ok("--estate", a, "--json", "devices", "admit", desktop, "--by", op, "--note", "The operator's build machine.");
@@ -100,7 +100,9 @@ public partial class GoalJourneyTests
                 "--setting", "command=" + FakeHarness.Setting("mcp", report)];
             CliHarness.Outcome held = CliHarness.Run(step);
             Assert.Equal(2, held.Code);
-            Assert.Contains("can sign unattended", CliHarness.Unfold(held.Err), StringComparison.Ordinal);
+            Assert.Contains("can sign unattended on this machine", CliHarness.Unfold(held.Err), StringComparison.Ordinal);
+            Assert.Contains(desktop, CliHarness.Unfold(held.Err), StringComparison.Ordinal);
+            Assert.Contains("Nothing was recorded.", CliHarness.Unfold(held.Err), StringComparison.Ordinal);
             Assert.False(File.Exists(report));
             new FileKeyStore(VericairnHome.Path()).Remove(desktop);
             CliHarness.Outcome ran = CliHarness.Run(step);
@@ -109,8 +111,7 @@ public partial class GoalJourneyTests
             Assert.Contains("observed-success  claude-code as " + builder, ran.Out, StringComparison.Ordinal);
             Assert.Contains("completed, awaiting review: The widget builds and its tests pass. Done.", CliHarness.Ok("--estate", b, "work", "observe", "W-1").Out, StringComparison.Ordinal);
 
-            // Back on the laptop the same records give the same goal, while its steps are routed from there: W-1 awaits review, and the
-            // builder, whose key is on the build machine, cannot carry W-2 from the laptop.
+            // W-1 awaits review on the laptop. The builder can sign only on the build machine, so W-2 cannot start from the laptop.
             Assert.True(CliHarness.MergeRecords(b, a) >= 5);
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, homeA);
             JsonElement onLaptop = CliHarness.Ok("--estate", a, "--json", "goal", "show", goal).Json;

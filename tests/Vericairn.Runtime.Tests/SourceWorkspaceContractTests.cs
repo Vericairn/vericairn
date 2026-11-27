@@ -147,7 +147,10 @@ public sealed class SourceWorkspaceContractTests
             new(commit, [commit], [commit], null)
             {
                 Parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [commit] = [] },
+                ReadInstructionFiles = _ => new(new Dictionary<string, byte[]>(StringComparer.Ordinal), null),
             };
+
+        public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) => null;
 
         public WorkspaceSnapshot Capture(PreparedWorkspace workspace)
         {
