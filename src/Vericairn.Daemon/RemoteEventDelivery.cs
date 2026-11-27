@@ -41,7 +41,7 @@ internal sealed class RemoteEventDelivery
                 continue;
             }
 
-            if (envelope.Change is not ("raised" or "changed") || recentlyDelivered.ContainsKey(subject))
+            if (envelope.Change is not ("raised" or "changed"))
                 continue;
 
             // Two projections of the same ask concern the same subject. The ask and request projections preserve the cap even
@@ -70,6 +70,8 @@ internal sealed class RemoteEventDelivery
 
             // A due event is raised at the reminder's own scheduled delivery time.
             DateTimeOffset at = item.Kind == "due" ? now : AvailabilityRules.DeliverAt(profile.QuietHours, item.Category!, now);
+            if (recentlyDelivered.TryGetValue(pending.Key, out DateTimeOffset coalescedUntil) && coalescedUntil > at)
+                at = coalescedUntil;
             bool ask = IsAsk(item);
             if (ask && nextAskDelivery > at) at = nextAskDelivery;
             if (at > now)

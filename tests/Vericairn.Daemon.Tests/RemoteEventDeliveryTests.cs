@@ -72,8 +72,11 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(asks.Skip(3), delivery.Advance([], profile, Midnight.AddSeconds(1), _ => true));
 
         EventEnvelope update = asks[0] with { Key = "revised" };
+        Assert.Empty(delivery.Advance([asks[0] with { Key = "intermediate" }], profile, Midnight.AddSeconds(10), _ => true));
         Assert.Empty(delivery.Advance([update], profile, Midnight.AddSeconds(119), _ => true));
-        Assert.Equal([update], delivery.Advance([update], profile, Midnight.AddSeconds(120), _ => true));
+        Assert.Equal(Midnight.AddSeconds(120), delivery.NextDelivery);
+        Assert.Equal([update], delivery.Advance([], profile, Midnight.AddSeconds(120), _ => true));
+        Assert.Empty(delivery.Advance([], profile, Midnight.AddSeconds(121), _ => true));
 
         var quiet = profile with { QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")], Breakthrough: []) };
         Assert.Empty(delivery.Advance([noAccess], quiet, Midnight.AddMinutes(10), _ => true));
