@@ -47,7 +47,11 @@ internal sealed partial class RunAdmissionService
             string source = $"{flow.Reference} step {step}";
             if (declaration.Reserved == "use-credential") exposure.Hold("reserved credential use", source);
             if (declaration.Kind is "effect" or "exchange") exposure.Send("outward step effect", source);
-            if (RunExposure.Text(declaration.Element, "route") == "browser")
+            JsonElement effect = RunExposure.Child(declaration.Element, "effect");
+            JsonElement exchange = RunExposure.Child(declaration.Element, "exchange");
+            if (RunExposure.Text(effect, "route") == "browser"
+                || RunExposure.Text(RunExposure.Child(exchange, "export"), "route") == "browser"
+                || RunExposure.Text(RunExposure.Child(exchange, "intake"), "route") == "browser")
             {
                 exposure.Hold("browser sign-in", source, unknown: true, unprobed: true);
                 exposure.Read("browser tools", source);
