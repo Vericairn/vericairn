@@ -78,6 +78,12 @@ public sealed partial class ShellViewModel
             {
                 ClientFailure failure = ClientFailure.FromException(exception) ?? new("unavailable", "The runtime did not answer: " + exception.Message, false, 1);
                 LastFailure = failure;
+                if (failure.Code == ConnectionStates.Unavailable && connection is PairedEstateConnection paired)
+                {
+                    paired.Unavailable();
+                    Raise(nameof(RuntimeMode));
+                    Raise(nameof(RuntimeLabel));
+                }
                 RequestState = failure.Code;
                 Status = failure.Message;
                 Freshness = "cached";
@@ -115,6 +121,10 @@ public sealed partial class ShellViewModel
 
     /// <summary>Open Estate through a cancellable application command.</summary>
     public Task OpenEstateAsync(string root, CancellationToken cancellationToken = default) => RunCommandAsync("Open Estate", token => OpenEstateCoreAsync(root, token), cancellationToken);
+
+    /// <summary>Open a connection already paired on this machine.</summary>
+    public Task OpenPairedEstateAsync(string id, CancellationToken cancellationToken = default) =>
+        RunCommandAsync("Open paired estate", token => OpenPairedEstateCoreAsync(id, token), cancellationToken);
 
     /// <summary>Refresh through a cancellable application command.</summary>
     public Task RefreshAsync() => RefreshAsync(CancellationToken.None);

@@ -1,6 +1,6 @@
 # Remote
 
-Remote is Vericairn's phone companion for iOS and Android: a client of an estate's runtime on your local network, never a host
+Remote is Vericairn's phone companion for iOS and Android: a client of an estate's runtime over your local network or its configured relay, never a host
 of one and never a separate estate. It uses the same presentation, state language and SDK as Workbench.
 
 This guide describes Remote's pairing, attention, work, decision and policy views, added in 0.9.0 with REMOTE-01 to REMOTE-03
@@ -337,5 +337,8 @@ your own Apple signing; Remote is not distributed through the App Store or Googl
 
 - No real-device qualification is recorded; simulator and CI builds prove neither, including the presence prompt on iPhone and
   Android.
-- Remote reaches a runtime only on the same local network; the relay that would reach it from elsewhere is a design.
+- Pair on the runtime's local network. With a relay configured, Remote tries that local address first and uses the
+  relay when the direct network path is unavailable. The path appears beside the connection state on Home and Nodes.
+  Remote checks for a replacement ticket over its authenticated connection within an hour of expiry. If the ticket expires
+  while the phone is disconnected, return to the runtime's local network to renew it.
 - The shared libraries are not trim-safe yet, so the phone apps trim only the platform's own assemblies.

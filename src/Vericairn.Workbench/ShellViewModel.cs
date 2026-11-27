@@ -16,17 +16,21 @@ namespace Vericairn.Workbench;
 /// <summary>A region of the shell's primary navigation.</summary>
 public sealed record Region(string Name, string Question);
 
+/// <summary>A connection name and id for the Workbench opening controls.</summary>
+public sealed record PairedEstateTarget(string Id, string Name);
+
 /// <summary>
 /// The shell's state: the target context, navigation, documents, the inspector, the activity log, the layout and the views
 /// of home, work and runtime. Estate state comes from the runtime's responses; release notices are labelled machine-local knowledge.
 /// </summary>
-public sealed partial class ShellViewModel : Observable
+public sealed partial class ShellViewModel : Observable, IDisposable
 {
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
     private readonly Func<string, IEstateConnection> connect;
     private readonly IRuntimeManager runtime;
     private readonly Preferences preferences;
     private readonly ReleaseUpdates updates;
+    private readonly RuntimeConnections pairedConnections = new();
     private string updateDisclosure = string.Empty;
     private string updateNotice = string.Empty;
     private PublishedRelease? availableRelease;
@@ -45,6 +49,7 @@ public sealed partial class ShellViewModel : Observable
     private string lastPersonObservation = "Last observed by a person: unknown.";
     private ShellLayout layout;
     private string estatePath = string.Empty;
+    private bool choosingEstate;
 
     /// <summary>A shell over a way to connect and a runtime manager.</summary>
     public ShellViewModel(Func<string, IEstateConnection> connect, IRuntimeManager runtime, Preferences preferences)
@@ -71,6 +76,14 @@ public sealed partial class ShellViewModel : Observable
         ]);
         selectedRegion = Regions[0];
         Recent = new ObservableCollection<string>(preferences.Recent());
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        CancelCurrentRequest();
+        connection?.Dispose();
+        connection = null;
     }
 
     /// <summary>Primary navigation.</summary>
@@ -127,6 +140,28 @@ public sealed partial class ShellViewModel : Observable
     /// <summary>Recently opened estates.</summary>
     public ObservableCollection<string> Recent { get; }
 
+    /// <summary>The connections paired from this machine and available to open.</summary>
+    public IReadOnlyList<PairedEstateTarget> PairedEstates => pairedConnections.List()
+        .Select(c => new PairedEstateTarget(c.Id, $"{c.EstateName ?? c.Estate} · {c.PrincipalName ?? c.Principal}")).ToList();
+
+    /// <summary>Whether the estate opening controls are visible.</summary>
+    public bool ShowEstatePicker => choosingEstate || !HasEstate;
+
+    internal void ShowOpenEstate()
+    {
+        choosingEstate = true;
+        Raise(nameof(PairedEstates));
+        Raise(nameof(ShowEstatePicker));
+    }
+
+    private void EstateOpened()
+    {
+        choosingEstate = false;
+        Raise(nameof(HasEstate));
+        Raise(nameof(ShowEstatePicker));
+        Raise(nameof(CanManageRuntime));
+    }
+
     /// <summary>Admitted devices held on this machine; the acting principal is chosen among their principals.</summary>
     public ObservableCollection<DeviceRow> ActingCandidates { get; } = [];
 
@@ -157,7 +192,7 @@ public sealed partial class ShellViewModel : Observable
     }
 
     /// <summary>The principal id writes are authored by, or null.</summary>
-    public string? ActingPrincipalId => ActingOverride ?? selectedActing?.Principal;
+    public string? ActingPrincipalId => connection is PairedEstateConnection paired ? paired.Connection.Principal : ActingOverride ?? selectedActing?.Principal;
 
     /// <summary>The selected region.</summary>
     public Region SelectedRegion
@@ -231,7 +266,12 @@ public sealed partial class ShellViewModel : Observable
     public string RuntimeMode => connection?.Mode ?? "unavailable";
 
     /// <summary>The runtime mode's label.</summary>
-    public string RuntimeLabel => StateLanguage.Label("runtime", RuntimeMode);
+    public string RuntimeLabel => connection is PairedEstateConnection paired ? paired.Label : StateLanguage.Label("runtime", RuntimeMode);
+
+    /// <summary>Whether this session can use Workbench's machine-local runtime controls.</summary>
+    public bool CanManageRuntime => connection is not PairedEstateConnection;
+
+    internal bool RelayRefreshDue => connection is PairedEstateConnection paired && paired.Connection.RelayRefreshDue(DateTimeOffset.UtcNow);
 
     /// <summary>Where the daemon serves.</summary>
     public string RuntimeWhere => connection?.Where ?? string.Empty;
@@ -270,6 +310,57 @@ public sealed partial class ShellViewModel : Observable
     /// <summary>Bottom panel visibility.</summary>
     public bool BottomVisible => layout.BottomVisible;
 
+    private async Task OpenPairedEstateCoreAsync(string id, CancellationToken cancellationToken)
+    {
+        if (pairedConnections.Find(id) is not RuntimeConnection target)
+        {
+            Status = "This machine has no connection with that id. Check the paired connections and select one to open.";
+            return;
+        }
+
+        ClearPairedTargetViews();
+        connection?.Dispose();
+        updatePin = default;
+        UpdateNotice = string.Empty;
+        connection = new PairedEstateConnection(target, pairedConnections);
+        EstateOpened();
+        await RefreshCoreAsync(cancellationToken).ConfigureAwait(true);
+    }
+
+    private void ClearPairedTargetViews()
+    {
+        InvalidateCompanions();
+        Documents.Clear();
+        SelectedDocument = null;
+        Inspector = "Select something to inspect it.";
+        estate = EstateView.From(default(JsonElement), string.Empty);
+        Attention.Clear();
+        Progress.Clear();
+        WorkOrders.Clear();
+        Assignments.Clear();
+        Releases.Clear();
+        Stops.Clear();
+        Standing.Clear();
+        Due.Clear();
+        Decisions.Clear();
+        ActingCandidates.Clear();
+        selectedActing = null;
+        Raise(nameof(SelectedActing));
+        ActingPrincipal = "checking this machine's paired device";
+        actingRole = string.Empty;
+        Freshness = "no view yet";
+        LastPersonObservation = "Last observed by a person: unknown.";
+        StopsAsOf = string.Empty;
+        Raise(nameof(EstateName));
+        Raise(nameof(Pin));
+        Raise(nameof(History));
+        Raise(nameof(HasStops));
+        Raise(nameof(HasStanding));
+        Raise(nameof(HasDue));
+        Raise(nameof(HasDecisions));
+        Raise(nameof(StopsAsOf));
+    }
+
     /// <summary>Opens an estate: connects, starts the daemon when none answers, and refreshes.</summary>
     private async Task OpenEstateCoreAsync(string root, CancellationToken cancellationToken = default)
     {
@@ -286,11 +377,13 @@ public sealed partial class ShellViewModel : Observable
             return;
         }
 
+        if (connection is PairedEstateConnection) ClearPairedTargetViews();
         connection?.Dispose();
         updatePin = default;
         UpdateNotice = string.Empty;
         InvalidateCompanions();
         connection = connect(root);
+        Raise(nameof(CanManageRuntime));
         await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
         Log($"opened {root}: {connection.Mode}");
         if (connection.Api is null)
@@ -306,7 +399,7 @@ public sealed partial class ShellViewModel : Observable
         }
 
         await RefreshCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
-        Raise(nameof(HasEstate));
+        EstateOpened();
     }
 
     /// <summary>Refreshes every view from the runtime.</summary>
@@ -323,7 +416,8 @@ public sealed partial class ShellViewModel : Observable
         Raise(nameof(RuntimeWhere));
         if (connection.Api is null)
         {
-            Status = $"{connection.Root}: {StateLanguage.Label("runtime", "unavailable")}; the last view is kept as cached.";
+            Status = connection is PairedEstateConnection ? $"{connection.Root}: {RuntimeLabel}; {connection.Where}"
+                : $"{connection.Root}: {StateLanguage.Label("runtime", "unavailable")}; the last view is kept as cached.";
             RequestState = "unavailable";
             Freshness = "cached";
             InvalidateCompanions();
@@ -395,7 +489,8 @@ public sealed partial class ShellViewModel : Observable
                 await page.FillAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
             }
             IReadOnlyList<DeviceRow> devices = (await connection.Api.DevicesAsync(cancellationToken: cancellationToken).ConfigureAwait(true));
-            List<DeviceRow> held = devices.Where(d => d.HeldHere && d.Admission.StartsWith("admitted", StringComparison.OrdinalIgnoreCase)).ToList();
+            List<DeviceRow> held = devices.Where(d => (connection is PairedEstateConnection paired
+                ? d.Id == paired.Connection.Device : d.HeldHere) && d.Admission.StartsWith("admitted", StringComparison.OrdinalIgnoreCase)).ToList();
             string? previous = selectedActing?.Id;
             choosingActing = true;
             try
@@ -404,7 +499,7 @@ public sealed partial class ShellViewModel : Observable
 
                 // A principal named with --as gets the device the runtime signs its records with: its first admitted device held
                 // here, in the runtime's own order. Otherwise the chosen device stays chosen while it is held, or the first is.
-                selectedActing = ActingOverride is not null
+                selectedActing = connection is not PairedEstateConnection && ActingOverride is not null
                     ? held.FirstOrDefault(d => d.Principal == ActingOverride)
                     : held.FirstOrDefault(d => d.Id == previous) ?? held.FirstOrDefault();
                 Raise(nameof(SelectedActing));
@@ -473,7 +568,9 @@ public sealed partial class ShellViewModel : Observable
             Log("principal lookup failed: " + exception.Message);
         }
 
-        ActingPrincipal = selectedActing is not null && selectedActing.Principal == id
+        ActingPrincipal = connection is PairedEstateConnection paired
+            ? $"{name} (device {paired.Connection.Device})"
+            : selectedActing is not null && selectedActing.Principal == id
             ? $"{name} (device {selectedActing.Name ?? selectedActing.Id})"
             : (await SignaturesRequiredAsync(cancellationToken: cancellationToken).ConfigureAwait(true))
                 ? $"{name} (named with --as; no admitted device of this principal is held here, so writes will be refused)"
@@ -538,7 +635,7 @@ public sealed partial class ShellViewModel : Observable
 
     private async Task StartRuntimeCoreAsync(CancellationToken cancellationToken = default)
     {
-        if (connection is null)
+        if (connection is null || !CanManageRuntime)
         {
             return;
         }
@@ -550,7 +647,7 @@ public sealed partial class ShellViewModel : Observable
     /// <summary>Asks the daemon to stop and refreshes.</summary>
     private async Task StopRuntimeCoreAsync(CancellationToken cancellationToken = default)
     {
-        if (connection is null)
+        if (connection is null || !CanManageRuntime)
         {
             return;
         }
@@ -563,7 +660,7 @@ public sealed partial class ShellViewModel : Observable
     /// <summary>Shows the install plan without installing; the runtime workspace, when open, records that the plan was shown.</summary>
     private async Task ShowInstallPlanCoreAsync(CancellationToken cancellationToken = default)
     {
-        if (connection is null)
+        if (connection is null || !CanManageRuntime)
         {
             return;
         }
@@ -586,7 +683,7 @@ public sealed partial class ShellViewModel : Observable
     private async Task InstallRuntimeCoreAsync(CancellationToken cancellationToken = default)
     {
         RuntimeDocument page = (await OpenRuntimeCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true));
-        if (connection is null)
+        if (connection is null || !CanManageRuntime)
         {
             return;
         }
@@ -608,7 +705,7 @@ public sealed partial class ShellViewModel : Observable
     private async Task UninstallRuntimeCoreAsync(CancellationToken cancellationToken = default)
     {
         RuntimeDocument page = (await OpenRuntimeCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true));
-        if (connection is null)
+        if (connection is null || !CanManageRuntime)
         {
             return;
         }
@@ -638,6 +735,7 @@ public sealed partial class ShellViewModel : Observable
     private async Task FillRuntimeAsync(RuntimeDocument page, CancellationToken cancellationToken = default)
     {
         page.Label = RuntimeLabel;
+        page.CanManage = CanManageRuntime;
         page.Where = RuntimeWhere;
         page.Acting = ActingPrincipal;
         HealthResponse? health = connection?.Api is null ? null : (await TryAsync(async () => (await connection.Api.HealthAsync(cancellationToken: cancellationToken).ConfigureAwait(true))).ConfigureAwait(true));

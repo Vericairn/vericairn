@@ -87,9 +87,9 @@ internal static class LocalNetworkTransport
 
     private static async Task<Stream> ConnectRelayAsync(RuntimeConnection connection, RelayRoute route, Func<Uri, CancellationToken, Task<WebSocket>>? connect, CancellationToken cancellationToken)
     {
-        if (!RelayProtocol.TryUrl(route.Url, out Uri? url) || route.Ticket.Device != connection.Device)
+        if (!RelayProtocol.TryUrl(route.Url, out Uri? url) || route.Ticket?.Device != connection.Device)
         {
-            throw new RuntimeConnectionException("The runtime's relay route is unavailable for this device.");
+            throw new IOException("The runtime's relay route is unavailable for this device.");
         }
 
         WebSocket socket = connect is null
@@ -100,7 +100,7 @@ internal static class LocalNetworkTransport
             await RelayProtocol.SendAsync(socket, new("join", Ticket: route.Ticket), cancellationToken).ConfigureAwait(false);
             if (await RelayProtocol.ReceiveAsync(socket, cancellationToken).ConfigureAwait(false) is not { Kind: "joined" })
             {
-                throw new RuntimeConnectionException("The relay refused the ticket or the runtime is unavailable.");
+                throw new IOException("The relay refused the ticket or the runtime is unavailable.");
             }
 
             return new RelayStream(socket);

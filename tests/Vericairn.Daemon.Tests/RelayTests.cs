@@ -522,6 +522,55 @@ public class RelayTests
         await Assert.ThrowsAnyAsync<HttpRequestException>(() => remote.HealthAsync(TestStop));
     }
 
+    [Fact]
+    public async Task KeptConnectionPrefersDirectRenewsThroughRelayAndReportsRuntimeLoss()
+    {
+        await using var relay = new InProcessRelay(TimeProvider.System);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(systemClock: true,
+            relay: new Uri("https://relay.invalid"), connectRelay: (_, _) => Task.FromResult(relay.Connect()),
+            log: message => { if (message == "relay registration current") ready.TrySetResult(); });
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), TestStop);
+
+        RuntimeConnection phone = harness.Pair(harness.Estate.BuilderId);
+        RelayRoute first = Assert.IsType<RelayRoute>(phone.Relay);
+        Assert.Contains("relay", phone.Profiles);
+        Assert.Equal(first, harness.Connections.Find(phone.Id)!.Relay);
+        bool relayReachable = true;
+        var clock = new ManualTime(DateTimeOffset.FromUnixTimeSeconds(first.Ticket.Expires - 1800));
+        var store = new RuntimeConnections(harness.DeviceHome, harness.DeviceKeys)
+        {
+            Clock = clock,
+            ConnectRelay = (_, _) => relayReachable ? Task.FromResult(relay.Connect())
+                : Task.FromException<WebSocket>(new IOException("The relay is unavailable.")),
+        };
+
+        ConnectionStatus direct = await store.ProbeAsync(phone, cancellationToken: TestStop);
+        Assert.Equal(ConnectionStates.Current, direct.State);
+        Assert.Equal(ConnectionPaths.Direct, direct.Path);
+        RelayRoute directTicket = Assert.IsType<RelayRoute>(direct.Connection.Relay);
+        Assert.True(directTicket.Ticket.Counter > first.Ticket.Counter);
+
+        RuntimeConnection away = phone with { Address = "127.0.0.1:1" };
+        ConnectionStatus relayed = await store.ProbeAsync(away, cancellationToken: TestStop);
+        Assert.Equal(ConnectionStates.Current, relayed.State);
+        Assert.Equal(ConnectionPaths.Relayed, relayed.Path);
+        RelayRoute relayedTicket = Assert.IsType<RelayRoute>(relayed.Connection.Relay);
+        Assert.True(relayedTicket.Ticket.Counter > directTicket.Ticket.Counter);
+        Assert.Equal(relayedTicket, store.Find(phone.Id)!.Relay);
+        using (VericairnClient client = store.Connect(away))
+        {
+            Assert.Equal(phone.Estate, (await client.HealthAsync(TestStop)).Estate);
+            Assert.ThrowsAny<HttpRequestException>(client.Shutdown);
+        }
+
+        relayReachable = false;
+        ConnectionStatus unavailable = await store.ProbeAsync(away, cancellationToken: TestStop);
+        Assert.Equal(ConnectionStates.Unavailable, unavailable.State);
+        Assert.Equal(ConnectionPaths.Relayed, unavailable.Path);
+        Assert.Equal(relayed.Connection.LastCurrent, unavailable.Connection.LastCurrent);
+    }
+
     private sealed class InProcessRelay(TimeProvider clock, RelayLimits? limits = null) : IAsyncDisposable
     {
         private readonly RelayServer server = new(clock, limits);

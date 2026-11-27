@@ -34,6 +34,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public Exception? PairFailure { get; set; }
 
     public Queue<(string State, string Message)> Checks { get; } = new();
+    public string? ConnectionPath { get; set; }
 
     public IReadOnlyList<RuntimeConnection> List() => Kept;
 
@@ -97,7 +98,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public Task<ConnectionStatus> ProbeAsync(RuntimeConnection connection, CancellationToken cancellationToken)
     {
         (string state, string message) = Checks.Count > 0 ? Checks.Dequeue() : (ConnectionStates.Current, "The runtime proved its identity and answered.");
-        var observed = new ConnectionObservation(state, "2026-11-01T12:00:00Z", message);
+        var observed = new ConnectionObservation(state, "2026-11-01T12:00:00Z", message) { Path = ConnectionPath };
         RuntimeConnection updated = connection with { Observed = observed, LastCurrent = state == ConnectionStates.Current ? observed : connection.LastCurrent };
         Kept[Kept.FindIndex(c => c.Id == connection.Id)] = updated;
         return Task.FromResult(new ConnectionStatus(updated, state, message));

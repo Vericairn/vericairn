@@ -84,7 +84,7 @@ public sealed partial class RemoteViewModel
 
     private async Task ReadPolicyAsync(AttentionNotice notice, bool handoff)
     {
-        if (Selected is not { Current: true, Client: { } api } estate || notice.Policy is not { } source) return;
+        if (Selected is not { Current: true, Client: not null } estate || notice.Policy is not { } source) return;
         Busy = true;
         policyCurrent = false;
         int epoch = policyEpoch;
@@ -106,6 +106,10 @@ public sealed partial class RemoteViewModel
                 return;
             }
             if (Selected != estate || epoch != policyEpoch) return;
+            (estate.Client as IDisposable)?.Dispose();
+            estate.Client = null;
+            IEstateApi api = estate.Client = connections.Connect(estate.Connection);
+            ShowNode(estate, connection.State, connection.Message);
             string observedAt = Now;
             IReadOnlyList<string> authority = await api.PolicyAccessAsync(estate.Connection.Principal).ConfigureAwait(true);
             if (Selected != estate || epoch != policyEpoch) return;
