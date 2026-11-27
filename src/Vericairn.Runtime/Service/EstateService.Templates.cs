@@ -148,7 +148,7 @@ public sealed partial class EstateService
                 DocumentOutputChange[] outputs = [.. companions.Changes, new(request.Path, null, [.. bytes])];
                 GeneratedOutputStore.Validate(session.Root, outputs);
                 journal = BatchJournal.Begin(session, "Create a template instance and its declaration.", null, [record], outputs);
-                session.Write(record);
+                StoreWithExposure(record, model);
                 stored = true;
                 GeneratedOutputStore.Apply(session.Root, outputs, [], BeforePublishingDocuments);
                 journal.Close();

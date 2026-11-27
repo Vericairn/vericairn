@@ -1065,12 +1065,14 @@ the estate launches and observes the run, and the command returns.
 
 **Reviewing repository commits (0.9.5).** Use `vericairn sources render-review <resource> --base <commit> --head
 <commit>` with the repository's registered clone. Read the patches in commit order. The render includes intermediate
-commits even when later commits undo those changes. Omit `--base` for the repository's one baseline, which accepts its
-existing history by its remote, root and head. The command writes nothing. Its `--json` response includes the exact
+commits even when later commits undo those changes. Omit `--base` for the repository's one baseline, which accepts
+its history at the head observed on this machine at registration or adoption by its remote and root. The command
+writes nothing. Its `--json` response includes the exact
 `subject`, `range` and `renderedHash` to use in a format-3 `records new review` with outcome `pass`. A review covers
 commits when the runtime observed its write, the exact rendering still matches, and a person's presence-backed
-signature counts as a cut. Earlier reviews without `range` cover no commits. Recognition of commits a qualified
-clean run writes is planned with confinement qualification.
+signature counts as a cut. Earlier reviews without `range` cover no commits. A qualified clean edit run can cover the
+exact commit created by the worker at settlement, when the runtime observes that settlement and the earlier checkout
+and scope audit satisfy the gate.
 
 **Preparing a workspace before the agent starts.** Use a configured setup command to install dependencies before each
 launch. Use a preparation alone to inspect the branch and brief before a run.

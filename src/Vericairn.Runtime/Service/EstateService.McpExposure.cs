@@ -59,6 +59,9 @@ public sealed partial class EstateService
     private bool McpWithholds(EstateModel model, RecordEnvelope record) =>
         McpActive && OutsideRecord(McpOrigins(model), record);
 
+    private bool McpOwnWrite(EstateModel model, RecordEnvelope record) => McpRun(model) is { } run && run.Principal == record.By
+        && RunMcpBinding.OwnWrite(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id), record.Id, record.ComputedHash);
+
     private Problem? McpViewProblem(EstateModel model, IEnumerable<RecordEnvelope>? records = null) =>
         McpActive && (records ?? model.Records).Any(record => McpWithholds(model, record))
             ? McpExposure("This view includes outside-derived records.") : null;

@@ -15,6 +15,7 @@ public sealed partial class ToolRegistry
     /// <summary>List read-only resources from the runtime's current catalogue, without retaining bodies or permission.</summary>
     public async Task<JsonObject> ResourcesListAsync(CancellationToken cancellationToken = default)
     {
+        if (RunScope is { } run && (run.BriefOnly || !run.Active())) return new JsonObject { ["resources"] = new JsonArray() };
         ResourcesResponse response = await api.ResourcesAsync(cancellationToken).ConfigureAwait(false);
         if (response.Problem is { Code: "unsupported" }) return new JsonObject { ["resources"] = new JsonArray() };
         if (response.Problem is { } problem) throw ResourceError(problem);
@@ -58,6 +59,7 @@ public sealed partial class ToolRegistry
     /// </summary>
     public async Task<EventFilter> SubscriptionFilterAsync(string uri, CancellationToken cancellationToken = default)
     {
+        if (RunScope?.BriefOnly == true) throw new McpResourceException(-32002, "mcp.record-reach: Resource subscriptions are unavailable at brief reach.");
         ResourceRequest request = ParseResourceUri(uri);
         if (request.Kind == "context")
         {
@@ -134,6 +136,11 @@ public sealed partial class ToolRegistry
     public async Task<JsonObject> ResourceReadAsync(string uri, CancellationToken cancellationToken = default)
     {
         ResourceRequest request = ParseResourceUri(uri);
+        if (RunScope is { } run && !run.Active())
+            throw new McpResourceException(-32002, "mcp.binding: The run MCP binding has ended.");
+        if (RunScope is { BriefOnly: true } scope && (request.Kind != "record"
+            || !scope.Permits("record_get", new JsonObject { ["id"] = request.Key })))
+            throw new McpResourceException(-32002, "mcp.record-reach: The requested resource is outside the run's brief.");
         if (request.Kind is "goal" or "asks")
         {
             return await ViewReadAsync(uri, request, cancellationToken).ConfigureAwait(false);

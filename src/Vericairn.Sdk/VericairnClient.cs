@@ -127,6 +127,12 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
             { BaseAddress = http.BaseAddress, Timeout = Timeout.InfiniteTimeSpan };
     }
 
+    internal void SetRunMcpBinding(string header, string token)
+    {
+        http.DefaultRequestHeaders.Add(header, token);
+        asyncHttp.DefaultRequestHeaders.Add(header, token);
+    }
+
     /// <summary>The endpoint this client talks to.</summary>
     public DaemonEndpoint Endpoint { get; }
 

@@ -61,6 +61,10 @@ public class FlowDecisionRoutingTests
         JsonElement gate = Step(run, goal, "gate");
         Assert.Equal(("done", "taken", "person"), (gate.GetProperty("state").GetString(), gate.GetProperty("decision").GetProperty("state").GetString(), gate.GetProperty("decision").GetProperty("decidedBy").GetString()));
 
+        GoalStepResponse preview = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource) { Check = true });
+        Assert.Equal("release", preview.Step);
+        Assert.Contains(result.ComputedHash, preview.Exposure!.Value.GetRawText(), StringComparison.Ordinal);
+
         // goal step takes the path chosen; the path not chosen ends nothing, and a second decision is refused.
         GoalStepResponse next = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
         Assert.True(next.Ok, next.Message);

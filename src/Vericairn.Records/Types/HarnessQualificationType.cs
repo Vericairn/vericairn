@@ -39,6 +39,7 @@ public sealed class HarnessQualificationType : IRecordType
         new("status", "qualified|revoked", true, "Qualified initially; revoked only by a superseding record preserving launcher, version and probes.", 2),
         new("probes", "object", true, "SHA-256 digests named version, flags, tools, configuration, login and mcp. No raw probe output.", 2),
         new("reach", "object", false, "From 0.9.4 (CODE-82): what a probe in the harness's place reached during qualification, with the harness's environment and working directory: file, a marker planted outside the workspace and the temporary directory (readable, blocked or unknown), and host, a test host on the loopback interface (reachable, blocked or unknown). Unknown is never blocked. Not an admission identity; a revocation may omit it.", 3),
+        new("confinement", "object", false, "From 0.9.5 (RUN-07), checked outcomes for reads and writes outside the workspace and temporary directory, sockets, CLI, network and each key custody on the named platform. The probe digest binds the outcomes to the exact harness version and its qualification probes.", 3),
     ];
 
     /// <summary>What the reach probe found for the marker file.</summary>
@@ -81,6 +82,10 @@ public sealed class HarnessQualificationType : IRecordType
             reach.Enum("host", true, [.. HostReach]);
             reach.NoOtherKeys();
         }
+        if (body.Since(3, "confinement") && body.Nested("confinement", false) is BodyReader confinement)
+        {
+            HarnessConfinementRecord.Validate(body, confinement);
+        }
         body.NoOtherKeys();
         if (!AuthorizedWhen(context.Model, context.Record))
         {
@@ -93,13 +98,17 @@ public sealed class HarnessQualificationType : IRecordType
         else if (context.Find(context.Record.Supersedes) is RecordEnvelope previous)
         {
             if (status != "revoked" || EstateModel.BodyString(previous, "status") != "qualified"
-                || IdentityFields.Any(name => !previous.Body.TryGetProperty(name, out var prior)
-                    || !context.Record.Body.TryGetProperty(name, out var current) || CanonicalJson.Serialize(prior) != CanonicalJson.Serialize(current)))
+                || IdentityFields.Any(name => !SameField(previous, context.Record, name))
+                || body.Has("confinement") && !SameField(previous, context.Record, "confinement"))
             {
                 context.Error("harness-qualification.revision", "A superseding record revokes a qualification and preserves its launcher, version and probe digests; requalification is a new record.");
             }
         }
     }
+
+    private static bool SameField(RecordEnvelope previous, RecordEnvelope current, string name) =>
+        previous.Body.TryGetProperty(name, out var prior) && current.Body.TryGetProperty(name, out var next)
+        && CanonicalJson.Serialize(prior) == CanonicalJson.Serialize(next);
 
     // The author as its line stood just before the record, and the grants as they stood then, each read only from records their authors
     // may write (EstateModel.Authority): a later grant cannot authorize an earlier act, and withdrawing a grant does not rewrite earlier

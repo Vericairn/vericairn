@@ -19,7 +19,17 @@ internal static class ClaudeCodeInventory
     // From 0.9.4 (RUN-04): the built-in web tools a retrieval run adds, and only such a run.
     internal const string RetrievalToolList = "WebFetch,WebSearch";
 
-    internal static string ToolsFor(LaunchContext context) => HarnessInventory.Retrieval(context) ? ToolList + "," + RetrievalToolList : ToolList;
+    private const string ReadTools = "Read,Glob,Grep,TaskOutput,TaskStop,EndConversation";
+
+    internal static string ToolsFor(LaunchContext context) =>
+        (context.Execution is JsonElement execution && execution.TryGetProperty("toolSet", out JsonElement selected) ? selected.GetString() : null) switch
+        {
+            "read-only" => ReadTools,
+            "edit" => ReadTools + ",Write,Edit",
+            "retrieval" => ReadTools + "," + RetrievalToolList,
+            _ when HarnessInventory.Retrieval(context) => ReadTools + "," + RetrievalToolList,
+            _ => ToolList,
+        };
 
     internal static string SettingsFor(LaunchContext context)
     {
@@ -59,8 +69,11 @@ internal static class ClaudeCodeInventory
         // Qualification is of the harness, not the run: the probes keep the base configuration, and a retrieval run's components carry
         // a configuration that names its web tools and their explicit permission.
         bool retrieval = HarnessInventory.Retrieval(context);
-        string runConfiguration = retrieval ? HarnessInventory.Digest(new { configuration, retrieval = RetrievalAdmission.Destination, tools = ToolsFor(context), settings = SettingsFor(context) }) : configuration;
-        List<RunComponent> components = HarnessInventory.Components(context, "claude", "claude-code", version, runConfiguration, ToolList.Split(','), "CLAUDE_CONFIG_DIR", "anthropic-inference",
+        string toolList = ToolsFor(context);
+        string runConfiguration = toolList != ToolList
+            ? HarnessInventory.Digest(new { configuration, tools = toolList, settings = SettingsFor(context) }) : configuration;
+        string[] localTools = toolList.Split(',').Except(RetrievalToolList.Split(','), StringComparer.Ordinal).ToArray();
+        List<RunComponent> components = HarnessInventory.Components(context, "claude", "claude-code", version, runConfiguration, localTools, "CLAUDE_CONFIG_DIR", "anthropic-inference",
             retrieval ? RetrievalToolList.Split(',') : null);
         components.Add(new("claude-code-setting-sources-none", "configuration", "none", HarnessInventory.Digest("none"), runConfiguration, [], ["local"], ["claude-code-configuration"]));
         components.Add(new("claude-code-goal-evaluator", "hook", version, HarnessInventory.Digest(new { version, command = "goal", settings = Settings }), runConfiguration,

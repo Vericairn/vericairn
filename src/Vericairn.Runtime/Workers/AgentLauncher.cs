@@ -89,6 +89,9 @@ public interface IAgentLauncher
     /// <summary>Whether this launcher's standard tool set has an outward channel, excluding inference and explicitly enabled retrieval.</summary>
     bool? StandardToolsSend => null;
 
+    /// <summary>Whether the launcher enforces the selected built-in tool set without a shell.</summary>
+    bool ShelllessToolSets => false;
+
     /// <summary>An explicitly configured default, if the implementation supplies one; never the ambient harness configuration.</summary>
     RunConfiguration? Configuration => null;
 

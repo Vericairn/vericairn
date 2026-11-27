@@ -12,6 +12,7 @@ public sealed partial class ToolRegistry
     /// <summary>Standard MCP prompt descriptors, ordered by category and filtered for the connected principal.</summary>
     public async Task<JsonObject> PromptsListAsync(CancellationToken cancellationToken = default)
     {
+        if (RunScope is { } run && (run.BriefOnly || !run.Active())) return new JsonObject { ["prompts"] = new JsonArray() };
         PromptsResponse response = await api.PromptsAsync(new(actingPrincipal), cancellationToken).ConfigureAwait(false);
         if (response.Problem is { Code: "unsupported" }) return new JsonObject { ["prompts"] = new JsonArray() };
         if (response.Problem is { } problem) throw new InvalidOperationException(problem.Message);
@@ -21,6 +22,8 @@ public sealed partial class ToolRegistry
     /// <summary>Records a prompt use through its admitted target before returning standard MCP messages.</summary>
     public async Task<JsonObject> PromptGetAsync(string name, JsonObject? arguments, CancellationToken cancellationToken = default)
     {
+        if (RunScope is { } run && (run.BriefOnly || run.Triage || !run.Active()))
+            throw new McpResourceException(-32002, "A bound run with this scope cannot record a prompt use.");
         // A recorded prompt use is the operator's judgment, never offered over the network (section 8 of the network design).
         if (network is not null) throw new McpResourceException(-32601, "Method not found: prompts/get.");
         if (!await WritesVisibleAsync(cancellationToken).ConfigureAwait(false) || !await IsOperatorAsync(cancellationToken).ConfigureAwait(false))

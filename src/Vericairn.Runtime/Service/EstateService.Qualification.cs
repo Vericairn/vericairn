@@ -64,6 +64,10 @@ public sealed partial class EstateService
             };
             if (session.Manifest.RecordFormat >= 3)
             {
+                if (HarnessConfinementProbe.Measure(launcher, prepared, observed, body) is JsonObject confinement)
+                {
+                    body["confinement"] = confinement;
+                }
                 // From 0.9.4 (CODE-82): a marker outside the workspace and a test host, read by a probe in the harness's place, with the
                 // harness's environment and working directory; the scratch root holds the workspace and the temporary directory, so the
                 // marker planted there is outside both.
