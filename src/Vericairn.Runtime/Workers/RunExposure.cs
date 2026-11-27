@@ -21,17 +21,25 @@ internal sealed class RunExposure
     private static readonly string[] Required = ["holds", "reads", "sends"];
     private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace with reviewed history and inputs with a cutting review.";
 
+    private bool instructionsUnknown;
+    private bool instructionsUnreviewed;
+
+    public IReadOnlyDictionary<string, string> InstructionFiles { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
     public bool Reads => facts.Any(fact => fact.Kind == "reads" && fact.State != "absent");
 
     public Problem? Refusal
     {
         get
         {
-            if (!Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"))) return null;
-            bool unknown = Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present"));
+            bool combined = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+            if (!combined && !instructionsUnknown && !instructionsUnreviewed) return null;
+            bool unknown = !instructionsUnreviewed && (instructionsUnknown || Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present")));
             string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
-            string message = "Run admission refuses a run that holds private material, reads outside text and can send outward. "
-                + string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}.")) + " " + Remedies;
+            string reason = combined ? "Run admission refuses a run that holds private material, reads outside text and can send outward. " : "";
+            if (instructionsUnknown || instructionsUnreviewed)
+                reason += "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. ";
+            string message = reason + string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}.")) + (combined ? " " + Remedies : "");
             return new Problem(code, message, Findings(code));
         }
     }
@@ -75,6 +83,18 @@ internal sealed class RunExposure
 
     public void Absent(string kind, string name, string source) =>
         facts.Add(new(kind, name, source, "absent", false));
+
+    public void UnknownInstructions(string source)
+    {
+        instructionsUnknown = true;
+        Read("repository instruction file inventory", source, unknown: true, unprobed: true);
+    }
+
+    public void UnreviewedInstruction(string evidence)
+    {
+        instructionsUnreviewed = true;
+        Read("unreviewed instruction file", evidence);
+    }
 
     public void Handoff(RecordEnvelope review) => handoffs.Add(review.Reference);
 

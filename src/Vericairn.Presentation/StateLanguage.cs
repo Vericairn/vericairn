@@ -29,7 +29,7 @@ public static class StateLanguage
         new("result-outcome", [new("none", "no result"), new("completed", "completed, a claim to inspect"), new("partial", "partial"), new("blocked", "blocked", NeedsPerson: true), new("abandoned", "abandoned")]),
         new("operation", [new("not-started", "intent recorded, not started"), new("dispatched", "dispatched, outcome pending", Uncertain: true), new("observed-success", "observed success"), new("known-failure", "known failure"), new("canceled", "canceled before dispatch"), new("uncertain", "uncertain: reconcile before any retry", NeedsPerson: true, Uncertain: true)]),
         new("release", [new("candidate", "candidate, awaiting the operator's acceptance", NeedsPerson: true), new("published", "published"), new("withdrawn", "withdrawn from distribution")]),
-        new("review-independence", [new("self", "self-review"), new("independent-agent", "independent agent review"), new("operator", "operator review")]),
+        new("review-independence", [new("self", "self-review"), new("independent-agent", "independent agent review"), new("operator", "operator review"), new("independent-person", "independent person review")]),
         new("review-outcome", [new("pass", "pass"), new("findings", "findings"), new("fail", "fail")]),
         new("verification", [new("passed", "passed"), new("failed", "failed"), new("unknown", "unknown", Uncertain: true)]),
         new("finding-severity", [new("error", "error"), new("warning", "warning"), new("info", "information")]),

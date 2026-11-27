@@ -78,6 +78,12 @@ public class PolicyGoldenFixtureTests
             ["findings"] = new JsonArray(), ["range"] = new JsonObject { ["base"] = new string('a', 40), ["head"] = new string('b', 40) },
             ["renderedHash"] = "sha256:" + new string('c', 64),
         }, subject: advisories.Reference);
+        lines.Add("review", new JsonObject
+        {
+            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "Reviewed the fixture instructions.",
+            ["findings"] = new JsonArray(),
+            ["files"] = new JsonArray(new JsonObject { ["path"] = "AGENTS.md", ["hash"] = ContentHash.Sha256("fixture instructions"u8), ["commit"] = new string('b', 40) }),
+        }, subject: advisories.Reference);
         EstateModel lineModel = lines.Estate.Load();
         Assert.False(lineModel.Findings.HasErrors, string.Join('\n', lineModel.Findings));
         // A run's assignment names its flow step and pins its inputs.

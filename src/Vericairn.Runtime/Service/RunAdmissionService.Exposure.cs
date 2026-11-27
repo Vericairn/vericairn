@@ -87,12 +87,14 @@ internal sealed partial class RunAdmissionService
         if (resource is null || clone is null || branch is null || Providers.Workspace("git") is not { } workspace)
         {
             exposure.Read("workspace commit history", resource?.Reference.ToString() ?? "workspace repository identity", unknown: true, unprobed: true);
+            exposure.UnknownInstructions(resource?.Reference.ToString() ?? "workspace repository identity");
         }
         else
         {
             (string path, string root) = Workspace(session.Manifest.Estate, branch);
             WorkspaceHistory history = workspace.CheckHistory(clone, branch, @base, path, root);
             exposure.WorkspaceBase = history.Head;
+            CheckInstructions(model, resource, history, exposure);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)

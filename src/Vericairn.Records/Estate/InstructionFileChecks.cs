@@ -3,7 +3,10 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Estate;
 
@@ -227,10 +230,32 @@ internal static class InstructionFileChecks
                 continue;
             }
 
+            ILookup<string, string> reviews = RepositoryInstructionReview.Passing(model, resource)
+                .ToLookup(item => item.File.Path, item => item.File.Hash, StringComparer.Ordinal);
             foreach (string name in names)
             {
+                if (reviews.Contains(name) && CurrentHash(Path.Combine(clone, name)) is string current && reviews[name].Contains(current, StringComparer.Ordinal))
+                    continue;
                 findings.Warning(RepositoryCode, $"resource:{chain[0]}/{name}", RepositoryMessage);
             }
+        }
+    }
+
+    // Only a file named by a signed review is opened here. A link, special file or a read that cannot be bounded remains untrusted.
+    private static string? CurrentHash(string path)
+    {
+        try
+        {
+            using var handle = RegularFileHandle.Open(path, singleLink: true);
+            using var stream = new FileStream(handle, FileAccess.Read);
+            if (stream.Length > 1048576) return null;
+            byte[] bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return stream.ReadByte() == -1 ? ContentHash.Sha256(bytes) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

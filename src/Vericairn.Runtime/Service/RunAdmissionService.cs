@@ -228,6 +228,10 @@ internal sealed partial class RunAdmissionService(
                 return Prepared(request, launcher, configuration, workspaces, configuredRoot, workspace, baseline, preparation, checkpoint, stale, permitted, pending);
             }
 
+            RunExposure admittedExposure = plan.Exposure!;
+            if (PreparedInstructions(workspaces, workspace, admittedExposure) is string beforeSetup)
+                return Refused(ExposureResponse(pending, ExposureChanged(admittedExposure, beforeSetup)));
+
             WorkspaceSetupConfiguration? configured = new WorkerConfigurationStore().ReadSetup(launcher.Launcher, plan.RepositoryIds);
             if (configured is not null)
             {
@@ -242,7 +246,8 @@ internal sealed partial class RunAdmissionService(
                     return Refused(RunProblem(pending, "not-started", "refused", $"The workspace setup command did not succeed ({setup.Facts}); run it in the workspace yourself to see its output. Nothing was recorded."));
                 }
 
-                workspaces.CheckPreparedHistory(workspace);
+                if (PreparedInstructions(workspaces, workspace, admittedExposure) is string afterSetup)
+                    return Refused(ExposureResponse(pending, ExposureChanged(admittedExposure, afterSetup)));
                 WorkspacePreparation.Check(workspaces, workspace, workspace.Commit, baseline, permitted, "after its setup command");
                 brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
 
@@ -371,11 +376,8 @@ internal sealed partial class RunAdmissionService(
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, currentExposure.Document) || currentExposure.WorkspaceBase != workspace.Commit)
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure)));
-            try { workspaces.CheckPreparedHistory(workspace); }
-            catch (ProviderRefusedException exception)
-            {
-                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, exception.Message)));
-            }
+            if (PreparedInstructions(workspaces, workspace, currentExposure) is string changedInstructions)
+                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, changedInstructions)));
             if (session.Manifest.RecordFormat >= 3) plan.Selection["exposure"] = currentExposure.Document;
 
             IReadOnlyList<(string Code, string Message)> refusals = goal is null ? [("operation.goal", $"Goal {plan.Goal} is gone.")] : AgentRuns.StartRefusals(model, goal, plan.Assignment.Id, Element(plan.Cap));
@@ -584,7 +586,10 @@ internal sealed partial class RunAdmissionService(
                 throw new ProviderRefusedException("The effective inventory or model resolution changed after admission; no harness was dispatched.");
             }
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
-            admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
+            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base);
+            if (dispatchExposure.Refusal is Problem refused) throw new ProviderRefusedException(refused.Message);
+            if (PreparedInstructions(admitted.Workspaces, admitted.Workspace, dispatchExposure) is string changedInstructions)
+                throw new ProviderRefusedException(changedInstructions);
             lapsed = Lapsed(dispatchModel, plan.Agent);
             if (lapsed.Count == 0)
             {

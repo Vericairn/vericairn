@@ -7,6 +7,7 @@ using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Protocol;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -21,24 +22,28 @@ internal sealed class SourcesRenderReviewCommand : Command
         var repository = new Argument<string>("resource") { Description = "The current repository resource's id." };
         var head = new Option<string>("--head") { Description = "The exact reviewed head commit.", Required = true };
         var start = new Option<string?>("--base") { Description = "The exact base commit. Omit only to render the repository's one baseline." };
+        var instructions = new Option<bool>("--instructions") { Description = "Render each instruction file's path, exact hash and bytes at the head." };
         Arguments.Add(repository);
         Options.Add(head);
         Options.Add(start);
+        Options.Add(instructions);
         SetAction(result => Execute(context, result.GetValue(context.EstateOption)!, result.GetValue(repository)!,
-            result.GetValue(head)!, result.GetValue(start), result.GetValue(context.JsonOption)));
+            result.GetValue(head)!, result.GetValue(start), result.GetValue(instructions), result.GetValue(context.JsonOption)));
     }
 
-    private static int Execute(CommandContext context, string root, string resource, string head, string? @base, bool json)
+    private static int Execute(CommandContext context, string root, string resource, string head, string? @base, bool instructions, bool json)
     {
         if (!Patterns.GitObjectId.IsMatch(head) || @base is not null && !Patterns.GitObjectId.IsMatch(@base))
             return context.Fail("A repository review names complete lower-case Git commit ids.");
+        if (instructions && @base is not null)
+            return context.Fail("Render instruction files at an exact head without a commit range base.");
         return context.WithApi(root, api =>
         {
             if (api.Record(resource) is not { Type: "resource", Current: true } response
                 || RecordParser.Parse(Encoding.UTF8.GetBytes(response.Envelope.GetRawText()), "resource", new FindingList(), checkFormatting: false) is not { } repository
                 || EstateModel.BodyString(repository, "kind") != "repository")
                 return context.Fail($"No current repository resource has id {resource}.");
-            string? clone = RepositoryClones.Find(api.Health().Estate, resource);
+            string? clone = FindClone(api, repository);
             if (clone is null)
                 return context.Fail($"Register this machine's clone of resource {resource} with sources clone before rendering its review.");
             if (ProviderRegistry.Current.Workspace("git") is not { } workspace)
@@ -48,6 +53,7 @@ internal sealed class SourcesRenderReviewCommand : Command
             if (history.Problem is string problem) return context.Fail(problem);
             if (!RepositoryCommitCoverage.MatchesRepository(repository, history))
                 return context.Fail("The clone's observed origin or root does not match the repository resource.");
+            if (instructions) return RenderInstructions(context, repository, history, head, json);
             if (@base is not null && (@base == head || !history.Parents.ContainsKey(@base)))
                 return context.Fail("The review's base is an ancestor of the head and precedes it.");
 
@@ -88,5 +94,48 @@ internal sealed class SourcesRenderReviewCommand : Command
 
             return CommandContext.Clean;
         });
+    }
+
+    private static string? FindClone(IEstateApi api, RecordEnvelope repository)
+    {
+        IReadOnlyDictionary<string, string> clones = RepositoryClones.All(api.Health().Estate);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { repository.Id };
+        string? revision = repository.Id;
+        string? previous = repository.Supersedes;
+        while (revision is not null)
+        {
+            if (clones.GetValueOrDefault(revision) is string clone && Directory.Exists(clone)) return clone;
+            if (previous is null || !seen.Add(previous) || api.Record(previous) is not { Type: "resource" } record) return null;
+            revision = previous;
+            previous = record.Envelope.TryGetProperty("supersedes", out JsonElement supersedes) && supersedes.ValueKind == JsonValueKind.String
+                ? supersedes.GetString() : null;
+        }
+        return null;
+    }
+
+    private static int RenderInstructions(CommandContext context, RecordEnvelope repository, WorkspaceHistory history, string head, bool json)
+    {
+        if (history.ReadInstructionFiles?.Invoke(head) is not { Problem: null } inventory)
+            return context.Fail("The commit's instruction files could not be safely inventoried.");
+        var files = inventory.Files.OrderBy(file => file.Key, StringComparer.Ordinal)
+            .Select(file => new { path = file.Key, hash = ContentHash.Sha256(file.Value), commit = head }).ToArray();
+        string subject = $"resource:{repository.Id}:{repository.ComputedHash}";
+        if (json)
+        {
+            var rendering = files.Select(file => new { file.path, bytes = inventory.Files[file.path] });
+            context.Output.WriteLine(JsonSerializer.Serialize(new { subject, files, rendering }));
+        }
+        else
+        {
+            context.Output.WriteLine("Repository " + subject);
+            foreach (var file in files)
+            {
+                context.Output.WriteLine($"{file.path} {file.hash} at {file.commit}");
+                // JSON quoting keeps control characters in repository text out of the terminal.
+                foreach (string line in Encoding.UTF8.GetString(inventory.Files[file.path]).Split('\n'))
+                    context.Output.WriteLine(JsonSerializer.Serialize(line));
+            }
+        }
+        return CommandContext.Clean;
     }
 }
