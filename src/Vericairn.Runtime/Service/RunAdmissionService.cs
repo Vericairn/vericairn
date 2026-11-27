@@ -133,6 +133,8 @@ internal sealed partial class RunAdmissionService(
 
             plan = planned;
             RunExposure exposure = Exposure(model, plan, launcher, request.Base);
+            if (exposure.CheckoutProblem is string checkoutProblem)
+                return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
             {
                 deferredConfinement = !prepareOnly && !exposure.HasInstructionRefusal && launcher is IHarnessConfinementProbe
@@ -624,23 +626,25 @@ internal sealed partial class RunAdmissionService(
             HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow());
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
-            MachineDeviceInventory custody = MachineDeviceInventory.Read();
-            lapsed = custody.Refusals(dispatchModel, plan.Agent);
-            if (lapsed.Count != 0) return null;
-            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components, custody);
+            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components, plan.Exposure?.Custody);
             if (dispatchExposure.Refusal is Problem refused) throw new ProviderRefusedException(refused.Message);
-            if (session.Manifest.RecordFormat >= 3)
-            {
-                if (dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
-                    throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
-                if (!dispatchExposure.MachineDevices.SequenceEqual(plan.Exposure?.MachineDevices ?? [], StringComparer.Ordinal)
-                    || !dispatchExposure.ListedDevices.SequenceEqual(plan.Exposure?.ListedDevices ?? [], StringComparer.Ordinal))
-                    throw new ProviderRefusedException("The machine's device custody changed after intent; no harness was dispatched.");
-            }
+            if (session.Manifest.RecordFormat >= 3 && dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
+                throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
             if (PreparedInstructions(admitted.Workspaces, admitted.Workspace, dispatchExposure) is string changedInstructions)
                 throw new ProviderRefusedException(changedInstructions);
             admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
+
+            MachineDeviceInventory custody = MachineDeviceInventory.Read();
+            lapsed = custody.Refusals(dispatchModel, plan.Agent);
+            if (lapsed.Count != 0) return null;
+            if (session.Manifest.RecordFormat >= 3)
+            {
+                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null);
+                if (!dispatchExposure.MachineDevices.SequenceEqual(plan.Exposure?.MachineDevices ?? [], StringComparer.Ordinal)
+                    || !dispatchExposure.ListedDevices.SequenceEqual(plan.Exposure?.ListedDevices ?? [], StringComparer.Ordinal))
+                    throw new ProviderRefusedException("The machine's device custody changed after intent; no harness was dispatched.");
+            }
             // Record timestamps have second precision. Keep identities too, so an earlier attempt in the same second cannot count.
             priorAttempts = dispatchModel.OfType("attempt").Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             // Every subsequent run also starts from a clean checkout of the branch's then-current committed head.
