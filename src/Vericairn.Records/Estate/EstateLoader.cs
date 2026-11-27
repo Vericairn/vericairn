@@ -309,7 +309,9 @@ public static class EstateLoader
 
             foreach (RecordEnvelope record in records.Where(r => r.Format > model.Manifest.RecordFormat))
             {
-                if (ReferenceEquals(record, pending) && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, record)) continue;
+                if (pending is not null && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, pending)
+                    && (ReferenceEquals(record, pending) || InstructionReviewUpgrade.IsRequest(record)
+                        && record.Subject == pending.Reference && record.By == pending.By && record.Format == pending.Format)) continue;
                 findings.Error("record.format-ahead", record.ExpectedPath, $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
             }
         }

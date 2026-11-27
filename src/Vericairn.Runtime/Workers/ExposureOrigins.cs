@@ -21,7 +21,14 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     internal Func<RecordEnvelope, IReadOnlyList<Evidence>>? WrittenEvidence { get; init; }
 
-    private sealed record Interval(AgentRuns.Run Run, HashSet<string> Devices, string? RunDevice, bool Legacy, bool Holds, bool Reads);
+    internal Func<RecordEnvelope, IReadOnlyList<RecordReference>>? SettlementsSeenAtWrite { get; init; }
+
+    private sealed record Interval(AgentRuns.Run Run, RecordEnvelope? Settlement, HashSet<string> Devices, string? RunDevice,
+        bool Legacy, bool Holds, bool Reads)
+    {
+        internal bool AppliesTo(string author, HashSet<string> signers) => signers.Count > 0
+            && (Legacy || signers.Overlaps(Devices) || Run.Principal == author && RunDevice is not null && signers.Contains(RunDevice));
+    }
 
     private readonly Interval[] intervals = Intervals(model);
 
@@ -50,18 +57,20 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                 outside |= ObservedMcpWrites.HasRead(directory);
                 held |= ObservedMcpWrites.HasHeld(directory);
             }
-            return new Interval(run, Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
+            RecordEnvelope? settlement = run.Revisions.FirstOrDefault(revision =>
+                EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled");
+            return new Interval(run, settlement, Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
                 .Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal), Text(exposure, "runDevice"),
                 exposure.ValueKind != JsonValueKind.Object || unverified && devices.ValueKind != JsonValueKind.Array,
                 unverified || held || Counted(exposure, "holds"), unverified || outside || Counted(exposure, "reads"));
         }).ToArray();
     }
 
-    private readonly Dictionary<string, long?> stamps = new(StringComparer.Ordinal);
+    private readonly Dictionary<RecordEnvelope, long?> stamps = new();
 
     private long? Observed(RecordEnvelope record)
     {
-        if (!stamps.TryGetValue(record.Id, out long? stamp)) stamps.Add(record.Id, stamp = observed(record));
+        if (!stamps.TryGetValue(record, out long? stamp)) stamps.Add(record, stamp = observed(record));
         return stamp;
     }
 
@@ -82,11 +91,12 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                     intervals.FirstOrDefault(interval => interval.Run.Intent.Reference.ToString() == evidence.Source)?.Run);
     }
 
-    // The local write keeps positive observations only. It can never confer clean or bound authority on a subsequent reader.
-    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, long stamp, RunMcpBinding? binding = null)
+    // The model immediately before a local write tells which known runs are still open, without comparing clocks.
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, RunMcpBinding? binding = null)
     {
         string[] signers = Signers(record);
-        var evidence = Listed(signers, stamp, record.Id).Select(origin => new Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
+        var evidence = Listed(signers, interval => interval.Run.Id != record.Id && interval.Settlement is null)
+            .Select(origin => new Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
         if (IsAgent(record.By))
         {
             Interval? bound = binding is { } verified && verified.Principal == record.By && signers.Length > 0 && signers.All(signer => signer == verified.Device)
@@ -97,25 +107,39 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         return evidence.Distinct().ToArray();
     }
 
-    internal IEnumerable<Origin> OfNote(string author, IReadOnlyList<string> devices, long? stamp, string? boundRun = null)
+    // A terminal revision already present can bound a local write even if it predates local write tracking or was synced.
+    internal IReadOnlyList<RecordReference> SettlementsAtWrite(RecordEnvelope record, long? stamp) =>
+        SettlementsAtWrite(record.By, record.Signatures.Select(signature => signature.Device), stamp);
+
+    internal IReadOnlyList<RecordReference> SettlementsAtWrite(string author, IEnumerable<string> devices, long? stamp)
     {
-        foreach (Origin origin in Listed(devices.Select(Identity), stamp, null)) yield return origin;
+        HashSet<string> signers = devices.Select(Identity).ToHashSet(StringComparer.Ordinal);
+        return intervals.Where(interval => interval.Settlement is not null && interval.AppliesTo(author, signers)
+                && (stamp is null || Observed(interval.Settlement) is not long end || stamp <= end))
+            .Select(interval => interval.Settlement!.Reference).ToArray();
+    }
+
+    internal IEnumerable<Origin> OfNote(string author, IReadOnlyList<string> devices, long? stamp, string? boundRun = null,
+        IReadOnlyList<RecordReference>? settlements = null, bool writing = false)
+    {
+        bool OpenAtNote(Interval interval) => writing ? interval.Settlement is null : PossiblyOpen(interval, stamp, settlements);
+        foreach (Origin origin in Listed(devices.Select(Identity), OpenAtNote)) yield return origin;
         if (IsAgent(author))
         {
             Interval? bound = boundRun is null ? null : intervals.FirstOrDefault(interval => interval.Run.Id == boundRun
                 && interval.Run.Principal == author && interval.RunDevice is not null && devices.Count == 1 && Identity(devices[0]) == interval.RunDevice
-                && PossiblyOpen(interval.Run, stamp));
+                && OpenAtNote(interval));
             if (bound is null) yield return new("unbound agent " + author, true, true, true);
             else if (bound.Holds || bound.Reads) yield return new(bound.Run.Intent.Reference.ToString(), bound.Holds, bound.Reads, false, bound.Run);
         }
     }
 
-    private IEnumerable<Origin> Listed(IEnumerable<string> devices, long? stamp, string? record)
+    private IEnumerable<Origin> Listed(IEnumerable<string> devices, Func<Interval, bool> possiblyOpen)
     {
         var signers = devices.ToHashSet(StringComparer.Ordinal);
         foreach (Interval interval in intervals)
         {
-            if (interval.Run.Intent.Id == record || !PossiblyOpen(interval.Run, stamp)) continue;
+            if (!possiblyOpen(interval)) continue;
             string source = interval.Run.Intent.Reference.ToString();
             if (signers.Overlaps(interval.Devices)) yield return new(source, interval.Holds, true, false, interval.Run);
             else if (signers.Count > 0 && interval.Legacy) yield return new(source, true, true, true, interval.Run);
@@ -133,6 +157,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         bool agent = IsAgent(record.By);
         string[] signers = Signers(record);
         bool attributed = false;
+        IReadOnlyList<RecordReference>? settlements = SettlementsSeenAtWrite?.Invoke(record);
         foreach (Interval interval in intervals)
         {
             AgentRuns.Run run = interval.Run;
@@ -140,7 +165,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             bool listed = signers.Any(interval.Devices.Contains);
             bool ownsDevice = agent && run.Principal == record.By && interval.RunDevice is not null && signers.Contains(interval.RunDevice, StringComparer.Ordinal);
             bool legacy = interval.Legacy && signers.Length > 0;
-            if ((!listed && !ownsDevice && !legacy) || !PossiblyOpen(run, Observed(record))) continue;
+            if ((!listed && !ownsDevice && !legacy) || !PossiblyOpen(interval, Observed(record), settlements, record)) continue;
 
             string source = run.Intent.Reference.ToString();
             if (listed)
@@ -172,16 +197,20 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private bool PossiblyOpen(AgentRuns.Run run, long? write)
+    private bool PossiblyOpen(Interval interval, long? write, IReadOnlyList<RecordReference>? settlements = null, RecordEnvelope? record = null)
     {
-        long? start = Observed(run.Intent);
-        RecordEnvelope? end = run.Revisions.FirstOrDefault(revision =>
-            EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled");
-        long? stop = end is null ? null : Observed(end);
+        RecordEnvelope intent = interval.Run.Intent;
+        RecordEnvelope? settlement = interval.Settlement;
+        if (settlement is not null && settlements?.Contains(settlement.Reference) == true) return false;
+        if (write is long position && (Observed(intent) is long start && position < start
+            || settlement is not null && Observed(settlement) is long stop && position > stop)) return false;
 
-        // An ambiguous interval is counted, including a signed record from another copy and an unsettled run.
-        return !(write is long position && (start is long first && position < first || stop is long last && position > last));
+        // Without a local observation, an exact record pin can still establish order. The author's time and file mtime cannot.
+        return record is null || !Pins(intent, record) && (settlement is null || !Pins(record, settlement));
     }
+
+    private static bool Pins(RecordEnvelope record, RecordEnvelope earlier) =>
+        record.Subject == earlier.Reference || References(record.Body).Contains(earlier.Reference);
 
     public bool CanCut(RecordEnvelope record)
     {

@@ -58,7 +58,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         runAdmission = new RunAdmissionService(recordAccess, () => Providers, () => WorkerOptions,
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
-            PreparePrompt, ExposureObserved, McpSessionWrites);
+            PreparePrompt, McpSessionWrites);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
@@ -819,7 +819,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
             else
             {
-                MachineDeviceInventory.Remember(id, person, presence);
+                MachineDeviceInventory.Remember(id, person, presence, store.Kind);
             }
 
             return outcome;
@@ -915,7 +915,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
             bool person = model.CurrentPrincipal(EstateModel.BodyString(device!, "principal")!) is { } owner
                 && EstateModel.BodyString(owner, "kind") == "human";
-            MachineDeviceInventory.Remember(identity!, person, presence);
+            MachineDeviceInventory.Remember(identity!, person, presence, next.Kind);
 
             return outcome;
         }
@@ -1878,8 +1878,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // migration; a member that differs in any other way was edited, stays as it is, and the estate check keeps reporting it.
             ImmutableArray<GeneratedMemberUpgrade> regenerated = GeneratedDocumentUpgrade.Prepare(model);
             // From 0.9.4 (FIX-145): whether the release pinned before reads the estate after, decided before anything is applied.
+            bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat);
             UpgradeReadability readability = UpgradeReturns.Check(model, plan, EstateUpgrade.ManifestAfter(session.Manifest, plan),
                 [.. dependency is null ? Array.Empty<string>() : ["record:observation/vericairn-release"],
+                 .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
                 { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, null) };
@@ -1958,6 +1960,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 try
                 {
                     EnableUpgradeWrites();
+                    if (instructionRequestNeeded)
+                    {
+                        (AuthoredRecord? instruction, string? refusal) = InstructionRequest(model, pending);
+                        if (instruction is null) return (null, new Problem("refused", refusal!, []));
+                        (IReadOnlyList<RecordWritten> recorded, Problem? problem) = StoreTogetherLocked([instruction],
+                            "Record the upgrade instruction-file review request.", null);
+                        if (recorded.Count == 0) return (null, problem);
+                    }
                     ReplaceManifest(manifestPath, EstateUpgrade.ManifestAfter(session.Manifest, plan));
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -2008,6 +2018,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             if (model.Manifest.FirstAuthority is null && plan.FirstAuthority is { } firstAuthority)
                 changes.Add($"{EstateLayout.ManifestPath} names admission {firstAuthority}, the root operator's first device admitting itself, as the estate's first authority");
             changes.AddRange(EstateUpgrade.Steps(plan).Select(step => $"{step.Name}: {step.Summary}"));
+            if (instructionRequestNeeded) changes.Add("One operator request records the repository instruction-file inventory for human review.");
             changes.AddRange(context.Staged.Keys.Order(StringComparer.Ordinal).Select(relative => $"{relative} written by the migrations"));
             changes.AddRange(regenerated.GroupBy(m => (m.Destination, m.Earlier, m.Current)).OrderBy(g => g.Key.Destination, StringComparer.Ordinal)
                 .ThenBy(g => g.Key.Earlier, StringComparer.Ordinal).Select(g => $"{g.Key.Destination}: {g.Count()} generated member{(g.Count() == 1 ? string.Empty : "s")} rewritten by {g.Key.Current}; each held exactly the bytes {g.Key.Earlier} wrote for the same sources"));
@@ -2026,6 +2037,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             AuthoredRecord[] proposed = dependency is null ? [migration] : [dependency, migration];
+            if (instructionRequestNeeded)
+            {
+                (AuthoredRecord? instruction, string? refusal) = InstructionRequest(model, migration.Envelope);
+                if (instruction is null)
+                {
+                    UpgradeReturns.Discard(restore.Directory);
+                    return (null, new Problem("refused", refusal!, []));
+                }
+                proposed = [.. proposed, instruction];
+            }
             // In an estate that has adopted history checkpoints the upgrade writes one with trigger upgrade in the same batch, signed by the
             // device then writing (design/release-procedure.md § 7). A checkpoint that cannot be written never blocks the upgrade; the
             // response says why. Migrations that rewrite record files would change what it lists, so none is written with them.
@@ -2108,6 +2129,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 restoreKept = true;
                 foreach (RepositoryObservation baseline in exposureBaselines)
                     RepositoryBaselines.Remember(session.Manifest.Estate, baseline);
+                if (instructionRequestNeeded && !written.Any(record => proposed.Any(proposal => proposal.Envelope.Id == record.Id
+                    && proposal.Envelope.Type == "operator-request")))
+                    return (null, new Problem("reconcile-required", "The migration was recorded but its instruction-file review request was not. Reconcile the interrupted batch and retry the upgrade.", []));
                 UpgradeStage?.Invoke("recorded");
                 try
                 {

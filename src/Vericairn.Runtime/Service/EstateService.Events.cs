@@ -594,7 +594,7 @@ public sealed partial class EstateService
             observedNow.Add(record.Id);
             if (!initialize)
             {
-                long? localWrite = PendingExposureWrite(record);
+                long? localWrite = PendingEventWrite(record);
                 appended.Add(RecordEvent(model, record, localWrite is null ? "found" : "written", relations) with { LocalWrite = localWrite });
             }
         }
@@ -715,18 +715,8 @@ public sealed partial class EstateService
         EventsDerived?.Invoke();
     }
 
-    private long? PendingExposureWrite(RecordEnvelope record) =>
+    private long? PendingEventWrite(RecordEnvelope record) =>
         writtenHere.TryGetValue(record.Id, out var write) && write.Hash == record.ComputedHash ? write.Stamp : null;
-
-    private long? ExposureObserved(EstateModel model, RecordEnvelope record)
-    {
-        if (PendingExposureWrite(record) is long pending) return pending;
-        if (journal is not { } events || !events.Observed(record.Id)) return null;
-        PendingEvent identity = RecordEvent(model, record, "written", null);
-        IReadOnlyList<JournalEntry> matches = events.WithKey(identity.Key, 1);
-        return matches.Count > 0 && matches[0] is { Change: "written" } local && local.Subject.Hash == record.ComputedHash
-            ? local.LocalWrite : null;
-    }
 
     private PendingEvent RecordEvent(EstateModel model, RecordEnvelope record, string change, EventRelations? relations)
     {

@@ -1125,7 +1125,7 @@ public class WorkerTests
         using var run = new RunEstate(keepOperatorKey: true);
         RunResponse refused = run.Start("claude-code", "claude", run.Report("guarded"));
         Assert.False(refused.Ok);
-        Assert.Contains("while another person's device can sign unattended", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("until it establishes that no person's device can sign unattended", refused.Message, StringComparison.Ordinal);
         Assert.Contains($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator ({run.Estate.OperatorId}), a person of this estate: this machine holds its key in file-owner-only custody without its owner's presence", refused.Message, StringComparison.Ordinal);
         Assert.Contains($"the operating-system user {Environment.UserName}", refused.Message, StringComparison.Ordinal);
         Assert.Empty(run.Service.Records("operation"));
@@ -1192,7 +1192,7 @@ public class WorkerTests
         Assert.Contains($"Device {arrived} (Spare laptop, not admitted) of Test Operator", canceled.Message, StringComparison.Ordinal);
         AgentRuns.Run recorded = AgentRuns.Find(run.Estate.Load(), canceled.Run)!;
         Assert.Null(recorded.Target("custodyException"));
-        Assert.Equal($"Cancelled before dispatch: when the harness was about to start, device {arrived} of a person signed without its owner's presence on the machine that ran the worker. Nothing was launched and nothing is charged.", recorded.Latest.Body.GetProperty("observed").GetProperty("summary").GetString());
+        Assert.Equal($"Cancelled before dispatch: the final custody check refused launch (devices {arrived}). Nothing was launched and nothing is charged.", recorded.Latest.Body.GetProperty("observed").GetProperty("summary").GetString());
         Assert.False(File.Exists(run.Report("arrived")));
         Assert.Equal(0, Assert.Single(run.Service.Runs().Goals).InFlight);
         Assert.Equal(0, run.Service.Check().Errors);

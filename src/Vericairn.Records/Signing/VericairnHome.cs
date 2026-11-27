@@ -33,6 +33,19 @@ public static class VericairnHome
             return System.IO.Path.GetFullPath(overridden);
         }
 
+        return DefaultPath();
+    }
+
+    /// <summary>The platform's normal home, even when the active home is overridden.</summary>
+    internal static string DefaultPath()
+    {
+        string? xdg = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? null : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        return string.IsNullOrWhiteSpace(xdg) ? PlatformDefaultPath() : System.IO.Path.GetFullPath(System.IO.Path.Combine(xdg, "vericairn"));
+    }
+
+    /// <summary>The regular user-profile location, independent of environment overrides.</summary>
+    internal static string PlatformDefaultPath()
+    {
         if (OperatingSystem.IsWindows())
         {
             return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vericairn");
@@ -44,8 +57,7 @@ public static class VericairnHome
             return System.IO.Path.Combine(home, "Library", "Application Support", "Vericairn");
         }
 
-        string? xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        return System.IO.Path.Combine(string.IsNullOrWhiteSpace(xdg) ? System.IO.Path.Combine(home, ".config") : xdg, "vericairn");
+        return System.IO.Path.Combine(home, ".config", "vericairn");
     }
 
     /// <summary>The platform name recorded in device records.</summary>

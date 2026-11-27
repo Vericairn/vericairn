@@ -50,6 +50,7 @@ public sealed class GoalStepCheckTests
         Assert.NotNull(check.Basis.Configuration);
         JsonElement exposure = Assert.IsType<JsonElement>(check.Exposure);
         Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("unprobed").GetBoolean());
+        Assert.Contains(exposure.GetProperty("labels").EnumerateArray(), label => label.GetString() == "launcher tool inventory is unprobed until launch preflight");
 
         var model = run.Estate.Load();
         string order = model.ById[goal].Body.GetProperty("plan").GetProperty("workOrders")[0].GetString()!;

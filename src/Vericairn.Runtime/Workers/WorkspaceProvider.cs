@@ -24,7 +24,13 @@ public sealed record WorkspaceHistory(string? Head, IReadOnlyList<string> Commit
 
     /// <summary>Renders a range of inventoried commits in the workspace's isolated Git view, when implemented.</summary>
     public Func<string, string, string?>? RenderRange { get; init; }
+
+    /// <summary>Reads the exact bytes of instruction files in an inventoried commit.</summary>
+    public Func<string, WorkspaceInstructions>? ReadInstructionFiles { get; init; }
 }
+
+/// <summary>Regular instruction files and any reason the committed inventory is incomplete.</summary>
+public sealed record WorkspaceInstructions(IReadOnlyDictionary<string, byte[]> Files, string? Problem);
 
 /// <summary>The commits the worker could personally observe at settlement.</summary>
 public sealed record WorkspaceCommits(string Base, string Head);
@@ -87,8 +93,16 @@ public interface IWorkspaceProvider
     WorkspaceHistory CheckCommitHistory(string clone, string head) =>
         new(null, [], [], "This workspace provider cannot verify the exact commits of a repository review.");
 
+    /// <summary>Reads the registered clone's committed head for the upgrade instruction review request.</summary>
+    WorkspaceHistory CheckCloneHistory(string clone) =>
+        new(null, [], [], "This workspace provider cannot verify the clone's committed head.");
+
     /// <summary>Refuses a prepared checkout no longer matching its isolated Git history.</summary>
     void CheckPreparedHistory(PreparedWorkspace workspace) { }
+
+    /// <summary>Verifies the prepared checkout still contains exactly the instruction files whose bytes were admitted.</summary>
+    string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) =>
+        "This workspace provider cannot verify the prepared instruction files.";
 
     /// <summary>The exact base and head of a completed workspace audit. Absence establishes no commit coverage.</summary>
     WorkspaceCommits? SettlementCommits(PreparedWorkspace workspace) => null;

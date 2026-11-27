@@ -290,7 +290,7 @@ public sealed class FileKeyStore : IDeviceKeyStore
 [SupportedOSPlatform("windows")]
 public sealed class CngKeyStore : IDeviceKeyStore
 {
-    private const string Prefix = "vericairn-device-";
+    internal const string Prefix = "vericairn-device-";
     private readonly string aliases;
 
     /// <summary>Creates the store; rotated devices keep the name of their current key in an alias file under the home directory.</summary>

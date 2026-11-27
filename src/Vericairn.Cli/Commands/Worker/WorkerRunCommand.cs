@@ -8,7 +8,7 @@ namespace Vericairn.Cli;
 internal sealed class WorkerRunCommand : Command
 {
     public WorkerRunCommand(CommandContext context)
-        : base("run", "Run a coding agent on an assignment: refused while the goal is not active or its budget is spent, while a device of an operator or the goal's sponsor signs here without presence and the sponsor recorded no custody exception in force for the goal, or when the launcher cannot run; otherwise the workspace is prepared, the intent recorded with the cap, the harness launched with the brief and the MCP server, observed, and its usage recorded once it exits.")
+        : base("run", "Run a coding agent on an assignment. The worker checks the active goal and its budget, this machine's device custody, and the run's holds, reads and sends before preparing a workspace and recording the intent. It launches the harness with the brief and MCP server, then observes the run and records its usage.")
     {
         var operations = new WorkerOperations(context);
         var assignmentArgument = new Argument<string>("assignment") { Description = "The assignment the agent carries, whose contributor it is." };
