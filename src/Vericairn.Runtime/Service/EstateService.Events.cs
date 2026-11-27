@@ -399,7 +399,7 @@ public sealed partial class EstateService
                 model.ById.TryGetValue(entry.Subject.Id, out RecordEnvelope? ask) && model.IsCurrent(ask) &&
                 global::Vericairn.Records.Estate.Asks.IsWaiting(global::Vericairn.Records.Estate.Asks.State(model, ask).State)))
             {
-                ObserveReminderRead(entry, profile);
+                if (!remoteNotification) ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 return (Envelope(events, entry, principal!), null);
             }
         }

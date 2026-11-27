@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
@@ -112,6 +113,23 @@ public sealed partial class LocalNetworkConnections
             return false;
         }
     }
+
+    /// <inheritdoc />
+    public IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection)
+    {
+        string path = PhoneAlertTimesPath(connection);
+        if (!File.Exists(path)) return [];
+        return JsonSerializer.Deserialize<DateTimeOffset[]>(File.ReadAllText(path), ProtocolJson.Options) is { } times &&
+            times.Length <= EventVocabulary.RemoteNoticesPerWindow
+            ? times : throw new InvalidDataException("The phone's notification allowance could not be read.");
+    }
+
+    /// <inheritdoc />
+    public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times) =>
+        SaveNotificationFile(PhoneAlertTimesPath(connection), JsonSerializer.Serialize(times, ProtocolJson.Options));
+
+    private string PhoneAlertTimesPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory,
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { connection.Estate, connection.Principal }, ProtocolJson.Options))) + ".allowance");
 
     /// <inheritdoc />
     public void SignOut()

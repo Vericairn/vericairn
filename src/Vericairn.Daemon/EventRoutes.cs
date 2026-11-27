@@ -302,7 +302,7 @@ internal static class EventRoutes
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
-                EventBatch batch = subscription.Read();
+                EventBatch batch = delivery is null ? subscription.Read() : subscription.ReadForRemoteDelivery();
                 if (batch.Closed)
                 {
                     // The journal closed without the daemon's stop being signalled: end rather than wait on a journal that never wakes.
@@ -356,6 +356,11 @@ internal static class EventRoutes
                     }
 
                     await WriteAsync(response, text.ToString(), end.Token).ConfigureAwait(false);
+                    if (delivery is not null)
+                    {
+                        foreach (EventEnvelope item in events)
+                            host.Service.ObserveReminderRead(item.Key, item.Kind, item.Subject.Type, RequestAuthenticator.LocalNetworkProfile);
+                    }
                 }
 
                 if (delivery is not null && !delivery.Holding)

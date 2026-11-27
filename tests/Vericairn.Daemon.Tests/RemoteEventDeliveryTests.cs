@@ -143,6 +143,25 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal([latest], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
     }
 
+    [Fact]
+    public void DueOccurrencesHaveTheirOwnKeysAndUseTheOrdinaryDeliveryBudget()
+    {
+        var delivery = new RemoteEventDelivery();
+        var profile = Profile() with { QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")]) };
+        EventEnvelope booked = Event("reminder-advance", "information", "window", kind: "due");
+        EventEnvelope opening = Event("reminder-start", "information", "window", kind: "due");
+        EventEnvelope information = Event("information", "information", "window");
+
+        Assert.Equal([booked, opening], delivery.Advance([booked, information, opening], profile, Midnight, _ => true));
+        EventEnvelope[] burst = Enumerable.Range(0, RemoteNoticeRate.NoticesPerWindow)
+            .Select(n => Event("another-due-" + n, "information", "another-window", kind: "due")).ToArray();
+        EventEnvelope incident = Event("incident", "incident", "window");
+        Assert.Equal([incident, .. burst.Take(burst.Length - 2)],
+            delivery.Advance([.. burst, incident], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(burst.TakeLast(2), delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Equal([information], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

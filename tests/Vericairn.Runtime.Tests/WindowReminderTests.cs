@@ -134,6 +134,31 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void AProjectedMissedReminderCountsAsObservedOnlyWhenTheNetworkDeliveryWritesIt()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:59:59"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        clock.Now = Utc("17:00:00");
+        service.DeriveEvents();
+
+        const string profile = "local-network";
+        EventSubscription subscription = Assert.IsType<EventSubscription>(service.OpenEvents(before, Due, principal, profile: profile).Subscription);
+        EventEnvelope missed = Assert.Single(subscription.ReadForRemoteDelivery().Events);
+        Assert.Equal("reminder-missed", missed.Subject.Type);
+        Assert.True(service.RemoteNotificationReadable(missed, principal, profile: profile));
+
+        clock.Now = Utc("17:06:00");
+        Assert.Contains(service.AttentionGet(principal).Items, item => item.SubjectType == "observer" && item.State == "silent");
+
+        service.ObserveReminderRead(missed.Key, missed.Kind, missed.Subject.Type, profile);
+        service.DeriveEvents();
+        Assert.DoesNotContain(service.AttentionGet(principal).Items, item => item.SubjectType == "observer" && item.State == "silent");
+    }
+
+    [Fact]
     public async Task TheRuntimeTicksWhileNobodyFollowsTheJournal()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));

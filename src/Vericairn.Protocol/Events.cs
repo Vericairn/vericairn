@@ -101,6 +101,12 @@ public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null,
 /// <summary>The vocabulary of the event envelope and its filters.</summary>
 public static class EventVocabulary
 {
+    /// <summary>How many ordinary Remote notices one person can receive in a rolling delivery window.</summary>
+    public const int RemoteNoticesPerWindow = 12;
+
+    /// <summary>The length of a Remote delivery window, shared by stream and phone presentation.</summary>
+    public static TimeSpan RemoteNoticeWindow { get; } = TimeSpan.FromMinutes(2);
+
     /// <summary>The envelope's format.</summary>
     public const string Format = "vericairn.event/1";
 

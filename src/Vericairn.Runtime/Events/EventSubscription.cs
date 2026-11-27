@@ -100,12 +100,17 @@ public sealed class EventSubscription
     /// </summary>
     public EventBatch Read(int max = 256) => Read(max, []);
 
+    /// <summary>Reads candidates for Remote delivery, which records observation only when the stream writes an admitted notice.</summary>
+    internal EventBatch ReadForRemoteDelivery() => Read(256, [], observeReminders: false);
+
     /// <summary>
     /// Reads as <see cref="Read(int)"/> does and says, for each event delivered, which of <paramref name="selectors"/> it passes
     /// (<see cref="EventBatch.Selected"/>). Selectors only narrow what this subscription delivers: an event its audience check or its
     /// own filter withholds passes none, and nothing tells it from no event.
     /// </summary>
-    public EventBatch Read(int max, IReadOnlyList<EventSelector> selectors)
+    public EventBatch Read(int max, IReadOnlyList<EventSelector> selectors) => Read(max, selectors, observeReminders: true);
+
+    private EventBatch Read(int max, IReadOnlyList<EventSelector> selectors, bool observeReminders)
     {
         ArgumentNullException.ThrowIfNull(selectors);
         if (journal.Closed)
@@ -134,7 +139,7 @@ public sealed class EventSubscription
             if (service.EventReadable(Principal, entry) && matcher.Matches(entry, Principal, service))
             {
                 delivered.Add(EstateService.Envelope(journal, entry, Principal));
-                service.ObserveReminderRead(entry, profile);
+                if (observeReminders) service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();

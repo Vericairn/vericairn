@@ -141,9 +141,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 // receive the same notice without using another slot. Saturated windows postpone every new subject alike.
 internal sealed class RemoteNoticeRate
 {
-    internal const int NoticesPerWindow = 12;
+    internal const int NoticesPerWindow = EventVocabulary.RemoteNoticesPerWindow;
     private const int MaxPeople = 512;
-    private static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan Window = EventVocabulary.RemoteNoticeWindow;
     private readonly Dictionary<string, List<DeliveredNotice>> people = new(StringComparer.Ordinal);
 
     internal bool HasDeliveredState(string person, (string Type, string Id, string Category) subject, DateTimeOffset now)

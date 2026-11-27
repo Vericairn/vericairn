@@ -117,7 +117,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
         RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
-        connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+        connections.SaveNotificationPreferences(account, new("Private", ["incident"]));
         var arrivals = Channel.CreateUnbounded<EventStreamItem>();
         connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
         string[] keys = Enumerable.Range(0, 401).Select(i => $"sha256:{i:x64}").ToArray();
@@ -128,7 +128,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
             await original.RefreshCommand.ExecuteAsync();
             foreach (string key in keys.Take(400))
             {
-                await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(key, account)));
+                await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(key, account) with { Category = "incident" }));
                 Assert.Equal(key, (await PostedAsync(firstPresenter)).Key);
             }
 
@@ -136,8 +136,8 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
             var newPresenter = new TestPresenter();
             var restarted = new RemoteViewModel(connections, presenter: newPresenter);
             await restarted.RefreshCommand.ExecuteAsync();
-            await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(keys[0], account)));
-            await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(keys[400], account)));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(keys[0], account) with { Category = "incident" }));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(keys[400], account) with { Category = "incident" }));
             Assert.Equal(keys[400], (await PostedAsync(newPresenter)).Key);
             Assert.Equal(keys[400], Assert.Single(restarted.Notifications).Key);
             restarted.Selected = null;

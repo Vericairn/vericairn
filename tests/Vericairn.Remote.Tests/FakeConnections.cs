@@ -74,6 +74,14 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
         postedNotification == (connection.Id, tap);
 
+    private readonly Dictionary<(string Estate, string Principal), DateTimeOffset[]> phoneAlertTimes = [];
+
+    public IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection) =>
+        phoneAlertTimes.GetValueOrDefault((connection.Estate, connection.Principal), []);
+
+    public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times) =>
+        phoneAlertTimes[(connection.Estate, connection.Principal)] = times.ToArray();
+
     public void SignOut()
     {
         Kept.Clear();
@@ -83,6 +91,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         rememberedReminders.Clear();
         notificationCheckpoints.Clear();
         recentNotificationKeys.Clear();
+        phoneAlertTimes.Clear();
         postedNotification = null;
     }
 

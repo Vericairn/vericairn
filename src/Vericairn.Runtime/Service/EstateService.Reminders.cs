@@ -23,10 +23,10 @@ public sealed partial class EstateService
     private static readonly TimeSpan ReminderDeliveryGrace = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<string, byte> remindersReadOverNetwork = new(StringComparer.Ordinal);
 
-    internal void ObserveReminderRead(JournalEntry entry, string? profile)
+    internal void ObserveReminderRead(string key, string kind, string subjectType, string? profile)
     {
-        if (entry is { Kind: "due", Subject.Type: ReminderMissed } && profile == "local-network" &&
-            remindersReadOverNetwork.TryAdd(entry.Key, 0))
+        if (kind == "due" && subjectType == ReminderMissed && profile == "local-network" &&
+            remindersReadOverNetwork.TryAdd(key, 0))
             MarkEventsDirty();
     }
 
@@ -204,7 +204,7 @@ public sealed partial class EstateService
 
             if (!quietHours.TryGetValue(window.To, out QuietHoursSetting? quiet))
             {
-                quiet = Communication(window.To).QuietHours;
+                quiet = RemoteCommunication(window.To).QuietHours;
                 quietHours.Add(window.To, quiet);
             }
 

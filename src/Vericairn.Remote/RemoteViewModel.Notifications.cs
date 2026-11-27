@@ -194,6 +194,7 @@ public sealed partial class RemoteViewModel
             IReadOnlyList<string> recentKeys = connections.LoadRecentPhoneNotificationKeys(estate.Connection);
             var recent = new HashSet<string>(recentKeys, StringComparer.Ordinal);
             var recentOrder = new Queue<string>(recentKeys);
+            List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection).ToList();
             string? cursor = savedCursor;
             if (cursor is null)
             {
@@ -269,7 +270,7 @@ public sealed partial class RemoteViewModel
                     .OrderBy(item => item.AsOf, StringComparer.Ordinal))
                 {
                     WindowReminder reminder = item.Reminder!;
-                    string category = reminder.Kind == "reminder-missed" ? "blocked" : "information";
+                    string category = ReminderCategory(reminder);
                     if ((key is null || reminder.EventKey == key) && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
                         !recent.Contains(reminder.EventKey) && !seen.Contains(reminder.EventKey) &&
                         connections.RememberReminder(estate.Connection, reminder.EventKey))
@@ -284,7 +285,7 @@ public sealed partial class RemoteViewModel
                     throw new InvalidDataException("The notification stream did not advance its checkpoint.");
                 string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
                 Notifications = new[] { new RemoteNotification(key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
-                if (presenter is null) return;
+                if (presenter is null || !ReservePhoneAlert(category)) return;
                 var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
                 connections.RememberPhoneNotification(estate.Connection, tap);
                 presenter.Show(tap);
@@ -292,6 +293,18 @@ public sealed partial class RemoteViewModel
                 recent.Add(key);
                 if (recentOrder.Count > RemoteNotification.RecentSystemKeyLimit)
                     recent.Remove(recentOrder.Dequeue());
+            }
+
+            bool ReservePhoneAlert(string category)
+            {
+                IReadOnlyList<string> breakthrough = estate.Observation?.Communication.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough;
+                if (breakthrough.Contains(category, StringComparer.Ordinal)) return true;
+                DateTimeOffset now = clock.GetUtcNow();
+                ordinaryAlerts.RemoveAll(at => now - at >= EventVocabulary.RemoteNoticeWindow);
+                if (ordinaryAlerts.Count >= EventVocabulary.RemoteNoticesPerWindow) return false;
+                ordinaryAlerts.Add(now);
+                connections.SavePhoneAlertTimes(estate.Connection, ordinaryAlerts);
+                return true;
             }
         }
         catch (Exception exception)

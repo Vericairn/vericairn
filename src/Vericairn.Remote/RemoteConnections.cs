@@ -89,6 +89,12 @@ public interface IRemoteConnections
     /// <summary>Whether this exact pairing received the latest posted system alert.</summary>
     bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) => false;
 
+    /// <summary>Restores recent ordinary system alerts for this estate and person on this phone.</summary>
+    IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection) => [];
+
+    /// <summary>Keeps the ordinary system alerts that still count against this person's local delivery allowance.</summary>
+    void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times) { }
+
     /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
     void SignOut() => throw new NotSupportedException("This host cannot sign out.");
 }
