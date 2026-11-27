@@ -65,7 +65,7 @@ public sealed partial class EstateService
         if (RunMcpBinding.Triage(bound.Run) && draft.Type != "triage")
             return new("operation.triage-scope", "Triage is permitted to write only a triage result.", []);
         if (!RunMcpBinding.BriefOnly(bound.Run)) return null;
-        var directory = new RunDirectory(session.Manifest.Estate, bound.Run.Id);
+        var directory = WorkerOptions.OpenRunDirectory(session.Manifest.Estate, bound.Run.Id);
         if (draft.Type == "attempt" && draft.Subject?.Id == bound.Run.Assignment
             || draft.Type is "result" or "work-progress" && draft.Subject is { } attempt && RunMcpBinding.OwnWrite(directory, attempt.Id, attempt.Hash))
             return null;
@@ -77,7 +77,7 @@ public sealed partial class EstateService
         if (runMcpTicket.Value is not string ticket) return true;
         if (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound) return false;
         if (!RunMcpBinding.BriefOnly(bound.Run)) return true;
-        var directory = new RunDirectory(session.Manifest.Estate, bound.Run.Id);
+        var directory = WorkerOptions.OpenRunDirectory(session.Manifest.Estate, bound.Run.Id);
         return RunMcpBinding.OwnWrite(directory, record.Id, record.ComputedHash)
             || RunMcpBinding.PinnedRecord(directory, bound.Run, record.Id, record.ComputedHash);
     }
@@ -93,7 +93,7 @@ public sealed partial class EstateService
     {
         if (runMcpTicket.Value is not string ticket) return true;
         if (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound) return false;
-        return !RunMcpBinding.BriefOnly(bound.Run) || RunMcpBinding.PinnedOriginal(new RunDirectory(session.Manifest.Estate, bound.Run.Id), bound.Run, pin);
+        return !RunMcpBinding.BriefOnly(bound.Run) || RunMcpBinding.PinnedOriginal(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, bound.Run.Id), bound.Run, pin);
     }
 
     private sealed class RunMcpScope(AsyncLocal<string?> current, string? previous, IDisposable mcp) : IDisposable

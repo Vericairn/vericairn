@@ -22,6 +22,7 @@ internal static class ObservedMcpWrites
 
     internal static void Append(RunDirectory directory, RecordReference record)
     {
+        if (!Ulid.IsValid(record.Id) || !ContentHash.IsValid(record.Hash)) throw new IOException("The bound write has no exact identity.");
         using var file = Open(directory, Writes, FileMode.Append);
         file.Write(JsonSerializer.SerializeToUtf8Bytes(record, ProtocolJson.Options));
         file.WriteByte((byte)'\n');

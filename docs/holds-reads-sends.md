@@ -43,9 +43,11 @@ integration work.
 
 ## Preview and act on a refusal
 
-The worker's custody guard also refuses a launch while it holds a person's unattended signing key. Move
-the worker to an operating-system account without that key, or move the person's key into supported custody
-that requires presence. The worker rechecks custody at intent and before dispatch.
+The worker checks the device custody available to its operating-system user, including keys for other estates.
+A person's unattended signing key, an unclassified unattended key or an inventory it cannot verify can refuse a
+launch. Move the worker to an operating-system account without that key, or move the person's key into supported
+custody that enforces presence. The worker rechecks custody at intent and before dispatch. A sponsor's custody
+exception leaves the launch guard in force.
 
 1. Run `vericairn goal step <goal> --by <principal> --check` with the repository, branch and launcher choices the
    dispatch will use. It presents routing, the proposed brief, sourced exposure, reviewed hand-offs, labels,
@@ -62,10 +64,10 @@ that requires presence. The worker rechecks custody at intent and before dispatc
 
 | Refusal | What to do |
 | --- | --- |
-| `operation.exposure` | The combination is present, or a named repository instruction file lacks its passing human review. Inspect each source. Review exact inputs or uncovered commits where a cut is available, choose a safer workspace, remove sending tools and write credentials, or use qualified confinement. Where instruction bytes are the cause, render and review them before retrying. |
+| `operation.exposure` | The combination is present, or a named repository instruction file lacks its passing human review. Inspect each source. Cover uncovered commits with a repository range review or baseline, remove outside inputs or sending tools the run can do without, remove write credentials, or use qualified confinement. Where instruction bytes are the cause, render and review them before retrying. |
 | `operation.exposure-unknown` | A controlling source is unknown, an instruction inventory could not be verified, or the required qualification or run binding is missing. Resolve the named repository, source, visibility, instruction files, credential access, exact-version qualification or bound run device. A missing fact remains counted. |
 | `operation.triage-scope` | Give the triage run a public workspace, a usable run device, read-only tools and no credential, web tool or outward effect. Select a launcher able to enforce that inventory. |
-| `mcp.exposure` | A session requested outside text, a view would expose it, or a bound run would add a read or hold it cannot combine with its sends. Use an admitted run with permitted scope and an exact context pin, or obtain a cutting review where the runtime supports one. |
+| `mcp.exposure` | A session requested outside text, a view would expose it, or a bound run would add a read or hold it cannot combine with its sends. Use an admitted run with permitted scope and an exact context pin. |
 
 A public estate push checks the range it carries and refuses when it contains outside-derived or unverified
 records. Have a person inspect the exact contents and keep outside free text out of publication. Exposure charging
@@ -96,7 +98,8 @@ Create a dedicated agent device with `devices create --purpose run` and admit it
 its owner-only MCP capability with the run, principal and device. A binding stops serving at exit or settlement.
 Supplying only a run id leaves an ordinary session. The runtime attributes writes to the binding only when the
 named principal and signing device match. The run's settlement retains a capped list and a count of observed
-writes. Same-user access to the retained capability remains a boundary.
+writes. Estate-reach runs can still use ordinary agent devices, whose writes carry unknown session exposure.
+Automatic run-device issuance and admission are planned. Same-user access to the retained capability remains a boundary.
 
 A triager assignment or a step pinning a conversation observation is narrowed to triage where the routing records
 identify it. Its built launch gate requires a public workspace, a bound run device, read-only tools and no
@@ -115,10 +118,16 @@ own does not qualify confined reads.
 ## Review a hand-off
 
 For commit coverage, a cut is a passing review of the exact repository revision and canonical rendering, signed by
-a person with a presence-required admitted key and observed by the runtime that uses the cut. Its journal time
-determines whether the signing device was exposed. A review synced from another clone without that observation
-cannot cut. An agent review or an unattended key cannot cut. Changing the reviewed bytes or range requires
+a person with a presence-required admitted key. The runtime that uses the cut keeps a local write receipt for the
+exact signed record. A reading run stays open from its intent to recorded settlement or reconciliation. Exact record
+references and durable local write order can show that the review fell outside the run. The receipt works with
+the embedded runtime and outlives the event journal. Imported reviews without local write evidence, agent
+reviews and reviews signed with unattended keys cannot cut. Changing the reviewed bytes or range requires
 rechecking the new input.
+
+A legacy run recorded without exposure has unknown device reach. Its possible open interval counts signed
+records as outside-derived. An observed terminal revision bounds the interval for a later local write. Imported
+records remain ambiguous where exact record references and local write evidence do not establish the order.
 
 On a Mac with a Secure Enclave device that requires presence, use `worker runs` to verify that no unconfined
 reading run using that machine is open. If necessary, use `worker stop <run> --by <principal>` and wait for
@@ -219,7 +228,7 @@ agent session remains a read when a run pins it. A full stop for agent pushes an
 confined reads qualify is **planned in GOAL-15 and related checked-change work**. Grant-based dispatch of
 qualified clean runs' observed commits will follow. The current public-estate push guard and run admission apply
 independently. Treating every unlaunched human session's non-MCP writes as outside-derived is **planned**.
-The supported repository review uses the presence and journal conditions above.
+The supported repository review uses the presence and durable local write evidence described above.
 
 The first-party estate's move to launched runs for outward work, isolated read-only outside intake, and live
 launcher qualification is **planned in OPS-25**. Once general record cuts are built, a person can review the exact

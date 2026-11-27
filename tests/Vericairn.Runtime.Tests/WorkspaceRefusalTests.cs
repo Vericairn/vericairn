@@ -221,7 +221,7 @@ public class WorkspaceRefusalTests
         RunResponse refused = run.Start("claude-code", "claude", run.Report("refused"));
 
         Assert.False(refused.Ok);
-        Assert.Contains("while another person's device can sign unattended on this machine", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("until it establishes that no person's device can sign unattended on this machine", refused.Message, StringComparison.Ordinal);
         Assert.False(Directory.Exists(DefaultWorkspace(run)), refused.Message);
         Assert.Empty(run.Service.Records("operation"));
         Assert.False(File.Exists(run.Report("refused")));

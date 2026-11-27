@@ -33,6 +33,9 @@ public sealed partial class EstateService
         internal EstateModel? Model { get; set; }
         internal ExposureOrigins? Origins { get; set; }
 
+        internal bool OwnsWrite(RecordEnvelope record) => Run is not null && Principal == record.By && Device is not null
+            && record.Signatures.Count > 0 && record.Signatures.All(signature => signature.Device == Device);
+
         public void Dispose()
         {
             Closed = true;
@@ -58,6 +61,9 @@ public sealed partial class EstateService
 
     private bool McpWithholds(EstateModel model, RecordEnvelope record) =>
         McpActive && OutsideRecord(McpOrigins(model), record);
+
+    private bool McpOwnWrite(EstateModel model, RecordEnvelope record) => McpRun(model) is { } run && run.Principal == record.By
+        && RunMcpBinding.OwnWrite(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id), record.Id, record.ComputedHash);
 
     private Problem? McpViewProblem(EstateModel model, IEnumerable<RecordEnvelope>? records = null) =>
         McpActive && (records ?? model.Records).Any(record => McpWithholds(model, record))
@@ -98,12 +104,8 @@ public sealed partial class EstateService
             ? run : null;
     }
 
-    private bool McpOwnWrite(EstateModel model, RecordEnvelope record) =>
-        McpRun(model) is { } run
-        && RunMcpBinding.OwnWrite(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id), record.Id, record.ComputedHash);
-
     private static Problem McpExposure(string reason) => new("mcp.exposure",
-        "mcp.exposure: " + reason + " Use an admitted run and an exact context pin, or obtain a cutting review of the exact item.", []);
+        "mcp.exposure: " + reason + " Use an admitted run and an exact context pin.", []);
 
     private Problem? McpReadOutside(EstateModel model, RecordEnvelope source)
     {
@@ -152,8 +154,7 @@ public sealed partial class EstateService
         if (mcpRequest.Value is not { Closed: false } request) return;
         try
         {
-            if (request is { Run: string run, Principal: string principal, Device: string device }
-                && record.By == principal && record.Signatures.Count > 0 && record.Signatures.All(signature => signature.Device == device))
+            if (request.Run is string run && request.OwnsWrite(record))
                 ObservedMcpWrites.Append(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run), record.Reference);
             else
                 session.Live.SetMeta(ExposureOrigins.SessionWriteKey(record), "observed");

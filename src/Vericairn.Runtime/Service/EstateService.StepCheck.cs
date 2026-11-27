@@ -113,6 +113,8 @@ public sealed partial class EstateService
                 },
             }));
             RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries);
+            if (launches)
+                facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
             targetHead = facts.WorkspaceBase;
             if (launches && targetHead is null) localProblem ??= InspectionProblem("The target workspace's committed head could not be established.");
             Problem? runEffects = facts.Refusal;
