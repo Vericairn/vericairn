@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
@@ -15,6 +16,34 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class RunExposureAdmissionTests
 {
+    [Fact]
+    public void TheBrowserChannelsOfAnEffectComeFromItsNestedRoute()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        JsonObject flow = FlowFixture.Song();
+        JsonObject upload = FlowFixture.Step("upload", "effect", "writer", done: new JsonArray(FlowFixture.Marker("UPLOADED")));
+        upload["effect"] = new JsonObject { ["route"] = "browser" };
+        flow["steps"] = new JsonArray(upload);
+        string goal = FlowStepRoutingTests.Run(run, flow);
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope selected = model.ById[goal];
+        RecordEnvelope order = WorkView.FindOrder(model, "SONG-1")!;
+        var assignment = new RecordEnvelope("assignment", run.Assignment, selected.At, run.Estate.OperatorId, order.Reference, null,
+            RunEstate.Json("""{"step":{"key":"upload"}}"""), order.ComputedHash, order.ComputedHash, [], 3);
+
+        RunExposure exposure = RunAdmissionServiceTests.Admission(run, new object())
+            .Exposure(model, assignment, order, selected, null, null, launches: false);
+
+        JsonElement[] facts = JsonSerializer.SerializeToElement(exposure.Document).GetProperty("facts").EnumerateArray().ToArray();
+        Assert.Contains(facts, fact => BrowserFact(fact, "holds", "browser sign-in", "unknown"));
+        Assert.Contains(facts, fact => BrowserFact(fact, "reads", "browser tools", "present"));
+        Assert.Contains(facts, fact => BrowserFact(fact, "sends", "browser tools", "present"));
+
+        static bool BrowserFact(JsonElement fact, string kind, string name, string state) =>
+            fact.GetProperty("kind").GetString() == kind && fact.GetProperty("name").GetString() == name
+            && fact.GetProperty("state").GetString() == state;
+    }
+
     [Theory]
     [InlineData(true, "operation.exposure")]
     [InlineData(null, "operation.exposure-unknown")]
