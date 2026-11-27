@@ -10,11 +10,15 @@ using static Vericairn.Runtime.Workers.RunExposure;
 namespace Vericairn.Runtime.Workers;
 
 /// <summary>Derives the origin of records independently of their authors' stated times or labels.</summary>
-internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, long?> observed)
+internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, long?> observed, IReadOnlySet<string>? unlaunched = null)
 {
+    internal const string SessionWritePrefix = "mcp-session-write:";
+    internal static string SessionWriteKey(RecordEnvelope record) => SessionWritePrefix + record.Id + ":" + record.ComputedHash;
+
     internal sealed record Origin(string Source, bool Holds, bool Reads, bool Unknown, AgentRuns.Run? Run = null);
 
-    private sealed record Interval(AgentRuns.Run Run, HashSet<string> Devices, string? RunDevice, bool Legacy, bool Holds, bool Reads);
+    private sealed record Interval(AgentRuns.Run Run, HashSet<string> Devices, string? RunDevice, bool Legacy, bool Holds, bool Reads,
+        IReadOnlySet<RecordReference> Written);
 
     private readonly Interval[] intervals = Intervals(model);
 
@@ -33,9 +37,10 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                 if (!qualifications.TryGetValue(qualification, out unverified))
                     qualifications.Add(qualification, unverified = HarnessConfinement.IsUnverified(model, confinement));
             }
+            (IReadOnlySet<RecordReference> written, bool outsideRead) = RunReadsAndWrites(model, run);
             return new Interval(run, Items(Child(exposure, unverified ? "machineDevices" : "listedDevices"))
                 .Where(device => device.ValueKind == JsonValueKind.String).Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal),
-                Text(exposure, "runDevice"), exposure.ValueKind != JsonValueKind.Object, unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"));
+                Text(exposure, "runDevice"), exposure.ValueKind != JsonValueKind.Object, unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads") || outsideRead, written);
         }).ToArray();
     }
 
@@ -51,23 +56,50 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     {
         bool agent = model.CurrentPrincipal(record.By) is { } principal && EstateModel.BodyString(principal, "kind") == "agent";
         string[] signers = record.Signatures.Select(signature => SignatureChecks.IdentityOf(model, signature.Device) ?? signature.Device).ToArray();
+        bool attributed = false;
         foreach (Interval interval in intervals)
         {
             AgentRuns.Run run = interval.Run;
             if (run.Intent.Id == record.Id) continue;
             bool listed = signers.Any(interval.Devices.Contains);
             bool ownsDevice = agent && run.Principal == record.By && interval.RunDevice is not null && signers.Contains(interval.RunDevice, StringComparer.Ordinal);
+            bool observedWrite = ownsDevice && signers.All(signer => signer == interval.RunDevice) && interval.Written.Contains(record.Reference);
             bool legacy = interval.Legacy && signers.Length > 0;
             if ((!listed && !ownsDevice && !legacy) || !PossiblyOpen(run, record)) continue;
 
             string source = run.Intent.Reference.ToString();
-            if (listed || ownsDevice && interval.Reads)
+            if (observedWrite)
+            {
+                attributed = true;
+                if (interval.Holds || interval.Reads) yield return new(source, interval.Holds, interval.Reads, false, run);
+            }
+            else if (ownsDevice && interval.Reads)
                 yield return new(source, interval.Holds, true, false, run);
-            else
+            else if (!listed)
                 yield return new(source, true, true, true, run);
+            if (listed) yield return new(source, interval.Holds, true, false, run);
         }
-        // A run device by itself cannot establish that the run's MCP server logged this signature.
-        if (agent) yield return new("unbound agent " + record.By, true, true, true);
+        if (agent && !attributed || unlaunched?.Contains(SessionWriteKey(record)) == true)
+            yield return new("unlaunched session of " + record.By, true, true, true);
+    }
+
+    private static (IReadOnlySet<RecordReference> Written, bool OutsideRead) RunReadsAndWrites(EstateModel model, AgentRuns.Run run)
+    {
+        var written = new HashSet<RecordReference>();
+        bool outside = Items(Child(run.Latest.Body, "signals")).Any(signal => Text(signal, "code") == "outside-read");
+        foreach (JsonElement reference in Items(Child(Child(run.Latest.Body, "writtenObserved"), "records")))
+        {
+            if (Text(reference, "type") is string type && Text(reference, "id") is string id && Text(reference, "hash") is string hash)
+                written.Add(new(type, id, hash));
+        }
+        if (run.InFlight && model.Manifest is { } manifest)
+        {
+            var directory = new RunDirectory(manifest.Estate, run.Id);
+            outside |= ObservedMcpWrites.HasRead(directory);
+            try { written.UnionWith(ObservedMcpWrites.Read(directory).Records); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+        return (written, outside);
     }
 
     private bool PossiblyOpen(AgentRuns.Run run, RecordEnvelope record)
@@ -105,7 +137,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             && review.Subject?.Hash == input.ComputedHash && EstateModel.BodyString(review, "outcome") == "pass"
             && EstateModel.BodyString(review, "renderedHash") == input.ComputedHash && CanCut(review)) : null;
 
-    private static bool Counted(JsonElement exposure, string kind) =>
+    internal static bool Counted(JsonElement exposure, string kind) =>
         exposure.ValueKind != JsonValueKind.Object || Items(Child(exposure, "facts"))
             .Any(fact => Text(fact, "kind") == kind && Text(fact, "state") != "absent");
 }

@@ -731,8 +731,14 @@ public static class FlowRuns
     }
 
     /// <summary>The instances a run's subject list field names, in order.</summary>
-    internal static IReadOnlyList<string> Items(RecordEnvelope goal, string field) =>
-        TJson.Strings(TJson.Object(Plan(goal), "subject"), field).ToList();
+    internal static IReadOnlyList<string> Items(EstateModel model, RecordEnvelope goal, string field)
+    {
+        List<string> items = TJson.Strings(TJson.Object(Plan(goal), "subject"), field).ToList();
+        if (items.Count == 0) return items;
+        // The ordinal stays stable while its producing agent run settles and is read on another machine.
+        bool agentSupplied = model.CurrentPrincipal(goal.By) is { } author && EstateModel.BodyString(author, "kind") == "agent";
+        return agentSupplied ? items.Select((_, index) => "item-" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray() : items;
+    }
 
     /// <summary>A predicate with the run's bindings put in; a binding the run does not have leaves a value no record holds.</summary>
     internal static JsonElement Bind(JsonElement predicate, IReadOnlyDictionary<string, string> bindings)
@@ -1042,6 +1048,15 @@ public static class FlowRuns
             context.Error("assignment.step", $"Step {declared.Key}'s transition is decided by a rule in this run, from the records; it is assigned to no one.");
         }
 
+        foreach (JsonElement supplied in TJson.Array(step.Element, "inputs"))
+        {
+            if (TJson.Text(supplied, "name") is not string name) continue;
+            string? projected = TJson.Text(supplied, "projection");
+            string? expected = declared.Inputs.FirstOrDefault(input => input.Name == name)?.Projection;
+            if (projected != expected)
+                context.Error("assignment.step", $"Input {name} must use the projection declared by the exact flow, or its exact record when no projection is declared.");
+        }
+
         // A reserved act and a person's role are never an agent's (design/flow.md §§ 8 and 13).
         string? contributor = EstateModel.BodyString(context.Record, "contributor");
         if (contributor is not null && context.Principal(contributor) is RecordEnvelope holder && EstateModel.BodyString(holder, "kind") != "human")
@@ -1061,7 +1076,7 @@ public static class FlowRuns
             }
         }
 
-        if (declared.Each is not null && (item is null || !Items(run, declared.Each).Contains(item, StringComparer.Ordinal)))
+        if (declared.Each is not null && (item is null || !Items(context.Model, run, declared.Each).Contains(item, StringComparer.Ordinal)))
         {
             context.Error("assignment.step", $"Step {declared.Key} runs once for each of the run's {declared.Each}; the assignment names one of them as its instance.");
         }

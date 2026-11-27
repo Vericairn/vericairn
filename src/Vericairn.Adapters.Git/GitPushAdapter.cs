@@ -290,6 +290,19 @@ public sealed class GitPushAdapter : IPushAdapter
         ArgumentNullException.ThrowIfNull(path);
         if (!Patterns.Commit.IsMatch(commit) || commit != plan.Head && commit != plan.TargetHead)
             throw new ProviderRefusedException("A push reads files only at its head or its target branch's head.");
+        return ReadPushedFile(directory, commit, path);
+    }
+
+    /// <inheritdoc />
+    public string? ChangedFileText(string directory, PushPlan plan, string commit, string path)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!Patterns.Commit.IsMatch(commit)) throw new ProviderRefusedException("A changed record must name an exact commit.");
+        return ReadPushedFile(directory, commit, path);
+    }
+
+    private string? ReadPushedFile(string directory, string commit, string path)
+    {
         if (!Patterns.RelativePath.IsMatch(path)) throw new ProviderRefusedException("A push reads a file by its normalized repository-relative path.");
         // The tree entry first, so that a missing path reads as absent and a failed read refuses. Only the object's own bytes are read:
         // no filter, text conversion or attribute of the clone applies.

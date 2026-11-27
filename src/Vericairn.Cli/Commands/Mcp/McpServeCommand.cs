@@ -97,7 +97,7 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
                 ? KeepPresence(context, api, new PresenceRegisterRequest(actingAs, "mcp serve")) : null;
             server.RunAsync(Console.In, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
             return Clean;
-        }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket);
+        }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket, mcpServing: true);
     }
 
     private static string? Argument(JsonObject? arguments, string name) =>

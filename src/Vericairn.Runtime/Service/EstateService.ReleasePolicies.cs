@@ -63,6 +63,11 @@ public sealed partial class EstateService
     /// <inheritdoc />
     public ReleaseBasisResponse? ReleaseBasis(string hash)
     {
+        if (McpActive)
+        {
+            lock (gate) RefuseMcpView(session.Load());
+        }
+
         if (!ContentHash.IsValid(hash)) return null;
         // The object is measured before it is read, and a split basis's root is bounded and checked, and its parts measured, before
         // any part is read; nothing past the basis bound is read at all (FIX-163).

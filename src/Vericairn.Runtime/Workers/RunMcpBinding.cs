@@ -71,15 +71,8 @@ public sealed record RunMcpBinding(string Run, string Principal, string Device)
     internal static bool OwnWrite(RunDirectory directory, string id, string? hash = null)
     {
         if (!Ulid.IsValid(id)) return false;
-        string path = Path.Combine(directory.Path, "mcp-writes", id);
-        if (!File.Exists(path) || OwnerOnlyState.IsOwnRegularFile(path) == false || new FileInfo(path).Length != 71) return false;
-        return hash is null || File.ReadAllText(path) == hash;
-    }
-
-    internal static void KeepWrite(RunDirectory directory, RecordWritten record)
-    {
-        string parent = OwnerOnlyState.CreateDirectory(Path.Combine(directory.Path, "mcp-writes"));
-        OwnerOnlyState.WriteAllBytes(Path.Combine(parent, record.Id), Encoding.ASCII.GetBytes(record.Hash));
+        try { return ObservedMcpWrites.Contains(directory, id, hash); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
     }
 
     internal static bool PinnedRecord(RunDirectory directory, AgentRuns.Run run, string id, string? hash = null) =>

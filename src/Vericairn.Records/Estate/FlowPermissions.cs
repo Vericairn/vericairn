@@ -114,7 +114,7 @@ internal static class FlowPermissions
     internal static IReadOnlyList<FlowStep> Missing(EstateModel model, RecordEnvelope goal, FlowDefinition flow, FlowRuns.Configuration configuration, RecordEnvelope order)
     {
         return [.. flow.Steps.Where(step => step.IsRouted && step.Reserved is null && Routing.ReservedAction(step.Role) is null
-            && !configuration.Off.ContainsKey(step.Key) && (step.Each is null || FlowRuns.Items(goal, step.Each).Count > 0)
+            && !configuration.Off.ContainsKey(step.Key) && (step.Each is null || FlowRuns.Items(model, goal, step.Each).Count > 0)
             && (MayRouteToAgent(step) || HasAgentReview(step))
             && For(model, goal, order, step).Count == 0)];
 

@@ -16,8 +16,8 @@ public sealed partial class EstateService
     /// <summary>Binds a local MCP request to an active run or rejects the supplied capability.</summary>
     public IDisposable? ForRunMcp(string ticket)
     {
-        if (string.IsNullOrEmpty(ticket) || DescribeRunMcp(ticket) is null) return null;
-        return EnterRunMcp(ticket);
+        if (string.IsNullOrEmpty(ticket) || DescribeRunMcp(ticket) is not { } bound) return null;
+        return EnterRunMcp(ticket, bound.Binding);
     }
 
     /// <summary>Validates a local daemon request and restricts the routes a narrow run server can call.</summary>
@@ -41,14 +41,15 @@ public sealed partial class EstateService
             or "GET /v1/context/original/{pin}"
             or "POST /v1/resources/read" or "POST /v1/work/attempt" or "POST /v1/work/result" or "POST /v1/work/progress"))
             return (null, new("mcp.record-reach", "This operation is outside the run's brief.", []));
-        return (EnterRunMcp(ticket), null);
+        return (EnterRunMcp(ticket, bound.Binding), null);
     }
 
-    private RunMcpScope EnterRunMcp(string ticket)
+    private RunMcpScope EnterRunMcp(string ticket, RunMcpBinding binding)
     {
+        IDisposable mcp = ForMcpRequest(binding.Run, binding.Principal, binding.Device);
         string? previous = runMcpTicket.Value;
         runMcpTicket.Value = ticket;
-        return new RunMcpScope(runMcpTicket, previous);
+        return new RunMcpScope(runMcpTicket, previous, mcp);
     }
 
     internal (RunMcpBinding Binding, AgentRuns.Run Run)? DescribeRunMcp(string ticket)
@@ -56,16 +57,15 @@ public sealed partial class EstateService
         lock (gate) return RunMcpBinding.Authenticate(session.Load(), session.Manifest.Estate, ticket);
     }
 
-    private Problem? RunMcpWriteProblem(EstateModel model, RecordDraft draft, out RunDirectory? directory)
+    private Problem? RunMcpWriteProblem(EstateModel model, RecordDraft draft)
     {
-        directory = null;
         if (runMcpTicket.Value is not string ticket) return null;
         if (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound || bound.Binding.Principal != draft.By)
             return new("mcp.binding", "The run MCP binding is invalid, settled or belongs to another principal.", []);
         if (RunMcpBinding.Triage(bound.Run) && draft.Type != "triage")
             return new("operation.triage-scope", "Triage is permitted to write only a triage result.", []);
-        directory = new RunDirectory(session.Manifest.Estate, bound.Run.Id);
         if (!RunMcpBinding.BriefOnly(bound.Run)) return null;
+        var directory = new RunDirectory(session.Manifest.Estate, bound.Run.Id);
         if (draft.Type == "attempt" && draft.Subject?.Id == bound.Run.Assignment
             || draft.Type is "result" or "work-progress" && draft.Subject is { } attempt && RunMcpBinding.OwnWrite(directory, attempt.Id, attempt.Hash))
             return null;
@@ -96,8 +96,12 @@ public sealed partial class EstateService
         return !RunMcpBinding.BriefOnly(bound.Run) || RunMcpBinding.PinnedOriginal(new RunDirectory(session.Manifest.Estate, bound.Run.Id), bound.Run, pin);
     }
 
-    private sealed class RunMcpScope(AsyncLocal<string?> current, string? previous) : IDisposable
+    private sealed class RunMcpScope(AsyncLocal<string?> current, string? previous, IDisposable mcp) : IDisposable
     {
-        public void Dispose() => current.Value = previous;
+        public void Dispose()
+        {
+            current.Value = previous;
+            mcp.Dispose();
+        }
     }
 }

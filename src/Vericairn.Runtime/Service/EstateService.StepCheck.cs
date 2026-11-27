@@ -103,7 +103,7 @@ public sealed partial class EstateService
             {
                 ["brief"] = new JsonObject
                 {
-                    ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Select(input => input.Carrier?.Reference), ProtocolJson.Options),
+                    ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Where(input => input.Projection is null).Select(input => input.Carrier?.Reference), ProtocolJson.Options),
                 },
             }));
             RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches);

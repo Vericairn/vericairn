@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -81,6 +82,7 @@ public sealed partial class EstateService
             if (!scan.Passed(plan)) throw new ProviderRefusedException("The scan of exactly the push's commits did not pass.");
             string? warned = CheckPushedMessages(claim, adapter, directory, plan);
             RefuseHeldDisclosure(claim, adapter, directory, plan);
+            RefusePublicOutsideRecords(claim, adapter, directory, plan);
             // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
             // choose one (FIX-154).
             target["basis"] = basis;
@@ -133,6 +135,37 @@ public sealed partial class EstateService
         : "Warned, not refused, as estate policy " + string.Join(" and ", settings.LevelPolicies) + " sets blocked terms in commit messages to warn: "
             + string.Join(" ", warnings.Take(5).Select(CommitMessages.Describe)) + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty)
             + " The change was " + effect + ".";
+
+    private void RefusePublicOutsideRecords(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
+    {
+        if (EstateModel.BodyString(claim.Configuration.Repository, "visibility") != "public") return;
+        lock (gate)
+        {
+            (EstateModel model, IReadOnlyList<RecordFile> files) = session.LoadWithFiles();
+            bool localEstateClone = (Directory.Exists(Path.Combine(session.Root, ".git")) || File.Exists(Path.Combine(session.Root, ".git")))
+                && string.Equals(Path.GetFullPath(directory), Path.GetFullPath(session.Root),
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            if (!localEstateClone && !runAdmission.IsEstateRepository(model, claim.Configuration.Repository)) return;
+            var filesByPath = files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var records = model.CountingRecords.ToDictionary(record => record.ExpectedPath, StringComparer.Ordinal);
+            var origins = runAdmission.Origins(model);
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? changes = adapter.ChangedPaths(directory, plan);
+            if (changes is null)
+                throw new ProviderRefusedException("The commits' record paths could not be checked before pushing the public estate. Review the exact commits in person.");
+
+            foreach ((string commit, IReadOnlyList<string> paths) in changes)
+            {
+                foreach (string path in paths.Where(path => path.Equals("records", StringComparison.OrdinalIgnoreCase) || path.StartsWith("records/", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string? text = adapter.ChangedFileText(directory, plan, commit, path);
+                    if (text is null) continue;
+                    if (!records.TryGetValue(path, out RecordEnvelope? record) || !filesByPath.TryGetValue(path, out RecordFile? file)
+                        || !file.Bytes.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(text)) || OutsideRecord(origins, record))
+                        throw new ProviderRefusedException("The public estate push carries an outside-derived or unverified record. It stops for a person to review the exact commits; outside text needs custody before publication.");
+                }
+            }
+        }
+    }
 
     // A held work order's key and distinctive text stay out of a public repository until the release carrying it is published,
     // whoever wrote the commits. A repository whose visibility is not recorded as public is not held to this check. Before then, one

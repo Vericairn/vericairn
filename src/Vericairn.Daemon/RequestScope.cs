@@ -34,6 +34,19 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
+        bool localMcp = context.HttpContext.Request.Headers[Vericairn.Sdk.VericairnClient.McpScopeHeader] == "session"
+            && DaemonHost.OverLocalSocket(context.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items);
+        bool servingMcp = localMcp || context.HttpContext.Items.ContainsKey(SigningItem);
+        using IDisposable? mcp = servingMcp ? service.ForMcpRequest() : null;
+        try { return await InvokeScopedAsync(context, next).ConfigureAwait(false); }
+        catch (McpExposureRefusal refusal)
+        {
+            return Results.Json(refusal.Problem, ProtocolJson.Options, statusCode: StatusCodes.Status403Forbidden);
+        }
+    }
+
+    private async ValueTask<object?> InvokeScopedAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
         if (!context.HttpContext.Items.TryGetValue(RequestAuthenticator.DeviceItem, out object? item) || item is not AuthenticatedDevice device)
         {
             if (!context.HttpContext.Request.Headers.TryGetValue(RunMcpBinding.Header, out var tickets))

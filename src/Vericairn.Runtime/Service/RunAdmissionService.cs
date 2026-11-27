@@ -30,7 +30,8 @@ internal sealed partial class RunAdmissionService(
     Func<WorkerOptions> workerOptions,
     Func<EstateModel, IReadOnlyList<RecordFile>, RecordEnvelope, RecordEnvelope, long?, string?, string?, JsonObject?, IReadOnlyList<string>?, string?, BriefResponse> assembleBrief,
     Func<EstateModel, string, PromptSelection, string?, (JsonObject? Use, Problem? Problem)> preparePrompt,
-    Func<EstateModel, RecordEnvelope, long?>? observeExposureRecord = null)
+    Func<EstateModel, RecordEnvelope, long?>? observeExposureRecord = null,
+    Func<IReadOnlySet<string>>? observeUnlaunchedWrites = null)
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;
@@ -409,6 +410,11 @@ internal sealed partial class RunAdmissionService(
             {
                 return Refused(RunProblem(pending, "not-started", "refused", string.Join(" ", refusals.Select(r => r.Message)) + " Nothing was recorded."));
             }
+
+            if (plan.Context.TryGetProperty("projections", out JsonElement projected)
+                && (FlowRuns.StepOf(model.Latest(plan.Assignment)) is not { } projectionStep
+                    || !JsonNode.DeepEquals(JsonNode.Parse(projected.GetRawText()), EstateService.CurrentProjections(model, goal!, projectionStep, now))))
+                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, "The typed inputs changed before intent.")));
 
             if (!SelectionStillCurrent(model, goal!, plan, configuration, launcher, request))
             {
@@ -872,7 +878,7 @@ internal sealed partial class RunAdmissionService(
         }
 
         // Searches select optional candidates for the agent's package, read as the agent may read; they grant it nothing.
-        BriefResponse contextBrief = assembleBrief(model, files, order, goal, maxBytes, recipient, recipient is null ? null : assignment.Id, promptUse, request.Search, request.Agent);
+        BriefResponse contextBrief = assembleBrief(model, files, order, goal, maxBytes, recipient, assignment.Id, promptUse, request.Search, request.Agent);
         if (contextBrief.Problem is not null)
         {
             return (null, contextBrief.Problem.Message, null);

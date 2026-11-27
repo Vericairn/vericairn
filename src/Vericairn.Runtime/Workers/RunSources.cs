@@ -208,6 +208,20 @@ internal static class RunSources
         };
     }
 
+    internal static byte[]? ReadOriginal(RunDirectory directory, string hash, long size)
+    {
+        if (!ContentHash.IsValid(hash) || size < 0 || size > MaximumSourceBytes || !directory.Exists
+            || new DirectoryInfo(directory.Path).LinkTarget is not null
+            || new DirectoryInfo(directory.SourcesDirectory).LinkTarget is not null) return null;
+        string path = Path.Combine(directory.SourcesDirectory, hash[ContentHash.Prefix.Length..] + ".txt");
+        var file = new FileInfo(path);
+        if (!file.Exists || file.LinkTarget is not null || file.Length != size) return null;
+        using var stream = File.OpenRead(path);
+        byte[] bytes = new byte[(int)size];
+        stream.ReadExactly(bytes);
+        return stream.ReadByte() < 0 && ContentHash.Sha256(bytes) == hash ? bytes : null;
+    }
+
     /// <summary>What settlement records when the log cannot be read at all: no source, and a list that says it is incomplete.</summary>
     internal static JsonObject Incomplete() => new()
     {

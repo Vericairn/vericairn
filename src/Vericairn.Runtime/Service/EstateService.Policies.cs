@@ -23,6 +23,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
+            RefuseMcpView(model);
             if (model.Current("estate-policy").Count(r => EstateModel.BodyString(r, "key") == key) > 1)
             {
                 PolicyResponse conflict = PolicyRead(model, null, null) with { Complete = false,
@@ -44,13 +45,23 @@ public sealed partial class EstateService
     /// <inheritdoc />
     public PolicyResponse PolicyEvaluate(string? asOf = null, string? release = null)
     {
-        lock (gate) return PolicyRead(session.Load(), asOf, release);
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            RefuseMcpView(model);
+            return PolicyRead(model, asOf, release);
+        }
     }
 
     /// <inheritdoc />
     public WritingExceptionsResponse WritingExceptions()
     {
-        lock (gate) return WritingRead(session.Load());
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            RefuseMcpView(model);
+            return WritingRead(model);
+        }
     }
 
     /// <inheritdoc />
@@ -59,6 +70,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
+            RefuseMcpView(model);
             RecordEnvelope? entry = EstateServiceValues.Latest(model, id, "writing-exception");
             return entry is null ? null : WritingRead(model, entry);
         }

@@ -83,9 +83,14 @@ public sealed partial class EstateService
         var pins = new JsonArray();
         var cited = new HashSet<string>(StringComparer.Ordinal) { order.Id, goal.Id };
         var handed = new List<string>();
-        foreach (FlowPosition.Input input in instance.Inputs.Where(i => i.Carrier is not null))
+        foreach (FlowPosition.Input input in instance.Inputs)
         {
-            RecordEnvelope pinned = input.Carrier!;
+            if (input.Projection is string projection)
+            {
+                pins.Add(new JsonObject { ["name"] = input.Name, ["projection"] = projection });
+                continue;
+            }
+            if (input.Carrier is not { } pinned) continue;
             pins.Add(new JsonObject { ["name"] = input.Name, ["type"] = pinned.Type, ["id"] = pinned.Id, ["hash"] = pinned.ComputedHash });
             handed.Add(input.Hash is string exact && exact != pinned.ComputedHash ? $"{input.Name}, {input.Source} at {exact} in {pinned.Type} {pinned.Id}" : $"{input.Name}, {input.Source}: {pinned.Type} {pinned.Id} at {pinned.ComputedHash}");
             if (cited.Add(pinned.Id))

@@ -129,6 +129,8 @@ public sealed partial class EstateService
     {
         // Once submitted, the signed result is the context source even on another machine with no live store.
         if (WorkView.ResultOf(model, attempt) is { } result && result.Body.TryGetProperty("progressClaim", out JsonElement retained))
+        {
+            if (McpWithholds(model, result)) return null;
             return new WorkProgressClaim(attempt.Id, attempt.By, retained.GetProperty("phase").GetString()!, retained.GetProperty("note").GetString()!,
                 retained.GetProperty("at").GetString()!, retained.TryGetProperty("completed", out JsonElement completed) && completed.GetBoolean(),
                 retained.TryGetProperty("record", out JsonElement record) ? record.GetString() : null)
@@ -136,14 +138,22 @@ public sealed partial class EstateService
                 Progress = retained.TryGetProperty("progress", out JsonElement value) ? value.Clone() : null,
                 StatusText = retained.TryGetProperty("statusText", out JsonElement status) ? status.GetString() : null,
             };
+        }
         RecordEnvelope? recorded = model.Current("work-progress").Where(r => r.Subject?.Id == attempt.Id)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
-        WorkProgressClaim? claim = recorded is null ? null : Claim(recorded);
+        WorkProgressClaim? claim = recorded is null || McpWithholds(model, recorded) ? null : Claim(recorded);
         if (session.Live.Meta("work-progress:" + attempt.Id) is string live)
         {
             try
             {
                 WorkProgressClaim? latest = JsonSerializer.Deserialize<WorkProgressClaim>(live, ProtocolJson.Options);
+                if (latest is not null && McpActive)
+                {
+                    bool withheld = latest.Record is string recordedId
+                        ? !model.ById.TryGetValue(recordedId, out RecordEnvelope? exact) || McpWithholds(model, exact)
+                        : session.Live.Meta("work-progress-exposure:" + attempt.Id) != "clean:" + ProgressBytesHash(live) || McpWithholds(model, attempt);
+                    if (withheld) return claim;
+                }
                 if (latest is not null && latest.Attempt == attempt.Id && latest.By == attempt.By && ParseAt(latest.At) is not null
                     && (claim is null || string.CompareOrdinal(latest.At, claim.At) >= 0)) claim = latest;
             }
@@ -151,6 +161,9 @@ public sealed partial class EstateService
         }
         return claim;
     }
+
+    private static string ProgressBytesHash(string note) =>
+        Vericairn.Records.Hashing.ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(note));
 
     private static JsonObject ProgressContext(WorkProgressClaim claim)
     {

@@ -69,6 +69,16 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
         asyncHttp = AsyncTransport(handler, http.BaseAddress);
     }
 
+    /// <summary>The local host's request marker for an unlaunched MCP session. This carries no authority.</summary>
+    public const string McpScopeHeader = "Vericairn-Mcp-Scope";
+
+    /// <summary>Applies the runtime's MCP read boundary to every call by this local session.</summary>
+    internal void EnableMcpScope()
+    {
+        http.DefaultRequestHeaders.Add(McpScopeHeader, "session");
+        asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, "session");
+    }
+
     private VericairnClient(DaemonEndpoint endpoint, LoopbackEndpoint loopback, IRequestSigner? signer)
     {
         Endpoint = endpoint;

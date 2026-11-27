@@ -727,6 +727,31 @@ internal sealed partial class RunDispatchService(
         return body;
     }
 
+    private void ObserveWritten(AgentRuns.Run run, JsonObject body)
+    {
+        if (session.Manifest.RecordFormat < 3 || body["status"]?.GetValue<string>() is not ("observed-success" or "known-failure")
+            || !run.InFlight) return;
+        RunDirectory directory = WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id);
+        try
+        {
+            ObservedMcpWrites.Observation observed = ObservedMcpWrites.Read(directory);
+            if (observed.Count > 0)
+                body["writtenObserved"] = JsonSerializer.SerializeToNode(observed, ProtocolJson.Options);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A missing write attribution never establishes an untainted origin.
+        }
+
+        if (ObservedMcpWrites.HasRead(directory))
+        {
+            JsonArray signals = body["signals"] as JsonArray ?? [];
+            signals.Add(new JsonObject { ["code"] = "outside-read", ["severity"] = "warning",
+                ["at"] = body["observed"]?["at"]?.DeepClone(), ["summary"] = "The run's bound MCP server served outside text by pin." });
+            body["signals"] = signals;
+        }
+    }
+
     /// <summary>
     /// A run's usage unit by unit: wall minutes from its elapsed time, and tokens and currency as reported; a unit its cap states
     /// that was not reported is listed as unreported, which the ledger charges at the cap. A run that exited without observation
@@ -797,6 +822,7 @@ internal sealed partial class RunDispatchService(
 
             JsonObject body = JsonNode.Parse(found.Latest.Body.GetRawText())!.AsObject();
             change(body);
+            ObserveWritten(found, body);
             ObserveSearches(found, body);
             ObserveSources(found, body);
             var draft = new RecordDraft("operation", by, Element(body), found.Latest.Subject, found.Latest.Id);

@@ -66,6 +66,7 @@ public sealed class OperationType : IRecordType
         new("execution", "object", false, "Immutable admitted model, effort, provenance, disabled Adapter, environment inventory and context allocation, recorded before dispatch. From format 3, contextSelections holds each dispatch-time search of the run's package as a vericairn.search-selection/1 object: at most five, of at most 50 candidates, each omitting candidates every record reader cannot read. From 0.9.4 (CODE-82, format 3), reach records what the run could reach outside its workspace, measured before it started: outsideFile (readable, blocked or unknown) and testHost (reachable, blocked or unknown), read by a probe in the harness's place, and secretPaths, secretKinds and secretPathsComplete, the count and kinds of the secret-bearing paths its operating-system user can read, whose paths stay in the run's custody on the machine that ran it. From 0.9.4 (RUN-04, format 3), retrieval: public says the run's web tools retrieve public sources, which only the brief of the assignment revision it runs permits; only then may a component name the public-web route. From 0.9.5 (RUN-06, format 3), exposure records the admission facts and sources, listed device identities, checkout head, reviewed hand-offs and verdict.", 2),
         new("executionObserved", "object", false, "Harness reports at settlement, with discrepancies and facts still unknown; never inferred from the request.", 2),
         new("sourcesObserved", "object", false, "From 0.9.4 (RUN-04), for a settled agent run whose execution admitted retrieval: each web tool result the worker retained as an untrusted original, as the harness reported it to the agent: sources (at most 100, each its tool, its address (http or https, no user information) or query or withheld, at, retained, and the content's hash and bytes when received), count (every source observed), complete (false when the run's source log was missing, unreadable or overflowed) and digest (of every source entry, in order). The text stays in the run's custody on the machine that ran it, never in a record. Recorded at settlement only.", 3),
+        new("writtenObserved", "object", false, "For a settled agent run: records the run's bound MCP server logged, as a total count and at most 1,000 exact record references.", 3),
         new("searchesObserved", "object", false, "For a settled agent-run: the searches its agent made through the run's MCP server, as that server logged them (not tamper-evident under a harness that does not sandbox the agent): selections (at most 100 vericairn.search-selection/1 objects, each omitting candidates and naming segments every record reader cannot read only as one Restricted entry), complete (whether every logged search is kept; false when the log is missing or unreadable) and digest (of every observed selection's hash, in order). Recorded at settlement only; a run whose log is empty records none.", 3),
         new("provenance", "object", false, ProducedBy.Description, 3),
         new("stop", "object", false, "For an agent-run that was stopped: requestedAt and requestedBy (a principal, or worker for a cap the run reached), optional reason, then each fact once observed: transmittedAt with transmission, acknowledgedAt with acknowledgment, escalatedAt with escalation, and containedAt, only in a settled revision. A stop not observed stays requested.", 2),
@@ -487,6 +488,27 @@ public sealed class OperationType : IRecordType
                 context.Error("operation.commits", "The settlement's base is the exact commit admitted at intent.");
         }
 
+        if (body.Since(3, "writtenObserved") && body.Nested("writtenObserved", false) is BodyReader writes)
+        {
+            long? count = writes.Number("count", true, 0, long.MaxValue);
+            IReadOnlyList<BodyReader> references = writes.NestedArray("records", true, allowEmpty: true) ?? [];
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (BodyReader reference in references)
+            {
+                string? type = reference.Text("type", true, 64);
+                string? id = reference.Ulid("id", true);
+                reference.Hash("hash", true);
+                if (type is not null && RecordTypeRegistry.Find(type) is null || id is not null && !ids.Add(id))
+                    context.Error("operation.written-observed", "Each observed record has a known type and a distinct identity.");
+                reference.NoOtherKeys();
+            }
+
+            if (references.Count > 1000 || references.Count > count
+                || EstateModel.BodyString(context.Record, "action") != AgentRun || status is not ("known-failure" or "observed-success"))
+                context.Error("operation.written-observed", "Only a settled agent run reports observed writes, with at most 1,000 references and their total count.");
+            writes.NoOtherKeys();
+        }
+
         BodyReader? liveness = body.Since(2, "liveness") ? body.Nested("liveness", false) : null;
         if (liveness is not null)
         {
@@ -513,7 +535,7 @@ public sealed class OperationType : IRecordType
         var signalKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader signal in signals ?? [])
         {
-            string? code = signal.Enum("code", true, "network", "credentials", "scope", "scope-read", "audit-unverified", "burn-rate", "loop", "stall", "scope-settlement", "execution", "tool-inventory", "attempt-missing");
+            string? code = signal.Enum("code", true, "network", "credentials", "scope", "scope-read", "outside-read", "audit-unverified", "burn-rate", "loop", "stall", "scope-settlement", "execution", "tool-inventory", "attempt-missing");
             string? severity = signal.Enum("severity", true, "warning", "critical");
             signal.Timestamp("at", true);
             signal.Text("summary", true, 2000);
