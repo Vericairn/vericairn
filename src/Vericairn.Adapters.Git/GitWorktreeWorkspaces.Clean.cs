@@ -109,7 +109,10 @@ public sealed partial class GitWorktreeWorkspaces
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
         {
-            return new(null, [], [], "The workspace branch and its complete commit ancestry could not be verified.");
+            return new(null, [], [], "The workspace branch and its complete commit ancestry could not be verified.")
+            {
+                CheckoutProblem = (exception as ProviderRefusedException)?.Message,
+            };
         }
     }
 
