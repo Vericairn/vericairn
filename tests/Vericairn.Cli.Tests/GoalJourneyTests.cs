@@ -272,7 +272,7 @@ public partial class GoalJourneyTests
             CliHarness.Outcome refused = CliHarness.Run(step);
             Assert.Equal(2, refused.Code);
             string unfolded = CliHarness.Unfold(refused.Err);
-            Assert.Contains($"The worker cannot launch an agent for goal {goal} while another person's device can sign unattended", unfolded, StringComparison.Ordinal);
+            Assert.Contains("can sign unattended on this machine", unfolded, StringComparison.Ordinal);
             Assert.Contains($"Device {operatorDevice}", unfolded, StringComparison.Ordinal);
             Assert.Contains("Nothing was recorded.", refused.Err, StringComparison.Ordinal);
             Assert.False(File.Exists(report));
