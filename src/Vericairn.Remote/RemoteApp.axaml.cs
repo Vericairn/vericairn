@@ -18,13 +18,21 @@ public partial class RemoteApp : Application
     /// <summary>The phone's native notification surface.</summary>
     public static IRemoteNotificationPresenter? NotificationPresenter { get; set; }
 
-    private static WeakReference<RemoteViewModel>? activeModel;
+    private static volatile WeakReference<RemoteViewModel>? activeModel;
+    private static RemoteNotificationTap? pendingNotification;
 
-    /// <summary>Routes a native notification tap to a checked read by the currently selected account.</summary>
-    public static void OpenNotification(string key) => Dispatcher.UIThread.Post(() =>
+    /// <summary>Queues a native tap for a checked read by the account that received the alert.</summary>
+    public static void OpenNotification(RemoteNotificationTap tap)
     {
-        if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true) model.OpenPhoneNotification(key);
-    });
+        Interlocked.Exchange(ref pendingNotification, tap);
+        if (activeModel is not null) Dispatcher.UIThread.Post(OpenPendingNotification);
+    }
+
+    private static void OpenPendingNotification()
+    {
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null || model.Busy) return;
+        if (Interlocked.Exchange(ref pendingNotification, null) is RemoteNotificationTap tap) model.OpenPhoneNotification(tap);
+    }
 
     /// <summary>The phone's text-size setting as a scale of the default, which the platform head reads before the application starts.</summary>
     public static double TextScale { get; set; } = 1;
@@ -56,6 +64,9 @@ public partial class RemoteApp : Application
             {
                 if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
                     Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy &&
+                    Volatile.Read(ref pendingNotification) is not null)
+                    Dispatcher.UIThread.Post(OpenPendingNotification);
             };
 
             // Returning after suspension refreshes access and reconnects a stopped watch.
@@ -68,6 +79,7 @@ public partial class RemoteApp : Application
                 };
             }
 
+            Dispatcher.UIThread.Post(OpenPendingNotification);
             Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
         }
 

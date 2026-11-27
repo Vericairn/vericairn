@@ -71,6 +71,21 @@ public interface IRemoteConnections
     /// <summary>Keeps this account's private settings for this phone.</summary>
     void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) => throw new NotSupportedException("This connection cannot keep notification preferences.");
 
+    /// <summary>Restores the stream's replay-safe checkpoint for this exact pairing.</summary>
+    string? LoadNotificationCheckpoint(RuntimeConnection connection) => null;
+
+    /// <summary>Durably remembers the stream's replay-safe checkpoint for this exact pairing.</summary>
+    void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) { }
+
+    /// <summary>Restores a bounded history of recently posted alerts for this exact pairing.</summary>
+    IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection) => [];
+
+    /// <summary>Binds the system alert's opaque key to the pairing whose stream received it.</summary>
+    void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) { }
+
+    /// <summary>Whether this exact pairing received the latest posted system alert.</summary>
+    bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) => false;
+
     /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
     void SignOut() => throw new NotSupportedException("This host cannot sign out.");
 }

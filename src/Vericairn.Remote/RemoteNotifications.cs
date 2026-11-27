@@ -19,7 +19,13 @@ public sealed record RemoteNotificationPreferences(string Privacy, IReadOnlyList
 }
 
 /// <summary>A phone notice holds an opaque event key and presentation text. It never holds an estate subject or authority.</summary>
-public sealed record RemoteNotification(string Key, string Text);
+public sealed record RemoteNotification(string Key, string Text)
+{
+    internal const int RecentSystemKeyLimit = 1024;
+}
+
+/// <summary>The opaque event key and local tap identity of a content-free system alert.</summary>
+public sealed record RemoteNotificationTap(string Key, string Id);
 
 /// <summary>A category choice for the selected account.</summary>
 public sealed class RemoteNotificationCategory(string category, bool enabled) : Vericairn.Presentation.Observable

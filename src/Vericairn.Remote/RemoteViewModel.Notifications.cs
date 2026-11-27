@@ -10,10 +10,11 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
+    // The journal retains no more than this many events. A replay interval larger than the journal needs a fresh observation.
+    private const int ReplayKeyLimit = 100_000;
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
-    private string? notificationCursor;
     private RemoteNotificationPreferences notificationPreferences = RemoteNotificationPreferences.Default;
     private IReadOnlyList<RemoteNotification> notifications = [];
     private IReadOnlyList<RemoteNotificationCategory> notificationCategories = [];
@@ -113,7 +114,6 @@ public sealed partial class RemoteViewModel
     private void ChangeNotificationAccount()
     {
         StopNotifications();
-        notificationCursor = null;
         ClearNotifications();
         NotificationMessage = string.Empty;
         AccessMessage = string.Empty;
@@ -146,10 +146,9 @@ public sealed partial class RemoteViewModel
 
         StopNotifications();
         notificationPreferences = preferences;
-        notificationCursor = null;
         ClearNotifications();
         if (preferences.Privacy != "Off" && preferences.Categories.Count > 0) presenter?.RequestPermission();
-        StartNotifications(estate, null);
+        StartNotifications(estate, estate.Observation?.Attention.EventsCursor);
         return Task.CompletedTask;
     }
 
@@ -162,9 +161,17 @@ public sealed partial class RemoteViewModel
             return;
         }
 
+        string? savedCursor;
+        try { savedCursor = connections.LoadNotificationCheckpoint(estate.Connection); }
+        catch (Exception exception) when (StorageFailure(exception))
+        {
+            NotificationMessage = "Could not read the notification checkpoint. Refresh this estate to retry.";
+            return;
+        }
+
         var watch = new CancellationTokenSource();
         notificationWatch = watch;
-        notificationTask = FollowNotificationsAsync(estate, notificationPreferences, notificationCursor ?? observedCursor, watch);
+        notificationTask = FollowNotificationsAsync(estate, notificationPreferences, savedCursor ?? observedCursor, savedCursor, watch);
     }
 
     private void StopNotifications()
@@ -174,16 +181,19 @@ public sealed partial class RemoteViewModel
         watch?.Cancel();
     }
 
-    private async Task FollowNotificationsAsync(RemoteEstate estate, RemoteNotificationPreferences preferences, string? cursor, CancellationTokenSource watch)
+    private async Task FollowNotificationsAsync(RemoteEstate estate, RemoteNotificationPreferences preferences, string? cursor,
+        string? savedCursor, CancellationTokenSource watch)
     {
         // Let the caller install the task before a synchronously refused subscription completes.
         await Task.Yield();
         CancellationToken cancellationToken = watch.Token;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var order = new Queue<string>();
         bool deliveryUnavailable = false;
         try
         {
+            IReadOnlyList<string> recentKeys = connections.LoadRecentPhoneNotificationKeys(estate.Connection);
+            var recent = new HashSet<string>(recentKeys, StringComparer.Ordinal);
+            var recentOrder = new Queue<string>(recentKeys);
             while (!cancellationToken.IsCancellationRequested)
             {
                 bool reset = false;
@@ -195,7 +205,6 @@ public sealed partial class RemoteViewModel
                     NotificationMessage = deliveryUnavailable
                         ? "The runtime cannot judge notification delivery. Breakthrough notices can still arrive."
                         : "Following local-network notifications.";
-                    notificationCursor = item.Cursor;
                     if (item.Reset)
                     {
                         NotificationMessage = "Notification history could not be resumed. Reading current attention.";
@@ -204,20 +213,40 @@ public sealed partial class RemoteViewModel
                         if (notificationWatch != watch || Selected != estate) return;
                         if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
                             throw new InvalidOperationException("No current notification cursor was returned.");
-                        notificationCursor = cursor = attention.EventsCursor;
+                        cursor = savedCursor = attention.EventsCursor;
+                        connections.SaveNotificationCheckpoint(estate.Connection, cursor);
+                        seen.Clear();
                         reset = true;
                         break;
                     }
 
-                    if (item.Event is not { } notice || notice.To != estate.Connection.Principal ||
-                        notice.Category is not { } category || !preferences.Categories.Contains(category, StringComparer.Ordinal) ||
-                        !seen.Add(notice.Key)) continue;
-                    order.Enqueue(notice.Key);
-                    if (order.Count > 256) seen.Remove(order.Dequeue());
+                    if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
+                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
+                        !recent.Contains(notice.Key) && seen.Add(notice.Key))
+                    {
+                        if (seen.Count > ReplayKeyLimit)
+                            throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                        string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
+                        Notifications = new[] { new RemoteNotification(notice.Key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                        if (presenter is not null)
+                        {
+                            var tap = new RemoteNotificationTap(notice.Key, Guid.NewGuid().ToString("N"));
+                            connections.RememberPhoneNotification(estate.Connection, tap);
+                            presenter.Show(tap);
+                            recentOrder.Enqueue(notice.Key);
+                            recent.Add(notice.Key);
+                            if (recentOrder.Count > RemoteNotification.RecentSystemKeyLimit)
+                                recent.Remove(recentOrder.Dequeue());
+                        }
+                    }
 
-                    string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-                    Notifications = new[] { new RemoteNotification(notice.Key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
-                    presenter?.Show(notice.Key);
+                    if (savedCursor != item.Cursor)
+                    {
+                        // An id-only checkpoint closes the replay interval. Until then breakthrough keys can repeat on reconnect.
+                        if (item.Event is null) seen.Clear();
+                        connections.SaveNotificationCheckpoint(estate.Connection, item.Cursor);
+                        savedCursor = item.Cursor;
+                    }
                 }
 
                 if (!reset) break;
@@ -257,14 +286,29 @@ public sealed partial class RemoteViewModel
         SelectedNotification = null;
     }
 
-    internal void OpenPhoneNotification(string key)
-    {
-        if (Selected is null || notificationPreferences.Privacy == "Off" || key.Length != 71 ||
-            !key.StartsWith("sha256:", StringComparison.Ordinal) || !key.Skip(7).All(Uri.IsHexDigit))
-            return;
+    internal void OpenPhoneNotification(RemoteNotificationTap tap) => Command(() => OpenPhoneNotificationAsync(tap), () => !Busy).Execute(null);
 
+    internal Task OpenPhoneNotificationAsync(RemoteNotificationTap tap)
+    {
+        string key = tap.Key;
+        if (!Guid.TryParseExact(tap.Id, "N", out _) || key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) ||
+            !key.Skip(7).All(Uri.IsHexDigit))
+            return Task.CompletedTask;
+
+        RemoteEstate? recipient;
+        try { recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap)); }
+        catch (Exception exception) when (StorageFailure(exception))
+        {
+            NotificationMessage = "This phone could not check which account received the notice.";
+            return Task.CompletedTask;
+        }
+
+        if (recipient is null) return Task.CompletedTask;
+        Selected = recipient;
+        if (notificationPreferences.Privacy == "Off") return Task.CompletedTask;
+        Pairing = false;
         SelectedNotification = Notifications.FirstOrDefault(notice => notice.Key == key);
-        Command(() => ReadNotificationAsync(key), () => !Busy).Execute(null);
+        return ReadNotificationAsync(key);
     }
 
     private Task OpenNotificationAsync() => SelectedNotification is { } notice && Notifications.Contains(notice)
