@@ -30,6 +30,35 @@ public sealed class RemoteEventDeliveryTests
         Assert.Null(delivery.NextDelivery);
     }
 
+    [Theory]
+    [InlineData("incident", false)]
+    [InlineData("failed-check", true)]
+    public void BreakthroughReachesThePersonBeforeLaterInformationOnTheSameSubject(string category, bool custom)
+    {
+        var delivery = new RemoteEventDelivery();
+        var profile = Profile() with
+        {
+            QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")], custom ? [category] : null),
+        };
+        EventEnvelope breakthrough = Event("breakthrough", category, "shared");
+        EventEnvelope information = Event("information", "information", "shared");
+
+        Assert.Equal([breakthrough], delivery.Advance([breakthrough, information], profile, Midnight, _ => true));
+        Assert.Equal([information], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
+    }
+
+    [Fact]
+    public void DeliveredInformationDoesNotSuppressAnIncidentThirtySecondsLater()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope information = Event("information", "information", "shared");
+        EventEnvelope incident = Event("incident", "incident", "shared");
+
+        Assert.Equal([information], delivery.Advance([information], profile, Midnight, _ => true));
+        Assert.Equal([incident], delivery.Advance([incident], profile, Midnight.AddSeconds(30), _ => true));
+    }
+
     [Fact]
     public void CoalescesAcrossPassesCapsAsksAndRechecksAccess()
     {

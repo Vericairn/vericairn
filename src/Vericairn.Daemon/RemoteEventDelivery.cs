@@ -12,8 +12,8 @@ internal sealed class RemoteEventDelivery
     private const int MaxSubjects = 512;
     private const int MaxAsks = 3;
     private static readonly TimeSpan AskDeliveryGap = TimeSpan.FromSeconds(1);
-    private readonly Dictionary<(string Type, string Id), EventEnvelope> waiting = [];
-    private readonly Dictionary<(string Type, string Id), DateTimeOffset> recentlyDelivered = [];
+    private readonly Dictionary<(string Type, string Id, string Category), EventEnvelope> waiting = [];
+    private readonly Dictionary<(string Type, string Id, string Category), DateTimeOffset> recentlyDelivered = [];
 
     private DateTimeOffset nextAskDelivery;
 
@@ -32,9 +32,9 @@ internal sealed class RemoteEventDelivery
             if (envelope.To != profile.Recipient || envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
                 continue;
 
-            (string Type, string Id) subject = envelope.Kind == "due"
-                ? ("due", envelope.Key)
-                : (envelope.Subject.Type, envelope.Subject.Id);
+            (string Type, string Id, string Category) subject = envelope.Kind == "due"
+                ? ("due", envelope.Key, category)
+                : (envelope.Subject.Type, envelope.Subject.Id, category);
             if (envelope.Change is "cleared" or "acknowledged")
             {
                 waiting.Remove(subject);
