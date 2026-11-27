@@ -229,11 +229,13 @@ public partial class GoalJourneyTests
         string root = CliHarness.TempDirectory("j49-routed");
         string scratch = CliHarness.TempDirectory("j49-routed-scratch");
         _ = CliHarness.Run("--help");
+        string? previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
         var registry = Vericairn.Runtime.Providers.ProviderRegistry.Current;
         Vericairn.Runtime.Workers.IAgentLauncher original = registry.Launcher("claude-code")!;
         registry.Register(new ReportedLauncher(original));
         try
         {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, Path.Combine(scratch, "home"));
             // The operator, the goal's sponsor, signs with a file key held here; the builder is Claude Code with an admitted device here.
             string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "J49, routed.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
             string builder = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", CliHarness.WriteJson(scratch, "builder.json", """{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Anthropic","product":"Claude Code"}}""")).Id;
@@ -316,6 +318,7 @@ public partial class GoalJourneyTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
             registry.Register(original);
             CliHarness.Delete(root, scratch);
         }
