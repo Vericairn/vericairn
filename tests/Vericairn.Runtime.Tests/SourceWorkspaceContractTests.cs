@@ -140,6 +140,15 @@ public sealed class SourceWorkspaceContractTests
             return workspace;
         }
 
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+            => Prepare(clone, branch, baseReference, directory);
+
+        public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            new(commit, [commit], [commit], null)
+            {
+                Parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [commit] = [] },
+            };
+
         public WorkspaceSnapshot Capture(PreparedWorkspace workspace)
         {
             Captures++;

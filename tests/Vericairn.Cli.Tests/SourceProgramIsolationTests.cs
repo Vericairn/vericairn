@@ -72,6 +72,41 @@ public class SourceProgramIsolationTests
         }
     }
 
+    [Fact]
+    public void RenderingAnExactCommitRangeUsesTheRegisteredCloneAndRunsNoConfiguredProgram()
+    {
+        string root = CliHarness.TempDirectory("range-rendering");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Filter);
+        try
+        {
+            string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Range", "--slug", "range", "--purpose", "Review.",
+                "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
+            string @base = probe.Git("rev-parse", "HEAD");
+            File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "the exact review text\n");
+            probe.Git("add", "widget.dat");
+            probe.Git("commit", "-qm", "Review this exact change");
+            string head = probe.Git("rev-parse", "HEAD");
+            var resource = CliHarness.Ok("--estate", root, "--json", "sources", "adopt", probe.Repository,
+                "--by", op, "--name", "Widget", "--role", "Source to review").Json.GetProperty("resource");
+            string id = resource.GetProperty("id").GetString()!;
+            string hash = resource.GetProperty("hash").GetString()!;
+            CliHarness.Ok("--estate", root, "sources", "clone", probe.Repository, "--resource", id);
+            probe.Arm();
+            int records = Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length;
+
+            var result = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--base", @base, "--head", head).Json;
+
+            Assert.Equal($"resource:{id}:{hash}", result.GetProperty("subject").GetString());
+            Assert.Equal(head, result.GetProperty("range").GetProperty("head").GetString());
+            Assert.Equal(@base, result.GetProperty("range").GetProperty("base").GetString());
+            Assert.StartsWith("sha256:", result.GetProperty("renderedHash").GetString(), StringComparison.Ordinal);
+            Assert.Contains("+the exact review text", result.GetProperty("rendering").GetProperty("patch").GetString(), StringComparison.Ordinal);
+            Assert.False(probe.Ran);
+            Assert.Equal(records, Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length);
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
     // The observation without the time it was taken.
     private static JsonObject Observation(string json)
     {

@@ -346,12 +346,13 @@ public sealed class RunSupervisor
     }
 
     // Retain settlement-only audits as well as the exit, before any estate write can fail.
-    internal void RetainSettlement(RunOutcome outcome, RunScope scope, bool prepared = false)
+    internal void RetainSettlement(RunOutcome outcome, RunScope scope, WorkspaceCommits? commits = null, bool prepared = false)
     {
         lock (gate)
         {
             state.Outcome = outcome;
             state.Scope = scope;
+            state.Commits = commits;
             state.SettlementPrepared = prepared;
             state.Signals = [.. outcome.Signals ?? []];
             Save();

@@ -3,8 +3,16 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using Vericairn.Cli;
+using Vericairn.Daemon;
+using Vericairn.Protocol;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Updates;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Runtime.Workers;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
@@ -17,49 +25,46 @@ public class WorkspaceRootJourneyTests
     [InlineData(true, "codex")]
     [InlineData(false, "claude-code")]
     [InlineData(true, "claude-code")]
-    public async Task AStockNativeRunCanMoveOutsideAUsersConfiguredHome(bool daemon, string launcher)
+    public async Task AStockNativeRunStillChecksExposureWhenTheWorkspaceRootMovesOutsideTheUsersHome(bool daemon, string launcher)
     {
-        await using var journey = new Journey(daemon, launcher);
+        await using var journey = new Journey(launcher);
         await journey.Configure();
         if (daemon)
         {
-            CliHarness.RequireDaemonTransport();
-            Success(await journey.Binary("runtime", "start"));
+            CliHarness.RequireDaemonTransport(tls: false);
+            await using DaemonHost daemonHost = await DaemonHost.StartAsync(journey.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
+            await CheckRoot();
+            return;
         }
 
-        CliHarness.Outcome refused = await journey.Run();
-        Assert.Equal(2, refused.Code);
-        Assert.Contains(launcher == "codex" ? ".codex/config.toml" : ".claude/settings.json", refused.Err, StringComparison.Ordinal);
-        Assert.Contains("vericairn worker configure --workspaces", refused.Err, StringComparison.Ordinal);
-        Assert.False(File.Exists(journey.Report));
-        Assert.Empty((await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
+        await CheckRoot();
 
-        CliHarness.Outcome invalid = await journey.Binary("worker", "configure", "--workspaces", Path.Combine(journey.User, "workspaces"));
-        Assert.Equal(2, invalid.Code);
-        Assert.Contains(".codex", invalid.Err, StringComparison.Ordinal);
-        Assert.Contains(".claude", invalid.Err, StringComparison.Ordinal);
-        Assert.False(Directory.Exists(Path.Combine(journey.User, "workspaces")));
-        Success(await journey.Binary("worker", "configure", "--workspaces", journey.Workspaces));
-        Assert.Equal(Path.Combine(journey.CanonicalScratch, "workspaces"), Success(await journey.Binary("--json", "worker", "configure")).Json.GetProperty("root").GetString());
+        async Task CheckRoot()
+        {
+            AssertExposureRefusal(await journey.Run());
 
-        // The refused default run removed the unused workspace it had prepared, so the retry under the new root starts cleanly.
-        string estates = Path.Combine(journey.Home, "estates");
-        Assert.False(Directory.Exists(estates) && Directory.EnumerateDirectories(estates, ".git", SearchOption.AllDirectories).Any());
+            CliHarness.Outcome invalid = await journey.Binary("worker", "configure", "--workspaces", Path.Combine(journey.User, "workspaces"));
+            Assert.Equal(2, invalid.Code);
+            Assert.Contains(".codex", invalid.Err, StringComparison.Ordinal);
+            Assert.Contains(".claude", invalid.Err, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(Path.Combine(journey.User, "workspaces")));
+            Success(await journey.Binary("worker", "configure", "--workspaces", journey.Workspaces));
+            Assert.Equal(Path.Combine(journey.CanonicalScratch, "workspaces"), Success(await journey.Binary("--json", "worker", "configure")).Json.GetProperty("root").GetString());
 
-        Success(await journey.Run());
-        Assert.True(File.Exists(journey.Report));
-        string workspace = Path.GetDirectoryName(Directory.EnumerateDirectories(journey.Workspaces, ".git", SearchOption.AllDirectories).Single())!;
-        Assert.EndsWith("work-w-1", workspace, StringComparison.Ordinal);
-        Assert.Equal("work/w-1", Git(workspace, "symbolic-ref", "--short", "HEAD"));
-        JsonElement recorded = Assert.Single(Success(await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
-        Assert.Equal("observed-success", recorded.GetProperty("status").GetString());
-        Assert.DoesNotContain(journey.Scratch, recorded.GetRawText(), StringComparison.Ordinal);
-        Success(await journey.Binary("worker", "configure", "--workspaces", journey.Scratch));
-        Success(await journey.Run());
-        Assert.True(Directory.Exists(Path.Combine(workspace, ".git")));
-        Assert.Equal(2, Success(await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").GetArrayLength());
-        AssertNoRecordedPaths(journey);
-        Success(await journey.Binary("estate", "check"));
+            AssertExposureRefusal(await journey.Run());
+            Assert.False(File.Exists(journey.Report));
+            Assert.False(File.Exists(journey.Report + ".probed"));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(journey.Workspaces));
+            Assert.Empty(Success(await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
+            AssertNoRecordedPaths(journey);
+            Success(await journey.Binary("estate", "check"));
+        }
+
+        static void AssertExposureRefusal(CliHarness.Outcome refused)
+        {
+            Assert.Equal(2, refused.Code);
+            Assert.Contains("reads outside text and can send outward", refused.Err, StringComparison.Ordinal);
+        }
     }
 
     [Theory]
@@ -67,37 +72,46 @@ public class WorkspaceRootJourneyTests
     [InlineData(true)]
     public async Task AWorkspaceRootChangedBetweenIntentAndDispatchRefusesWithoutCharging(bool daemon)
     {
-        await using var journey = new Journey(daemon, "codex");
-        await journey.Configure();
+        if (daemon) CliHarness.RequireDaemonTransport(tls: false);
+        await using var journey = new Journey("codex");
         Success(await journey.Binary("worker", "configure", "--workspaces", journey.Workspaces));
-        if (daemon)
+        await using DaemonHost? host = daemon
+            ? await DaemonHost.StartAsync(journey.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken)
+            : null;
+        using EstateService? embedded = daemon ? null : EstateService.Open(journey.Root);
+        EstateService service = host?.Service ?? embedded!;
+        var providers = new ProviderRegistry();
+        Composition.Register(providers);
+        var launcher = new ReportedLauncher(providers.Launcher("codex")!)
         {
-            CliHarness.RequireDaemonTransport();
-            Success(await journey.Binary("runtime", "start"));
-        }
-        File.WriteAllText(journey.Report + ".behavior", "{\"pauseVersion\":true}");
-        Task<CliHarness.Outcome> running = journey.Run();
-        for (int probe = 1; probe <= 2; probe++)
-        {
-            string gate = journey.Report + ".version-" + probe.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            using var changed = new FileSignal(journey.Scratch);
-            await changed.UntilAsync(() => File.Exists(gate) || running.IsCompleted,
-                "the native stand-in's probe barrier", TestContext.Current.CancellationToken);
-            Assert.False(running.IsCompleted, running.IsCompleted ? (await running).Err : "");
-            Assert.True(File.Exists(gate), "The native stand-in did not reach the probe barrier.");
-            if (probe == 2)
+            BeforeCommand = () =>
             {
                 string intent = Assert.Single(Directory.EnumerateFiles(Path.Combine(journey.Root, "records", "operation"), "*.json", SearchOption.AllDirectories));
                 using JsonDocument record = JsonDocument.Parse(File.ReadAllBytes(intent));
                 Assert.Equal("not-started", record.RootElement.GetProperty("body").GetProperty("status").GetString());
-                Success(await journey.Binary("worker", "configure", "--workspaces", Path.Combine(journey.Scratch, "changed")));
-            }
-            File.WriteAllText(gate + ".continue", "continue");
-        }
-        CliHarness.Outcome refused = await running;
+                Assert.Single(Directory.EnumerateDirectories(journey.Workspaces, ".git", SearchOption.AllDirectories));
+                new WorkerConfigurationStore().WriteWorkspaceRoot(Path.Combine(journey.Scratch, "changed"));
+            },
+        };
+        providers.Register(launcher);
+        service.Providers = providers;
+        service.WorkerOptions = new WorkerOptions
+        {
+            Environment = new Dictionary<string, string>(WorkerEnvironment.Current(), WorkerEnvironment.Names)
+            {
+                ["HOME"] = journey.User, ["USERPROFILE"] = journey.User, ["CODEX_HOME"] = Path.Combine(journey.User, ".codex"),
+                ["CLAUDE_CONFIG_DIR"] = Path.Combine(journey.User, ".claude"),
+            },
+        };
+        using VericairnClient? client = host is null ? null : new VericairnClient(host.Endpoint);
+        IEstateApi api = client is null ? service : client;
+
+        CliHarness.Outcome refused = journey.Run(api);
+
         Assert.Equal(2, refused.Code);
         Assert.Contains("workspace root changed", refused.Err, StringComparison.Ordinal);
-        Assert.False(File.Exists(journey.Report));
+        Assert.All(FakeHarness.Reports(journey.Report),
+            row => Assert.DoesNotContain("exec", row["arguments"]!.AsArray().Select(a => a!.GetValue<string>())));
         JsonElement settled = Assert.Single(Success(await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
         Assert.Equal("known-failure", settled.GetProperty("status").GetString());
         Assert.All(settled.GetProperty("charged").EnumerateObject(), unit => Assert.Equal(0, unit.Value.GetDecimal()));
@@ -129,14 +143,12 @@ public class WorkspaceRootJourneyTests
     internal sealed class Journey : IAsyncDisposable
     {
         private readonly string? previousHome;
-        private readonly bool daemon;
         private readonly string launcher;
         private readonly string[] run;
 
-        public Journey(bool daemon, string launcher)
+        public Journey(string launcher)
         {
             _ = CliHarness.Run("--help");
-            this.daemon = daemon;
             this.launcher = launcher;
             Scratch = CliHarness.TempDirectory("workspace-root");
             Root = Path.Combine(Scratch, "estate");
@@ -151,6 +163,7 @@ public class WorkspaceRootJourneyTests
             File.WriteAllText(Path.Combine(User, ".codex", "config.toml"), "# ordinary user configuration\n");
             previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, Home);
+            new ReleaseUpdateStore(Home).Configure(false);
             (string op, string agent, _, string assignment, string repository) = WorkerJourneyTests.Estate(Root, Scratch);
             CanonicalScratch = Path.GetDirectoryName(Path.GetFullPath(Git(Clone, "rev-parse", "--show-toplevel")))!;
             run = ["worker", "run", assignment, "--launcher", launcher, "--agent", agent, "--by", op, "--repository", repository,
@@ -168,6 +181,9 @@ public class WorkspaceRootJourneyTests
 
         public async Task Configure() => Success(await Binary("worker", "configure", "--launcher", launcher, "--model", "model-a", "--effort", "high"));
         public Task<CliHarness.Outcome> Run() => Binary(run);
+
+        public CliHarness.Outcome Run(IEstateApi api) => CliHarness.RunWithApi(api, null,
+            ["--estate", Root, .. run[..^2], "--setting", "command=" + FakeHarness.Setting(launcher, Report)]);
 
         public async Task<CliHarness.Outcome> Binary(params string[] arguments)
         {
@@ -195,11 +211,11 @@ public class WorkspaceRootJourneyTests
             }
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            if (daemon) await Binary("runtime", "stop");
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
             CliHarness.Delete(Scratch);
+            return ValueTask.CompletedTask;
         }
     }
 

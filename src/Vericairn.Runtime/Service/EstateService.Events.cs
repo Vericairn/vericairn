@@ -28,7 +28,7 @@ public sealed partial class EstateService
 
     private static readonly string[] GlobalProjections = ["ask", "request", "step", "run", "presence"];
 
-    private readonly ConcurrentDictionary<string, byte> writtenHere = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Hash, long Stamp)> writtenHere = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<EventSubscription, byte> listening = new();
     private readonly SemaphoreSlim eventWork = new(0, 1);
     private EventJournal? journal;
@@ -72,10 +72,10 @@ public sealed partial class EstateService
             // From 0.9.4 (ID-11) presence is kept beside the journal, judged by the same clock.
             PresenceClock = eventClock;
             journal = EventJournal.Open(Path.Combine(directory, EventJournal.FileName), eventClock, capacity, retention);
-            session.Written = id =>
+            session.Written = record =>
             {
-                writtenHere.TryAdd(id, 0);
-                presenceWritten.Enqueue(id);
+                writtenHere.TryAdd(record.Id, (record.ComputedHash, eventClock.GetUtcNow().UtcTicks));
+                presenceWritten.Enqueue(record.Id);
                 MarkEventsDirty();
             };
             audience = EventAudience.From(session.Load());
@@ -591,7 +591,8 @@ public sealed partial class EstateService
             observedNow.Add(record.Id);
             if (!initialize)
             {
-                appended.Add(RecordEvent(model, record, writtenHere.ContainsKey(record.Id) ? "written" : "found", relations));
+                long? localWrite = PendingExposureWrite(record);
+                appended.Add(RecordEvent(model, record, localWrite is null ? "found" : "written", relations) with { LocalWrite = localWrite });
             }
         }
 
@@ -711,7 +712,20 @@ public sealed partial class EstateService
         EventsDerived?.Invoke();
     }
 
-    private PendingEvent RecordEvent(EstateModel model, RecordEnvelope record, string change, EventRelations relations)
+    private long? PendingExposureWrite(RecordEnvelope record) =>
+        writtenHere.TryGetValue(record.Id, out var write) && write.Hash == record.ComputedHash ? write.Stamp : null;
+
+    private long? ExposureObserved(EstateModel model, RecordEnvelope record)
+    {
+        if (PendingExposureWrite(record) is long pending) return pending;
+        if (journal is not { } events || !events.Observed(record.Id)) return null;
+        PendingEvent identity = RecordEvent(model, record, "written", null);
+        IReadOnlyList<JournalEntry> matches = events.WithKey(identity.Key, 1);
+        return matches.Count > 0 && matches[0] is { Change: "written" } local && local.Subject.Hash == record.ComputedHash
+            ? local.LocalWrite : null;
+    }
+
+    private PendingEvent RecordEvent(EstateModel model, RecordEnvelope record, string change, EventRelations? relations)
     {
         var sources = new List<EventReference>();
         if (record.Subject is { } subject)
@@ -724,7 +738,7 @@ public sealed partial class EstateService
             sources.Add(new EventReference(previous.Type, previous.Id, previous.ComputedHash));
         }
 
-        var item = new EventItem("record", new EventReference(record.Type, record.Id, record.ComputedHash), sources, record.ComputedHash, null, null, false, relations.Of(record));
+        var item = new EventItem("record", new EventReference(record.Type, record.Id, record.ComputedHash), sources, record.ComputedHash, null, null, false, relations?.Of(record) ?? []);
         return new PendingEvent(item.Key(item.State), "record", change, item.Subject, item.Sources, null, null, false, item.Related);
     }
 

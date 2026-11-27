@@ -10,8 +10,24 @@ namespace Vericairn.Runtime.Workers;
 /// <param name="Path">The workspace's directory on this machine; never recorded.</param>
 /// <param name="Branch">The work branch it is on.</param>
 /// <param name="Commit">The commit it was at once prepared.</param>
-/// <param name="Reused">True when an earlier run's workspace on the same branch was taken up again, so an attempt continues where the last one stopped.</param>
+/// <param name="Reused">True when an earlier run's workspace on the same branch was taken up again, whether or not the contents were replaced by a clean checkout.</param>
 public sealed record PreparedWorkspace(string Path, string Branch, string Commit, bool Reused);
+
+/// <summary>The read-only Git history of the exact head a new run would start from.</summary>
+public sealed record WorkspaceHistory(string? Head, IReadOnlyList<string> Commits, IReadOnlyList<string> Roots, string? Problem)
+{
+    /// <summary>The actual parent edges for each inventoried commit.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Parents { get; init; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+    /// <summary>The registered clone's origin, when configured. Machine-only and never recorded in exposure.</summary>
+    public string? Remote { get; init; }
+
+    /// <summary>Renders a range of inventoried commits in the workspace's isolated Git view, when implemented.</summary>
+    public Func<string, string, string?>? RenderRange { get; init; }
+}
+
+/// <summary>The commits the worker could personally observe at settlement.</summary>
+public sealed record WorkspaceCommits(string Base, string Head);
 
 /// <summary>A local inventory of workspace files; fingerprints and local configuration never enter a record.</summary>
 /// <param name="Files">Repository-relative names and content or link fingerprints.</param>
@@ -58,6 +74,24 @@ public interface IWorkspaceProvider
 
     /// <summary>Prepares at the requested directory, or reuses this branch's existing workspace only within the selected workspace root.</summary>
     PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot) => Prepare(clone, branch, baseReference, directory);
+
+    /// <summary>Prepares only the exact branch head's committed history, without earlier workspace residue.</summary>
+    PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+        throw new ProviderRefusedException("This workspace provider cannot establish a clean checkout of the committed branch.");
+
+    /// <summary>Reads the exact history a clean preparation would use, without making or updating a workspace.</summary>
+    WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+        new(null, [], [], "This workspace provider cannot verify the branch's committed history.");
+
+    /// <summary>Reads commit history through the source's object store, without inspecting the working tree.</summary>
+    WorkspaceHistory CheckCommitHistory(string clone, string head) =>
+        new(null, [], [], "This workspace provider cannot verify the exact commits of a repository review.");
+
+    /// <summary>Refuses a prepared checkout no longer matching its isolated Git history.</summary>
+    void CheckPreparedHistory(PreparedWorkspace workspace) { }
+
+    /// <summary>The exact base and head of a completed workspace audit. Absence establishes no commit coverage.</summary>
+    WorkspaceCommits? SettlementCommits(PreparedWorkspace workspace) => null;
 
     /// <summary>Captures tracked and non-ignored workspace files before launch for the settlement's scope audit.</summary>
     WorkspaceSnapshot Capture(PreparedWorkspace workspace) => new(new Dictionary<string, string>(StringComparer.Ordinal), "This workspace provider supplies no file inventory.");

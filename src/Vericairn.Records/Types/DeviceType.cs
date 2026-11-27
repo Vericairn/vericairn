@@ -20,8 +20,8 @@ public sealed class DeviceType : IRecordType
     /// <summary>Whether each signature needs the owner's presence, from record format 2.</summary>
     public static readonly ImmutableArray<string> Presences = ["required", "none"];
 
-    /// <summary>What a device is for, from record format 2: ordinary signing, or the operator's offline recovery.</summary>
-    public static readonly ImmutableArray<string> Purposes = ["signing", "recovery"];
+    /// <summary>Ordinary signing, the operator's offline recovery, or a launched agent's run device (format 3).</summary>
+    public static readonly ImmutableArray<string> Purposes = ["signing", "recovery", "run"];
 
     /// <inheritdoc />
     public string Name => "device";
@@ -46,7 +46,7 @@ public sealed class DeviceType : IRecordType
         new("publicKey", "string", true, "Base64url SubjectPublicKeyInfo of the P-256 public key."),
         new("profiles", "string[]", true, "Permitted connectivity profiles: embedded, local-socket, loopback, local-network, relay."),
         new("presence", string.Join('|', Presences), true, "Whether each signature needs the owner's presence; required only where the custody enforces it, and never for an agent's or a service's device.", 2),
-        new("purpose", string.Join('|', Purposes), true, "signing for ordinary work; recovery for the operator's offline recovery device.", 2),
+        new("purpose", string.Join('|', Purposes), true, "Signing for ordinary work, recovery for the operator's offline recovery device, or run for an agent run device (format 3).", 2),
     ];
 
     /// <inheritdoc />
@@ -62,7 +62,7 @@ public sealed class DeviceType : IRecordType
         string? publicKey = body.Text("publicKey", true, 400);
         IReadOnlyList<string>? profiles = body.StringArray("profiles", true, allowEmpty: false, maxItemLength: 50);
         string? presence = body.Since(2, "presence") ? body.Enum("presence", true, Presences) : null;
-        string? purpose = body.Since(2, "purpose") ? body.Enum("purpose", true, Purposes) : null;
+        string? purpose = body.Since(2, "purpose") ? body.Enum("purpose", true, context.Format >= 3 ? Purposes : ["signing", "recovery"]) : null;
         body.NoOtherKeys();
         if (publicKey is not null && !RecordSigning.IsPublicKey(publicKey))
         {
@@ -94,6 +94,11 @@ public sealed class DeviceType : IRecordType
         if (presence == "required" && owner is not null && EstateModel.BodyString(owner, "kind") != "human")
         {
             context.Error("device.presence", "An agent's or a service's device signs unattended and never claims presence.");
+        }
+
+        if (purpose == "run" && (owner is null || EstateModel.BodyString(owner, "kind") != "agent"))
+        {
+            context.Error("device.purpose", "A run device belongs to an agent.");
         }
 
         if (purpose == "recovery" && !context.HasRole(principal, Roles.Operator))

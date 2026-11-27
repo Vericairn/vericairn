@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Templates;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
+using static Vericairn.Runtime.Service.EstateServiceValues;
+
+namespace Vericairn.Runtime.Service;
+
+internal sealed partial class RunAdmissionService
+{
+    internal RunExposure Exposure(EstateModel model, RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal,
+        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true)
+    {
+        var exposure = new RunExposure
+        {
+            Labels = ["inference destination is governed by execution policy", "dependency restores and unregistered outside text are not inventoried"],
+        };
+        RecordEnvelope[] estateResources = [];
+        try
+        {
+            if (Providers.Source("git")?.Inspect(session.Root) is { } estate)
+                estateResources = RetrievalAdmission.EstateResources(model, estate);
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // An unobserved estate resource cannot establish public visibility.
+        }
+
+        RecordEnvelope? estateRepository = estateResources.Length == 1 ? estateResources[0] : null;
+        string? estateVisibility = estateRepository is null ? null : EstateModel.BodyString(estateRepository, "visibility");
+        bool unknownEstate = estateVisibility is null or "n/a";
+        if (estateVisibility != "public")
+            exposure.Hold("estate records", estateRepository?.Reference.ToString() ?? "estate repository identity", unknownEstate, unprobed: estateRepository is null);
+        string? visibility = resource is null ? null : EstateModel.BodyString(resource, "visibility");
+        if (visibility != "public")
+            exposure.Hold("workspace paths", resource?.Reference.ToString() ?? "workspace repository identity", visibility is null or "n/a", unprobed: resource is null);
+
+        ExposureOrigins origins = Origins(model);
+        exposure.FromRecords(model, origins, estateVisibility != "public", unknownEstate, assignment, order, goal, context);
+        if (FlowRuns.StepOf(assignment) is { } step && FlowRuns.RunOf(model, order) is { } flow
+            && FlowRuns.Resolve(model, flow).Flow?.Step(step.Key) is FlowStep declaration)
+        {
+            string source = $"{flow.Reference} step {step}";
+            if (declaration.Reserved == "use-credential") exposure.Hold("reserved credential use", source);
+            if (declaration.Kind == "effect") exposure.Send("outward step effect", source);
+            if (RunExposure.Text(declaration.Element, "route") == "browser")
+            {
+                exposure.Hold("browser sign-in", source, unknown: true, unprobed: true);
+                exposure.Read("browser tools", source);
+                exposure.Send("browser tools", source);
+            }
+        }
+        if (!launches) return exposure;
+
+        string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
+        exposure.Hold("same-user file reach", launcherSource + " has no exact-version confinement probe", unknown: true, unprobed: true);
+        switch (launcher?.StandardToolsSend)
+        {
+            case true: exposure.Send("unconfined command tools", launcherSource); break;
+            case false: exposure.Absent("sends", "standard tool outward channels", launcherSource); break;
+            default: exposure.Send("standard tool outward channels", launcherSource, unknown: true, unprobed: true); break;
+        }
+        if (AssignmentType.PermitsRetrieval(assignment))
+        {
+            exposure.Read("web tools", assignment.Reference.ToString());
+            exposure.Send("web tools", assignment.Reference.ToString());
+        }
+
+        foreach (RecordEnvelope record in model.CountingRecords)
+        {
+            var recordOrigins = origins.Of(record).Where(origin => origin.Reads).ToArray();
+            bool original = RunExposure.OutsideOriginal(record);
+            if (!original && recordOrigins.Length == 0) continue;
+            if (origins.Cut(record) is { } cut) exposure.Handoff(cut);
+            else
+                exposure.Read("outside text on disk", record.Reference.ToString(), unknown: !original && recordOrigins.All(origin => origin.Unknown));
+        }
+
+        if (resource is null || clone is null || branch is null || Providers.Workspace("git") is not { } workspace)
+        {
+            exposure.Read("workspace commit history", resource?.Reference.ToString() ?? "workspace repository identity", unknown: true, unprobed: true);
+        }
+        else
+        {
+            (string path, string root) = Workspace(session.Manifest.Estate, branch);
+            WorkspaceHistory history = workspace.CheckHistory(clone, branch, @base, path, root);
+            exposure.WorkspaceBase = history.Head;
+            var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
+            string source = resource.Reference.ToString();
+            if (coverage.Problem is not null)
+                exposure.Read("workspace commit history", source, unknown: true, unprobed: history.Head is null);
+            else if (coverage.Uncovered.Count > 0)
+                exposure.Read("uncovered workspace commits", $"{source} at {history.Head}");
+            else
+                exposure.Absent("reads", "uncovered workspace commits", $"{source} at {history.Head}");
+            foreach (RecordEnvelope review in coverage.Reviews) exposure.Handoff(review);
+        }
+
+        if (exposure.Reads)
+        {
+            IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
+            exposure.ListedDevices = [.. model.Current("device").Select(device => model.Chain(device)[0])
+                .Where(identity => stores.Any(store => store.Has(identity))).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        }
+
+        return exposure;
+    }
+
+    internal ExposureOrigins Origins(EstateModel model) => new(model, record => observeExposureRecord?.Invoke(model, record));
+
+    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base)
+    {
+        RecordEnvelope assignment = model.Latest(plan.Assignment);
+        RecordEnvelope order = WorkView.OrderOfAssignment(model, assignment) is { } pinned ? model.Latest(pinned) : assignment;
+        return Exposure(model, assignment, order, AgentRuns.GoalAt(model, plan.Goal), Latest(model, plan.Resource, "resource"),
+            launcher, plan.ClonePath, plan.Branch, @base, plan.Context);
+    }
+
+    // Both admission passes and the check use this verdict. Additional admission evidence belongs here.
+    internal static Problem? AdmissionProblem(EstateModel model, string goal, string agent, RunExposure exposure) =>
+        exposure.Refusal ?? CustodyProblem(model, goal, agent);
+
+    internal static Problem? CustodyProblem(EstateModel model, string goal, string agent)
+    {
+        IReadOnlyList<(string Device, string Reason)> exposed = Lapsed(model, agent);
+        return exposed.Count == 0 ? null : new Problem("refused", CustodyRefusal(goal, exposed) + " Nothing was recorded.", []);
+    }
+
+    private static Problem ExposureChanged(RunExposure exposure, string? detail = null) =>
+        new("operation.exposure-unknown", "Exposure sources or the prepared checkout changed before intent. Check the updated sources and start a new admission. " + detail,
+            exposure.Findings("operation.exposure-unknown"));
+
+    private static RunResponse ExposureResponse(string run, Problem problem) =>
+        new(run, "not-started", problem.Message + " Nothing was recorded.", false, Problem: problem);
+
+    internal static string Branch(string key, RecordEnvelope assignment, string? requested = null) =>
+        string.IsNullOrWhiteSpace(requested)
+            ? "work/" + Slug(FlowRuns.StepOf(assignment) is FlowRuns.StepRef step ? $"{key}-{step.Key}{(step.Instance is null ? "" : "-" + step.Instance)}" : key).ToLowerInvariant()
+            : requested.Trim();
+
+    internal static (string Path, string Root) Workspace(string estate, string branch)
+    {
+        string? configuredRoot = new WorkerConfigurationStore().ReadWorkspaceRoot();
+        string root = configuredRoot ?? Path.Combine(VericairnHome.Path(), "estates", estate, "workspaces");
+        string path = configuredRoot is null ? Path.Combine(root, Slug(branch)) : Path.Combine(root, estate, Slug(branch));
+        return (path, root);
+    }
+}

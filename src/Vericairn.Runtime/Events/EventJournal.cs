@@ -23,15 +23,16 @@ namespace Vericairn.Runtime.Events;
 /// <param name="Category">The attention category.</param>
 /// <param name="Private">True for per-principal state, which reaches only <paramref name="To"/>.</param>
 /// <param name="Related">Record ids a subjects filter matches: the subject, its sources and the goals they belong to. Never sent.</param>
+/// <param name="LocalWrite">The runtime clock when it stored this exact record, when known. Kept within the journal.</param>
 internal sealed record JournalEntry(long Position, string At, string Key, string Kind, string Change, EventReference Subject,
-    IReadOnlyList<EventReference> Sources, string? To, string? Category, bool Private, IReadOnlyList<string> Related);
+    IReadOnlyList<EventReference> Sources, string? To, string? Category, bool Private, IReadOnlyList<string> Related, long? LocalWrite = null);
 
 /// <summary>A projection's changed items, as a derivation pass found them: those now derived, and those no longer derived.</summary>
 internal sealed record ProjectionUpdate(string Projection, IReadOnlyDictionary<string, EventItem> Upserts, IReadOnlyCollection<string> Removed);
 
 /// <summary>An event a derivation pass appends, before the journal gives it a position.</summary>
 internal sealed record PendingEvent(string Key, string Kind, string Change, EventReference Subject, IReadOnlyList<EventReference> Sources,
-    string? To, string? Category, bool Private, IReadOnlyList<string> Related);
+    string? To, string? Category, bool Private, IReadOnlyList<string> Related, long? LocalWrite = null);
 
 /// <summary>
 /// One runtime's bounded, ordered event journal, kept as owner-only machine state in a SQLite database beside the live store: at most
@@ -331,7 +332,7 @@ internal sealed class EventJournal : IDisposable
             foreach (PendingEvent pending in events)
             {
                 position++;
-                var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related);
+                var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related, pending.LocalWrite);
                 using SqliteCommand insert = connection.CreateCommand();
                 insert.Transaction = transaction;
                 insert.CommandText = "INSERT INTO events (position, stamp, key, entry) VALUES ($position, $stamp, $key, $entry);";

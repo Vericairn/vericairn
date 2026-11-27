@@ -99,6 +99,19 @@ internal sealed class RunEstate : IDisposable
     /// <summary>A report file for the stand-in.</summary>
     public string Report(string name) => Path.Combine(Scratch, name + ".jsonl");
 
+    /// <summary>Stashes known test keys under identities no estate record names, returning an idempotent restore action.</summary>
+    public static Action WithholdFixtureKeys(params string[] ids)
+    {
+        var keys = new FileKeyStore(VericairnHome.Path());
+        (string Device, string Stashed)[] held = ids.Select(id => (id, Ulid.NewUlid().Value)).ToArray();
+        foreach (var (device, stash) in held) keys.Promote(device, stash);
+        return () =>
+        {
+            foreach (var (device, stash) in held)
+                if (keys.Has(stash)) keys.Promote(stash, device);
+        };
+    }
+
     /// <summary>Starts a run through a launcher with the stand-in in a scenario.</summary>
     public RunResponse Start(string launcher, string scenario, string report, long? wallMinutes = null, IReadOnlyDictionary<string, string>? settings = null, string? by = null, string? branch = null)
     {

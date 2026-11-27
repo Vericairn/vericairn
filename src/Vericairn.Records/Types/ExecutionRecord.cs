@@ -159,6 +159,8 @@ internal static class ExecutionRecord
             if (execution.Since(3, "retrieval") && execution.Enum("retrieval", false, AssignmentType.PublicRetrieval) is not null
                 && (context.Find(context.Record.Subject?.Id) is not { Type: "assignment" } assigned || !AssignmentType.PermitsRetrieval(assigned)))
                 context.Error("operation.retrieval", "A run retrieves public sources only when the assignment revision it runs permits retrieval in its brief.");
+            if (execution.Since(3, "exposure") && execution.Nested("exposure", false) is BodyReader exposure)
+                ReadExposure(context, exposure);
             execution.NoOtherKeys();
             if (!context.Findings.HasErrors) Consistency(context, execution.Element);
         }
@@ -276,6 +278,55 @@ internal static class ExecutionRecord
         if (context.Find(context.Record.Supersedes) is RecordEnvelope previous && EstateModel.BodyString(previous, "status") is "known-failure" or "observed-success"
             && !previous.Body.TryGetProperty("sourcesObserved", out _))
             context.Error("operation.sources-observed", "Retrieved sources are recorded at settlement, never added afterwards.");
+    }
+
+    private static void ReadExposure(ValidationContext context, BodyReader exposure)
+    {
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (BodyReader fact in exposure.NestedArray("facts", true, allowEmpty: false) ?? [])
+        {
+            string? kind = fact.Enum("kind", true, "holds", "reads", "sends");
+            fact.Text("name", true, 120);
+            fact.Text("source", true, 1000);
+            string? state = fact.Enum("state", true, "present", "unknown", "absent");
+            if (kind is not null && state is "present" or "unknown") present.Add(kind);
+            fact.Flag("unprobed", true);
+            fact.NoOtherKeys();
+        }
+        if (present.Count == 3)
+            context.Error("operation.exposure", "A recorded admission cannot hold, read and send outward together.");
+
+        foreach (BodyReader handoff in exposure.NestedArray("handoffs", true, allowEmpty: true) ?? [])
+        {
+            RecordReference? reference = RecordParser.ParseReference(handoff.Element, handoff.Location, context.Findings);
+            if (reference is null) continue;
+            RecordEnvelope? record = context.RequireReference("execution.exposure.handoffs", reference.Id, reference.Type);
+            if (record is not null && record.ComputedHash != reference.Hash)
+                context.Error("operation.exposure", "An exposure hand-off pins the exact reviewed record.");
+        }
+
+        foreach (string device in exposure.StringArray("listedDevices", true, allowEmpty: true, maxItemLength: 26) ?? [])
+        {
+            context.RequireReference("execution.exposure.listedDevices", device, "device");
+            if (!present.Contains("reads"))
+                context.Error("operation.exposure", "Only a reading run lists devices it could reach.");
+        }
+        if (exposure.Has("workspaceBase") && exposure.Element.GetProperty("workspaceBase").ValueKind == JsonValueKind.Null) exposure.Allow("workspaceBase");
+        else
+        {
+            string? commit = exposure.Text("workspaceBase", false, 64);
+            if (commit is not null && ((commit.Length is not (40 or 64)) || commit.Any(c => !char.IsAsciiHexDigitLower(c))))
+                context.Error("operation.exposure", "A workspace base is an exact Git commit object id.");
+        }
+        if (exposure.Has("runDevice") && exposure.Element.GetProperty("runDevice").ValueKind == JsonValueKind.Null) exposure.Allow("runDevice");
+        else if (exposure.Ulid("runDevice", false) is string device
+            && context.RequireReference("execution.exposure.runDevice", device, "device") is { } runDevice
+            && (EstateModel.BodyString(runDevice, "purpose") != "run"
+                || EstateModel.BodyString(runDevice, "principal") != (context.Record.Body.TryGetProperty("target", out JsonElement target) && target.ValueKind == JsonValueKind.Object && target.TryGetProperty("principal", out JsonElement owner) && owner.ValueKind == JsonValueKind.String ? owner.GetString() : null)))
+            context.Error("operation.exposure", "The named run device belongs to the agent launched.");
+        exposure.StringArray("labels", true, allowEmpty: true, maxItemLength: 200);
+        exposure.Enum("verdict", true, "pass");
+        exposure.NoOtherKeys();
     }
 
     private static void Identity(BodyReader reader, string field, bool required = true)

@@ -24,12 +24,13 @@ using static Vericairn.Runtime.Service.EstateServiceValues;
 namespace Vericairn.Runtime.Service;
 
 /// <summary>Owns run preparation, intent admission and the final checks that fence a harness launch.</summary>
-internal sealed class RunAdmissionService(
+internal sealed partial class RunAdmissionService(
     EstateRecordAccess recordAccess,
     Func<ProviderRegistry> providers,
     Func<WorkerOptions> workerOptions,
     Func<EstateModel, IReadOnlyList<RecordFile>, RecordEnvelope, RecordEnvelope, long?, string?, string?, JsonObject?, IReadOnlyList<string>?, string?, BriefResponse> assembleBrief,
-    Func<EstateModel, string, PromptSelection, string?, (JsonObject? Use, Problem? Problem)> preparePrompt)
+    Func<EstateModel, string, PromptSelection, string?, (JsonObject? Use, Problem? Problem)> preparePrompt,
+    Func<EstateModel, RecordEnvelope, long?>? observeExposureRecord = null)
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;
@@ -41,7 +42,7 @@ internal sealed class RunAdmissionService(
     /// assignment held, signed and not yet stored, the run carries it, and it is stored with the run's intent, so that neither is left
     /// alone: every refusal before the intent records nothing, that assignment included.
     /// </summary>
-    internal RunResponse? Prepare(RunStartRequest request, AuthoredRecord? routed, out AdmittedRun? admitted, out RecordWritten? assigned, bool prepareOnly = false)
+    internal RunResponse? Prepare(RunStartRequest request, AuthoredRecord? routed, out AdmittedRun? admitted, out RecordWritten? assigned, bool prepareOnly = false, Func<Problem?>? checkBasis = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         assigned = null;
@@ -102,6 +103,8 @@ internal sealed class RunAdmissionService(
         RunPlan plan;
         lock (gate)
         {
+            if (checkBasis?.Invoke() is Problem changed)
+                return new RunResponse(pending, "not-started", changed.Message, false, Problem: changed);
             List<RecordFile> files = session.Files().Concat(carried.Select(r => new RecordFile(r.RelativePath, r.Bytes))).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
             EstateModel model = session.LoadFiles(files);
             // From 0.9.4 (FIX-159): no run is admitted, prepared or marked while the estate reports an error, before any workspace, setup,
@@ -122,18 +125,22 @@ internal sealed class RunAdmissionService(
                 return RunProblem(pending, "not-started", "refused", refusal + " Nothing was recorded.");
             }
 
+            if (!launcher.ExecutionCapabilities.ClosedEnvironment)
+            {
+                return RunProblem(pending, "not-started", "refused", "This launcher cannot establish a complete tool, configuration, dependency and route inventory; dispatch is unsupported. Nothing was recorded or executed.");
+            }
+
             plan = planned;
+            RunExposure exposure = Exposure(model, plan, launcher, request.Base);
+            if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
+                return ExposureResponse(pending, refused);
+            plan = plan with { Exposure = exposure };
         }
 
         RunLimits limits = RunLimits.For(Element(plan.Cap), WorkerOptions);
         if (limits.Tokens is <= 0 || limits.Currency is <= 0)
         {
             return RunProblem(pending, "not-started", "refused", "The remaining allowance cannot cover one unit plus in-flight headroom. Nothing was recorded.");
-        }
-
-        if (!launcher.ExecutionCapabilities.ClosedEnvironment)
-        {
-            return RunProblem(pending, "not-started", "refused", "This launcher cannot establish a complete tool, configuration, dependency and route inventory; dispatch is unsupported. Nothing was recorded or executed.");
         }
 
         // Even feature probes need a launcher that can account for what it loads; unsupported implementations execute nothing. A
@@ -166,6 +173,22 @@ internal sealed class RunAdmissionService(
         WorkspaceSetupResult? setup = null;
         WorkspacePreparation? prepared = null;
         var preparation = new WorkspacePreparation(plan.Estate, plan.RepositoryIds[0], plan.Branch);
+        using FileStream? workspacePreparationLock = preparation.TryLock();
+        if (workspacePreparationLock is null)
+        {
+            return RunProblem(pending, "not-started", "refused", "The branch's workspace preparation is busy or could not be locked. Nothing was recorded.");
+        }
+
+        lock (gate)
+        {
+            // Another process may have admitted a run between our initial plan and acquisition of the preparation lock.
+            if (AgentRuns.All(session.Load()).Any(r => r.InFlight && r.Target("repository") is string repository
+                && plan.RepositoryIds.Contains(repository) && r.Target("branch") == plan.Branch))
+            {
+                return RunProblem(pending, "not-started", "refused", "This branch already has a run in flight. Nothing was recorded.");
+            }
+        }
+
         RunResponse Refused(RunResponse response)
         {
             efficiency?.Dispose();
@@ -193,64 +216,42 @@ internal sealed class RunAdmissionService(
             configuredRoot = new WorkerConfigurationStore().ReadWorkspaceRoot();
             string root = configuredRoot ?? Path.Combine(VericairnHome.Path(), "estates", plan.Estate, "workspaces");
             string path = configuredRoot is null ? Path.Combine(root, Slug(plan.Branch)) : Path.Combine(root, plan.Estate, Slug(plan.Branch));
-            workspace = workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root);
+            workspace = prepareOnly ? workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root)
+                : workspaces.PrepareClean(plan.ClonePath, plan.Branch, request.Base, path, root);
             brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
             baseline = workspaces.Capture(workspace);
             IReadOnlyList<string> permitted = Strings(plan.Assignment.Body.GetProperty("brief"), "permittedChanges");
-            WorkspacePreparation.Checkpoint? checkpoint = preparation.Read();
-            string? stale = checkpoint is null ? null : WorkspacePreparation.Stale(checkpoint, workspace, baseline);
             if (prepareOnly)
             {
+                WorkspacePreparation.Checkpoint? checkpoint = preparation.Read();
+                string? stale = checkpoint is null ? null : WorkspacePreparation.Stale(checkpoint, workspace, baseline);
                 return Prepared(request, launcher, configuration, workspaces, configuredRoot, workspace, baseline, preparation, checkpoint, stale, permitted, pending);
             }
 
-            if (stale is not null)
-            {
-                throw new ProviderRefusedException($"The preparation checkpoint '{preparation.Location}' no longer describes this branch's workspace: {stale}. Prepare it again with vericairn worker run --prepare-only and install there, or remove that file to start from the workspace as it is.");
-            }
-
             WorkspaceSetupConfiguration? configured = new WorkerConfigurationStore().ReadSetup(launcher.Launcher, plan.RepositoryIds);
-            if (configured is not null || checkpoint is not null)
+            if (configured is not null)
             {
-                // What the person changed since preparing it, and what setup changes now, are judged from the workspace as it was
-                // prepared, or as it was just before setup: new links, an incomplete inventory and changes outside the permitted
-                // paths refuse here, before the intent.
-                string commit = checkpoint?.Commit ?? workspace.Commit;
-                WorkspaceSnapshot reference = checkpoint?.Snapshot ?? baseline;
-                if (reference.Problem is not null)
+                if (baseline.Problem is not null)
                 {
-                    throw new ProviderRefusedException($"Its setup command was not run, because what it would change in the workspace at '{workspace.Path}' could not be checked: {reference.Problem}");
+                    throw new ProviderRefusedException($"Its setup command was not run, because what it would change in the workspace at '{workspace.Path}' could not be checked: {baseline.Problem}");
                 }
 
-                if (configured is not null)
+                setup = WorkspaceSetup.Run(configured, workspace.Path, WorkerOptions.Environment ?? WorkerEnvironment.Current());
+                if (!setup.Succeeded)
                 {
-                    setup = WorkspaceSetup.Run(configured, workspace.Path, WorkerOptions.Environment ?? WorkerEnvironment.Current());
-                    if (!setup.Succeeded)
-                    {
-                        return Refused(RunProblem(pending, "not-started", "refused", $"The workspace setup command did not succeed ({setup.Facts}); run it in the workspace yourself to see its output. Nothing was recorded."));
-                    }
-
-                    // It ran as the person, with Git at hand: the workspace must still be this branch's own repository, at the head it left.
-                    PreparedWorkspace rechecked = workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root);
-                    if (!string.Equals(rechecked.Path, workspace.Path, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                    {
-                        throw new ProviderRefusedException($"The branch's workspace moved from '{workspace.Path}' to '{rechecked.Path}' while its setup command ran.");
-                    }
-
-                    workspace = rechecked;
-                    brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
+                    return Refused(RunProblem(pending, "not-started", "refused", $"The workspace setup command did not succeed ({setup.Facts}); run it in the workspace yourself to see its output. Nothing was recorded."));
                 }
 
-                WorkspacePreparation.Check(workspaces, workspace, commit, reference, permitted,
-                    checkpoint is null ? "after its setup command" : configured is null ? "since it was prepared" : "since it was prepared and its setup command ran");
-                if (configured is not null)
-                {
-                    // Settlement judges the agent's changes from what setup left.
-                    baseline = workspaces.Capture(workspace);
-                }
+                workspaces.CheckPreparedHistory(workspace);
+                WorkspacePreparation.Check(workspaces, workspace, workspace.Commit, baseline, permitted, "after its setup command");
+                brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
 
-                prepared = checkpoint is null ? null : preparation;
+                // Settlement judges the agent's changes from what setup left.
+                baseline = workspaces.Capture(workspace);
             }
+
+            prepared = preparation;
+
         }
         catch (ProviderRefusedException exception)
         {
@@ -336,11 +337,12 @@ internal sealed class RunAdmissionService(
 
         // Record the intent before anything starts, judged again against the records as they are now, after the preparation: the
         // step still unassigned when routing's assignment comes with the run, the goal at its current revision, the custody guard
-        // over the keys held here and the exception in force now, which the intent names, and the cap. The run is its intent.
+        // over the keys held here and the exposure sources the intent names. The run is its intent.
         RecordWritten intent;
-        Excepted? excepted = null;
         lock (gate)
         {
+            if (checkBasis?.Invoke() is Problem changed)
+                return Refused(new RunResponse(pending, "not-started", changed.Message, false, Problem: changed));
             if (WorkspaceRootProblem(configuredRoot) is string rootProblem)
                 return Refused(RunProblem(pending, "not-started", "refused", rootProblem + " Nothing was recorded."));
             EstateModel model = recordAccess.LoadWith(carried);
@@ -364,17 +366,17 @@ internal sealed class RunAdmissionService(
                 return Refused(RunProblem(pending, "not-started", "refused", held + " Nothing was recorded."));
             }
 
-            if (goal is not null)
+            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base);
+            if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
+                return Refused(ExposureResponse(pending, refused));
+            if (!JsonNode.DeepEquals(plan.Exposure?.Document, currentExposure.Document) || currentExposure.WorkspaceBase != workspace.Commit)
+                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure)));
+            try { workspaces.CheckPreparedHistory(workspace); }
+            catch (ProviderRefusedException exception)
             {
-                IReadOnlyList<(string Device, string Reason)> exposed = CustodyGuard.Exposed(model, CustodyGuard.Guarded(model, goal, plan.Agent), DeviceKeyStores.All(), Environment.UserName);
-                RecordEnvelope? exception = exposed.Count == 0 ? null : CustodyExceptions.InForce(model, goal, now);
-                if (exposed.Count > 0 && exception is null)
-                {
-                    return Refused(RunProblem(pending, "not-started", "refused", CustodyRefusal(goal.Id, exposed) + " Nothing was recorded."));
-                }
-
-                excepted = exception is null ? null : new Excepted(exception.Id, CustodyExceptions.Describe(model, exception), EstateModel.BodyString(exception, "expires") ?? "?", exposed);
+                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, exception.Message)));
             }
+            if (session.Manifest.RecordFormat >= 3) plan.Selection["exposure"] = currentExposure.Document;
 
             IReadOnlyList<(string Code, string Message)> refusals = goal is null ? [("operation.goal", $"Goal {plan.Goal} is gone.")] : AgentRuns.StartRefusals(model, goal, plan.Assignment.Id, Element(plan.Cap));
             if (refusals.Count > 0)
@@ -425,11 +427,6 @@ internal sealed class RunAdmissionService(
             }
 
             target["watchHistoryTokensPerMinute"] = plan.HistoryRate?.ToString(CultureInfo.InvariantCulture) ?? "unavailable";
-            if (excepted is not null)
-            {
-                target["custodyException"] = excepted.Id;
-            }
-
             var body = new JsonObject
             {
                 ["provider"] = launcher.Launcher,
@@ -448,18 +445,8 @@ internal sealed class RunAdmissionService(
 
             ((JsonArray)body["evidence"]!).Add(new JsonObject { ["summary"] = limits.Describe(Element(plan.Cap)) });
             ((JsonArray)body["evidence"]!).Add(new JsonObject { ["summary"] = launcher.Limitations });
-            if (excepted is not null)
-            {
-                ((JsonArray)body["evidence"]!).Add(new JsonObject { ["summary"] = $"Launched unattended under the sponsor's custody exception {excepted.Id}, in force until {excepted.Expires}, while {(excepted.Exposed.Count == 1 ? "device" : "devices")} {string.Join(", ", excepted.Exposed.Select(e => e.Device))} of an operator or of the goal's sponsor {(excepted.Exposed.Count == 1 ? "signs" : "sign")} without {(excepted.Exposed.Count == 1 ? "its" : "their")} owner's presence on the machine that ran the worker." });
-            }
-
             body["identity"] = "agent-run:" + run;
             if (plan.PromptUse is not null) body["promptUse"] = plan.PromptUse.DeepClone();
-            // The intent is the run's record: judged whole, with the package it pins, just before it is written (RUN-04).
-            if (plan.Selection["retrieval"] is not null && RetrievalAdmission.NamedCredentials(model, Element(body), plan.Context) is { Count: > 0 } intended)
-            {
-                return Refused(RunProblem(pending, "not-started", "refused", RetrievalNamed(plan.Assignment, intended, "its intent or the package its intent pins") + " Nothing was recorded."));
-            }
             var draft = new RecordDraft("operation", request.By, Element(body), plan.Assignment.Reference, At: now, Id: run);
             if (routed is null)
             {
@@ -496,13 +483,13 @@ internal sealed class RunAdmissionService(
         }
 
         admitted = new AdmittedRun(request, plan, launcher, configuration, workspaces, workspace, baseline, configuredRoot,
-            directory, launch, environment, limits, environmentPolicy, admittedBinding, run, where, intent, excepted, Refused, efficiency, prepared);
+            directory, launch, environment, limits, environmentPolicy, admittedBinding, run, where, intent, Refused, efficiency, prepared);
         return null;
     }
 
     /// <summary>
     /// Prepares and registers a run's workspace as a run would, with the same refusals, and stops there: no harness probe, no setup
-    /// command, no record and no dispatch. The run of the same assignment and branch that follows takes the workspace up.
+    /// command, no record and no dispatch. A later run of that branch replaces the files with a fresh checkout.
     /// </summary>
     internal RunResponse PrepareOnly(RunStartRequest request) =>
         Prepare(request, null, out _, out _, prepareOnly: true) ?? throw new InvalidOperationException("A preparation alone admitted a run.");
@@ -537,10 +524,10 @@ internal sealed class RunAdmissionService(
         }
 
         string message = kept
-            ? $"The workspace of branch {workspace.Branch} was already prepared, and what changed there since passes the checks its run will make."
+            ? $"The workspace of branch {workspace.Branch} was already prepared for inspection, and what changed there since passes the preparation checks."
             : (stale is null ? string.Empty : $"An earlier preparation of branch {workspace.Branch} no longer described its workspace ({stale}) and was replaced. ")
-                + $"The workspace of branch {workspace.Branch} is prepared and registered. Install dependencies there, in paths the repository ignores and without symbolic links.";
-        message += " Then run the same assignment without --prepare-only: the run takes this workspace up and refuses before the agent starts if anything changed outside the assignment's permitted changes. Nothing was recorded, and no setup command or harness ran.";
+                + $"The workspace of branch {workspace.Branch} is prepared and registered for inspection.";
+        message += " A run starts from its committed head, discards uncommitted and ignored files, and runs the configured workspace setup command again. Save any files you want to keep before starting the run. Nothing was recorded, and no setup command or harness ran.";
         return new RunResponse(pending, "prepared", message, true, Workspace: workspace.Path);
     }
 
@@ -565,8 +552,7 @@ internal sealed class RunAdmissionService(
         lapsed = [];
         IReadOnlyList<string> command = launcher.Command(launch);
 
-        // The custody precondition once more, immediately before the launch and under the gate, so that no exception is revised
-        // or expires between this judgment and the start: one that lapsed since the intent, or a key that arrived, launches nothing.
+        // Recheck custody under the same gate immediately before launch. A key that arrived since intent can still stop dispatch.
         lock (gate)
         {
             if (WorkspaceRootProblem(configuredRoot) is string rootProblem) throw new ProviderRefusedException(rootProblem);
@@ -598,12 +584,13 @@ internal sealed class RunAdmissionService(
                 throw new ProviderRefusedException("The effective inventory or model resolution changed after admission; no harness was dispatched.");
             }
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
-            lapsed = Lapsed(dispatchModel, plan.Goal, plan.Agent);
+            admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
+            lapsed = Lapsed(dispatchModel, plan.Agent);
             if (lapsed.Count == 0)
             {
                 // Record timestamps have second precision. Keep identities too, so an earlier attempt in the same second cannot count.
                 priorAttempts = dispatchModel.OfType("attempt").Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
-                // The preparation checkpoint this run took up has served: the next run on the branch starts from the workspace as it is.
+                // Every subsequent run also starts from a clean checkout of the branch's then-current committed head.
                 admitted.Preparation?.Remove();
                 supervisor = start(command);
             }
@@ -757,15 +744,6 @@ internal sealed class RunAdmissionService(
             return (null, $"A run is an external operation, recorded by the operator, under the 'local-engineering' scope, or by the sponsor of the goal it is charged to when the sponsor is a person, and {PrincipalName(model, request.By)} ({request.By}) is none of these.", null);
         }
 
-        // The custody precondition, judged here before anything is prepared and again when the intent is recorded: no operator's or
-        // sponsor's key on this machine that signs without its owner's presence, unless the goal's sponsor recorded an exception in
-        // force for the goal, which the run then names.
-        IReadOnlyList<(string Device, string Reason)> exposed = CustodyGuard.Exposed(model, CustodyGuard.Guarded(model, goal, request.Agent), stores, Environment.UserName);
-        if (exposed.Count > 0 && CustodyExceptions.InForce(model, goal, WorkerOptions.Clock.GetUtcNow()) is null)
-        {
-            return (null, CustodyRefusal(goal.Id, exposed), null);
-        }
-
         AgentRuns.Ledger ledger = AgentRuns.Of(model, goal);
         JsonObject cap = AgentRuns.CapFor(ledger, request.WallMinutes);
         IReadOnlyList<(string Code, string Message)> refusals = AgentRuns.StartRefusals(model, goal, assignment.Id, Element(cap));
@@ -812,9 +790,7 @@ internal sealed class RunAdmissionService(
             ? github.GetString()!
             : EstateModel.BodyString(resource, "name") ?? resource.Id;
         // A run's steps each work on their own branch by default: the work order's key, the step and its item.
-        string branch = string.IsNullOrWhiteSpace(request.Branch)
-            ? "work/" + Slug(FlowRuns.StepOf(assignment) is FlowRuns.StepRef named ? $"{key}-{named.Key}{(named.Instance is null ? string.Empty : "-" + named.Instance)}" : key).ToLowerInvariant()
-            : request.Branch.Trim();
+        string branch = Branch(key, assignment, request.Branch);
         if (AgentRuns.All(model).FirstOrDefault(r => r.InFlight && r.Target("repository") is string other && model.Chain(resource).Contains(other) && r.Target("branch") == branch) is { } busy)
         {
             return (null, $"Run {busy.Id} works on branch {branch} of {repository} and is in flight; one run works in a workspace at a time, so name another branch or wait for it to settle.", null);
@@ -844,13 +820,7 @@ internal sealed class RunAdmissionService(
             return (null, exception.Message, null);
         }
 
-        // From 0.9.4 (RUN-04): only a brief that permits retrieval gives a run its harness's web tools, and only while the interim check
-        // admits it, which it judges again at the intent and before dispatch.
-        if (AssignmentType.PermitsRetrieval(assignment))
-        {
-            if (RetrievalRefusal(model, assignment, order, goal, resource) is string refused) return (null, refused, null);
-            selection["retrieval"] = RetrievalAdmission.Public;
-        }
+        if (AssignmentType.PermitsRetrieval(assignment)) selection["retrieval"] = RetrievalAdmission.Public;
 
         // This snapshot includes the signed pending assignment. The run's existing grouped-write preflight
         // must admit it with the intent before launch. A stranded older batch is reconciled by that write;
@@ -885,11 +855,6 @@ internal sealed class RunAdmissionService(
         selection["contextPackage"] = packageHash;
         // The intent records each dispatch-time search, with only the candidates every reader of the record may read.
         if (EstateService.RecordedSelections(package) is { Count: > 0 } searched) selection["contextSelections"] = searched;
-        // A retrieval run's own package and searches are records the run reads too: a credential reference named there refuses (RUN-04).
-        if (selection["retrieval"] is not null && RetrievalAdmission.NamedCredentials(model, package, Element(selection)) is { Count: > 0 } packaged)
-        {
-            return (null, RetrievalNamed(assignment, packaged, "its context package or the searches its intent fixes"), null);
-        }
         JsonElement accounting = package.GetProperty("payload").GetProperty("accounting");
         selection["allocation"]!["context"] = new JsonObject
         {
@@ -911,46 +876,15 @@ internal sealed class RunAdmissionService(
         ? [plan.Selection["requested"]!["destination"]!.GetValue<string>(), "estate", "local"]
         : [plan.Selection["requested"]!["destination"]!.GetValue<string>(), "estate", "local", RetrievalAdmission.Destination];
 
-    /// <summary>
-    /// The interim check before retrieval (RUN-04; design/holds-reads-sends.md § 13): every reason the records refuse this run's web tools,
-    /// as one refusal, or null when they admit them. The estate's own repository is observed here to find its resource.
-    /// </summary>
-    private string? RetrievalRefusal(EstateModel model, RecordEnvelope assignment, RecordEnvelope? order, RecordEnvelope? goal, RecordEnvelope resource)
-    {
-        RepositoryObservation? estate = null;
-        try
-        {
-            estate = Providers.Source("git")?.Inspect(session.Root);
-        }
-        catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            // Unobserved counts as unknown, which refuses.
-        }
-
-        IReadOnlyList<string> reasons = RetrievalAdmission.Refusals(model, assignment, order, goal, resource, estate);
-        return reasons.Count == 0 ? null
-            : $"The brief of assignment {assignment.Id} permits retrieval of public sources, and the check before retrieval refuses it: {string.Join("; ", reasons)}. Until a launcher qualifies confined reads, a run retrieves only where its records show nothing private in reach; run work that needs no retrieval under a brief that does not permit it.";
-    }
-
-    private static string RetrievalNamed(RecordEnvelope assignment, IReadOnlyList<string> credentials, string where) =>
-        $"The brief of assignment {assignment.Id} permits retrieval of public sources, and the check before retrieval refuses it: {where} names credential reference {string.Join(", ", credentials)}. Until a launcher qualifies confined reads, a run retrieves only where its records show nothing private in reach; run work that needs no retrieval under a brief that does not permit it.";
-
-    // Whether the run's retrieval still stands as admitted: its assignment's current brief permits exactly what the plan admitted, and the
-    // interim check still admits it against the records as they are now.
-    private string? RetrievalChanged(EstateModel model, RunPlan plan)
+    private static string? RetrievalChanged(EstateModel model, RunPlan plan)
     {
         RecordEnvelope assignment = model.Latest(plan.Assignment);
         bool admitted = plan.Selection["retrieval"] is not null;
-        if (AssignmentType.PermitsRetrieval(assignment) != admitted)
-            return $"The brief of assignment {assignment.Id} {(admitted ? "no longer permits" : "now permits")} retrieval of public sources; start a newly admitted run.";
-        if (!admitted) return null;
-        RecordEnvelope? order = WorkView.OrderOfAssignment(model, assignment) is RecordEnvelope pinned ? model.Latest(pinned) : null;
-        RecordEnvelope? goal = AgentRuns.GoalAt(model, plan.Goal);
-        RecordEnvelope? resource = Latest(model, plan.Resource, "resource");
-        return resource is null ? $"Repository resource {plan.Resource} is gone." : RetrievalRefusal(model, assignment, order, goal, resource);
+        return AssignmentType.PermitsRetrieval(assignment) == admitted ? null
+            : $"The retrieval permission in the brief of assignment {assignment.Id} changed. Start a newly admitted run.";
     }
 
-    private RunConfiguration? Configuration(IAgentLauncher launcher, string? name) =>
+    internal RunConfiguration? Configuration(IAgentLauncher launcher, string? name) =>
         WorkerOptions.Configurations.GetValueOrDefault(name ?? launcher.Launcher) ?? launcher.Configuration ?? new WorkerConfigurationStore().Resolve(launcher, name);
 
     private bool SelectionStillCurrent(EstateModel model, RecordEnvelope goal, RunPlan plan, RunConfiguration configuration, IAgentLauncher launcher, RunStartRequest request)
@@ -1001,25 +935,12 @@ internal sealed class RunAdmissionService(
             : (int)launcher.StallLimit.TotalSeconds;
     }
 
-    /// <summary>
-    /// The custody precondition judged immediately before a launch: the devices of an operator or of the goal's sponsor, at the goal's
-    /// current revision, whose keys sign here without their owners' presence, when no custody exception is in force for the goal now;
-    /// empty when the launch may go on.
-    /// </summary>
-    private IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string goalId, string agent)
-    {
-        if (AgentRuns.GoalAt(model, goalId) is not RecordEnvelope goal)
-        {
-            return [];
-        }
+    private static IReadOnlyList<(string Device, string Reason)> Lapsed(EstateModel model, string agent) =>
+        CustodyGuard.Exposed(model, CustodyGuard.GuardedPeople(model, agent), DeviceKeyStores.All(), Environment.UserName);
 
-        IReadOnlyList<(string Device, string Reason)> exposed = CustodyGuard.Exposed(model, CustodyGuard.Guarded(model, goal, agent), DeviceKeyStores.All(), Environment.UserName);
-        return exposed.Count > 0 && CustodyExceptions.InForce(model, goal, WorkerOptions.Clock.GetUtcNow()) is null ? exposed : [];
-    }
-
-    /// <summary>The custody guard's refusal of an unattended run of a goal, with each device it found exposed and the way to an exception.</summary>
     internal static string CustodyRefusal(string goal, IReadOnlyList<(string Device, string Reason)> exposed) =>
-        "The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence on this machine (design/goals.md § 10): " + string.Join(" ", exposed.Select(e => e.Reason)) + $" Or the goal's sponsor records a custody exception for the goal, with its reason and its expiry: vericairn goal custody-exception {goal} --by <sponsor> --reason <why> --expires <time>.";
+        $"The worker cannot launch an agent for goal {goal} while another person's device can sign unattended on this machine. "
+        + string.Join(" ", exposed.Select(e => e.Reason));
 
     /// <summary>The units in which the goal's settled runs alone reached its budget: a cap crossed, not one held by runs in flight.</summary>
     internal static List<string> Crossed(AgentRuns.Ledger ledger)
@@ -1096,6 +1017,8 @@ internal sealed class RunAdmissionService(
     {
         internal JsonObject? PromptUse { get; init; }
 
+        internal RunExposure? Exposure { get; init; }
+
         /// <summary>Every id the repository resource is known by, its first revision's first: what machine-local setup and preparation are kept under.</summary>
         internal IReadOnlyList<string> RepositoryIds { get; init; } = [];
 
@@ -1103,13 +1026,10 @@ internal sealed class RunAdmissionService(
         internal IReadOnlyList<string>? Notices { get; init; }
     }
 
-    /// <summary>The sponsor's custody exception a run is launched under, in force when its intent is recorded, and the devices that would otherwise refuse it here.</summary>
-    internal sealed record Excepted(string Id, string Description, string Expires, IReadOnlyList<(string Device, string Reason)> Exposed);
-
     /// <summary>The complete handoff from a recorded intent to dispatch; all preparation state belongs to this admission.</summary>
     internal sealed record AdmittedRun(RunStartRequest Request, RunPlan Plan, IAgentLauncher Launcher, RunConfiguration Configuration,
         IWorkspaceProvider Workspaces, PreparedWorkspace Workspace, WorkspaceSnapshot Baseline, string? ConfiguredRoot,
         RunDirectory Directory, LaunchContext Launch, Dictionary<string, string> Environment, RunLimits Limits,
         RunEnvironmentPolicy? EnvironmentPolicy, string? AdmittedBinding, string Run, string Where, RecordWritten Intent,
-        Excepted? Excepted, Func<RunResponse, RunResponse> Refused, EfficiencyRun? Efficiency, WorkspacePreparation? Preparation);
+        Func<RunResponse, RunResponse> Refused, EfficiencyRun? Efficiency, WorkspacePreparation? Preparation);
 }

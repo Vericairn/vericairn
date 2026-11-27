@@ -151,6 +151,18 @@ public sealed class AssignmentType : IRecordType
                 }
             }
 
+            if (brief.Since(3, "credentials"))
+            {
+                foreach (BodyReader credential in AssignmentBrief.Credentials.Objects(brief) ?? [])
+                {
+                    RecordReference? reference = RecordParser.ParseReference(credential.Element, credential.Location, context.Findings);
+                    if (reference is null) continue;
+                    RecordEnvelope? target = context.RequireReference("brief.credentials", reference.Id, "credential-reference");
+                    if (reference.Type != "credential-reference" || reference.Hash is null || target?.ComputedHash != reference.Hash)
+                        credential.Error("assignment.credential", "hash", "A credential pins an exact credential-reference revision.");
+                }
+            }
+
             AssignmentBrief.PermittedChanges.Strings(brief);
             AssignmentBrief.ProhibitedEffects.Strings(brief);
             AssignmentBrief.Workspace.Strings(brief);

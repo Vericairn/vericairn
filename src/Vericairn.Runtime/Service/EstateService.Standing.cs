@@ -150,7 +150,9 @@ public sealed partial class EstateService
         if (routes.Failure is NextEligible.AttentionRoute failure)
         {
             return failure.Route.State == "attention"
-                ? (null, AttentionAsk(model, current, new Taken(agent.Order!, "the standing agent", "the standing agent's failure pause", failure.Route, Attention: failure.Attention), request))
+                ? request.Check
+                    ? (null, new GoalStepResponse(current.Id, "check", failure.Route.Reason, true, Route: failure.Route.State, Principal: failure.Route.Principal))
+                    : (null, AttentionAsk(model, current, new Taken(agent.Order!, "the standing agent", "the standing agent's failure pause", failure.Route, Attention: failure.Attention), request))
                 : (null, new GoalStepResponse(current.Id, "none", $"Nothing to dispatch: standing agent {title} is paused by its failures ({failure.Route.Reason}).", true));
         }
 
@@ -159,7 +161,9 @@ public sealed partial class EstateService
         if (StandingAgents.RenewalDue(model, current, now) && !Routing.AsksOf(model, current).Any(a => a.Subject?.Id == current.Id
             && (EstateModel.BodyString(model.Latest(a), "question") ?? string.Empty).StartsWith(StandingAgents.RenewalAsk, StringComparison.Ordinal) && StandingAgents.RuntimeAsk(model, current, a)))
         {
-            return (null, Renewal(model, current, agent, request));
+            return (null, request.Check
+                ? new GoalStepResponse(current.Id, "check", "The standing agent's sponsor is due a renewal ask.", true, Route: "renewal")
+                : Renewal(model, current, agent, request));
         }
 
         StandingAgents.OccurrenceState? chosenState;
@@ -204,7 +208,9 @@ public sealed partial class EstateService
 
         if (chosenState.State == "deferred")
         {
-            return (null, Deferred(model, current, agent, chosenState, request));
+            return (null, request.Check
+                ? new GoalStepResponse(current.Id, "check", chosenState.Reason, true, chosenState.Occurrence.Key, "deferred")
+                : Deferred(model, current, agent, chosenState, request));
         }
 
         if (chosenState.State != "due" || route is null)

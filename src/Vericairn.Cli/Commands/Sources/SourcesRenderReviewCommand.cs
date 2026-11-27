@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.CommandLine;
+using System.Text;
+using System.Text.Json;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
+
+namespace Vericairn.Cli;
+
+internal sealed class SourcesRenderReviewCommand : Command
+{
+    internal SourcesRenderReviewCommand(CommandContext context)
+        : base("render-review", "Render the exact commits of a repository review from this machine's registered clone. Writes nothing.")
+    {
+        var repository = new Argument<string>("resource") { Description = "The current repository resource's id." };
+        var head = new Option<string>("--head") { Description = "The exact reviewed head commit.", Required = true };
+        var start = new Option<string?>("--base") { Description = "The exact base commit. Omit only to render the repository's one baseline." };
+        Arguments.Add(repository);
+        Options.Add(head);
+        Options.Add(start);
+        SetAction(result => Execute(context, result.GetValue(context.EstateOption)!, result.GetValue(repository)!,
+            result.GetValue(head)!, result.GetValue(start), result.GetValue(context.JsonOption)));
+    }
+
+    private static int Execute(CommandContext context, string root, string resource, string head, string? @base, bool json)
+    {
+        if (!Patterns.GitObjectId.IsMatch(head) || @base is not null && !Patterns.GitObjectId.IsMatch(@base))
+            return context.Fail("A repository review names complete lower-case Git commit ids.");
+        return context.WithApi(root, api =>
+        {
+            if (api.Record(resource) is not { Type: "resource", Current: true } response
+                || RecordParser.Parse(Encoding.UTF8.GetBytes(response.Envelope.GetRawText()), "resource", new FindingList(), checkFormatting: false) is not { } repository
+                || EstateModel.BodyString(repository, "kind") != "repository")
+                return context.Fail($"No current repository resource has id {resource}.");
+            string? clone = RepositoryClones.Find(api.Health().Estate, resource);
+            if (clone is null)
+                return context.Fail($"Register this machine's clone of resource {resource} with sources clone before rendering its review.");
+            if (ProviderRegistry.Current.Workspace("git") is not { } workspace)
+                return context.Fail("No Git workspace provider is installed to render the repository's commits.");
+
+            WorkspaceHistory history = workspace.CheckCommitHistory(clone, head);
+            if (history.Problem is string problem) return context.Fail(problem);
+            if (!RepositoryCommitCoverage.MatchesRepository(repository, history))
+                return context.Fail("The clone's observed origin or root does not match the repository resource.");
+            if (@base is not null && (@base == head || !history.Parents.ContainsKey(@base)))
+                return context.Fail("The review's base is an ancestor of the head and precedes it.");
+
+            string? rootCommit = null;
+            string? remote = null;
+            if (@base is null)
+            {
+                rootCommit = RepositoryReviewRange.RootOf(repository) ?? (history.Roots.Count == 1 ? history.Roots[0] : null);
+                if (rootCommit is null)
+                    return context.Fail("This baseline needs a single repository root, or a root already declared by its resource.");
+                remote = RepositoryReviewRange.RemoteOf(repository);
+            }
+
+            var range = new RepositoryReviewRange(@base, head, remote, rootCommit);
+            if (RepositoryCommitCoverage.Render(repository, range, history) is not string rendered)
+                return context.Fail("The exact commit range could not be rendered.");
+            using JsonDocument document = JsonDocument.Parse(rendered);
+            string renderedHash = ContentHash.Sha256(Encoding.UTF8.GetBytes(rendered));
+            var rangeFields = new Dictionary<string, string> { ["head"] = head };
+            if (@base is not null) rangeFields["base"] = @base;
+            if (rootCommit is not null) rangeFields["root"] = rootCommit;
+            if (remote is not null) rangeFields["remote"] = remote;
+            string subject = $"resource:{repository.Id}:{repository.ComputedHash}";
+            if (json)
+            {
+                context.Output.WriteLine(JsonSerializer.Serialize(new { subject, renderedHash, range = rangeFields, rendering = document.RootElement }));
+            }
+            else
+            {
+                context.Output.WriteLine("Repository " + subject);
+                foreach ((string name, string value) in rangeFields) context.Output.WriteLine(name + " " + value);
+                context.Output.WriteLine("renderedHash " + renderedHash);
+                if (document.RootElement.GetProperty("patch").GetString() is string patch)
+                    context.Output.WriteLine(patch);
+                else
+                    context.Output.WriteLine("A baseline accepts existing history by its repository identity and exact head.");
+            }
+
+            return CommandContext.Clean;
+        });
+    }
+}

@@ -67,6 +67,17 @@ public class PolicyGoldenFixtureTests
             ["facts"] = new JsonObject { ["advisory"] = "GHSA-2c4m-9q7r-hx3v", ["repository"] = "Example/advisories", ["contentHash"] = "sha256:" + new string('d', 64), ["disposition"] = "no-action", ["reason"] = "Fixture reason." },
             ["limitations"] = new JsonArray(),
         }, subject: advisories.Reference);
+        lines.Add("credential-reference", new JsonObject
+        {
+            ["name"] = "read-fixture", ["purpose"] = "Read the fixture registry.", ["kind"] = "api-token",
+            ["holder"] = lines.Estate.OperatorId, ["store"] = "Fixture registry", ["scopes"] = new JsonArray("read"), ["status"] = "active", ["access"] = "read",
+        });
+        lines.Add("review", new JsonObject
+        {
+            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "Reviewed the fixture commit range.",
+            ["findings"] = new JsonArray(), ["range"] = new JsonObject { ["base"] = new string('a', 40), ["head"] = new string('b', 40) },
+            ["renderedHash"] = "sha256:" + new string('c', 64),
+        }, subject: advisories.Reference);
         EstateModel lineModel = lines.Estate.Load();
         Assert.False(lineModel.Findings.HasErrors, string.Join('\n', lineModel.Findings));
         // A run's assignment names its flow step and pins its inputs.

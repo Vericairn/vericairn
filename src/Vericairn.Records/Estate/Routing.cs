@@ -44,6 +44,12 @@ public static partial class Routing
     {
         /// <summary>From 0.9.4 (GOAL-11): the agent sessions this runtime registered whose leases are live, for the session route; none when it keeps no presence.</summary>
         public IReadOnlyList<LiveSession> Sessions { get; init; } = [];
+
+        /// <summary>The live runtime's judgment of outside text or outside-derived content at a particular record hash.</summary>
+        public Func<RecordEnvelope, bool>? SessionRecordReads { get; init; }
+
+        /// <summary>Whether the view applies historical custody exceptions. Runtime launch routing disables them.</summary>
+        public bool AllowsCustodyException { get; init; } = true;
     }
 
     /// <summary>
@@ -440,7 +446,10 @@ public static partial class Routing
     /// (an agent's or a service's records are outside-derived, a session's exposure being unknown), is a conversation observation
     /// (outside text), or cannot be resolved here (unknown counts as present).
     /// </summary>
-    public static IReadOnlyList<string> SessionExposure(EstateModel model, RecordEnvelope goal, RecordEnvelope? order, IEnumerable<RecordEnvelope?>? pinned = null)
+    public static IReadOnlyList<string> SessionExposure(EstateModel model, RecordEnvelope goal, RecordEnvelope? order, IEnumerable<RecordEnvelope?>? pinned = null) =>
+        SessionExposureWithOrigins(model, goal, order, pinned, null);
+
+    internal static IReadOnlyList<string> SessionExposureWithOrigins(EstateModel model, RecordEnvelope goal, RecordEnvelope? order, IEnumerable<RecordEnvelope?>? pinned, Func<RecordEnvelope, bool>? reads)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -459,11 +468,15 @@ public static partial class Routing
                 return;
             }
 
-            if (!GoalRules.IsPerson(model, record.By))
+            if (reads?.Invoke(record) == true)
+            {
+                reasons.Add($"{what} ({record.Type} {record.Id}) reads outside or outside-derived text");
+            }
+            else if (reads is null && !GoalRules.IsPerson(model, record.By))
             {
                 reasons.Add($"{what} ({record.Type} {record.Id}) was written by {NameOf(model, record.By)}, which is no person, so it is outside-derived");
             }
-            else if (record.Type == "observation" && EstateModel.BodyString(record, "kind") == "conversation")
+            else if (reads is null && record.Type == "observation" && EstateModel.BodyString(record, "kind") == "conversation")
             {
                 reasons.Add($"{what} ({record.Type} {record.Id}) is a conversation observation, outside text");
             }

@@ -23,6 +23,18 @@ internal static class AssignmentBrief
         ],
     };
 
+    internal static readonly MemberRule Credentials = new("credentials", "reference[]", false,
+        "Exact credential-reference records the assignment's runs use.", 3)
+    {
+        AllowEmpty = true,
+        Members =
+        [
+            new("type", "credential-reference", true, "The credential record type."),
+            new("id", "ulid", true, "The exact credential-reference revision."),
+            new("hash", "hash", true, "The exact credential-reference hash."),
+        ],
+    };
+
     internal static readonly MemberRule PermittedChanges = new("permittedChanges", "string[]", true,
         "The changes the work may make; an entry such as path:src/** is a repository-relative pattern.")
     { MaxLength = 2000 };
@@ -64,7 +76,7 @@ internal static class AssignmentBrief
     /// <summary>Every member, in the order the validator reads them; the brief admits no other.</summary>
     internal static readonly IReadOnlyList<MemberRule> Members =
     [
-        Outcome, Sources, PermittedChanges, ProhibitedEffects, Workspace, Limits, ExpectedOutputs, ReviewCriteria, Recovery, ReviewBrief, Repository,
+        Outcome, Sources, Credentials, PermittedChanges, ProhibitedEffects, Workspace, Limits, ExpectedOutputs, ReviewCriteria, Recovery, ReviewBrief, Repository,
         ExcludedChanges, After, Retrieval, ProgressReporting.RequestRule,
     ];
 }

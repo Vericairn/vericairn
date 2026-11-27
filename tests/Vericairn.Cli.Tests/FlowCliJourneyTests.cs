@@ -72,7 +72,8 @@ public partial class FlowCliJourneyTests
             Assert.Equal("draft", preview.GetProperty("step").GetString());
             Assert.Equal(["path:song/lyrics/**", "path:song/master/**"], Paths(preview, "permittedChanges").Order(StringComparer.Ordinal));
             Assert.Equal("stopped", CliHarness.Ok("--estate", root, "--json", "goal", "show", goal).Json.GetProperty("flow").GetProperty("steps")[0].GetProperty("state").GetString());
-            JsonElement first = CliHarness.Ok("--estate", root, "--json", "goal", "step", goal, "--by", op).Json.GetProperty("step");
+            string basis = CliHarness.WriteJson(scratch, "step-basis.json", preview.GetProperty("basis").GetRawText());
+            JsonElement first = CliHarness.Ok("--estate", root, "--json", "goal", "step", goal, "--by", op, "--basis", basis).Json.GetProperty("step");
             Assert.Equal(("ask", "draft", "person"), (first.GetProperty("outcome").GetString(), first.GetProperty("step").GetString(), first.GetProperty("route").GetString()));
             string drafting = first.GetProperty("assignment").GetProperty("id").GetString()!;
             JsonElement brief = CliHarness.Ok("--estate", root, "records", "show", drafting).Json.GetProperty("body").GetProperty("brief");
@@ -140,7 +141,7 @@ public partial class FlowCliJourneyTests
             Assert.Equal("draft", preview.GetProperty("step").GetString());
             Assert.Equal(["path:song/lyrics/**"], Paths(preview, "permittedChanges"));
             Assert.Empty(api.Records("assignment"));
-            JsonElement taken = McpGoalResult(registry.Call("goal_step", new JsonObject { ["goal"] = goal }));
+            JsonElement taken = McpGoalResult(registry.Call("goal_step", new JsonObject { ["goal"] = goal, ["basis"] = JsonNode.Parse(preview.GetProperty("basis").GetRawText()) }));
             Assert.Equal("ask", taken.GetProperty("outcome").GetString());
             Assert.Single(api.Records("assignment"));
         }

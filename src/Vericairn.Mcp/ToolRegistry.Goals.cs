@@ -31,6 +31,7 @@ public sealed partial class ToolRegistry
                     arguments?["execution"] is null ? null : Body(arguments, "execution"), arguments?["allocation"] is null ? null : Body(arguments, "allocation"), OptionalArg(arguments, "contextPackage"))
                 {
                     Search = search, Occurrence = OptionalArg(arguments, "occurrence"), Now = OptionalArg(arguments, "now"), Check = OptionalValue<bool>(arguments, "check") ?? false,
+                    Basis = arguments?["basis"] is null ? null : Body(arguments, "basis").Deserialize<GoalStepBasis>(ProtocolJson.Options),
                 };
                 GoalStepResponse response = await api.GoalStepAsync(Arg(arguments, "goal"), request, token).ConfigureAwait(false);
                 return new ToolCallResult(JsonSerializer.Serialize(response, ProtocolJson.Options), !response.Ok);
@@ -49,6 +50,7 @@ public sealed partial class ToolRegistry
         properties["allocation"] = new JsonObject { ["type"] = "object", ["description"] = "Run token reservations and optional context byte allocation." };
         properties["search"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Queries for optional sources in the run's context package." };
         properties["check"] = new JsonObject { ["type"] = "boolean", ["description"] = "Preview the step without recording or dispatching." };
+        properties["basis"] = new JsonObject { ["type"] = "object", ["description"] = "Basis returned by check; refuse if a dependency changed." };
         return schema;
     }
 

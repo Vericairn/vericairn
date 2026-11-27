@@ -21,6 +21,9 @@ public sealed class CodexLauncher : IAgentLauncher
     internal const string McpToolsApproval = "approve";
 
     /// <inheritdoc />
+    public bool? StandardToolsSend => true;
+
+    /// <inheritdoc />
     public RunCapabilities ExecutionCapabilities { get; } = new(RunSelection.Scopes, ["none", "minimal", "low", "medium", "high", "xhigh", "max"], ["openai"], ["openai-inference"], ["worker-user"], ProviderDefault: true, ClosedEnvironment: true) { Adapters = [RepresentationContract.LocalLossless] };
 
     /// <inheritdoc />

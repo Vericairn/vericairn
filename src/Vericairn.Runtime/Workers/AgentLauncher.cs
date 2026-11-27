@@ -86,6 +86,9 @@ public interface IAgentLauncher
     /// <summary>Scopes and execution values supported by this implementation; no declaration means no dispatch.</summary>
     RunCapabilities ExecutionCapabilities => RunCapabilities.Unsupported;
 
+    /// <summary>Whether this launcher's standard tool set has an outward channel, excluding inference and explicitly enabled retrieval.</summary>
+    bool? StandardToolsSend => null;
+
     /// <summary>An explicitly configured default, if the implementation supplies one; never the ambient harness configuration.</summary>
     RunConfiguration? Configuration => null;
 

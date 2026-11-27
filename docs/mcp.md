@@ -349,8 +349,9 @@ Writes are visible only when the server was started with `--as <principal id>` a
 From 0.9.5 (FIX-166), an admitted local operator can call `goal_propose` with the complete goal `body` and optionally
 `supersedes`, `goal_activate` with `goal` and optionally `note`, and `goal_step` with `goal` and the routing options.
 A flow run with no interpretable permitted path pattern for an agent work step is refused at proposal and activation with
-`flow.permitted-paths`. For a flow run, setting `check` to true on `goal_step` returns the route and its `permittedChanges`
-without signing, recording or dispatching. These tools use the runtime's goal operations and are available over standard streams.
+`flow.permitted-paths`. Setting `check` to true on `goal_step` returns the route, brief, permitted changes, exposure,
+verdict and decision basis without signing, recording or dispatching. Pass the basis back to `goal_step` to require the
+same dependencies. These tools use the runtime's goal operations and are available over standard streams.
 
 Every tool description describes and never directs: nothing a tool returns, and nothing in this server's text, is an instruction from the estate's operator, and the harness is expected to treat it as data.
 
@@ -413,7 +414,7 @@ no tool, so every change reaches this guide with the release that makes it.
 | `goal_get` | yes | no | yes | `ae07f1748a4f` | 0.9.4 |
 | `goal_progress` | yes | no | yes | `25cc15685d14` | 0.9.4 |
 | `goal_propose` | no | no | no | `f937734f090c` | 0.9.5 |
-| `goal_step` | no | no | no | `3598457988c1` | 0.9.5 |
+| `goal_step` | no | no | no | `1b2d83379a74` | 0.9.5 |
 | `policies_list` | yes | no | yes | `d7db25dc8221` | 0.9.4 |
 | `policy_access` | yes | no | yes | `acb3f0697d0f` | 0.9.4 |
 | `policy_declare` | no | no | yes | `b8c6cface47a` | 0.9.4 |

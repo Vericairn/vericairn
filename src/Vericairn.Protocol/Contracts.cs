@@ -428,9 +428,13 @@ public sealed record OverlapPreviewRequest(JsonElement Brief, string? Repository
 /// <param name="ContextPackage">Optional expected hash of the assembled run context; a mismatch refuses dispatch.</param>
 public sealed record GoalStepRequest(string By, string? Repository = null, IReadOnlyDictionary<string, string>? Settings = null, long? WallMinutes = null, string? Branch = null, string? Base = null, string? Configuration = null, JsonElement? Execution = null, JsonElement? Allocation = null, string? ContextPackage = null)
 {
-    /// <summary>Inspect the flow step's route and permitted paths without signing, recording, or starting work.</summary>
+    /// <summary>Inspect the next step's route, brief and exposure without signing, recording, or starting work.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Check { get; init; }
+
+    /// <summary>Optional basis from a prior check. A changed dependency refuses the step before any effect.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GoalStepBasis? Basis { get; init; }
 
     /// <summary>For an agent's step, up to five search queries whose top three new candidates each join the run's package as optional sources.</summary>
     public IReadOnlyList<string>? Search { get; init; }
@@ -450,6 +454,15 @@ public sealed record GoalStepRequest(string By, string? Repository = null, IRead
     public string? Now { get; init; }
 }
 
+/// <summary>The exact dependencies of a read-only goal step check.</summary>
+/// <param name="Roster">The roster revision hash, or the goal revision hash when the goal supplies the roster.</param>
+/// <param name="Grants">Applicable grants, keyed by record identity, with their revision hashes.</param>
+/// <param name="SourceRevisions">The step's input and routing dependencies, keyed by identity, with their hashes.</param>
+/// <param name="TargetHead">The resolved target commit; absent if the check could not establish a workspace head or the route requires no workspace.</param>
+/// <param name="Configuration">Hash of the effective configuration and requested choices; absent if the route requires no configuration.</param>
+public sealed record GoalStepBasis(string? Roster, IReadOnlyDictionary<string, string> Grants, IReadOnlyDictionary<string, string> SourceRevisions,
+    string? TargetHead, string? Configuration);
+
 /// <summary>What taking a goal's next step did: what was recorded and started, never more. A problem means nothing was dispatched.</summary>
 /// <param name="Goal">The goal's current revision.</param>
 /// <param name="Outcome">run (an agent's run started), ask (an ask recorded, with an assignment for a person), request (an operator request recorded for a run's reserved act, from 0.9.2), session (from 0.9.4, an assignment given to an agent's live session), or none (nothing to dispatch).</param>
@@ -467,6 +480,26 @@ public sealed record GoalStepResponse(string Goal, string Outcome, string Messag
     /// <summary>The flow assignment's permitted path patterns when the step is checked without recording it.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? PermittedChanges { get; init; }
+
+    /// <summary>The checked route's role, principal, launcher and session, as applicable.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Routing { get; init; }
+
+    /// <summary>The draft assignment brief, or the held brief the route would use, on a check.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Brief { get; init; }
+
+    /// <summary>The derived exposure facts, hand-offs, labels and verdict on a check.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Exposure { get; init; }
+
+    /// <summary>The dependencies of the check, or the fresh basis when a prior check's dependencies changed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GoalStepBasis? Basis { get; init; }
+
+    /// <summary>The name of each dependency whose current value differs from the supplied check basis.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ChangedDependencies { get; init; }
 
     /// <summary>For a run's reserved act, the operator request this call wrote, carrying the step's exact command; it grants nothing (0.9.2).</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

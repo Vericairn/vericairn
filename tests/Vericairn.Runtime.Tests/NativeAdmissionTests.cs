@@ -94,7 +94,7 @@ public class NativeAdmissionTests
             };
             void Change(LaunchContext _) => store.Write(fixture.Probe.Launcher, new("model-b", "high"));
             fixture.Run.Service.Providers.Register(new HookedLauncher(fixture.Probe.Launcher,
-                beforeCommand: afterIntent ? Change : null, probed: afterIntent ? null : Change));
+                beforeCommand: afterIntent ? Change : null, probed: afterIntent ? null : Change, standInCannotSend: true));
             RunResponse refused = fixture.Start();
             Assert.False(refused.Ok);
             Assert.Equal(afterIntent ? "known-failure" : "not-started", refused.Status);

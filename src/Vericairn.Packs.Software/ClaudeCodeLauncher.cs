@@ -18,6 +18,9 @@ namespace Vericairn.Packs.Software;
 public sealed class ClaudeCodeLauncher : IAgentLauncher
 {
     /// <inheritdoc />
+    public bool? StandardToolsSend => true;
+
+    /// <inheritdoc />
     public RunCapabilities ExecutionCapabilities { get; } = new(RunSelection.Scopes, ["low", "medium", "high", "max"], ["anthropic"], ["anthropic-inference"], ["worker-user"], ProviderDefault: true, ClosedEnvironment: true) { Adapters = [RepresentationContract.LocalLossless] };
 
     /// <inheritdoc />

@@ -51,17 +51,9 @@ public static class CustodyGuard
             foreach (RecordEnvelope device in model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == principal).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal))
             {
                 string identity = model.Chain(device)[0];
-                IDeviceKeyStore? store = stores.FirstOrDefault(s => s.Has(identity));
-                if (store is null)
-                {
-                    continue;
-                }
-
-                bool presence = EstateModel.BodyString(device, "presence") == "required" && DeviceKeyStores.PresenceKinds.IndexOf(store.Kind) >= 0;
-                if (presence)
-                {
-                    continue;
-                }
+                bool requiresPresence = EstateModel.BodyString(device, "presence") == "required";
+                IDeviceKeyStore? store = stores.FirstOrDefault(s => (!requiresPresence || !DeviceKeyStores.PresenceKinds.Contains(s.Kind)) && s.Has(identity));
+                if (store is null) continue;
 
                 RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
                 string admitted = admission is null ? "not admitted" : EstateModel.BodyString(admission, "status") ?? "admitted";
@@ -162,6 +154,12 @@ public static class CustodyGuard
             return true;
         }
     }
+
+    /// <summary>Every person's devices count, regardless of the roles they hold.</summary>
+    internal static IReadOnlyList<(string Principal, string Role)> GuardedPeople(EstateModel model, string agent) =>
+        model.Current("principal").Where(principal => EstateModel.BodyString(principal, "kind") == "human")
+            .Select(principal => model.Chain(principal)[0]).Where(identity => identity != agent).Order(StringComparer.Ordinal)
+            .Select(identity => (identity, "a person of this estate")).ToArray();
 
     /// <summary>
     /// The principals whose devices the guard checks for a run of a goal: every operator, and the goal's sponsor; never the agent the

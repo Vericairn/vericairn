@@ -945,6 +945,9 @@ internal sealed class ReportedLauncher(Vericairn.Runtime.Workers.IAgentLauncher 
     public TimeSpan StallLimit => inner.StallLimit;
     public Vericairn.Runtime.Workers.RunWatchSettings WatchDefaults => inner.WatchDefaults;
     public IReadOnlyList<string> EnvironmentNames => inner.EnvironmentNames;
+    public bool? StandardToolsSend { get; init; } = false;
+    public Action? BeforeCommand { get; init; }
+
     public Vericairn.Runtime.Workers.RunCapabilities ExecutionCapabilities => inner.ExecutionCapabilities.Scopes.Count > 0
         ? inner.ExecutionCapabilities with { ClosedEnvironment = true } : new(Vericairn.Runtime.Workers.RunSelection.Scopes, ["low", "high"], ["provider"], ["inference"], ["worker-user"], ClosedEnvironment: true);
 
@@ -966,7 +969,11 @@ internal sealed class ReportedLauncher(Vericairn.Runtime.Workers.IAgentLauncher 
         if (inner.Launcher == "codex") FakeHarness.VerifyMcp(prepared);
         return prepared;
     }
-    public IReadOnlyList<string> Command(Vericairn.Runtime.Workers.LaunchContext context) => inner.Command(context);
+    public IReadOnlyList<string> Command(Vericairn.Runtime.Workers.LaunchContext context)
+    {
+        BeforeCommand?.Invoke();
+        return inner.Command(context);
+    }
     public Vericairn.Runtime.Workers.HarnessSignal? Read(string line) => inner.Read(line);
     public IReadOnlyList<Vericairn.Runtime.Workers.HarnessAction> ReadActions(string line) => inner.ReadActions(line);
     public IReadOnlyList<Vericairn.Runtime.Workers.HarnessToolResult> ReadToolResults(string line) => inner.ReadToolResults(line);

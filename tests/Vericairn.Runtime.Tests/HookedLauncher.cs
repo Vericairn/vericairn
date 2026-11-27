@@ -13,7 +13,7 @@ namespace Vericairn.Runtime.Tests;
 /// recorded, its answer, when it gives one, being the launcher's refusal; and when the worker asks it for the command, after the
 /// intent is recorded and before the launch.
 /// </summary>
-internal sealed class HookedLauncher(IAgentLauncher inner, Func<string?>? verify = null, Action? command = null, Action<LaunchContext>? prepared = null, Func<string, IReadOnlyList<HarnessAction>>? readActions = null, Action<LaunchContext>? beforeCommand = null, Action<LaunchContext>? probed = null) : IAgentLauncher
+internal sealed class HookedLauncher(IAgentLauncher inner, Func<string?>? verify = null, Action? command = null, Action<LaunchContext>? prepared = null, Func<string, IReadOnlyList<HarnessAction>>? readActions = null, Action<LaunchContext>? beforeCommand = null, Action<LaunchContext>? probed = null, bool standInCannotSend = false) : IAgentLauncher
 {
     public string Launcher => inner.Launcher;
 
@@ -38,6 +38,8 @@ internal sealed class HookedLauncher(IAgentLauncher inner, Func<string?>? verify
     public string Limitations => inner.Limitations;
 
     public bool Generic => inner.Generic;
+
+    public bool? StandardToolsSend => standInCannotSend ? false : inner.StandardToolsSend;
 
     public string? Harness => inner.Harness;
 

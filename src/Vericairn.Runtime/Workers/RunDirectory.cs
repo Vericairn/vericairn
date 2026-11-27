@@ -66,6 +66,9 @@ public sealed class RunObservedState
     /// <summary>The final workspace audit, when retained; absence never means a clean audit.</summary>
     public RunScope? Scope { get; set; }
 
+    /// <summary>The prepared base and observed head, absent for older or incomplete observations.</summary>
+    public WorkspaceCommits? Commits { get; set; }
+
     /// <summary>Whether the worker finished retaining both scope and attempt audits before settlement.</summary>
     public bool SettlementPrepared { get; set; }
 

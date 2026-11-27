@@ -1003,27 +1003,27 @@ The launch binding records the hash of the file the start runs, found by the sam
    its goals feature.
 2. Prepares the workspace: a repository with its own `.git` directory on the work branch (`work/` and the work
    order's key unless `--branch` names another). It starts at the registered clone's existing work branch, or at
-   `--base` or the clone's HEAD for a new branch. Its index, refs, logs and new objects are inside the workspace;
-   an object alternate borrows the registered clone's objects read-only, as with `git clone --shared`. No remote,
-   repository configuration or hook template is imported. Codex explicitly adds only the workspace's own `.git`
+   `--base` or the clone's HEAD for a new branch. From 0.9.5 the worker gives each launch a fresh checkout with
+   only that head's history, even when a prior run used the path. Save uncommitted and ignored files you need
+   before starting another run. The worker imports no remote, repository configuration, hook template or object
+   alternate into a launch workspace. Codex explicitly adds only the workspace's own `.git`
    as a writable root, because its sandbox otherwise protects that directory even inside the workspace. The clone's
    `.git` is never added. The location is selected by the machine's workspace configuration below and is never the clone's own
    working tree. Preparation installs the directory only after checkout completes; a failed preparation removes
    its temporary repository so a retry starts cleanly. A later run reuses the branch's workspace only inside the
    selected root; otherwise refusal names its location and cleanup guidance. Legacy linked worktrees must be
    preserved and removed before a new launch. Worker Git commands explicitly enable `core.longpaths`, so isolating
-   configuration does not impose Git for Windows' short-path limit during staging or recovery. Object alternates
-   use Git's forward-slash path form on Windows. Temporary-repository cleanup removes Windows read-only objects
+   configuration does not impose Git for Windows' short-path limit during staging or recovery. Temporary-repository
+   cleanup removes Windows read-only objects
    through handles opened without following links; directory links are removed themselves, and read-only hard links
    are unlinked without changing their other names' attributes. Unix cleanup unlinks files without changing modes.
    The brief, as
    `vericairn work brief` gives it, is exported into the workspace as `.vericairn/brief.md`, in a directory that ignores
    itself so that nothing in it is committed. From 0.9.1, a directory at the workspace's location that the worker did not
    prepare and register, such as a clone made by hand, is refused with its path and what makes it no workspace of the
-   branch, and a registered workspace altered since (its `.git` removed or shared, its object alternate or its `HEAD`
-   changed) is refused the same way; nothing is recorded and the directory stays as it is. When a setup command is
-   configured, or the workspace was prepared alone, the checks described under preparing a workspace before the agent
-   starts, below, follow here, before anything is recorded.
+   branch, and a registered workspace whose `.git` was removed or shared or whose `HEAD` changed branches
+   is refused the same way. The directory stays available for inspection. The worker then runs any configured setup
+   command and checks its changes before recording the intent.
 3. Records the intent, the `agent-run` operation with the run's cap from the goal's budget, before anything starts.
 4. Configures the MCP server for the agent, `vericairn --estate <estate root> mcp serve --as <agent>`, in a file outside
    the workspace, and launches the harness in the workspace with an environment built from an allowlist: the path, the
@@ -1045,8 +1045,9 @@ The launch binding records the hash of the file the start runs, found by the sam
    If the agent recorded no new attempt on this exact assignment during the run, settlement adds
    `attempt-missing` evidence and a warning with an attention ask. CLI settlement and `worker runs`
    say that it settled without the agent's attempt; compact status attention points to those observations.
-   An earlier attempt does not satisfy this check.
-   The operation's status and the CLI exit-code meaning are unchanged.
+   An earlier attempt does not satisfy this check. Format-3 settlements with a complete committed scope audit
+   retain the starting commit and audited final head in `commits`. Older settlements and those without a complete
+   audit supply no verified commit interval. The operation's status and the CLI exit-code meaning are unchanged.
 7. After settlement is recorded, fetches the exact audited run-branch head into the registered clone for review.
    The fetch source is a disposable bare view of that head and the workspace's objects, so Git never loads the
    workspace's configuration, hooks, includes, fsmonitor, diff drivers, filters, pager or SSH command. Worker Git
@@ -1062,29 +1063,27 @@ The launch binding records the hash of the file the start runs, found by the sam
 Without `--detach` the command waits until the run settles, and Ctrl+C asks for its stop; with it, the daemon that serves
 the estate launches and observes the run, and the command returns.
 
-**Preparing a workspace before the agent starts (0.9.1).** An agent's sandbox can have no network, so a workspace needs
-its dependencies before the harness starts. There are two ways, and they can be used together.
+**Reviewing repository commits (0.9.5).** Use `vericairn sources render-review <resource> --base <commit> --head
+<commit>` with the repository's registered clone. Read the patches in commit order. The render includes intermediate
+commits even when later commits undo those changes. Omit `--base` for the repository's one baseline, which accepts its
+existing history by its remote, root and head. The command writes nothing. Its `--json` response includes the exact
+`subject`, `range` and `renderedHash` to use in a format-3 `records new review` with outcome `pass`. A review covers
+commits when the runtime observed its write, the exact rendering still matches, and a person's presence-backed
+signature counts as a cut. Earlier reviews without `range` cover no commits. Recognition of commits a qualified
+clean run writes is planned with confinement qualification.
 
-**A preparation alone.** `vericairn worker run <assignment> ... --prepare-only` takes the run's own arguments and makes
-its refusals before anything is recorded (step 1, without the launcher's feature probes). It then prepares and registers
-the workspace as step 2 does, exports the brief, prints the workspace's location on its first line and exits. It runs no
-harness probe and no setup command, records nothing and launches nothing. `--json` prints the `RunResponse`, with status
-`prepared` and the location in `workspace`. `--prepare-only` cannot be combined with `--detach`. Install the
-dependencies there, then run the same assignment on the same branch without `--prepare-only`: the run takes the
-registered workspace up.
+**Preparing a workspace before the agent starts.** Use a configured setup command to install dependencies before each
+launch. Use a preparation alone to inspect the branch and brief before a run.
 
-The preparation leaves a checkpoint of the workspace: its location, commit and file inventory. It is owner-only, under
-`<VericairnHome>/estates/<estate>/preparations`, outside the workspace and never in a record. Before its intent, the run
-compares the workspace with the checkpoint. A change since then outside the assignment's permitted paths, whether
-tracked, untracked or committed, refuses the run and names the path, and so does a symbolic link or reparse point
-anywhere in the workspace that the checkpoint's inventory does not hold. Files the repository ignores are not changes:
-install into an ignored directory, such as `node_modules/` listed in `.gitignore`, and without links (npm's
-`--no-bin-links`, for example). A dependency left in a directory the repository does not ignore is a change. Running
-`--prepare-only` again makes the same check and keeps the checkpoint. The checkpoint is removed when the run's harness is
-dispatched, so a later run on the branch starts from the workspace as it is. A checkpoint that is a link, that other
-users can read or write, or that is unreadable or altered refuses the run and names the file. A checkpoint whose
-workspace was removed or replaced refuses the run too, and `--prepare-only` replaces it. Each of these refusals records
-nothing and keeps the person's workspace.
+**A preparation alone.** `vericairn worker run <assignment> ... --prepare-only` takes the run's arguments and checks
+admission without the launcher's probes. It registers the workspace, exports the brief, prints the workspace's location
+on its first line and exits without running setup, writing an estate record or launching. `--json` prints the
+`RunResponse` with status `prepared` and the location in `workspace`. `--prepare-only` cannot be combined with `--detach`.
+
+A local checkpoint keeps the location, commit and file inventory outside the workspace. When repeated, the inspection
+checks for new links and changes outside the assignment's paths since the checkpoint. The next dispatch clears that
+checkpoint. Its run starts from the committed head with a fresh checkout. Configure setup for dependencies instead of
+leaving them in the workspace by hand.
 
 **A setup command.** A command configured on the machine that runs the worker, for a launcher or for a repository (see
 workspace setup commands, under explicit execution below), runs before every run that uses it. After the workspace is
@@ -2051,7 +2050,7 @@ every run, including host-configured launchers, and recheck it before intent and
 A change before intent records nothing. A change after intent refuses dispatch and settles as an uncharged
 known failure. No restart is needed. A machine-local catalogue under `<VericairnHome>/workspaces` remembers each
 clone/branch's workspace directory and expected clone-branch head. It is outside the agent workspace and never
-enters a record. A later worker instance reuses that workspace, including its commits, index and uncommitted files.
+enters a record. A later worker instance reuses the workspace path and committed head, then rebuilds its checkout.
 A clone branch moved unexpectedly between attempts refuses reuse; a completed transfer whose catalogue update
 was interrupted can be recovered when the clone still has the workspace's head.
 

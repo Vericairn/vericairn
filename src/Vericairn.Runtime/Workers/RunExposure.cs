@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+
+namespace Vericairn.Runtime.Workers;
+
+/// <summary>The derived inputs to the admission gate and their portable representation at intent.</summary>
+internal sealed class RunExposure
+{
+    private sealed record Fact(string Kind, string FactName, string Source, string State, bool Unprobed);
+
+    private readonly HashSet<Fact> facts = [];
+    private readonly HashSet<RecordReference> handoffs = [];
+    private static readonly string[] Required = ["holds", "reads", "sends"];
+    private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace with reviewed history and inputs with a cutting review.";
+
+    public bool Reads => facts.Any(fact => fact.Kind == "reads" && fact.State != "absent");
+
+    public Problem? Refusal
+    {
+        get
+        {
+            if (!Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"))) return null;
+            bool unknown = Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present"));
+            string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
+            string message = "Run admission refuses a run that holds private material, reads outside text and can send outward. "
+                + string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}.")) + " " + Remedies;
+            return new Problem(code, message, Findings(code));
+        }
+    }
+
+    public IReadOnlyList<FindingDto> Findings(string code) => Ordered.Select(fact => new FindingDto("info", code, fact.Source,
+        $"{fact.Kind} {fact.FactName}: {fact.State}{(fact.Unprobed ? " (unprobed)" : "")}.")).ToArray();
+
+    private Fact[] Ordered => facts.OrderBy(fact => fact.Kind, StringComparer.Ordinal).ThenBy(fact => fact.FactName, StringComparer.Ordinal)
+        .ThenBy(fact => fact.Source, StringComparer.Ordinal).ThenBy(fact => fact.State, StringComparer.Ordinal).ToArray();
+
+    public string? WorkspaceBase { get; set; }
+
+    public IReadOnlyList<string> ListedDevices { get; set; } = [];
+
+    public string? RunDevice { get; set; }
+
+    public IReadOnlyList<string> Labels { get; set; } = [];
+
+    public JsonObject Document => new()
+    {
+        ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(fact => new
+        {
+            fact.Kind, Name = fact.FactName, fact.Source, fact.State, fact.Unprobed,
+        }), ProtocolJson.Options),
+        ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
+        ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
+        ["workspaceBase"] = WorkspaceBase,
+        ["runDevice"] = RunDevice,
+        ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
+        ["verdict"] = Refusal?.Code ?? "pass",
+    };
+
+    public void Hold(string name, string source, bool unknown = false, bool unprobed = false) =>
+        Add("holds", name, source, unknown, unprobed);
+
+    public void Read(string name, string source, bool unknown = false, bool unprobed = false) =>
+        Add("reads", name, source, unknown, unprobed);
+
+    public void Send(string name, string source, bool unknown = false, bool unprobed = false) =>
+        Add("sends", name, source, unknown, unprobed);
+
+    public void Absent(string kind, string name, string source) =>
+        facts.Add(new(kind, name, source, "absent", false));
+
+    public void Handoff(RecordEnvelope review) => handoffs.Add(review.Reference);
+
+    private void Add(string kind, string name, string source, bool unknown, bool unprobed) =>
+        facts.Add(new(kind, name, source, unknown ? "unknown" : "present", unprobed));
+
+    // A union of the seeds of all reachable nodes is the least fixed point for a single admission. Visit each node once.
+    public void FromRecords(EstateModel model, ExposureOrigins origins, bool privateEstate, bool unknownEstate,
+        RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal, JsonElement context)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<RecordEnvelope>();
+        pending.Push(assignment);
+        pending.Push(order);
+        if (goal is not null) pending.Push(goal);
+        foreach (RecordReference reference in References(context)) Follow(reference);
+        foreach (string credential in RetrievalAdmission.NamedCredentials(model, context, assignment.Body, order.Body, goal?.Body ?? default))
+            Follow(new("credential-reference", credential, null));
+
+        while (pending.TryPop(out RecordEnvelope? record))
+        {
+            if (!seen.Add(record.Id)) continue;
+            string source = record.Reference.ToString();
+            if (privateEstate || Private(record))
+                Hold("private records", source, unknownEstate && !Private(record));
+
+            if (record.Type == "credential-reference")
+            {
+                Hold("credential", source);
+                string? access = EstateModel.BodyString(record, "access");
+                if (access != "read") Send("credential with write access", source, access is null);
+                RecordEnvelope current = model.Latest(record);
+                if (current.Id != record.Id) pending.Push(current);
+            }
+
+            if (OutsideOriginal(record)) Read("outside text", source);
+            var recordOrigins = origins.Of(record).ToArray();
+            if (recordOrigins.Length > 0)
+            {
+                RecordEnvelope? cut = origins.Cut(record);
+                if (cut is not null)
+                {
+                    Handoff(cut);
+                    continue;
+                }
+
+                foreach (var origin in recordOrigins)
+                {
+                    if (origin.Reads) Read("outside-derived record", source + " via " + origin.Source, origin.Unknown);
+                    if (origin.Holds) Hold("writer held private material", source + " via " + origin.Source, origin.Unknown);
+                    if (origin.Run is { } run && run.Assignment is { } id && model.ById.TryGetValue(id, out RecordEnvelope? producer))
+                        pending.Push(producer);
+                }
+            }
+
+            foreach (RecordReference reference in References(record.Body)) Follow(reference);
+            if (record.Type == "result")
+            {
+                foreach (RecordEnvelope review in model.About(record.Id, "review").Where(model.IsCurrent))
+                    if (review.Subject?.Hash == record.ComputedHash && EstateModel.BodyString(review, "outcome") == "findings")
+                        pending.Push(review);
+            }
+            if (record.Subject is { } subject && record.Type is "assignment" or "result" or "attempt" or "review" or "acceptance")
+                Follow(subject);
+        }
+
+        void Follow(RecordReference reference)
+        {
+            if (model.ById.TryGetValue(reference.Id, out RecordEnvelope? target) && target.Type == reference.Type
+                && (reference.Hash is null || reference.Hash == target.ComputedHash))
+            {
+                pending.Push(target);
+                return;
+            }
+
+            Hold("unresolved source", reference.ToString(), true);
+            Read("unresolved source", reference.ToString(), true);
+            if (reference.Type == "credential-reference") Send("unresolved credential access", reference.ToString(), true);
+        }
+    }
+
+    internal static bool OutsideOriginal(RecordEnvelope record) => record.Type is "exchange-answer" or "web-source" or "conversation"
+        || (record.Type == "observation" && EstateModel.BodyString(record, "kind") is "conversation" or "web-source" or "exchange-answer");
+
+    private static bool Private(RecordEnvelope record) => record.Type is "security-report" or "held-finding" or "custody"
+        || EstateModel.BodyString(record, "visibility") is "private" or "held"
+        || EstateModel.BodyString(record, "status") == "held" || EstateModel.BodyString(record, "disclosure") == DisclosureHolds.Held
+        || (record.Type == "observation" && EstateModel.BodyString(record, "kind") == "security-triage");
+
+    private static IEnumerable<RecordReference> References(JsonElement body)
+    {
+        switch (body.ValueKind)
+        {
+            case JsonValueKind.Object:
+                if (Text(body, "type") is { } type && Text(body, "id") is { } id && Ulid.IsValid(id))
+                {
+                    string? hash = Text(body, "hash");
+                    yield return new(type, id, hash);
+                }
+                else
+                {
+                    foreach (JsonProperty property in body.EnumerateObject())
+                        foreach (RecordReference reference in References(property.Value))
+                            yield return reference;
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (JsonElement value in body.EnumerateArray())
+                    foreach (RecordReference reference in References(value))
+                        yield return reference;
+                break;
+        }
+    }
+
+    internal static string? Text(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out JsonElement field) && field.ValueKind == JsonValueKind.String
+            ? field.GetString() : null;
+
+    internal static JsonElement Child(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out JsonElement field) ? field : default;
+
+    internal static IEnumerable<JsonElement> Items(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Array ? element.EnumerateArray() : [];
+}

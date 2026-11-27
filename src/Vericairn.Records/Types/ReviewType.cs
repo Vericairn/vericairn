@@ -31,6 +31,8 @@ public sealed class ReviewType : IRecordType
         new("findings", "object[]", true, "severity (error|warning|info), summary, optional location; may be empty."),
         new("conditions", "object[]", false, "For a review of a goal, its evaluation, and only then: one entry per completion condition in the goal's order, each a verdict (" + string.Join('|', GoalRules.EvaluationVerdicts) + "), the reason and the records it read ({type, id, hash}); the outcome is pass when every verdict is met, fail when one is impossible, and findings otherwise.", 2),
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
+        new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges.", 3),
     ];
 
     /// <inheritdoc />
@@ -51,6 +53,15 @@ public sealed class ReviewType : IRecordType
             finding.NoOtherKeys();
         }
 
+        RecordEnvelope? subject = context.Record.Subject is null ? null : context.Find(context.Record.Subject.Id);
+        RepositoryReviewRange.Validate(context, subject);
+        if (body.Since(3, "renderedHash"))
+        {
+            string? rendered = body.Hash("renderedHash", false);
+            if (rendered is not null && RepositoryReviewRange.Of(context.Record) is null)
+                context.Error("review.range", "This version records a rendered hash only on a repository range review.");
+        }
+
         body.NoOtherKeys();
         RecordEnvelope? reviewer = context.Principal(context.Record.By);
         if (reviewer is null)
@@ -59,7 +70,6 @@ public sealed class ReviewType : IRecordType
             return;
         }
 
-        RecordEnvelope? subject = context.Record.Subject is null ? null : context.Find(context.Record.Subject.Id);
         if (subject is not null)
         {
             Evaluation(context, subject, conditions, outcome);

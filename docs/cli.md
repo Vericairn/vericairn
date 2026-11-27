@@ -471,10 +471,10 @@ transferring a hand-maintained table to records.
 workspace with the run's own refusals, prints its location on the first line and
 exits. It runs no harness probe or setup command, records nothing and launches
 nothing; `--json` prints the `RunResponse` with status `prepared`. It cannot be
-combined with `--detach`. Install dependencies there, in paths the repository
-ignores and without links, then run the same assignment on the same branch
-without `--prepare-only`: the run takes the workspace up after checking what
-changed since.
+combined with `--detach`. From 0.9.5, use this preparation for inspection.
+A subsequent run starts from the branch's committed head and replaces
+uncommitted and ignored files. Save any edits you want to keep and configure the
+workspace setup command to recreate dependencies for each launch.
 
 `worker configure --repository <resource> --setup-command <executable or JSON
 array>` (or `--launcher <id>` in place of `--repository`) sets a command the
@@ -553,8 +553,16 @@ entries that cannot be read as a pattern, never a pattern. `worker run` on a ste
 `flow.permitted-paths` unless the assignment's brief is within the step's current paths, as `goal step` does; a standing agent's
 steps keep their own briefs.
 
-`goal step <goal> --by <principal> --check` previews a flow run's next eligible step and its permitted changes without
-signing, recording or dispatching. With `--json`, the preview includes `step.permittedChanges` for the routed assignment.
+`goal step <goal> --by <principal> --check` previews the next eligible step, its route, its assignment brief and its
+admission verdict. Include the repository and launcher options you intend to use for an agent's run. The check signs,
+records and dispatches nothing and exits nonzero on refusal. Each exposure fact includes its source. The report identifies
+the reviewed hand-offs it relied on and marks facts the check could not probe as `unprobed`.
+
+With `--json`, the preview includes `step.routing`, `step.brief`, `step.permittedChanges`, `step.exposure` and `step.basis`. The basis names
+the roster, applicable grants, source revisions, target commit and configuration by hash. Save the JSON report and pass
+`--basis <file>` to `goal step` with the same options, omitting `--check`. The file can also contain just the `step.basis`
+object. If any dependency has changed, the step reports each change with `operation.step-basis-changed` before it records
+or dispatches anything. A passing check still requires admission when the step is taken.
 
 From PROC-10 (0.9.2), `goal next` also routes each review before hand-off as `<step> review`, and each step's required
 attention as route state `attention`. For a review, `goal step` records an assignment whose `step.review` names the items and
