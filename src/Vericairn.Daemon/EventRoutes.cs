@@ -339,8 +339,8 @@ internal static class EventRoutes
 
                     if (events.Count > 0 || delivery.Holding)
                         events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
-                            host.Service.EventByKeyFor(envelope.Key, subscription.Principal, remote!.Identity, remote.PublicKey,
-                                RequestAuthenticator.LocalNetworkProfile).Event is not null);
+                            host.Service.RemoteNotificationReadable(envelope, subscription.Principal, remote!.Identity, remote.PublicKey,
+                                RequestAuthenticator.LocalNetworkProfile));
                 }
 
                 if (events.Count > 0)

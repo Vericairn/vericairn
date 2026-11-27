@@ -367,7 +367,15 @@ public sealed partial class EstateService
     /// events the reader may not read are answered alike, with neither an event nor a problem; a problem says only that the reader
     /// itself may not read events (a device not admitted now, an unknown principal) or that no journal is kept.
     /// </summary>
-    public (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device = null, string? devicePublicKey = null, string? profile = null)
+    public (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device = null, string? devicePublicKey = null, string? profile = null) =>
+        EventByKeyFor(key, principal, device, devicePublicKey, profile, remoteNotification: false);
+
+    /// <summary>Rechecks a Remote notice at delivery, including whether an ask still awaits a decision.</summary>
+    internal bool RemoteNotificationReadable(EventEnvelope envelope, string principal, string? device = null, string? devicePublicKey = null, string? profile = null) =>
+        EventByKeyFor(envelope.Key, principal, device, devicePublicKey, profile, remoteNotification: true).Event is not null;
+
+    private (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device, string? devicePublicKey, string? profile,
+        bool remoteNotification)
     {
         EventJournal? events = journal;
         if (events is null)
@@ -375,9 +383,10 @@ public sealed partial class EstateService
             return (null, EventsUnavailable);
         }
 
+        EstateModel model;
         lock (gate)
         {
-            EstateModel model = session.Load();
+            model = session.Load();
             if (EventReader(model, ref principal, device, devicePublicKey, profile) is Problem denied)
             {
                 return (null, denied);
@@ -391,7 +400,9 @@ public sealed partial class EstateService
 
         foreach (JournalEntry entry in events.WithKey(key, 64))
         {
-            if (EventReadable(principal!, entry))
+            if (EventReadable(principal!, entry) && (!remoteNotification || entry is not { Subject.Type: "ask", Category: "decision-needed" } ||
+                model.ById.TryGetValue(entry.Subject.Id, out RecordEnvelope? ask) && model.IsCurrent(ask) &&
+                global::Vericairn.Records.Estate.Asks.IsWaiting(global::Vericairn.Records.Estate.Asks.State(model, ask).State)))
             {
                 return (Envelope(events, entry, principal!), null);
             }
@@ -769,8 +780,10 @@ public sealed partial class EstateService
                 sources.Add(new EventReference(goalRecord.Type, goalRecord.Id, goalRecord.ComputedHash));
             }
 
-            items[model.Chain(ask)[0]] = new EventItem("ask", new EventReference(ask.Type, ask.Id, ask.ComputedHash), sources, global::Vericairn.Records.Estate.Asks.State(model, ask).State,
-                EstateModel.BodyString(ask, "to"), "decision-needed", false, relations.Of(ask));
+            string state = global::Vericairn.Records.Estate.Asks.State(model, ask).State;
+            string? category = global::Vericairn.Records.Estate.Asks.IsWaiting(state) ? "decision-needed" : null;
+            items[model.Chain(ask)[0]] = new EventItem("ask", new EventReference(ask.Type, ask.Id, ask.ComputedHash), sources, state,
+                EstateModel.BodyString(ask, "to"), category, false, relations.Of(ask));
         }
 
         return items;
