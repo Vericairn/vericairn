@@ -20,6 +20,7 @@ internal static class CliHarness
     {
         // Live stores and keys of test estates never touch the developer's real per-user state.
         Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, TempDirectory("cli-tests-home"));
+        VericairnHome.Scope = () => Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
         new ReleaseUpdateStore().Configure(false);
         TestPrerequisites.RequireGit();
     }

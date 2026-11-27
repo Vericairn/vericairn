@@ -17,7 +17,7 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunAdmissionService
 {
     internal RunExposure Exposure(EstateModel model, RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal,
-        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null)
+        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null, MachineDeviceInventory? custody = null)
     {
         if (boundaries is null)
         {
@@ -164,10 +164,10 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
+        exposure.Custody = custody ?? MachineDeviceInventory.Read();
         if (exposure.Reads || confinement is not null)
         {
-            IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-            exposure.MachineDevices = MachineDeviceInventory.Held(model, stores);
+            exposure.MachineDevices = exposure.Custody.Held;
             if (exposure.Reads && !confinedReads) exposure.ListedDevices = exposure.MachineDevices;
         }
 
@@ -177,31 +177,41 @@ internal sealed partial class RunAdmissionService
     internal ExposureOrigins Origins(EstateModel model)
     {
         var keys = new Lazy<HashSet<string>>(() => session.Live.MetaKeys(ProgressExposure.WritePrefix).ToHashSet(StringComparer.Ordinal));
-        return new(model, record => observeExposureRecord?.Invoke(model, record))
+        var receipts = new Dictionary<RecordEnvelope, ExposureWriteReceipts.Receipt?>(ReferenceEqualityComparer.Instance);
+        ExposureWriteReceipts.Receipt? ReceiptFor(RecordEnvelope record)
         {
+            if (!receipts.TryGetValue(record, out ExposureWriteReceipts.Receipt? receipt))
+                receipts[record] = receipt = ExposureWriteReceipts.Read(session.Home, session.Manifest.Estate, record);
+            return receipt;
+        }
+
+        return new(model, record => ReceiptFor(record)?.Stamp)
+        {
+            SettlementsSeenAtWrite = record => ReceiptFor(record)?.Settlements ?? [],
             WrittenEvidence = record =>
             {
+                if (ReceiptFor(record) is { } receipt) return receipt.Evidence;
                 string key = ProgressExposure.WriteKey(record);
                 return keys.Value.Contains(key) ? ProgressExposure.ReadWrites(session.Live, key) : [];
             },
         };
     }
 
-    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null)
+    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null, MachineDeviceInventory? custody = null)
     {
         RecordEnvelope assignment = model.Latest(plan.Assignment);
         RecordEnvelope order = WorkView.OrderOfAssignment(model, assignment) is { } pinned ? model.Latest(pinned) : assignment;
         return Exposure(model, assignment, order, AgentRuns.GoalAt(model, plan.Goal), Latest(model, plan.Resource, "resource"),
-            launcher, plan.ClonePath, plan.Branch, @base, plan.Context, boundaries: RunBoundaries.FromSelection(plan.Selection), confinement: confinement, inventory: inventory);
+            launcher, plan.ClonePath, plan.Branch, @base, plan.Context, boundaries: RunBoundaries.FromSelection(plan.Selection), confinement: confinement, inventory: inventory, custody: custody);
     }
 
     // Both admission passes and the check use this verdict. Additional admission evidence belongs here.
     internal static Problem? AdmissionProblem(EstateModel model, string goal, string agent, RunExposure exposure) =>
-        exposure.Refusal ?? CustodyProblem(model, goal, agent);
+        exposure.Refusal ?? CustodyProblem(model, goal, agent, exposure.Custody);
 
-    internal static Problem? CustodyProblem(EstateModel model, string goal, string agent)
+    internal static Problem? CustodyProblem(EstateModel model, string goal, string agent, MachineDeviceInventory? custody = null)
     {
-        IReadOnlyList<(string Device, string Reason)> exposed = Lapsed(model, agent);
+        IReadOnlyList<(string Device, string Reason)> exposed = (custody ?? MachineDeviceInventory.Read()).Refusals(model, agent);
         return exposed.Count == 0 ? null : new Problem("refused", CustodyRefusal(goal, exposed) + " Nothing was recorded.", []);
     }
 

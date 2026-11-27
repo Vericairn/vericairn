@@ -10,15 +10,9 @@ namespace Vericairn.Runtime.Workers;
 
 /// <summary>
 /// The custody precondition as a guard on launch (the estate's design/goals.md § 10). Whatever key a store of this machine holds for
-/// the operating-system user the worker runs as, the agent it launches can use too, since the agent runs as that user. So the worker
-/// launches nothing while a device of an operator, or of the sponsor of the goal the run is charged to, has its key held here in
-/// custody that signs without its owner's presence: its file, keychain, secret-service or CNG key signs for any process of the user,
-/// and an agent could sign as the operator or the sponsor. A key whose custody enforces its owner's presence (the Secure Enclave with
-/// presence required) signs nothing unattended, and a device whose key this machine does not hold signs nothing here. Every device
-/// of those principals counts, admitted, revoked or not yet admitted, since a revoked key still signs records dated before its
-/// revocation. The agent the run launches is never one of them: its own key is what its MCP server signs with. The guard holds for
-/// every run, whether a person starts it with the worker or the one-step conductor dispatches it, unless the goal's sponsor recorded
-/// an exception in force for the goal (<see cref="CustodyExceptions"/>), which the run then names.
+/// the worker runs as can be used by that agent too. The worker checks every person's device, regardless of admission or
+/// revocation, for a key it can use unattended. A device requiring its owner's presence can stay on the machine. The launch
+/// guard also checks the machine's device inventory for keys this estate does not record.
 /// </summary>
 public static class CustodyGuard
 {
@@ -35,9 +29,17 @@ public static class CustodyGuard
     /// </summary>
     public static IReadOnlyList<(string Device, string Reason)> Exposed(EstateModel model, IEnumerable<(string Principal, string Role)> principals, IReadOnlyList<IDeviceKeyStore> stores, string user)
     {
+        ArgumentNullException.ThrowIfNull(stores);
+        return Exposed(model, principals,
+            (identity, requiresPresence) => stores.FirstOrDefault(store =>
+                (!requiresPresence || !DeviceKeyStores.PresenceKinds.Contains(store.Kind)) && store.Has(identity))?.Kind, user);
+    }
+
+    internal static IReadOnlyList<(string Device, string Reason)> Exposed(
+        EstateModel model, IEnumerable<(string Principal, string Role)> principals, Func<string, bool, string?> unattendedCustody, string user)
+    {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(principals);
-        ArgumentNullException.ThrowIfNull(stores);
         var refusals = new List<(string Device, string Reason)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string principal, string role) in principals)
@@ -52,14 +54,14 @@ public static class CustodyGuard
             {
                 string identity = model.Chain(device)[0];
                 bool requiresPresence = EstateModel.BodyString(device, "presence") == "required";
-                IDeviceKeyStore? store = stores.FirstOrDefault(s => (!requiresPresence || !DeviceKeyStores.PresenceKinds.Contains(s.Kind)) && s.Has(identity));
-                if (store is null) continue;
+                string? kind = unattendedCustody(identity, requiresPresence);
+                if (kind is null) continue;
 
                 RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
                 string admitted = admission is null ? "not admitted" : EstateModel.BodyString(admission, "status") ?? "admitted";
                 string custody = EstateModel.BodyString(device, "presence") == "required"
-                    ? $"its record requires its owner's presence, but this machine holds its key in {store.Kind} custody, which cannot enforce it"
-                    : $"this machine holds its key in {store.Kind} custody without its owner's presence";
+                    ? $"its record requires its owner's presence, but this machine holds its key in {kind} custody, which cannot enforce it"
+                    : $"this machine holds its key in {kind} custody without its owner's presence";
                 refusals.Add((identity, $"Device {identity} ({EstateModel.BodyString(device, "name") ?? "unnamed"}, {admitted}) of {name} ({principal}), {role}: {custody}, so any process of the operating-system user {user}, the user the worker runs as, can sign with it, and the agent the worker would launch could sign as {name}. Rotate the key into custody that requires its owner's presence (vericairn devices rotate {identity} --custody secure-enclave --presence), or run the worker as an operating-system user that cannot read the key."));
             }
         }
