@@ -88,8 +88,10 @@ public sealed class OperatorRequestType : IRecordType
             context.Error("operator-request.to", "A request is put to a human operator.");
         if (context.Principal(context.Record.By) is null)
             context.Error("operator-request.author", "The requester must be a known principal.");
-        if (context.Record.Subject?.Type is not ("work-order" or "release"))
-            context.Error("operator-request.subject", "A request pins the work order or release it serves.");
+        if (context.Record.Subject?.Type == "migration")
+            InstructionReviewUpgrade.Validate(context, to);
+        else if (context.Record.Subject?.Type is not ("work-order" or "release"))
+            context.Error("operator-request.subject", "A request pins the work order, release or qualifying instruction-review upgrade it serves.");
 
         RecordEnvelope? previous = context.Find(context.Record.Supersedes);
         if (previous is { Type: "operator-request" })

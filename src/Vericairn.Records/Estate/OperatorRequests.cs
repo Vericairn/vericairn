@@ -33,8 +33,11 @@ public static class OperatorRequests
         IReadOnlyList<string> chain = model.Chain(request);
         RecordEnvelope first = StandingOutputs.FirstOf(model, request);
         bool standing = StandingOutputs.Of(first) is not null;
+        bool instructionUpgrade = InstructionReviewUpgrade.IsRequest(first);
         return model.CountingRecords.Where(r => r.Subject is { Type: "operator-request" } subject && chain.Contains(subject.Id) &&
             (r.Type == "operator-request-close" || r.Type == "observation" && EstateModel.BodyString(r, "kind") == "operator-request")
+            && (!instructionUpgrade || (r.Type == "operator-request-close" && r.By == EstateModel.BodyString(first, "to")
+                && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r) && SignatureChecks.IsAuthentic(model, r)))
             && (!standing || (r.By != first.By && r.By != EstateModel.BodyString(first, "askedBy") && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r))));
     }
 
@@ -105,6 +108,11 @@ public static class OperatorRequests
         var held = new List<Held>();
         foreach (RecordEnvelope request in InRequestOrder(model, model.Current("operator-request").Where(r => (to is null || EstateModel.BodyString(r, "to") == to) && !Closures(model, r).Any())))
         {
+            if (InstructionReviewUpgrade.Settled(model, request))
+            {
+                held.Add(new Held(request, "settled", "Each instruction file in the upgrade inventory has a passing review at its exact hash. The operator closes the request."));
+                continue;
+            }
             if (FlowStops.StepOf(request) is not FlowStops.FlowStepReference step)
             {
                 (IsOptional(model, request) ? optional : open).Add(request);

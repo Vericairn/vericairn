@@ -151,6 +151,8 @@ public sealed partial class GitWorktreeWorkspaces
                 Parents = parents,
                 Remote = remote,
                 RenderRange = (@base, reviewedHead) => RenderRange(objects, @base, reviewedHead),
+                ReadInstructionFiles = commit => parents.ContainsKey(commit) ? ReadInstructions(objects, commit)
+                    : new WorkspaceInstructions(new Dictionary<string, byte[]>(StringComparer.Ordinal), "The instruction review commit is outside the verified history."),
             };
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
@@ -177,7 +179,13 @@ public sealed partial class GitWorktreeWorkspaces
     }
 
     /// <inheritdoc />
-    public void CheckPreparedHistory(PreparedWorkspace workspace)
+    public void CheckPreparedHistory(PreparedWorkspace workspace) => _ = CheckPrepared(workspace);
+
+    /// <inheritdoc />
+    public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) =>
+        PreparedInstructionProblem(CheckPrepared(workspace), instructions);
+
+    private WorkspaceSnapshot CheckPrepared(PreparedWorkspace workspace)
     {
         if (!reviews.TryGetValue(workspace, out Review? review) || review.PreparedGit is not { Problem: null, Identity: not null } before)
             throw new ProviderRefusedException("The clean workspace's Git administration was not inventoried before setup.");
@@ -186,6 +194,8 @@ public sealed partial class GitWorktreeWorkspaces
             || GitFiles(before).Any(file => after.Files.GetValueOrDefault(file.Key) != file.Value)
             || GitFiles(after).Any(file => !before.Files.ContainsKey(file.Key)))
             throw new ProviderRefusedException("The clean workspace's Git administration changed after preparation; leave it unchanged in the setup command.");
+
+        return after;
 
         static IEnumerable<KeyValuePair<string, string>> GitFiles(WorkspaceSnapshot snapshot) => snapshot.Files
             .Where(f => (f.Key == ".git" || f.Key.StartsWith(".git/", StringComparison.Ordinal)) && f.Key != ".git/index");

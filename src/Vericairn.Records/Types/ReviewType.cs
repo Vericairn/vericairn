@@ -25,13 +25,14 @@ public sealed class ReviewType : IRecordType
     /// <inheritdoc />
     public IReadOnlyList<FieldDescription> Fields { get; } =
     [
-        new("independence", "self|independent-agent|operator", true, "self when the reviewer authored the subject; independent-agent for a different agent principal; operator for the operator."),
+        new("independence", "self|independent-agent|operator|independent-person", true, "self when the reviewer authored the subject; independent-agent for a different agent principal; operator for the operator."),
         new("outcome", "pass|findings|fail", true, "The verdict."),
         new("summary", "string", true, "What was reviewed and how."),
         new("findings", "object[]", true, "severity (error|warning|info), summary, optional location; may be empty."),
         new("conditions", "object[]", false, "For a review of a goal, its evaluation, and only then: one entry per completion condition in the goal's order, each a verdict (" + string.Join('|', GoalRules.EvaluationVerdicts) + "), the reason and the records it read ({type, id, hash}); the outcome is pass when every verdict is met, fail when one is impossible, and findings otherwise.", 2),
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
         new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
+        new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. The independence label independent-person belongs only to these reviews.", 3),
         new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges.", 3),
     ];
 
@@ -41,7 +42,7 @@ public sealed class ReviewType : IRecordType
         ArgumentNullException.ThrowIfNull(context);
         BodyReader body = context.Body;
         DutyRecords.ReviewRead(context);
-        string? independence = body.Enum("independence", true, "self", "independent-agent", "operator");
+        string? independence = body.Enum("independence", true, "self", "independent-agent", "operator", "independent-person");
         string? outcome = body.Enum("outcome", true, "pass", "findings", "fail");
         body.Text("summary", true, 8000);
         IReadOnlyList<(BodyReader Reader, string? Verdict, int Read)>? conditions = body.Since(2, "conditions") ? Conditions(context, body.NestedArray("conditions", false, allowEmpty: false)) : null;
@@ -55,6 +56,7 @@ public sealed class ReviewType : IRecordType
 
         RecordEnvelope? subject = context.Record.Subject is null ? null : context.Find(context.Record.Subject.Id);
         RepositoryReviewRange.Validate(context, subject);
+        bool instructions = RepositoryInstructionReview.Validate(context, subject, independence);
         if (body.Since(3, "renderedHash"))
         {
             string? rendered = body.Hash("renderedHash", false);
@@ -75,7 +77,7 @@ public sealed class ReviewType : IRecordType
             Evaluation(context, subject, conditions, outcome);
         }
 
-        if (subject is null || independence is null)
+        if (subject is null || independence is null || instructions)
         {
             return;
         }

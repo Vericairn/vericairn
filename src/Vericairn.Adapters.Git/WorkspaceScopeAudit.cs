@@ -8,6 +8,8 @@ using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.RegularExpressions;
 using Vericairn.Protocol;
+using Vericairn.Records.Processes;
+using Vericairn.Records.Types;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -165,7 +167,7 @@ internal static class WorkspaceScopeAudit
                     }
                     else
                     {
-                        using SafeFileHandle handle = OpenRegular(path);
+                        using SafeFileHandle handle = RegularFileHandle.Open(path, singleLink: includeGit && RepositoryInstructionReview.IsInstruction(name) && !name.StartsWith(".git/", StringComparison.OrdinalIgnoreCase));
                         using var stream = new FileStream(handle, FileAccess.Read);
                         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         byte[] buffer = new byte[64 * 1024];
@@ -234,56 +236,14 @@ internal static class WorkspaceScopeAudit
         };
     }
 
-    internal static SafeFileHandle OpenRegular(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            SafeFileHandle handle = CreateFileW(ExtendedWindowsPath(Path.GetFullPath(path)), 0x80000000, 7, 0, 3, 0x00200000, 0); // OPEN_REPARSE_POINT
-            if (handle.IsInvalid || GetFileType(handle) != 1 || !GetFileInformationByHandleEx(handle, 9, out FileTag tag, 8)
-                || (tag.Attributes & (0x400u | 0x10u)) != 0)
-            {
-                handle.Dispose();
-                throw new IOException("The scope entry is not a regular file.");
-            }
+    internal static SafeFileHandle OpenRegular(string path) => RegularFileHandle.Open(path);
 
-            return handle;
-        }
-
-        byte[] stat = new byte[256];
-        int modeOffset = ModeOffset();
-        if (lstat(path, stat) != 0 || (BitConverter.ToUInt16(stat, modeOffset) & 0xf000) != 0x8000)
-        {
-            throw new IOException("The scope entry is not a regular file.");
-        }
-
-        // Classify before acquisition, then nonblocking/no-follow open and reclassify the acquired descriptor to close leaf swaps.
-        int descriptor = open(path, OperatingSystem.IsMacOS() ? 0x4 | 0x100 : 0x800 | 0x20000);
-        var result = new SafeFileHandle(descriptor, ownsHandle: true);
-        if (result.IsInvalid || fstat(result, stat) != 0 || (BitConverter.ToUInt16(stat, modeOffset) & 0xf000) != 0x8000)
-        {
-            result.Dispose();
-            throw new IOException("The scope entry is not a regular file.");
-        }
-
-        return result;
-    }
-
-    internal static string ExtendedWindowsPath(string full)
-    {
-        // The caller supplies a full path: native opens do not get the framework's long-path handling. The preparation
-        // inventory includes Git refs and reflogs under the longer staging name, even when the published workspace
-        // itself fits within MAX_PATH.
-        return full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full
-            : full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
-    }
+    internal static string ExtendedWindowsPath(string full) => RegularFileHandle.ExtendedWindowsPath(full);
 
 #pragma warning disable SYSLIB1054
 #pragma warning disable CA2101
-    [DllImport("libc", SetLastError = true)] private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int lstat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] stat);
-    [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint creation, uint flags, nint template);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(SafeFileHandle handle);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out FileTag info, int size);
     [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileIdentity(SafeFileHandle handle, int kind, [Out] byte[] info, int size);
 #pragma warning restore CA2101

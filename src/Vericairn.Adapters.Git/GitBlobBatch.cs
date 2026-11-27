@@ -60,10 +60,10 @@ internal sealed class GitBlobBatch : IDisposable
     }
 
     /// <summary>The exact bytes of one blob, or null when it cannot be read as a bounded blob; after null the reader is ended.</summary>
-    internal byte[]? Read(string id)
+    internal byte[]? Read(string id, long maximumBytes = MaximumBlobBytes, TimeSpan? allowance = null)
     {
         if (ended || !IsObjectId(id)) return End();
-        using var deadline = new CancellationTokenSource(Allowance);
+        using var deadline = new CancellationTokenSource(allowance ?? Allowance);
         using CancellationTokenRegistration stop = deadline.Token.Register(Kill);
         try
         {
@@ -71,7 +71,7 @@ internal sealed class GitBlobBatch : IDisposable
             requests.Flush();
             string[] header = (Header() ?? "").Split(' ');
             if (header.Length != 3 || header[0] != id || header[1] != "blob" ||
-                !long.TryParse(header[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size) || size > MaximumBlobBytes) return End();
+                !long.TryParse(header[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size) || size > Math.Min(maximumBytes, MaximumBlobBytes)) return End();
             byte[] bytes = new byte[size];
             responses.ReadExactly(bytes);
             return responses.ReadByte() == '\n' && !deadline.IsCancellationRequested ? bytes : End();

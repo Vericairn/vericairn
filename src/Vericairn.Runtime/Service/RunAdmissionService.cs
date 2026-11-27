@@ -135,7 +135,7 @@ internal sealed partial class RunAdmissionService(
             RunExposure exposure = Exposure(model, plan, launcher, request.Base);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
             {
-                deferredConfinement = !prepareOnly && launcher is IHarnessConfinementProbe
+                deferredConfinement = !prepareOnly && !exposure.InstructionReviewRequired && launcher is IHarnessConfinementProbe
                     && (exposure.ProbeCanResolveRestriction || exposure.Restriction is null && refused.Code is "operation.exposure" or "operation.exposure-unknown");
                 if (!deferredConfinement) return ExposureResponse(pending, refused);
             }
@@ -233,6 +233,10 @@ internal sealed partial class RunAdmissionService(
                 return Prepared(request, launcher, configuration, workspaces, configuredRoot, workspace, baseline, preparation, checkpoint, stale, permitted, pending);
             }
 
+            RunExposure admittedExposure = plan.Exposure!;
+            if (PreparedInstructions(workspaces, workspace, admittedExposure) is string beforeSetup)
+                return Refused(ExposureResponse(pending, ExposureChanged(admittedExposure, beforeSetup)));
+
             WorkspaceSetupConfiguration? configured = new WorkerConfigurationStore().ReadSetup(launcher.Launcher, plan.RepositoryIds);
             if (configured is not null)
             {
@@ -249,7 +253,8 @@ internal sealed partial class RunAdmissionService(
                     return Refused(RunProblem(pending, "not-started", "refused", $"The workspace setup command did not succeed ({setup.Facts}); run it in the workspace yourself to see its output. Nothing was recorded."));
                 }
 
-                workspaces.CheckPreparedHistory(workspace);
+                if (PreparedInstructions(workspaces, workspace, admittedExposure) is string afterSetup)
+                    return Refused(ExposureResponse(pending, ExposureChanged(admittedExposure, afterSetup)));
                 WorkspacePreparation.Check(workspaces, workspace, workspace.Commit, baseline, permitted, "after its setup command");
                 brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
 
@@ -384,11 +389,8 @@ internal sealed partial class RunAdmissionService(
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure)));
-            try { workspaces.CheckPreparedHistory(workspace); }
-            catch (ProviderRefusedException exception)
-            {
-                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, exception.Message)));
-            }
+            if (PreparedInstructions(workspaces, workspace, currentExposure) is string changedInstructions)
+                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, changedInstructions)));
             if (session.Manifest.RecordFormat >= 3)
             {
                 plan.Selection["exposure"] = currentExposure.Document;
@@ -610,16 +612,14 @@ internal sealed partial class RunAdmissionService(
             HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow());
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
-            if (session.Manifest.RecordFormat >= 3)
-            {
-                RunExposure current = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement);
-                if (current.Refusal is Problem refused)
-                    throw new ProviderRefusedException(refused.Message);
-                if (current.RunDevice != plan.Exposure?.RunDevice)
-                    throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
-            }
+            RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement);
+            if (dispatchExposure.Refusal is Problem refused)
+                throw new ProviderRefusedException(refused.Message);
+            if (session.Manifest.RecordFormat >= 3 && dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
+                throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
-            admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
+            if (PreparedInstructions(admitted.Workspaces, admitted.Workspace, dispatchExposure) is string changedInstructions)
+                throw new ProviderRefusedException(changedInstructions);
             lapsed = Lapsed(dispatchModel, plan.Agent);
             if (lapsed.Count == 0)
             {

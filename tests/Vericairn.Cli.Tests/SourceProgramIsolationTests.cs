@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Records.Hashing;
 
 namespace Vericairn.Cli.Tests;
 
@@ -83,7 +84,9 @@ public class SourceProgramIsolationTests
                 "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
             string @base = probe.Git("rev-parse", "HEAD");
             File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "the exact review text\n");
-            probe.Git("add", "widget.dat");
+            byte[] instructions = "Run the package tests.\n"u8.ToArray();
+            File.WriteAllBytes(Path.Combine(probe.Repository, "AGENTS.md"), instructions);
+            probe.Git("add", "widget.dat", "AGENTS.md");
             probe.Git("commit", "-qm", "Review this exact change");
             string head = probe.Git("rev-parse", "HEAD");
             var resource = CliHarness.Ok("--estate", root, "--json", "sources", "adopt", probe.Repository,
@@ -101,6 +104,13 @@ public class SourceProgramIsolationTests
             Assert.Equal(@base, result.GetProperty("range").GetProperty("base").GetString());
             Assert.StartsWith("sha256:", result.GetProperty("renderedHash").GetString(), StringComparison.Ordinal);
             Assert.Contains("+the exact review text", result.GetProperty("rendering").GetProperty("patch").GetString(), StringComparison.Ordinal);
+            var files = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--instructions", "--head", head).Json;
+            Assert.Equal($"resource:{id}:{hash}", files.GetProperty("subject").GetString());
+            var pin = Assert.Single(files.GetProperty("files").EnumerateArray());
+            Assert.Equal("AGENTS.md", pin.GetProperty("path").GetString());
+            Assert.Equal(head, pin.GetProperty("commit").GetString());
+            Assert.Equal(ContentHash.Sha256(instructions), pin.GetProperty("hash").GetString());
+            Assert.Equal(instructions, Assert.Single(files.GetProperty("rendering").EnumerateArray()).GetProperty("bytes").GetBytesFromBase64());
             Assert.False(probe.Ran);
             Assert.Equal(records, Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length);
         }
