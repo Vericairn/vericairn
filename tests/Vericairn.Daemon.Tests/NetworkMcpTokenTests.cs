@@ -36,6 +36,20 @@ public sealed partial class NetworkMcpTokenTests
     public async Task OAuthClientWorksBothMcpRevisionsAndRevocationEndsItsAccess(bool metadata)
     {
         await using PublicHarness fixture = await PublicHarness.StartAsync();
+        await VerifyOAuthClientJourneyAsync(fixture, metadata);
+    }
+
+    [Fact]
+    public async Task OAuthClientUsesOwnersPublicEndpointThroughTheMcpGateway()
+    {
+        await using var gateway = new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain);
+        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway);
+        Assert.Equal(fixture.Host.Endpoint.McpGateway, new Uri(fixture.Issuer).Host);
+        await VerifyOAuthClientJourneyAsync(fixture, metadata: false);
+    }
+
+    private static async Task VerifyOAuthClientJourneyAsync(PublicHarness fixture, bool metadata)
+    {
         HttpClient client = fixture.Http;
         using HttpResponseMessage unavailable = await client.GetAsync("/v1/health", Stop);
         Assert.Equal(HttpStatusCode.NotFound, unavailable.StatusCode);
@@ -253,27 +267,57 @@ public sealed partial class NetworkMcpTokenTests
         public string Issuer => host.OAuth!.Issuer;
         public string Resource => host.OAuth!.Resource;
 
-        internal static async Task<PublicHarness> StartAsync(TimeProvider? time = null, IReadOnlyList<string>? allowedOrigins = null)
+        internal static async Task<PublicHarness> StartAsync(RelayTests.InProcessRelay? gateway = null, TimeProvider? time = null,
+            IReadOnlyList<string>? allowedOrigins = null)
         {
             DaemonTestHome.Ensure();
-            TestPrerequisites.RequireLoopback();
             var estate = new TestEstate(3);
             DaemonHost? host = null;
             VericairnClient? socket = null;
             HttpClient? client = null;
             try
             {
-                var reservation = new TcpListener(IPAddress.Loopback, 0);
-                reservation.Start();
-                int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
-                reservation.Stop();
+                var options = new DaemonOptions
+                {
+                    Mcp = true,
+                    Time = time,
+                    McpAllowedOrigins = allowedOrigins,
+                    McpTokenStore = new FileKeyStore(VericairnHome.Path()),
+                    McpClientMetadata = (id, _) => Task.FromResult<McpClientMetadata?>(id == DocumentId ? new(id, "Document client", [Redirect], null) : null),
+                };
+                int port;
+                string serverName;
+                string? bind;
+                if (gateway is null)
+                {
+                    TestPrerequisites.RequireLoopback();
+                    using var reservation = new TcpListener(IPAddress.Loopback, 0);
+                    reservation.Start();
+                    port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+                    serverName = "localhost";
+                    bind = "127.0.0.1:" + port;
+                }
+                else
+                {
+                    options = options with
+                    {
+                        RelayUrl = new Uri("https://relay.invalid"),
+                        ConnectRelay = (_, _) => Task.FromResult(gateway.Connect()),
+                        IdentityStore = new FileKeyStore(VericairnHome.Path()),
+                        McpGatewayDomain = RelayTests.GatewayDomain,
+                    };
+                    await using DaemonHost registration = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: options, cancellationToken: Stop);
+                    serverName = Assert.IsType<string>(registration.Endpoint.McpGateway);
+                    port = 443;
+                    bind = null;
+                }
 
                 string certificate = Path.Combine(estate.Root, "stand-in-server.pem");
                 string key = Path.Combine(estate.Root, "stand-in-key.pem");
                 using ECDsa ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                var request = new CertificateRequest("CN=localhost", ecdsa, HashAlgorithmName.SHA256);
+                var request = new CertificateRequest("CN=" + serverName, ecdsa, HashAlgorithmName.SHA256);
                 var names = new SubjectAlternativeNameBuilder();
-                names.AddDnsName("localhost");
+                names.AddDnsName(serverName);
                 request.CertificateExtensions.Add(names.Build());
                 using X509Certificate2 made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(2));
                 File.WriteAllText(certificate, made.ExportCertificatePem());
@@ -281,13 +325,16 @@ public sealed partial class NetworkMcpTokenTests
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(key, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 string fingerprint = RuntimeCertificate.Fingerprint(made);
-                host = await DaemonTestHome.StartAsync(estate.Root, options: new DaemonOptions
+                var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                host = await DaemonTestHome.StartAsync(estate.Root, loopback: gateway is null, options: options with
                 {
-                    Time = time, McpAllowedOrigins = allowedOrigins,
-                    Mcp = true, PublicMcp = new McpPublicEndpoint("localhost:" + port, certificate, key, "127.0.0.1:" + port),
-                    McpTokenStore = new FileKeyStore(VericairnHome.Path()),
-                    McpClientMetadata = (id, _) => Task.FromResult<McpClientMetadata?>(id == DocumentId ? new(id, "Document client", [Redirect], null) : null),
+                    PublicMcp = new McpPublicEndpoint(serverName + ":" + port, certificate, key, bind),
+                    Log = message => { if (message == "relay registration current") registered.TrySetResult(); },
                 }, cancellationToken: Stop);
+                if (gateway is not null)
+                {
+                    await registered.Task.WaitAsync(TimeSpan.FromSeconds(10), Stop);
+                }
                 socket = new VericairnClient(host.Endpoint);
                 WriteOutcome first = socket.DeviceCreate(new DeviceCreateRequest(estate.OperatorId, "Fixture operator's device", "file"));
                 Assert.True(first.Ok, first.Problem?.Message);
@@ -299,11 +346,16 @@ public sealed partial class NetworkMcpTokenTests
                 WriteOutcome assignment = socket.Assign(new AssignRequest("W-1", estate.BuilderId, estate.OperatorId, brief.RootElement));
                 Assert.True(assignment.Ok, assignment.Problem?.Message);
 
-                client = new HttpClient(new HttpClientHandler
+                client = new HttpClient(new SocketsHttpHandler
                 {
                     AllowAutoRedirect = false,
-                    ServerCertificateCustomValidationCallback = (_, presented, _, _) =>
-                        presented is not null && RuntimeCertificate.Fingerprint(presented) == fingerprint,
+                    UseProxy = false,
+                    ConnectCallback = gateway is null ? null : (_, _) => ValueTask.FromResult(gateway.ConnectGateway().Client),
+                    SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+                    {
+                        RemoteCertificateValidationCallback = (_, presented, _, _) =>
+                            presented is X509Certificate2 x509 && RuntimeCertificate.Fingerprint(x509) == fingerprint,
+                    },
                 }) { BaseAddress = new Uri(host.OAuth!.Issuer) };
                 return new PublicHarness(estate, host, socket, client, assignment.Written!.Id);
             }

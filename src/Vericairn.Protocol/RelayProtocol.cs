@@ -17,7 +17,7 @@ public sealed record RelayTicket(string Address, string Device, long Issued, lon
 
 /// <summary>The control messages exchanged before an opaque relay stream starts.</summary>
 public sealed record RelayMessage(string Kind, string? Address = null, string? PublicKey = null, string? Nonce = null,
-    string? Signature = null, RelayTicket? Ticket = null, string? Device = null, long Counter = 0);
+    string? Signature = null, RelayTicket? Ticket = null, string? Device = null, long Counter = 0, string? ServerName = null);
 
 /// <summary>Wire encoding of the relay's control channel. The end-to-end transport following it is opaque.</summary>
 public static class RelayProtocol
@@ -105,6 +105,36 @@ public static class RelayProtocol
     /// <summary>Verifies a registration without any estate key.</summary>
     public static bool VerifyProof(string address, string nonce, string publicKey, string? signature) =>
         IsId(address) && IsId(nonce) && Verify(publicKey, RegistrationBytes(address, nonce), signature);
+
+    /// <summary>Validates a DNS suffix for a gateway's randomized 160-bit labels.</summary>
+    public static bool IsGatewayDomain(string? domain) => domain is { Length: > 0 and <= 212 }
+        && domain.Contains('.', StringComparison.Ordinal) && Uri.CheckHostName(domain) == UriHostNameType.Dns
+        && domain.Split('.').All(label => label is { Length: > 0 and <= 63 } && label[0] != '-' && label[^1] != '-'
+            && label.All(character => char.IsAsciiLetterOrDigit(character) || character == '-'));
+
+    /// <summary>Derives a stable DNS name from the runtime's independently generated registration key.</summary>
+    public static string GatewayName(string publicKey, string domain)
+    {
+        if (!IsGatewayDomain(domain))
+        {
+            throw new ArgumentException("Give the gateway domain as an ASCII DNS name.", nameof(domain));
+        }
+
+        // Hash the encoded public key with a separate domain for DNS labels. A new random registration key gets a new name,
+        // and a different key cannot claim that name on reconnect, even when the gateway has lost all its state.
+        byte[] digest = SHA256.HashData(Encoding.ASCII.GetBytes($"vericairn-relay/1 gateway\n{publicKey}"));
+        return $"{Convert.ToHexStringLower(digest.AsSpan(0, 20))}.{domain.ToLowerInvariant()}";
+    }
+
+    /// <summary>Authenticates an outbound stream as the runtime that owns the requested gateway name.</summary>
+    public static string ProveGatewayStream(ECDsa key, string name, string nonce) => Sign(key, GatewayStreamBytes(name, nonce));
+
+    /// <summary>Verifies an outbound gateway stream using its registration's public key.</summary>
+    public static bool VerifyGatewayStream(string publicKey, string name, string nonce, string? signature) =>
+        IsId(nonce) && Verify(publicKey, GatewayStreamBytes(name, nonce), signature);
+
+    private static byte[] GatewayStreamBytes(string name, string nonce) =>
+        Encoding.ASCII.GetBytes($"vericairn-relay/1 gateway stream\n{name}\n{nonce}");
 
     /// <summary>Opens an authenticated outer TLS websocket to a relay.</summary>
     public static async Task<ClientWebSocket> ConnectAsync(Uri url, CancellationToken cancellationToken)

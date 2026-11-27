@@ -16,7 +16,7 @@ namespace Vericairn.Relay;
 internal sealed record RelayLimits(int Registrations = 256, int RegistrationsPerClient = 32);
 
 /// <summary>The relay's live registrations and joins. It never decodes the joined streams.</summary>
-internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null)
+internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limits = null, string? gatewayDomain = null)
 {
     private readonly RelayLimits limits = (limits ?? new RelayLimits()) is { Registrations: > 0, RegistrationsPerClient: > 0 } valid
         ? valid : throw new ArgumentOutOfRangeException(nameof(limits), "Relay registration limits must be positive.");
@@ -93,6 +93,9 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
                 case "accept":
                     await AcceptAsync(socket, message.Address, message.Nonce, cancellationToken).ConfigureAwait(false);
                     break;
+                case "gateway-accept":
+                    await AcceptGatewayAsync(socket, message, cancellationToken).ConfigureAwait(false);
+                    break;
             }
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or WebSocketException or JsonException)
@@ -110,6 +113,12 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
             return;
         }
 
+        string? name = request.ServerName;
+        if (name is not null && (gatewayDomain is null || name != RelayProtocol.GatewayName(key, gatewayDomain)))
+        {
+            return;
+        }
+
         string nonce = RelayProtocol.RandomId();
         await RelayProtocol.SendAsync(socket, new("challenge", Nonce: nonce), setup).ConfigureAwait(false);
         if (await RelayProtocol.ReceiveAsync(socket, setup).ConfigureAwait(false) is not { Kind: "prove" } proof
@@ -118,7 +127,7 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
             return;
         }
 
-        var registration = new Registration(key);
+        var registration = new Registration(key, name is null ? null : new GatewayRegistration(name));
         // Load all still-relevant revocations before this address can be joined. A disconnected relay holds no registration.
         while (true)
         {
@@ -143,19 +152,24 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
         lock (gate)
         {
             if (registrations.Count >= limits.Registrations || peerRegistrations.GetValueOrDefault(peer) >= limits.RegistrationsPerClient
+                || (name is not null && gatewayNames.ContainsKey(name))
                 || !registrations.TryAdd(address, registration))
             {
                 return;
             }
 
             peerRegistrations[peer] = peerRegistrations.GetValueOrDefault(peer) + 1;
+            if (name is not null)
+            {
+                gatewayNames.Add(name, registration);
+            }
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task sender = Task.CompletedTask;
         try
         {
-            await RelayProtocol.SendAsync(socket, new("registered"), setup).ConfigureAwait(false);
+            await RelayProtocol.SendAsync(socket, new("registered", ServerName: name), setup).ConfigureAwait(false);
             sender = SendRequestsAsync(socket, registration, stop.Token);
             Task receiver = ReceiveRevocationsAsync(socket, registration, stop.Token);
             await Task.WhenAny(sender, receiver).ConfigureAwait(false);
@@ -168,6 +182,15 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
             {
                 registrations.Remove(address);
                 if (--peerRegistrations[peer] == 0) peerRegistrations.Remove(peer);
+                if (registration.Gateway is { } gateway)
+                {
+                    gatewayNames.Remove(gateway.Name);
+                    foreach (GatewayStream stream in gateway.Streams.Values)
+                    {
+                        stream.Stop.Cancel();
+                    }
+                }
+
                 foreach (Join pending in registration.Joins.Values)
                 {
                     pending.Stop.Cancel();
@@ -288,7 +311,7 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
         }
     }
 
-    private sealed class Registration(string key)
+    private sealed class Registration(string key, GatewayRegistration? gateway)
     {
         private readonly Dictionary<string, (long Counter, long Expires)> revoked = new(StringComparer.Ordinal);
         private readonly Dictionary<long, int> ticketUses = [];
@@ -297,6 +320,9 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
         private int unverified;
         private readonly Dictionary<string, int> unverifiedFrom = new(StringComparer.Ordinal);
 
+
+        internal string Key { get; } = key;
+        internal GatewayRegistration? Gateway { get; } = gateway;
 
         internal Channel<RelayMessage> Requests { get; } = Channel.CreateBounded<RelayMessage>(AddressLimit);
 
@@ -341,7 +367,7 @@ internal sealed class RelayServer(TimeProvider clock, RelayLimits? limits = null
 
             // A join that presents no valid ticket draws on a budget of its own, so joins without the key cannot use up the budget
             // a valid ticket draws on.
-            if (!RelayProtocol.Verify(ticket, ticket.Address, key, now)
+            if (!RelayProtocol.Verify(ticket, ticket.Address, Key, now)
                 || revoked.TryGetValue(ticket.Device, out var floor) && ticket.Counter <= floor.Counter)
             {
                 unverified++;

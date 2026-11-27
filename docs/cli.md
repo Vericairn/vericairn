@@ -796,6 +796,25 @@ from 1 to 90 days, defaulting to 30. `--renew <device>` reauthorizes an admitted
 the certificate's expiry. `--public-bind <address:port>` selects a particular interface, including an overlay interface.
 `--public-endpoint off` removes the listener at the next restart.
 
+## Public MCP through a relay gateway (0.9.5)
+
+The relay program can serve a raw TCP gateway beside its separate HTTPS control endpoint. Start
+`vericairn-relay` with `--mcp-gateway-domain <domain>` and `--mcp-gateway-listen <ip:port>`.
+Point that domain's wildcard DNS at the gateway's TCP listener. TLS-ALPN-01 uses public TCP port 443.
+
+On the estate's runtime, set `--mcp on --relay <https-origin> --mcp-gateway <domain>` with
+`runtime configure`, restart, and read the assigned server name from `runtime status`. The name
+stays with this runtime's relay registration key. To obtain a certificate with TLS-ALPN-01, set
+`--mcp-gateway-acme <port>`, restart and run the ACME responder at that port on IPv4 loopback.
+During this step the responder receives the name's connections. To start serving OAuth clients,
+set `--mcp-gateway-acme off --public-endpoint <assigned-name:port>` with the owner's PEM
+certificate and key, and restart. The gateway setup omits `--public-bind`.
+
+The gateway looks up the TLS server name and forwards the unchanged stream to the runtime's
+outbound connection. The runtime or its ACME responder terminates the client TLS connection.
+The gateway keeps neither the public endpoint's private key nor the OAuth tokens.
+`--mcp-gateway off` removes the gateway configuration and its public endpoint at the next start.
+
 ## Preparing a documentation set with the build tooling (0.9.2)
 
 `vericairn-docs`, the build tooling in `tools/Vericairn.DocsTool` and not part of the shipped command line, adds five
