@@ -61,9 +61,18 @@ internal sealed class RunExposure
 
     public string? WorkspaceBase { get; set; }
 
+    internal string? CheckoutProblem { get; set; }
+
     public IReadOnlyList<string> ListedDevices { get; set; } = [];
 
     public IReadOnlyList<string> MachineDevices { get; set; } = [];
+
+    internal void CaptureCustody(MachineDeviceInventory inventory, bool hasConfinement)
+    {
+        Custody = inventory;
+        MachineDevices = Reads || hasConfinement ? inventory.Held : [];
+        ListedDevices = Reads && !ConfinedReads ? MachineDevices : [];
+    }
 
     public string? RunDevice { get; set; }
 

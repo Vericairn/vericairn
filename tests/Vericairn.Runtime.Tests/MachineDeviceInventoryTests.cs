@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
@@ -126,6 +127,35 @@ public sealed class MachineDeviceInventoryTests
     }
 
     [Fact]
+    public void AFileKeyArrivingDuringTheFinalWorkspaceCheckStopsDispatch()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var keys = new FileKeyStore(VericairnHome.Path());
+        string arrived = Ulid.NewUlid().Value;
+        bool dispatching = false;
+        HookedLauncher.Install(run, command: () => dispatching = true);
+        var workspace = run.Service.Providers.Workspace("git")!;
+        run.Service.Providers.Register(new WorkspaceHistoryHook(workspace, () =>
+        {
+            if (dispatching && !keys.Has(arrived)) keys.Create(arrived);
+        }));
+        string report = run.Report("key-arriving-during-final-workspace-check");
+        try
+        {
+            RunResponse refused = run.Start("claude-code", "claude", report);
+
+            Assert.True(keys.Has(arrived));
+            Assert.False(refused.Ok);
+            Assert.Contains(arrived, refused.Problem?.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(report));
+        }
+        finally
+        {
+            keys.Remove(arrived);
+        }
+    }
+
+    [Fact]
     public void SecretServiceMetadataReportsLockedItemsWithoutGettingTheirValues()
     {
         string unlocked = Ulid.NewUlid().Value, locked = Ulid.NewUlid().Value;
@@ -152,6 +182,35 @@ public sealed class MachineDeviceInventoryTests
         Assert.Equal(device, MacDeviceInventory.DeviceFromAttributes("vericairn", device, null, null));
         Assert.Equal(device, MacDeviceInventory.DeviceFromAttributes(null, null, null, "com.vericairn.remote.presence." + device));
         Assert.Null(MacDeviceInventory.DeviceFromAttributes("example", device, "Example device " + device, null));
+    }
+
+    private sealed class WorkspaceHistoryHook(IWorkspaceProvider inner, Action checkedHistory) : IWorkspaceProvider
+    {
+        public ProviderDescriptor Descriptor => inner.Descriptor;
+
+        public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory) =>
+            inner.Prepare(clone, branch, baseReference, directory);
+
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            inner.PrepareClean(clone, branch, baseReference, directory, workspaceRoot);
+
+        public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            inner.CheckHistory(clone, branch, baseReference, directory, workspaceRoot);
+
+        public void CheckPreparedHistory(PreparedWorkspace workspace)
+        {
+            inner.CheckPreparedHistory(workspace);
+            checkedHistory();
+        }
+
+        // The test repository has no instruction files. This hook also runs on the branches with the instruction-review gate.
+        public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) =>
+            inner.Kind == "git" && instructions.Count == 0 ? null : "The custody fixture expects a Git workspace with no instruction files.";
+
+        public WorkspaceSnapshot Capture(PreparedWorkspace workspace) => inner.Capture(workspace);
+
+        public string? DiscardUnused(PreparedWorkspace workspace, WorkspaceSnapshot? exported, string brief) =>
+            inner.DiscardUnused(workspace, exported, brief);
     }
 
     private static RunStartRequest Request(RunEstate run) =>
