@@ -91,6 +91,11 @@ public class SourceProgramIsolationTests
             string id = resource.GetProperty("id").GetString()!;
             string hash = resource.GetProperty("hash").GetString()!;
             CliHarness.Ok("--estate", root, "sources", "clone", probe.Repository, "--resource", id);
+            File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "arrived after registration\n");
+            probe.Git("add", "widget.dat");
+            probe.Git("commit", "-qm", "A later change");
+            string later = probe.Git("rev-parse", "HEAD");
+            CliHarness.Ok("--estate", root, "sources", "clone", probe.Repository, "--resource", id);
             probe.Arm();
             int records = Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length;
 
@@ -101,6 +106,11 @@ public class SourceProgramIsolationTests
             Assert.Equal(@base, result.GetProperty("range").GetProperty("base").GetString());
             Assert.StartsWith("sha256:", result.GetProperty("renderedHash").GetString(), StringComparison.Ordinal);
             Assert.Contains("+the exact review text", result.GetProperty("rendering").GetProperty("patch").GetString(), StringComparison.Ordinal);
+            var baseline = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--head", head).Json;
+            Assert.Equal(head, baseline.GetProperty("range").GetProperty("head").GetString());
+            var refusal = CliHarness.Run("--estate", root, "sources", "render-review", id, "--head", later);
+            Assert.NotEqual(0, refusal.Code);
+            Assert.Contains("captured at registration or release adoption", refusal.Out + refusal.Err, StringComparison.Ordinal);
             Assert.False(probe.Ran);
             Assert.Equal(records, Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length);
         }

@@ -25,6 +25,8 @@ internal sealed class RunExposure
 
     public Problem? Restriction { get; set; }
 
+    public bool ConfinedReads { get; set; }
+
     public bool Sends => facts.Any(fact => fact.Kind == "sends" && fact.State != "absent");
 
     public bool Reads => facts.Any(fact => fact.Kind == "reads" && fact.State != "absent");
@@ -103,11 +105,15 @@ internal sealed class RunExposure
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Stack<RecordEnvelope>();
+        var flowEdges = new ExposureFlowEdges(model);
+        string[] credentialPins = RetrievalAdmission.NamedCredentials(model, context, assignment.Body, order.Body, goal?.Body ?? default).ToArray();
+        var ownCredentials = credentialPins.Select(id => model.ById.TryGetValue(id, out RecordEnvelope? record) ? model.Chain(record)[0] : id)
+            .ToHashSet(StringComparer.Ordinal);
         pending.Push(assignment);
         pending.Push(order);
         if (goal is not null) pending.Push(goal);
         foreach (RecordReference reference in References(context)) Follow(reference);
-        foreach (string credential in RetrievalAdmission.NamedCredentials(model, context, assignment.Body, order.Body, goal?.Body ?? default))
+        foreach (string credential in credentialPins)
             Follow(new("credential-reference", credential, null));
 
         while (pending.TryPop(out RecordEnvelope? record))
@@ -121,14 +127,14 @@ internal sealed class RunExposure
             {
                 Hold("credential", source);
                 string? access = EstateModel.BodyString(record, "access");
-                if (access != "read") Send("credential with write access", source, access is null);
+                if (access != "read" && ownCredentials.Contains(model.Chain(record)[0])) Send("credential with write access", source, access is null);
                 RecordEnvelope current = model.Latest(record);
                 if (current.Id != record.Id) pending.Push(current);
             }
 
-            if (OutsideOriginal(record)) Read("outside text", source);
+            bool original = OutsideOriginal(record);
             var recordOrigins = origins.Of(record).ToArray();
-            if (recordOrigins.Length > 0)
+            if (original || recordOrigins.Length > 0)
             {
                 RecordEnvelope? cut = origins.Cut(record);
                 if (cut is not null)
@@ -137,6 +143,7 @@ internal sealed class RunExposure
                     continue;
                 }
 
+                if (original) Read("outside text", source);
                 foreach (var origin in recordOrigins)
                 {
                     if (origin.Reads) Read("outside-derived record", source + " via " + origin.Source, origin.Unknown);
@@ -147,13 +154,14 @@ internal sealed class RunExposure
             }
 
             foreach (RecordReference reference in References(record.Body)) Follow(reference);
+            foreach (RecordReference reference in flowEdges.Inputs(record, record.Id == assignment.Id ? goal : null)) Follow(reference);
             if (record.Type == "result")
             {
                 foreach (RecordEnvelope review in model.About(record.Id, "review").Where(model.IsCurrent))
                     if (review.Subject?.Hash == record.ComputedHash && EstateModel.BodyString(review, "outcome") == "findings")
                         pending.Push(review);
             }
-            if (record.Subject is { } subject && record.Type is "assignment" or "result" or "attempt" or "review" or "acceptance")
+            if (record.Subject is { } subject && record.Type is "assignment" or "result" or "attempt" or "review" or "acceptance" or "work-progress")
                 Follow(subject);
         }
 
@@ -168,7 +176,8 @@ internal sealed class RunExposure
 
             Hold("unresolved source", reference.ToString(), true);
             Read("unresolved source", reference.ToString(), true);
-            if (reference.Type == "credential-reference") Send("unresolved credential access", reference.ToString(), true);
+            if (reference.Type == "credential-reference" && credentialPins.Contains(reference.Id, StringComparer.Ordinal))
+                Send("unresolved credential access", reference.ToString(), true);
         }
     }
 

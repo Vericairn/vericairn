@@ -567,9 +567,21 @@ internal sealed partial class RunDispatchService(
 
         RunScope scope;
         WorkspaceCommits? commits = null;
+        string? observedCommit = null;
         try
         {
             scope = excluded is { Count: > 0 } ? workspaces.CheckScope(workspace, baseline, permitted, excluded) : workspaces.CheckScope(workspace, baseline, permitted);
+            if (scope.Problem is null && scope.OutsideCount == 0 && scope.Changed > 0 && outcome is { ExitCode: 0, Stop: null })
+            {
+                bool eligible;
+                lock (gate)
+                {
+                    EstateModel model = session.Load();
+                    eligible = AgentRuns.Find(model, run) is { InFlight: true } active && WorkerCommitObservation.Eligible(model, active.Intent);
+                }
+                if (eligible)
+                    observedCommit = workspaces.CommitCleanChanges(workspace, baseline, permitted, excluded ?? []);
+            }
             if (scope.Problem is null) commits = workspaces.SettlementCommits(workspace);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException or RegexMatchTimeoutException)
@@ -628,6 +640,9 @@ internal sealed partial class RunDispatchService(
                     supervisor.Settled(null, settled.Problem?.Message);
                     return;
                 }
+
+                if (observedCommit is not null && commits?.Head == observedCommit && settled.Written is { } observation)
+                    WorkerCommitObservation.Remember(session.Manifest.Estate, run, observation, observedCommit);
 
                 string? transferProblem;
                 try

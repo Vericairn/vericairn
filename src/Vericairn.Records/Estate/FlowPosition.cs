@@ -340,6 +340,9 @@ public static partial class FlowPosition
         /// queued; what routing counts before it lets one more reach a person.
         /// </summary>
         public IReadOnlyDictionary<string, int> Reaching { get; init; } = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        internal IReadOnlyDictionary<FlowRuns.StepRef, RecordEnvelope[]> TransitionInputs { get; init; } =
+            new Dictionary<FlowRuns.StepRef, RecordEnvelope[]>();
     }
 
     /// <summary>
@@ -373,7 +376,7 @@ public static partial class FlowPosition
     /// A run's position, with its stops delivered across every run (at most three reach one person at a time, design/cohesion-contract.md
     /// § 5) or, for that delivery itself, each run's stops before it.
     /// </summary>
-    internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver)
+    internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver, bool includeTransitionInputs = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -415,6 +418,7 @@ public static partial class FlowPosition
         List<StepInstance> derivedSteps = deriving.Ended();
         IReadOnlyList<StepInstance> steps = closing is null ? derivedSteps : Unsettle(derivedSteps, closing);
         var position = new Position(current, flow, null, configuration, work, steps) { RunAttention = closing is null ? deriving.RunAttention() : [], At = at, Closing = closing };
+        if (includeTransitionInputs) position = position with { TransitionInputs = deriving.TransitionInputs(steps) };
         position = position with { Stops = FlowStops.Of(model, position, at) };
         if (!deliver)
         {
@@ -728,6 +732,25 @@ public static partial class FlowPosition
         {
             Instances.Add(instance);
             derived[instance.Ref] = instance;
+        }
+
+        public Dictionary<FlowRuns.StepRef, RecordEnvelope[]> TransitionInputs(IReadOnlyList<StepInstance> steps)
+        {
+            var paths = steps.Where(step => step.Decision is { State: "taken", Record: not null })
+                .SelectMany(step => step.Decision!.Paths.Select(name => (Path: step.Step.Transition!.Path(name), Record: step.Decision.Record!)))
+                .Where(source => source.Path is { Ends: false }).ToArray();
+            var inputs = new Dictionary<FlowRuns.StepRef, RecordEnvelope[]>();
+            foreach (StepInstance step in steps)
+            {
+                string? branch = flow.BranchOf(step.Step.Key)?.Name;
+                RecordEnvelope[] records = paths.Where(source => source.Path!.Step == step.Step.Key
+                        || branch is not null && source.Path!.Branch == branch).Select(source => source.Record)
+                    .Concat(returns.Where(back => back.Decision is { Record: not null } && back.Target == step.Step.Key
+                        && (back.Every || back.Instance == step.Instance)).Select(back => back.Decision!.Record!))
+                    .DistinctBy(record => record.Id, StringComparer.Ordinal).ToArray();
+                if (records.Length > 0) inputs.Add(step.Ref, records);
+            }
+            return inputs;
         }
 
         /// <summary>
