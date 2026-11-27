@@ -7,6 +7,7 @@ using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -33,6 +34,30 @@ public sealed class RunExposureAdmissionTests
         Assert.Contains(refused.Problem.Findings, fact => fact.Message.Contains("sends", StringComparison.Ordinal));
         Assert.Empty(run.Service.Runs().Runs);
         Assert.False(File.Exists(run.Report("exposed")));
+    }
+
+    [Theory]
+    [InlineData("codex", "read-only")]
+    [InlineData("claude-code", "edit")]
+    public void UnqualifiedRestrictedToolsAreRefusedBeforePreparing(string launcherId, string toolSet)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        RunConfiguration configuration = run.Service.Providers.Launcher(launcherId)!.Configuration!;
+        JsonObject policy = JsonNode.Parse(configuration.Policy.GetRawText())!.AsObject();
+        policy["restrictions"] = new JsonObject { ["toolSet"] = toolSet };
+        run.Service.WorkerOptions = run.Service.WorkerOptions with
+        {
+            Configurations = new Dictionary<string, RunConfiguration> { [launcherId] = configuration with { Policy = JsonSerializer.SerializeToElement(policy) } },
+        };
+        var request = new RunStartRequest(run.Assignment, launcherId, run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
+            Settings: new Dictionary<string, string> { ["command"] = FakeHarness.Setting(launcherId == "codex" ? "codex" : "claude", run.Report("restricted")) });
+
+        RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out _, out _);
+
+        Assert.Equal("operation.exposure-unknown", refused?.Problem?.Code);
+        Assert.Contains("confinement qualification", refused!.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(run.Report("restricted")));
     }
 
     [Fact]

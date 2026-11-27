@@ -18,6 +18,40 @@ public class McpTests
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
 
     [Fact]
+    public async Task BoundBriefAndTriageScopeApplyToCallsAsWellAsListings()
+    {
+        string root = CliHarness.TempDirectory("mcp-bound-scope");
+        try
+        {
+            CliHarness.Ok("--estate", root, "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "MCP scope.",
+                "--operator-name", "Operator", "--organization", "Example", "--commit", Commit);
+            using EstateService api = EstateService.Open(root);
+            bool active = true;
+            var registry = new ToolRegistry(api, null)
+            {
+                RunScope = new RunToolScope(true, true, () => active, (_, _) => false, () => "Pinned brief.",
+                    arguments => arguments["workOrder"]?.GetValue<string>() == "W-1"),
+            };
+
+            Assert.Contains(registry.Visible(), tool => tool.Name == "work_brief");
+            Assert.DoesNotContain(registry.Visible(), tool => tool.Name == "estate_status" || tool.Writes);
+            Assert.Equal("Pinned brief.", registry.Call("work_brief", new JsonObject { ["workOrder"] = "W-1" }).Text);
+            Assert.Contains("mcp.record-reach", registry.Call("record_get", new JsonObject { ["id"] = "other-record" }).Text, StringComparison.Ordinal);
+            Assert.Contains("operation.triage-scope", registry.Call("work_attempt", new JsonObject()).Text, StringComparison.Ordinal);
+            Assert.Empty((await registry.ResourcesListAsync(TestContext.Current.CancellationToken))["resources"]!.AsArray());
+            Assert.Empty((await registry.PromptsListAsync(TestContext.Current.CancellationToken))["prompts"]!.AsArray());
+
+            active = false;
+            Assert.Empty(registry.Visible());
+            Assert.Contains("mcp.binding", registry.Call("work_brief", new JsonObject { ["workOrder"] = "W-1" }).Text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Fact]
     public void SpeaksTheProtocolSubsetAndListsOnlyReadsWithoutADevice()
     {
         string root = CliHarness.TempDirectory("mcp-read");

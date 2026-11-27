@@ -17,8 +17,15 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunAdmissionService
 {
     internal RunExposure Exposure(EstateModel model, RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal,
-        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true)
+        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null)
     {
+        if (boundaries is null)
+        {
+            IEnumerable<JsonElement> policies = goal is null ? [] : RunSelection.Sources(model, goal, assignment).Select(source => source.Policy);
+            if (launcher is not null && Configuration(launcher, null) is { } configuration)
+                policies = policies.Prepend(configuration.Policy);
+            boundaries = RunBoundaries.Resolve(policies).ForAssignment(model, assignment, context);
+        }
         var exposure = new RunExposure
         {
             Labels = ["inference destination is governed by execution policy", "dependency restores and unregistered outside text are not inventoried"],
@@ -37,7 +44,7 @@ internal sealed partial class RunAdmissionService
         RecordEnvelope? estateRepository = estateResources.Length == 1 ? estateResources[0] : null;
         string? estateVisibility = estateRepository is null ? null : EstateModel.BodyString(estateRepository, "visibility");
         bool unknownEstate = estateVisibility is null or "n/a";
-        if (estateVisibility != "public")
+        if (boundaries.RecordReach == "estate" && estateVisibility != "public")
             exposure.Hold("estate records", estateRepository?.Reference.ToString() ?? "estate repository identity", unknownEstate, unprobed: estateRepository is null);
         string? visibility = resource is null ? null : EstateModel.BodyString(resource, "visibility");
         if (visibility != "public")
@@ -60,28 +67,53 @@ internal sealed partial class RunAdmissionService
         }
         if (!launches) return exposure;
 
+        string? agent = model.Manifest!.RecordFormat >= 3 ? EstateModel.BodyString(assignment, "contributor") : null;
+        exposure.RunDevice = agent is null ? null : RunMcpBinding.SelectDevice(model, agent);
+        if (exposure.RunDevice is null && (boundaries.RecordReach == "brief" || boundaries.Triage))
+            exposure.Restriction = new Problem(boundaries.Triage ? "operation.triage-scope" : "operation.exposure-unknown",
+                "A run with this scope needs an admitted run device held by this worker.", []);
+
         string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
-        exposure.Hold("same-user file reach", launcherSource + " has no exact-version confinement probe", unknown: true, unprobed: true);
-        switch (launcher?.StandardToolsSend)
+        bool shellless = boundaries.ToolSet != "standard" && launcher?.ShelllessToolSets == true;
+        bool confinedReads = confinement?.Reads == true && (shellless || confinement.Commands);
+        if (confinedReads)
+            exposure.Absent("holds", "same-user file reach", confinement!.Qualification.Reference.ToString());
+        else
+            exposure.Hold("same-user file reach", launcherSource + " has no qualifying exact-version confinement probe", unknown: true, unprobed: true);
+        if (boundaries.Triage && (visibility != "public" || RetrievalAdmission.NamedCredentials(model, assignment.Body, order.Body, goal?.Body ?? default, context).Count > 0
+            || AssignmentType.PermitsRetrieval(assignment) || exposure.Sends))
+            exposure.Restriction = new Problem("operation.triage-scope", "Triage requires a public workspace, no credential or web tool, and no outward effect.", []);
+        else if (boundaries.ToolSet == "retrieval" && !AssignmentType.PermitsRetrieval(assignment))
+            exposure.Restriction = new Problem("operation.exposure-unknown", "The retrieval tool set requires retrieval permission in the exact assignment brief.", []);
+        else if (exposure.Restriction is null && ((boundaries.ToolSet == "edit" && confinement?.Writes != true)
+            || boundaries.ToolSet != "standard" && !shellless && confinement?.FullyConfined != true))
+        {
+            exposure.ProbeCanResolveRestriction = true;
+            exposure.Restriction = new Problem(boundaries.Triage ? "operation.triage-scope" : "operation.exposure-unknown",
+                "The selected tool set needs an exact-version confinement qualification for its file writes or command channels.", []);
+        }
+        switch (shellless || confinement?.Commands == true ? false : launcher?.StandardToolsSend)
         {
             case true: exposure.Send("unconfined command tools", launcherSource); break;
             case false: exposure.Absent("sends", "standard tool outward channels", launcherSource); break;
             default: exposure.Send("standard tool outward channels", launcherSource, unknown: true, unprobed: true); break;
         }
-        if (AssignmentType.PermitsRetrieval(assignment))
+        if (boundaries.ToolSet == "retrieval")
         {
             exposure.Read("web tools", assignment.Reference.ToString());
             exposure.Send("web tools", assignment.Reference.ToString());
         }
 
-        foreach (RecordEnvelope record in model.CountingRecords)
+        var workspaceIsEstate = resource is not null && estateResources.Any(estate => model.Chain(estate).Contains(resource.Id));
+        bool diskReads = !confinedReads || workspaceIsEstate;
+        foreach (RecordEnvelope record in diskReads || boundaries.RecordReach == "estate" ? model.CountingRecords : [])
         {
             var recordOrigins = origins.Of(record).Where(origin => origin.Reads).ToArray();
             bool original = RunExposure.OutsideOriginal(record);
             if (!original && recordOrigins.Length == 0) continue;
             if (origins.Cut(record) is { } cut) exposure.Handoff(cut);
             else
-                exposure.Read("outside text on disk", record.Reference.ToString(), unknown: !original && recordOrigins.All(origin => origin.Unknown));
+                exposure.Read(diskReads ? "outside text on disk" : "outside text at estate record reach", record.Reference.ToString(), unknown: !original && recordOrigins.All(origin => origin.Unknown));
         }
 
         if (resource is null || clone is null || branch is null || Providers.Workspace("git") is not { } workspace)
@@ -104,11 +136,12 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope review in coverage.Reviews) exposure.Handoff(review);
         }
 
-        if (exposure.Reads)
+        if (exposure.Reads || confinement is not null)
         {
             IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-            exposure.ListedDevices = [.. model.Current("device").Select(device => model.Chain(device)[0])
+            exposure.MachineDevices = [.. model.Current("device").Select(device => model.Chain(device)[0])
                 .Where(identity => stores.Any(store => store.Has(identity))).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            if (exposure.Reads && !confinedReads) exposure.ListedDevices = exposure.MachineDevices;
         }
 
         return exposure;
@@ -116,12 +149,12 @@ internal sealed partial class RunAdmissionService
 
     internal ExposureOrigins Origins(EstateModel model) => new(model, record => observeExposureRecord?.Invoke(model, record));
 
-    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base)
+    private RunExposure Exposure(EstateModel model, RunPlan plan, IAgentLauncher launcher, string? @base, HarnessConfinement? confinement = null)
     {
         RecordEnvelope assignment = model.Latest(plan.Assignment);
         RecordEnvelope order = WorkView.OrderOfAssignment(model, assignment) is { } pinned ? model.Latest(pinned) : assignment;
         return Exposure(model, assignment, order, AgentRuns.GoalAt(model, plan.Goal), Latest(model, plan.Resource, "resource"),
-            launcher, plan.ClonePath, plan.Branch, @base, plan.Context);
+            launcher, plan.ClonePath, plan.Branch, @base, plan.Context, boundaries: RunBoundaries.FromSelection(plan.Selection), confinement: confinement);
     }
 
     // Both admission passes and the check use this verdict. Additional admission evidence belongs here.

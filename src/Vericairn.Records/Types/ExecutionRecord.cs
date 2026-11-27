@@ -159,6 +159,32 @@ internal static class ExecutionRecord
             if (execution.Since(3, "retrieval") && execution.Enum("retrieval", false, AssignmentType.PublicRetrieval) is not null
                 && (context.Find(context.Record.Subject?.Id) is not { Type: "assignment" } assigned || !AssignmentType.PermitsRetrieval(assigned)))
                 context.Error("operation.retrieval", "A run retrieves public sources only when the assignment revision it runs permits retrieval in its brief.");
+            if (execution.Since(3, "toolSet"))
+                execution.Enum("toolSet", false, "standard", "read-only", "edit", "retrieval");
+            if (execution.Since(3, "recordReach"))
+                execution.Enum("recordReach", false, "estate", "brief");
+            if (execution.Since(3, "triage"))
+                execution.Flag("triage", false);
+            if (execution.Since(3, "confinement") && execution.Nested("confinement", false) is BodyReader confinement)
+            {
+                string? id = confinement.Ulid("record", true);
+                string? hash = confinement.Hash("hash", true);
+                if (id is not null && context.RequireReference("execution.confinement.record", id, "harness-qualification") is { } qualification
+                    && (qualification.ComputedHash != hash || !qualification.Body.TryGetProperty("confinement", out _)
+                        || EstateModel.BodyString(qualification, "status") != "qualified"
+                        || EstateModel.BodyString(qualification, "launcher") != EstateModel.BodyString(context.Record, "provider")
+                        || !execution.Element.TryGetProperty("harnessVersion", out JsonElement version)
+                        || version.ValueKind != JsonValueKind.String || version.GetString() != EstateModel.BodyString(qualification, "version")
+                        || !execution.Element.TryGetProperty("harnessAdmission", out JsonElement native)
+                        || native.ValueKind != JsonValueKind.Object || !native.TryGetProperty("probes", out JsonElement actual)
+                        || !qualification.Body.TryGetProperty("probes", out JsonElement expected)
+                        || CanonicalJson.Serialize(actual) != CanonicalJson.Serialize(expected)
+                        || !GoalRules.Before(qualification, context.Model.ById[context.Model.Chain(context.Record)[0]])
+                        || context.Model.SupersededBy.TryGetValue(id, out string? revoked)
+                            && GoalRules.Before(context.Model.ById[revoked], context.Model.ById[context.Model.Chain(context.Record)[0]])))
+                    confinement.Error("operation.execution", "record", "Confinement pins the qualification of this exact launcher version.");
+                confinement.NoOtherKeys();
+            }
             if (execution.Since(3, "exposure") && execution.Nested("exposure", false) is BodyReader exposure)
                 ReadExposure(context, exposure);
             execution.NoOtherKeys();
@@ -318,6 +344,8 @@ internal static class ExecutionRecord
             if (commit is not null && ((commit.Length is not (40 or 64)) || commit.Any(c => !char.IsAsciiHexDigitLower(c))))
                 context.Error("operation.exposure", "A workspace base is an exact Git commit object id.");
         }
+        foreach (string machineDevice in exposure.StringArray("machineDevices", false, allowEmpty: true, maxItemLength: 26) ?? [])
+            context.RequireReference("execution.exposure.machineDevices", machineDevice, "device");
         if (exposure.Has("runDevice") && exposure.Element.GetProperty("runDevice").ValueKind == JsonValueKind.Null) exposure.Allow("runDevice");
         else if (exposure.Ulid("runDevice", false) is string device
             && context.RequireReference("execution.exposure.runDevice", device, "device") is { } runDevice

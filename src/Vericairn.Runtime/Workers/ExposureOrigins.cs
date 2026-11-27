@@ -16,13 +16,28 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     private sealed record Interval(AgentRuns.Run Run, HashSet<string> Devices, string? RunDevice, bool Legacy, bool Holds, bool Reads);
 
-    private readonly Interval[] intervals = AgentRuns.All(model).Select(run =>
+    private readonly Interval[] intervals = Intervals(model);
+
+    private static Interval[] Intervals(EstateModel model)
     {
-        JsonElement exposure = Child(Child(run.Intent.Body, "execution"), "exposure");
-        return new Interval(run, Items(Child(exposure, "listedDevices"))
-            .Where(device => device.ValueKind == JsonValueKind.String).Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal),
-            Text(exposure, "runDevice"), exposure.ValueKind != JsonValueKind.Object, Counted(exposure, "holds"), Counted(exposure, "reads"));
-    }).ToArray();
+        var qualifications = new Dictionary<(string?, string?), bool>();
+        return AgentRuns.All(model).Select(run =>
+        {
+            JsonElement execution = Child(run.Intent.Body, "execution");
+            JsonElement exposure = Child(execution, "exposure");
+            JsonElement confinement = Child(execution, "confinement");
+            bool unverified = false;
+            if (confinement.ValueKind == JsonValueKind.Object)
+            {
+                var qualification = (Text(confinement, "record"), Text(confinement, "hash"));
+                if (!qualifications.TryGetValue(qualification, out unverified))
+                    qualifications.Add(qualification, unverified = HarnessConfinement.IsUnverified(model, confinement));
+            }
+            return new Interval(run, Items(Child(exposure, unverified ? "machineDevices" : "listedDevices"))
+                .Where(device => device.ValueKind == JsonValueKind.String).Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal),
+                Text(exposure, "runDevice"), exposure.ValueKind != JsonValueKind.Object, unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"));
+        }).ToArray();
+    }
 
     private readonly Dictionary<string, long?> stamps = new(StringComparer.Ordinal);
 

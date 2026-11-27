@@ -146,7 +146,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <inheritdoc />
     public HealthResponse Health() =>
         // From 0.9.4 (FIX-152) without the gate: every field is set when the runtime opens, so health answers while another call judges.
-        new(ApiVersion.Current, ReportedVersion ?? Version, session.Manifest.Estate, session.Root, session.Profile, session.Manifest.RecordFormat, startedAt, Environment.ProcessId);
+        new(ApiVersion.Current, ReportedVersion ?? Version, session.Manifest.Estate, session.Root, session.Profile, session.Manifest.RecordFormat, startedAt, Environment.ProcessId)
+        { BoundRun = runMcpTicket.Value?[..26] };
 
     /// <inheritdoc />
     public StatusResponse Status() => Status(null);
@@ -345,7 +346,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (!model.ById.TryGetValue(id, out RecordEnvelope? record))
+            if (!model.ById.TryGetValue(id, out RecordEnvelope? record) || !RunMcpCanRead(model, record))
             {
                 return null;
             }
@@ -377,6 +378,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             EstateModel model = session.Load();
             var rows = new List<RecordResponse>();
+            if (runMcpTicket.Value is string ticket && (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound
+                || RunMcpBinding.BriefOnly(bound.Run))) return rows;
             foreach (RecordEnvelope record in ReportedCurrent(model, type).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 using JsonDocument document = JsonDocument.Parse(session.LoadedFile(record.ExpectedPath)?.Bytes ?? []);
@@ -704,7 +707,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             EstateModel model = session.Load();
             IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-            return model.Current("device").OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
+            string? boundDevice = null;
+            if (runMcpTicket.Value is string ticket)
+            {
+                if (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound) return [];
+                if (RunMcpBinding.BriefOnly(bound.Run)) boundDevice = bound.Binding.Device;
+            }
+
+            return model.Current("device").Where(record => boundDevice is null || model.Chain(record)[0] == boundDevice).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
             {
                 RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
                 string principal = EstateModel.BodyString(device, "principal") ?? "?";
@@ -745,7 +755,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             long format = model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat;
-            bool person = model.CurrentPrincipal(request.Principal) is { } principal && EstateModel.BodyString(principal, "kind") == "human";
+            RecordEnvelope? principal = model.CurrentPrincipal(request.Principal);
+            string? kindOfPrincipal = principal is null ? null : EstateModel.BodyString(principal, "kind");
+            bool person = kindOfPrincipal == "human";
+            string purpose = request.Purpose ?? "signing";
+            if (purpose is not ("signing" or "run") || purpose == "run" &&
+                (format < 3 || kindOfPrincipal != "agent" || request.Profiles?.Any(profile => profile is not ("embedded" or "local-socket")) == true))
+                return Refuse("Run devices require a format-3 estate and an agent principal, with embedded or local-socket profiles.");
             IDeviceKeyStore store;
             bool presence;
             try
@@ -786,7 +802,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             IReadOnlyList<string> profiles = request.Profiles is { Count: > 0 } ? request.Profiles : ["embedded"];
-            JsonObject body = DeviceRecords.Body(request.Principal, request.Name, VericairnHome.Platform(), store.Kind, RecordSigning.EncodePublicKey(publicKey), profiles, format, presence ? "required" : "none");
+            JsonObject body = DeviceRecords.Body(request.Principal, request.Name, VericairnHome.Platform(), store.Kind, RecordSigning.EncodePublicKey(publicKey), profiles, format, presence ? "required" : "none", purpose);
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             WriteOutcome outcome = WriteLocked(new RecordDraft("device", request.Principal, document.RootElement, At: now, Id: id), model, [new StoreSigner(store, id)]);
             if (!outcome.Ok)
@@ -2706,7 +2722,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 : Refuse("A device-signed request is signed by its own device only; this write signs on the runtime's machine, and nothing was written.");
         }
 
-        return WriteAuthoredLocked(draft, current, signers);
+        if (RunMcpWriteProblem(current, draft, out RunDirectory? directory) is Problem scope) return WriteOutcome.Fail(scope);
+        WriteOutcome outcome = WriteAuthoredLocked(draft, current, signers);
+        if (directory is not null && outcome.Written is { } written)
+        {
+            try { RunMcpBinding.KeepWrite(directory, written); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The write is durable; the run cannot read it through brief reach without an exact receipt.
+            }
+        }
+        return outcome;
     }
 
     /// <summary>Authors with the signers given, or this machine's for the author, then judges and stores. Caller holds the gate.</summary>
@@ -3403,7 +3429,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         signer = null;
         IReadOnlyList<IDeviceKeyStore> stores = HeldKeyStores();
-        List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
+        RunMcpBinding? bound = null;
+        if (runMcpTicket.Value is string ticket)
+        {
+            bound = RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket)?.Binding;
+            if (bound is null || bound.Principal != draft.By) return "The run MCP binding is invalid, settled or belongs to another principal.";
+        }
+
+        List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By
+            && (bound is null ? EstateModel.BodyString(d, "purpose") != "run" : model.Chain(d)[0] == bound.Device)).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
         foreach (string identity in devices.Where(d => SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
         {
@@ -3415,6 +3449,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
         }
 
+        if (bound is not null) return "The bound run device is not available to sign this record.";
         RecordEnvelope? estate = model.CurrentEstate;
         string? rootOperator = estate is null ? null : EstateModel.BodyString(estate, "operator");
         // The first authority: the root operator's first device admits itself, once in the estate's history.

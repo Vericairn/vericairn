@@ -45,6 +45,7 @@ public sealed class RunSupervisor
     public const string AcknowledgmentLine = """{"vericairn":"stop-acknowledged"}""";
 
     private const long OutputLimit = 16L * 1024 * 1024;
+    private readonly string? confinementQualification;
     private readonly object gate = new();
     private readonly ContainedProcess process;
     private readonly IAgentLauncher launcher;
@@ -87,6 +88,8 @@ public sealed class RunSupervisor
         this.process = process;
         this.launcher = launcher;
         this.directory = directory;
+        confinementQualification = execution is JsonElement selection
+            ? RunExposure.Text(RunExposure.Child(selection, "confinement"), "record") : null;
         this.options = options;
         this.state = state;
         this.wallMinutes = wallMinutes;
@@ -524,7 +527,7 @@ public sealed class RunSupervisor
                             bool retrieving = retrievalTools.Contains(action.Tool);
                             foreach (RunSignal observation in CommandAudit.Inspect(action, workspace, permitted, environment, options.BeforeCredentialCheck))
                             {
-                                if (retrieving && observation.Code == "network" && observation.Severity == "warning") continue;
+                                if (retrieving && confinementQualification is null && observation.Code == "network" && observation.Severity == "warning") continue;
                                 AddSignal(observation);
                             }
 
@@ -683,6 +686,12 @@ public sealed class RunSupervisor
 
     private void AddSignal(RunSignal signal)
     {
+        if (confinementQualification is not null && HarnessConfinement.IsCriticalObservation(signal.Code))
+        {
+            HarnessConfinement.MarkUnverified(directory.Estate, confinementQualification);
+            signal = signal with { Severity = "critical" };
+        }
+
         if (state.Signals.All(s => s.Code != signal.Code || s.Severity != signal.Severity))
         {
             state.Signals.Add(signal);

@@ -106,7 +106,7 @@ public sealed partial class WorkerConfigurationStore
         }
     }
 
-    private static void CreateOwnerDirectory(string path)
+    internal static void CreateOwnerDirectory(string path)
     {
         if (OperatingSystem.IsWindows())
         {

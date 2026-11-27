@@ -21,20 +21,33 @@ internal sealed class RunExposure
     private static readonly string[] Required = ["holds", "reads", "sends"];
     private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace with reviewed history and inputs with a cutting review.";
 
+    public bool ProbeCanResolveRestriction { get; set; }
+
+    public Problem? Restriction { get; set; }
+
+    public bool Sends => facts.Any(fact => fact.Kind == "sends" && fact.State != "absent");
+
     public bool Reads => facts.Any(fact => fact.Kind == "reads" && fact.State != "absent");
 
     public Problem? Refusal
     {
         get
         {
+            if (Restriction is { } restriction) return restriction with
+            {
+                Message = restriction.Message + " " + DescribeFacts() + " " + Remedies,
+                Findings = [.. restriction.Findings, .. Findings(restriction.Code)],
+            };
             if (!Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"))) return null;
             bool unknown = Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present"));
             string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
             string message = "Run admission refuses a run that holds private material, reads outside text and can send outward. "
-                + string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}.")) + " " + Remedies;
+                + DescribeFacts() + " " + Remedies;
             return new Problem(code, message, Findings(code));
         }
     }
+
+    private string DescribeFacts() => string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}."));
 
     public IReadOnlyList<FindingDto> Findings(string code) => Ordered.Select(fact => new FindingDto("info", code, fact.Source,
         $"{fact.Kind} {fact.FactName}: {fact.State}{(fact.Unprobed ? " (unprobed)" : "")}.")).ToArray();
@@ -45,6 +58,8 @@ internal sealed class RunExposure
     public string? WorkspaceBase { get; set; }
 
     public IReadOnlyList<string> ListedDevices { get; set; } = [];
+
+    public IReadOnlyList<string> MachineDevices { get; set; } = [];
 
     public string? RunDevice { get; set; }
 
@@ -58,6 +73,7 @@ internal sealed class RunExposure
         }), ProtocolJson.Options),
         ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
         ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
+        ["machineDevices"] = JsonSerializer.SerializeToNode(MachineDevices, ProtocolJson.Options),
         ["workspaceBase"] = WorkspaceBase,
         ["runDevice"] = RunDevice,
         ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
@@ -164,7 +180,7 @@ internal sealed class RunExposure
         || EstateModel.BodyString(record, "status") == "held" || EstateModel.BodyString(record, "disclosure") == DisclosureHolds.Held
         || (record.Type == "observation" && EstateModel.BodyString(record, "kind") == "security-triage");
 
-    private static IEnumerable<RecordReference> References(JsonElement body)
+    internal static IEnumerable<RecordReference> References(JsonElement body)
     {
         switch (body.ValueKind)
         {
