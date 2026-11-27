@@ -1117,26 +1117,22 @@ shell, start the daemon in the background with `vericairn runtime start` (or reg
 launch with `--detach` and follow the run with `worker runs`. A run whose supervising process died is settled as
 described below.
 
-**The custody precondition** (design/goals.md § 10). A key that a store of this machine holds for the operating-system
-user the worker runs as can be used by the agent, which runs as that user. So the worker launches nothing while a device
-of an operator, or of the sponsor of the goal the run is charged to, has its key held here in custody that signs without
-its owner's presence: a file, keychain, secret-service or CNG key, or a key whose record claims presence while it is held
-where presence cannot be enforced. Every such device counts, admitted, revoked or not yet admitted, since a revoked key
-still signs records dated before its revocation, and the refusal names each device, its custody and the user. The agent's
-own key is not one of them. Rotate the key into the Secure Enclave with presence (`vericairn devices rotate <device>
---custody secure-enclave --presence`), or run the worker as an operating-system user that cannot read it. Or the goal's
-sponsor records an exception for the goal: `vericairn goal custody-exception <goal> --by <sponsor> --reason <why>
---expires <time>` writes a `custody-exception` record, with its reason and its expiry, about the goal's current revision,
-which only the sponsor, or an operator for a goal an agent sponsors, may record. While it is in force the guard lets the
-run launch unattended: the run's intent names the exception in its target and its evidence names the devices it lifted,
-the response says so, and `vericairn goal next` shows it on every agent's route where the refusal would be. A revised goal
-needs a fresh exception. The guard judges the run before its workspace is prepared and again, against the records and
-the keys as they are then, when its intent is recorded: an exception revised or expired meanwhile lifts nothing, and the
-intent names the one in force at that moment. The records judge that name as of the intent, so a run stays valid when its
-exception is revised or expires afterwards, and one naming an exception already revised before it is refused. The guard
-judges once more immediately before the launch, under the runtime's gate, so nothing changes between that judgment and
-the start: an exception that lapsed after the intent, or a key of an operator or of the sponsor that arrived here, launches
-nothing, and the run is recorded `canceled` before dispatch, naming the devices and the exception, never charged.
+**The custody precondition** (design/holds-reads-sends.md §§ 6 and 7). The worker and the agent run as the same
+operating-system user. Before launch the worker inventories Vericairn device keys accessible to that user. It refuses
+when custody lets the agent sign for a person without presence, including on keys held here for another estate. An
+unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
+this check. A key that still exists can sign records with earlier dates. The refusal names the devices and their custody.
+Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
+presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
+
+A sponsor can use `vericairn goal custody-exception` to write a `custody-exception` record for the goal's current revision.
+The worker refuses an agent launch whenever its custody guard fails, including while an exception is in force. It checks
+before workspace preparation, again at intent and immediately before dispatch. When the final check refuses, the worker
+records a cancellation before dispatch and charges no run usage.
+
+For a bound run, first create a device with `vericairn devices create --purpose run` for its agent and admit the device
+on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. Brief and triage
+runs require that binding. Estate-reach runs can still use ordinary agent signing, which carries unknown session exposure.
 
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's

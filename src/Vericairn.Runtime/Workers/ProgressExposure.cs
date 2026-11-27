@@ -20,18 +20,20 @@ internal static class ProgressExposure
     internal const string WritePrefix = "exposure-write:";
     private const string Observation = "exposureObservation";
 
-    internal sealed record Observed(long Stamp, IReadOnlyList<string> Devices, IReadOnlyList<ExposureOrigins.Evidence> Evidence);
+    internal sealed record Observed(long? Stamp, IReadOnlyList<string> Devices, IReadOnlyList<ExposureOrigins.Evidence> Evidence,
+        IReadOnlyList<RecordReference>? Settlements = null);
 
     internal static string WriteKey(RecordEnvelope record) => WritePrefix + record.Id + ":" + record.ComputedHash;
 
-    internal static string WriteNote(WorkProgressClaim claim, ExposureOrigins origins, long stamp, IReadOnlyList<string> devices)
+    internal static string WriteNote(WorkProgressClaim claim, ExposureOrigins origins, long? stamp, IReadOnlyList<string> devices)
     {
         JsonObject value = JsonSerializer.SerializeToNode(claim, ProtocolJson.Options)!.AsObject();
         if (claim.Record is null)
         {
-            ExposureOrigins.Evidence[] evidence = origins.OfNote(claim.By, devices, stamp)
+            ExposureOrigins.Evidence[] evidence = origins.OfNote(claim.By, devices, stamp, writing: true)
                 .Select(origin => new ExposureOrigins.Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToArray();
-            value[Observation] = JsonSerializer.SerializeToNode(new Observed(stamp, devices, evidence), ProtocolJson.Options);
+            IReadOnlyList<RecordReference> settlements = origins.SettlementsAtWrite(claim.By, devices, stamp);
+            value[Observation] = JsonSerializer.SerializeToNode(new Observed(stamp, devices, evidence, settlements), ProtocolJson.Options);
         }
         return value.ToJsonString(ProtocolJson.Options);
     }
@@ -73,7 +75,7 @@ internal static class ProgressExposure
 
             string content = JsonSerializer.Serialize(claim, ProtocolJson.Options);
             string source = $"progress note for {attempt.Reference} at {ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(content))}";
-            IEnumerable<ExposureOrigins.Evidence> found = origins.OfNote(claim.By, observed?.Devices ?? DevicesOf(model, claim.By), observed?.Stamp)
+            IEnumerable<ExposureOrigins.Evidence> found = origins.OfNote(claim.By, observed?.Devices ?? DevicesOf(model, claim.By), observed?.Stamp, observed?.Settlements)
                 .Select(origin => new ExposureOrigins.Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown))
                 .Concat(observed?.Evidence ?? []).Distinct();
             foreach (ExposureOrigins.Evidence evidence in found)

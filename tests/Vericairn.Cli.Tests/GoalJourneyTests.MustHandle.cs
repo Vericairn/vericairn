@@ -89,21 +89,16 @@ public partial class GoalJourneyTests
             Assert.Contains(desktop, File.ReadAllText(Path.Combine(b, resumed.Json.GetProperty("path").GetString()!.Replace('/', Path.DirectorySeparatorChar))), StringComparison.Ordinal);
             Assert.Contains("Status: active since", CliHarness.Ok("--estate", b, "goal", "show", goal).Out, StringComparison.Ordinal);
 
-            // Routed from the build machine, W-1 reaches the builder there; the operator's key there signs without presence, so the sponsor
-            // records a custody exception for the goal, and the step's run starts there.
+            // The build machine routes W-1 to the builder. Its local operator key holds the launch even with an exception.
             string next = CliHarness.Ok("--estate", b, "goal", "next").Out;
             Assert.Contains($"    builder: agent, Builder [principal {builder}] through claude-code\n", next, StringComparison.Ordinal);
             Assert.Contains($"      custody here: an unattended run is refused: Device {desktop} (Operator's build machine, admitted) of Operator ({op})", next, StringComparison.Ordinal);
             CliHarness.Ok("--estate", b, "--json", "goal", "custody-exception", goal, "--by", op, "--reason", "The operator watches the build machine through the release.", "--expires", Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1)));
-            string report = Path.Combine(scratch, "stand-in.jsonl");
-            CliHarness.Outcome ran = CliHarness.Run("--estate", b, "goal", "step", goal, "--by", op, "--repository", resource, "--setting", "command=" + FakeHarness.Setting("mcp", report));
-            Assert.True(ran.Code == 0, ran.Out + ran.Err + string.Join('\n', File.Exists(report) ? File.ReadAllLines(report).Select(l => l[..Math.Min(l.Length, 400)]) : []));
-            Assert.StartsWith($"step W-1  agent  run  {builder}\n", ran.Out, StringComparison.Ordinal);
-            Assert.Contains("observed-success  claude-code as " + builder, ran.Out, StringComparison.Ordinal);
-            Assert.Contains("completed, awaiting review: The widget builds and its tests pass. Done.", CliHarness.Ok("--estate", b, "work", "observe", "W-1").Out, StringComparison.Ordinal);
+            Refused(b, "can sign unattended on this machine", "goal", "step", goal, "--by", op, "--repository", resource);
 
-            // Back on the laptop the same records give the same goal, while its steps are routed from there: W-1 awaits review, and the
-            // builder, whose key is on the build machine, cannot carry W-2 from the laptop.
+            RecordBuilderResult(b, scratch, op, builder, resource);
+
+            // W-1 awaits review on the laptop. The builder can sign only on the build machine, so W-2 cannot start from the laptop.
             Assert.True(CliHarness.MergeRecords(b, a) >= 5);
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, homeA);
             JsonElement onLaptop = CliHarness.Ok("--estate", a, "--json", "goal", "show", goal).Json;

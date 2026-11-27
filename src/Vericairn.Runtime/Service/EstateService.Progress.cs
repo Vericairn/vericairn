@@ -120,7 +120,7 @@ public sealed partial class EstateService
             string[] devices = requestDevice.Value is { Closed: false } requestScope ? [requestScope.Device]
                 : candidate.Envelope.Signatures.Select(signature => signature.Device).ToArray();
             session.Live.SetMeta(ProgressExposure.LivePrefix + attempt.Id, ProgressExposure.WriteNote(claim, runAdmission.Origins(model),
-                eventClock.GetUtcNow().UtcTicks, devices.Length > 0 ? devices : ProgressExposure.DevicesOf(model, claim.By)));
+                ExposureWriteStamp(), devices.Length > 0 ? devices : ProgressExposure.DevicesOf(model, claim.By)));
             // From 0.9.4 (ID-11): the claimant's live sessions hold the attempt's assignment.
             if (assignment is not null)
             {
