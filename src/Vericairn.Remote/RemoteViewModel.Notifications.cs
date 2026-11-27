@@ -97,8 +97,8 @@ public sealed partial class RemoteViewModel
         {
             ReviewSignOut();
             return Task.CompletedTask;
-        }, () => !Busy && HasEstates);
-        SignOutCommand = Command(SignOutAsync, () => !Busy && SignOutReviewed && ConfirmSignOut && HasEstates);
+        }, () => !Busy);
+        SignOutCommand = Command(SignOutAsync, () => !Busy && SignOutReviewed && ConfirmSignOut);
     }
 
     private void NotifyNotificationCommands()
@@ -320,9 +320,10 @@ public sealed partial class RemoteViewModel
             catch (Exception exception) when (StorageFailure(exception)) { incomplete = true; }
         }
 
-        string state = incomplete ? "Some original submissions could not be read on this phone." :
-            $"This phone holds {unresolved} decision submission(s) whose outcomes are unresolved.";
-        AccessMessage = state + " Reconcile outstanding requests on the estate. Signing out clears local data, drafts and keys. Remote work continues. An administrator can revoke the old request and presence devices.";
+        string state = Estates.Count == 0 ? "This phone has no readable pairing to check for outstanding submissions." :
+            incomplete ? "Some original submissions could not be read on this phone." :
+            $"This phone found {unresolved} decision submission(s) whose outcomes are unresolved while reading its paired accounts.";
+        AccessMessage = state + " Signing out clears all pairings, request and presence keys, cached views, drafts and notification data on this phone. Remote work continues, and outstanding requests and estate history remain available on the runtime. Device admissions remain until an administrator revokes them.";
         ConfirmSignOut = false;
     }
 
@@ -341,9 +342,11 @@ public sealed partial class RemoteViewModel
             foreach (RemoteEstate estate in Estates) (estate.Client as IDisposable)?.Dispose();
             Selected = null;
             Estates.Clear();
+            AccessMessage = string.Empty;
+            ConfirmSignOut = false;
             Code = Address = string.Empty;
             DeviceName = "Remote";
-            PairingMessage = "Signed out of this phone. Pair with a new code to establish access. Runtime requests and estate history remain with the estate.";
+            PairingMessage = "Signed out of this phone. Pair with a new code to establish access. Remote work, outstanding requests and estate history remain on the runtime. Device admissions remain until an administrator revokes them.";
             Pairing = true;
         }
         catch (Exception exception) when (DecisionFailure(exception))

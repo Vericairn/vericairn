@@ -120,6 +120,14 @@
           <Button Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Back to the home" />
         </StackPanel>
         <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" />
+        <Expander Header="Shared phone" AutomationProperties.Name="Sign-out options for a shared phone">
+          <StackPanel Spacing="8">
+            <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+            <TextBlock Text="{Binding AccessMessage}" />
+            <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+            <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+          </StackPanel>
+        </Expander>
       </StackPanel>
     </ScrollViewer>
 

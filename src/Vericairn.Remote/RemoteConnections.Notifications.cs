@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Signing;
 using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
@@ -54,15 +55,14 @@ public sealed partial class LocalNetworkConnections
     /// <inheritdoc />
     public void SignOut()
     {
-        foreach (RuntimeConnection connection in store.List())
-        {
-            keys.Remove(connection.Device);
-            if (connection.PresenceDevice is string device) presenceKeys?.Remove(device);
-            store.Remove(connection.Id);
-        }
+        if (keys is not IAppDeviceKeyStore appKeys || presenceKeys is not (null or IAppDeviceKeyStore))
+            throw new NotSupportedException("This phone's key custody cannot clear all its local keys.");
 
-        // Include orphaned cache bindings from any older connection replaced during pairing.
-        foreach (string directory in new[] { observations, Path.Combine(HomeStorage, "remote-decisions"), NotificationDirectory })
+        appKeys.RemoveAll();
+        (presenceKeys as IAppDeviceKeyStore)?.RemoveAll();
+
+        // The dedicated connections directory can contain unreadable files, and the other stores can contain orphaned account data.
+        foreach (string directory in new[] { Path.Combine(HomeStorage, "connections"), observations, Path.Combine(HomeStorage, "remote-decisions"), NotificationDirectory })
         {
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
