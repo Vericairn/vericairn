@@ -1,0 +1,55 @@
+{
+  "format": "vericairn.example-journey/1",
+  "startsAt": "2026-11-26T12:00:00Z",
+  "steps": [
+    {
+      "id": "init",
+      "role": "operator",
+      "arguments": ["estate", "init", "--name", "Example Ventures", "--slug", "example-ventures", "--purpose", "Walk through the tally release flow.", "--operator-name", "Operator", "--organization", "Example Ventures", "--commit", "0123456789abcdef0123456789abcdef01234567"],
+      "expect": { "exitCode": 0, "fields": { "/manifest": "estate/manifest.json" } },
+      "capture": { "operator": "/operator" },
+      "setup": true
+    },
+    {
+      "id": "inspect-release-flow",
+      "role": "operator",
+      "arguments": ["templates", "show", "vericairn.software/release", "--version", "1.0.0"],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/templates/0/pin/id": "vericairn.software/release",
+          "/templates/0/pin/version": "1.0.0",
+          "/templates/0/definition/steps/1/key": "docs-before-freeze",
+          "/templates/0/definition/steps/1/traps/0/name": "prior-version-tokens",
+          "/templates/0/definition/steps/6/key": "submit",
+          "/templates/0/definition/steps/6/traps/0/name": "uncertain-submission",
+          "/templates/0/definition/steps/10/key": "publish",
+          "/templates/0/definition/steps/10/traps/0/name": "accepted",
+          "/templates/0/definition/steps/10/traps/0/holds/0/subject": "{input.candidate.id}",
+          "/templates/0/definition/branches/0/name": "withdraw",
+          "/templates/0/definition/branches/0/returnTo": "docs-set"
+        }
+      }
+    },
+    {
+      "id": "write-carrier",
+      "role": "operator",
+      "arguments": ["work", "new", "--by", "${operator}", "--key", "REL-TALLY", "--title", "Release tally 0.2.0", "--intent", "Publish a reviewed tally release.", "--scope", "Release tally 0.2.0 with its accepted work and reviewed guides.", "--deliverable", "The accepted and published tally release.", "--exit-question", "Is tally 0.2.0 published and its carrier accepted?"],
+      "expect": { "exitCode": 0 },
+      "capture": { "carrier": "/id" }
+    },
+    {
+      "id": "read-carrier",
+      "role": "operator",
+      "arguments": ["records", "show", "${carrier}"],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/type": "work-order",
+          "/body/key": "REL-TALLY",
+          "/body/scope": ["Release tally 0.2.0 with its accepted work and reviewed guides."]
+        }
+      }
+    }
+  ]
+}

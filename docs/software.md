@@ -591,6 +591,52 @@ it. Both supersede their earlier verification of the same check and version, so 
 each waits as an operator request whose exact command appears only when the step is next, and only records an operator signed
 complete it.
 
+### Worked example of releasing tally 0.2.0
+
+Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. The public estate records the earlier `tally` 0.1.0
+release and its later upgrade in Vericairn 0.9.3. The walkthrough uses Community's `goal step` to take one step at a time. The
+planned publication run for `tally` 0.2.0 uses the carrier to dispatch its agent steps.
+[Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
+
+Write the carrier's scope as prose, for example `Release tally 0.2.0 with its accepted work and reviewed guides.` Bind the goal
+to the carrier, product, version and repository. For agent work, supply typed paths through the step declaration, `--flow-path`
+on the goal or `path:` entries on the carrier. The routed brief must fit every supplied list. Use `goal step --check` to read
+the next step's permitted changes. A prose-only carrier with an agent work step and no typed path source is refused with
+`flow.permitted-paths`.
+
+The smoke checks the shipped flow's trap declarations, then writes and reads back the prose-only carrier. Run these
+commands in a scratch estate. Replace `${operator}` with its operator's identifier and `${carrier}` with the identifier
+returned by `work new`.
+
+<!-- example:E1 -->
+```sh
+vericairn templates show vericairn.software/release --version 1.0.0
+vericairn work new --by '${operator}' --key REL-TALLY --title 'Release tally 0.2.0' --intent 'Publish a reviewed tally release.' --scope 'Release tally 0.2.0 with its accepted work and reviewed guides.' --deliverable 'The accepted and published tally release.' --exit-question 'Is tally 0.2.0 published and its carrier accepted?'
+vericairn records show '${carrier}'
+```
+<!-- /example:E1 -->
+
+1. Establish a person-signed baseline for the product repository. Route the placed work to the builder in its covered
+   workspace and inspect the result with MCP's `record_get`. Route independent review under `read-only`, then have a person
+   review the exact commit range before merging the agent's work. Accept the reviewed work before advancing the release goal.
+2. Run `docs pass 0.2.0 --before` with the product's document list and record the checks. A prior-version token presented as
+   current holds `docs-before-freeze` at the guide location. Correct the guide, commit it and record a passing check. At
+   `docs-set`, hand on the manifest and notes by hash. At `release-commit`, hand on the frozen index at the exact merge commit.
+3. Clear the living documents at that commit, checkpoint the history and run `release submit --check`. Read the measured
+   release basis and resolve any objections before the person submits. If submission is uncertain, observe and reconcile its
+   original identity before trying again.
+4. Observe the draft, have an independent reviewer review the exact candidate under `read-only`, and have the decider
+   accept that candidate hash. The publisher gets the command when `publish` is next. If the candidate is withdrawn, the
+   operator deletes the draft, the release manager observes its absence, and the corrective release assembles `docs-set`
+   again after its fresh guide checks.
+5. Observe publication, run the documentation pass after publication and close the carrier when its work is accepted and no
+   living document is due. The independent evaluator records the goal's verdicts and the sponsor accepts the goal.
+
+In Workbench, open the release workspace with Ctrl+Shift+E and enter the exact release commit. Use **Check submission
+(nothing recorded)** to read the measured basis. After submission, **Observe the run, the draft and the publication** records
+the candidate once the draft is complete. Enter on the destination opens that candidate in the review workspace at its exact
+hash. [Workbench release workspace](workbench.md#what-exists)
+
 ## The first standing roles (0.9.4)
 
 From 0.9.4 (PROC-08) three standing roles ship as built-in flows with triggers, available through `templates list` and

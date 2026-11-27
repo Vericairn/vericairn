@@ -5,8 +5,8 @@
       "key": "E1",
       "name": "The software release flow on tally",
       "journeys": ["J73", "J49", "J162"],
-      "journey": null,
-      "guideRegion": null,
+      "journey": "e1-release.json",
+      "guideRegion": "docs/software.md",
       "repositories": [
         {
           "name": "Vericairn/vericairn-example-estate",
@@ -26,7 +26,7 @@
           "reason": "This published pin links to a decisions register directory that the commit does not contain."
         }
       ],
-      "legs": ["read"],
+      "legs": ["read", "tier1", "tier2"],
       "platforms": ["linux", "macos", "windows"],
       "liveLaunchers": []
     }
