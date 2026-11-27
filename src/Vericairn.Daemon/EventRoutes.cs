@@ -296,7 +296,7 @@ internal static class EventRoutes
             // The opening message carries where the stream starts, so a client that sees no event before a drop still resumes there.
             string checkpoint = subscription.Cursor;
             await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
-            RemoteEventDelivery? delivery = remote is null ? null : new();
+            RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate);
             QuietHoursSetting? lastQuietHours = null;
             bool? deliveryUnavailable = null;
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
@@ -318,7 +318,7 @@ internal static class EventRoutes
                 if (batch.Reset)
                 {
                     checkpoint = subscription.Cursor;
-                    if (remote is not null) delivery = new();
+                    if (remote is not null) delivery = new(host.RemoteNoticeRate);
                     await WriteAsync(response, Reset(checkpoint), end.Token).ConfigureAwait(false);
                     continue;
                 }

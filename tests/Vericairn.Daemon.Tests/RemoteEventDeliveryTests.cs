@@ -110,6 +110,39 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal([ordinary], delivery.Advance([], profile, Midnight.AddSeconds(1), _ => true));
     }
 
+    [Fact]
+    public void ARecipientSharesTheRollingBudgetAcrossStreamsAndStillGetsCustomBreakthroughs()
+    {
+        var rate = new RemoteNoticeRate();
+        var first = new RemoteEventDelivery(rate);
+        var second = new RemoteEventDelivery(rate);
+        var profile = Profile() with { QuietHours = new("UTC", [new(["tue"], "00:00", "01:00")], ["incident", "blocked"]) };
+        EventEnvelope[] flood = Enumerable.Range(0, 600).Select(n => Event("ordinary-" + n, "failed-check")).ToArray();
+        EventEnvelope breakthrough = Event("breakthrough", "blocked");
+
+        Assert.Equal(flood.Take(RemoteNoticeRate.NoticesPerWindow), first.Advance(flood, profile, Midnight, _ => true));
+        Assert.Equal([breakthrough, flood[0]], second.Advance([flood[0], flood[^1], breakthrough], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal([flood[^1]], second.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+
+        EventEnvelope update = flood[^1] with { Key = "latest" };
+        Assert.Empty(first.Advance([update], profile, Midnight.AddMinutes(2).AddSeconds(1), e => e == update));
+        Assert.Equal([update], first.Advance([], profile, Midnight.AddMinutes(4), _ => true));
+    }
+
+    [Fact]
+    public void AFullQueueOfNewSubjectsKeepsTheLatestStateOfAnAlreadyDeliveredSubject()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope first = Event("first", "failed-check");
+        Assert.Equal([first], delivery.Advance([first], profile, Midnight, _ => true));
+
+        EventEnvelope[] flood = Enumerable.Range(0, 600).Select(n => Event("ordinary-" + n, "failed-check")).ToArray();
+        EventEnvelope latest = first with { Key = "latest", Change = "changed" };
+        Assert.DoesNotContain(latest, delivery.Advance([.. flood, latest], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal([latest], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>
