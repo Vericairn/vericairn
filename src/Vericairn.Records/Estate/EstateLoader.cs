@@ -270,7 +270,7 @@ public static class EstateLoader
                 // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                 var own = new FindingList();
                 ValidateSubject(model, record, type, own);
-                ValidateBody(type, new ValidationContext(model, record, own));
+                type.Validate(new ValidationContext(model, record, own));
                 foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                 findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
@@ -278,7 +278,7 @@ public static class EstateLoader
             }
 
             ValidateSubject(model, record, type, findings);
-            ValidateBody(type, new ValidationContext(model, record, findings));
+            type.Validate(new ValidationContext(model, record, findings));
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
@@ -329,15 +329,6 @@ public static class EstateLoader
         }
 
         return model;
-    }
-
-    private static void ValidateBody(IRecordType type, ValidationContext context)
-    {
-        try { type.Validate(context); }
-        catch (EstatePathRefusedException refused) when (EstateFiles.ReportInCloneLoadLink(context.Model.Root, refused, context.Findings))
-        {
-            // Optional template content was not read. Continue judging the remaining records.
-        }
     }
 
     /// <summary>

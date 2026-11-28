@@ -138,6 +138,36 @@ public sealed class EstateLoadBoundaryTests
         AssertLinkFinding(loaded, location);
     }
 
+    [Theory]
+    [InlineData("docs/templates/zz.json", "docs/note.txt", true)]
+    [InlineData("docs/templates/example-design-1.0.0.json", "docs/definition.txt", false)]
+    [InlineData("docs/example.md", "docs/original.md", true)]
+    public void LinkedTemplateContentLeavesIndependentResultErrors(string location, string target, bool checksWriter)
+    {
+        using var estate = new TestEstate(3);
+        TemplateDefinition definition = Install(estate, Contract(Section("answer")));
+        RecordEnvelope declaration = Declare(estate, definition);
+        const string content = "The complete section.\n";
+        estate.WriteFile("docs/example.md", Fill(TemplateSections.Skeleton(definition), definition, "answer", content));
+        RecordEnvelope attempt = Attempt(estate);
+        RecordEnvelope result = estate.Add("result", estate.OperatorId, Result(Output(declaration, "answer", content)).ToJsonString(), attempt.Reference);
+        Assert.Equal(["result.contributor", "template.writer"], ResultErrors(estate.Load()));
+
+        string link = Path.Combine(estate.Root, location);
+        string targetPath = Path.Combine(estate.Root, target);
+        if (File.Exists(link)) File.Move(link, targetPath);
+        else estate.WriteFile(target, "This is a note, with no template content.");
+        CreateFileLink(link, Path.GetRelativePath(Path.GetDirectoryName(link)!, targetPath));
+
+        EstateModel loaded = estate.Load();
+        AssertLinkFinding(loaded, location);
+        Assert.Equal(checksWriter ? ["result.contributor", "template.writer"] : ["result.contributor"], ResultErrors(loaded));
+
+        string[] ResultErrors(EstateModel model) => model.Findings
+            .Where(f => f.Severity == Severity.Error && f.Location == result.ExpectedPath)
+            .Select(f => f.Code).Order(StringComparer.Ordinal).ToArray();
+    }
+
     private static void AssertLinkFinding(EstateModel model, string path)
     {
         Finding finding = Assert.Single(model.Findings, finding => finding.Code == "estate.link" && finding.Location == path);

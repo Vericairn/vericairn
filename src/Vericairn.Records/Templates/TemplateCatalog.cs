@@ -41,7 +41,10 @@ public static class TemplateCatalog
     }
 
     /// <summary>Available versions, in identity and version order. Reading never upgrades an instance.</summary>
-    public static IReadOnlyList<TemplateDefinition> All(EstateModel model, bool includeRetired = false)
+    public static IReadOnlyList<TemplateDefinition> All(EstateModel model, bool includeRetired = false) =>
+        All(model, includeRetired, null);
+
+    private static TemplateDefinition[] All(EstateModel model, bool includeRetired, FindingList? linkFindings)
     {
         ArgumentNullException.ThrowIfNull(model);
         Dictionary<(string Id, string Version), TemplateDefinition> definitions;
@@ -51,11 +54,13 @@ public static class TemplateCatalog
         if (!string.IsNullOrEmpty(model.Root))
         {
             StringComparison extensionComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            foreach (string relative in EstateFiles.EnumerateFiles(model.Root, "docs/templates", exactCase: true))
+            foreach (string relative in EstateFiles.EnumerateFiles(model.Root, "docs/templates", exactCase: true, reportLink: ReportLink))
             {
                 if (!relative.StartsWith("docs/templates/", StringComparison.Ordinal) || !relative.EndsWith(".json", extensionComparison)) continue;
                 if (!DocumentPatterns.IsSafePath(relative)) throw new InvalidOperationException("An output path is not a safe document destination.");
-                byte[]? bytes = EstateFiles.TryReadAllBytes(model.Root, relative, exactCase: true);
+                byte[]? bytes;
+                try { bytes = EstateFiles.TryReadAllBytes(model.Root, relative, exactCase: true); }
+                catch (EstatePathRefusedException refused) when (ReportLink(refused)) { continue; }
                 if (bytes is null) continue;
                 TemplateDefinition definition;
                 try
@@ -73,13 +78,18 @@ public static class TemplateCatalog
         lock (Installed)
             return definitions.Values.Where(d => includeRetired || !Retired.Contains((d.Id, d.Version)))
                 .OrderBy(d => d.Id, StringComparer.Ordinal).ThenBy(d => d.Version, StringComparer.Ordinal).ToArray();
+
+        bool ReportLink(EstatePathRefusedException refused) =>
+            linkFindings is not null && EstateFiles.ReportInCloneLoadLink(model.Root, refused, linkFindings);
     }
 
     /// <summary>Resolves an exact retained pin, including a retired version, or refuses a missing or changed contract.</summary>
-    public static TemplateDefinition Resolve(EstateModel model, TemplatePin pin)
+    public static TemplateDefinition Resolve(EstateModel model, TemplatePin pin) => Resolve(model, pin, null);
+
+    internal static TemplateDefinition Resolve(EstateModel model, TemplatePin pin, FindingList? linkFindings)
     {
         ArgumentNullException.ThrowIfNull(pin);
-        TemplateDefinition? definition = All(model, includeRetired: true).SingleOrDefault(d => d.Id == pin.Id && d.Version == pin.Version);
+        TemplateDefinition? definition = All(model, includeRetired: true, linkFindings).SingleOrDefault(d => d.Id == pin.Id && d.Version == pin.Version);
         if (definition is null || definition.Hash != pin.Hash)
             throw new InvalidOperationException("The exact pinned template content is unavailable or has changed.");
         return definition;

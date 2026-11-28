@@ -61,7 +61,7 @@ public static class TemplateRecords
         try
         {
             if (TemplateCatalog.Pin(context.Record) is not { } pin) return;
-            TemplateDefinition definition = TemplateCatalog.Resolve(context.Model, pin);
+            TemplateDefinition definition = TemplateCatalog.Resolve(context.Model, pin, context.Findings);
             resolved = true;
             if (definition.IsFlow)
             {
@@ -135,7 +135,7 @@ public static class TemplateRecords
         try
         {
             if (declaration is not null && TemplateCatalog.Pin(declaration) is { } pin)
-                definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, pin), declaration);
+                definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, pin, context.Findings), declaration);
         }
         catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         { context.Warning("template.unavailable", "The retained section contract is unavailable; no current clearance can be established here."); }
@@ -247,7 +247,7 @@ public static class TemplateRecords
         try
         {
             TemplateDefinition definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, TemplateCatalog.Pin(declaration)
-                ?? throw new InvalidOperationException("The document is not an instance.")), declaration);
+                ?? throw new InvalidOperationException("The document is not an instance."), context.Findings), declaration);
             JsonElement element = definition.Elements.FirstOrDefault(e => TJson.Text(e, "id") == id);
             if (element.ValueKind == JsonValueKind.Undefined) { context.Error("template.output", "The output names no section in the instance."); return true; }
             if (!TemplateInstances.HasRole(context.Model, context.Record.By, TJson.Text(TJson.Object(element, "role"), "write")!))
@@ -256,7 +256,8 @@ public static class TemplateRecords
             bool agent = context.Principal(context.Record.By) is { } principal && EstateModel.BodyString(principal, "kind") == "agent";
             if (agent && TJson.Text(synthesis, "mode") == "authored" && TJson.Flag(synthesis, "personOnly"))
                 context.Error("template.authored-only", "An agent result cannot write an authored-only section.");
-            if (EstateModel.BodyString(declaration, "repository") is null && TemplateEvidence.Document(context.Model, declaration, null) is { } document)
+            if (EstateModel.BodyString(declaration, "repository") is null
+                && TemplateEvidence.Document(context.Model, declaration, null, linkFindings: context.Findings) is { } document)
             {
                 TemplateSectionContent? actual = TemplateSections.Read(new UTF8Encoding(false, true).GetString(document), definition.Elements).GetValueOrDefault(id ?? "");
                 if (actual is null || actual.Hash != hash || bytes is not null && Encoding.UTF8.GetByteCount(actual.Content) != bytes)
