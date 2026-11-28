@@ -84,7 +84,17 @@ public sealed class DecisionTimestampWriteTests
 
         Assert.False(outcome.Ok);
         Assert.Null(outcome.Written);
+        Assert.Equal("refused", outcome.Problem?.Code);
         Assert.Contains("clock", outcome.Problem?.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(service.Records("decision"));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        using (service.ForDeviceRequest(device, publicKey, "local-network"))
+            outcome = service.NewSignedRecord(new(plan.Plan, signature));
+
+        Assert.False(outcome.Ok);
+        Assert.Null(outcome.Written);
+        Assert.Contains("No prepared record waits under this plan", outcome.Problem?.Message, StringComparison.Ordinal);
         Assert.Empty(service.Records("decision"));
     }
 
