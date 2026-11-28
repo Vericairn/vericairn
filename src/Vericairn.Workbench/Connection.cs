@@ -116,6 +116,9 @@ internal sealed class PairedEstateConnection : IEstateConnection
     private readonly Func<RuntimeConnection, IEstateApi> connect;
     private IEstateApi? client;
     private string state = ConnectionStates.Connecting;
+    private string? checkedPath;
+
+    internal event EventHandler? PathChanged;
 
     internal PairedEstateConnection(RuntimeConnection connection, RuntimeConnections connections)
         : this(connection, (target, token) => connections.ProbeAsync(target, cancellationToken: token), target => connections.Connect(target))
@@ -126,6 +129,7 @@ internal sealed class PairedEstateConnection : IEstateConnection
         Func<RuntimeConnection, IEstateApi> connect)
     {
         Connection = connection;
+        checkedPath = connection.Observed?.Path;
         this.probe = probe;
         this.connect = connect;
     }
@@ -137,7 +141,7 @@ internal sealed class PairedEstateConnection : IEstateConnection
         get
         {
             string label = StateLanguage.Label("connection", state);
-            return Connection.Observed?.Path is string path ? $"{label} · {path}" : label;
+            return ((client as IPairedConnectionPath)?.ConnectionPath ?? checkedPath) is string path ? $"{label} · {path}" : label;
         }
     }
 
@@ -156,9 +160,13 @@ internal sealed class PairedEstateConnection : IEstateConnection
             ConnectionStatus status = await probe(Connection, cancellationToken).ConfigureAwait(false);
             Connection = status.Connection;
             state = status.State;
+            checkedPath = status.Path;
             Where = status.Message;
             if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
+            {
                 client = connect(Connection);
+                if (client is IPairedConnectionPath path) path.ConnectionPathChanged += OnClientPathChanged;
+            }
         }
         catch
         {
@@ -170,11 +178,15 @@ internal sealed class PairedEstateConnection : IEstateConnection
     internal void Unavailable()
     {
         state = ConnectionStates.Unavailable;
+        checkedPath = (client as IPairedConnectionPath)?.ConnectionPath ?? checkedPath;
         Dispose();
     }
 
+    private void OnClientPathChanged(object? sender, EventArgs args) => PathChanged?.Invoke(this, args);
+
     public void Dispose()
     {
+        if (client is IPairedConnectionPath path) path.ConnectionPathChanged -= OnClientPathChanged;
         (client as IDisposable)?.Dispose();
         client = null;
     }

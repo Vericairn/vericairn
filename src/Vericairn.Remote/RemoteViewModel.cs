@@ -4,6 +4,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
+using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
@@ -67,6 +68,7 @@ public sealed partial class RemoteViewModel : Observable
     private string? pairingMessage;
     private string connectionState = string.Empty;
     private string? connectionPath;
+    private IPairedConnectionPath? observedClient;
     private string connectionMessage = string.Empty;
     private string freshness = "not observed yet";
     private IReadOnlyList<AttentionItem> attention = [];
@@ -122,6 +124,7 @@ public sealed partial class RemoteViewModel : Observable
         set
         {
             if (!Set(ref selected, value)) return;
+            ObserveClient(value?.Client);
             SetDecision(null);
             SetPolicyDetail(null);
             SetAnswerChoices([], false);
@@ -405,16 +408,15 @@ public sealed partial class RemoteViewModel : Observable
         {
             ConnectionStatus status = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
             estate.Connection = status.Connection;
-            (estate.Client as IDisposable)?.Dispose();
-            estate.Client = null;
+            CloseClient(estate);
             if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
             {
-                estate.Client = connections.Connect(estate.Connection);
+                IEstateApi api = OpenClient(estate);
                 string observedAt = Now;
-                StatusResponse response = await estate.Client.StatusAsync(CancellationToken.None).ConfigureAwait(true);
-                IReadOnlyList<ProductItem> observedProducts = await ProductsAsync(estate.Client).ConfigureAwait(true);
-                AttentionResponse observedAttention = await estate.Client.AttentionGetAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
-                CommunicationProfile profile = await estate.Client.CommunicationAsync(estate.Connection.Principal, cancellationToken: CancellationToken.None).ConfigureAwait(true);
+                StatusResponse response = await api.StatusAsync(CancellationToken.None).ConfigureAwait(true);
+                IReadOnlyList<ProductItem> observedProducts = await ProductsAsync(api).ConfigureAwait(true);
+                AttentionResponse observedAttention = await api.AttentionGetAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
+                CommunicationProfile profile = await api.CommunicationAsync(estate.Connection.Principal, cancellationToken: CancellationToken.None).ConfigureAwait(true);
                 estate.Observation = new(response, observedAt, observedProducts, observedAttention, profile, estate.Observation?.Details ?? new Dictionary<string, RemoteWorkDetail>())
                 { PolicyDetails = estate.Observation?.PolicyDetails ?? new Dictionary<string, RemotePolicyDetail>() };
                 estate.Current = true;
@@ -433,7 +435,7 @@ public sealed partial class RemoteViewModel : Observable
             {
                 Show(estate);
                 ShowNode(estate, ClientFailure.FromException(exception)?.Code == "refused" ? ConnectionStates.Denied :
-                    estate.Observation is null || estate.Connection.Observed?.Path == ConnectionPaths.Relayed ? ConnectionStates.Unavailable : ConnectionStates.Cached,
+                    estate.Observation is null || PathOf(estate) == ConnectionPaths.Relayed ? ConnectionStates.Unavailable : ConnectionStates.Cached,
                     ClientFailure.FromException(exception)?.Message ?? "The runtime did not provide a complete readable observation. Update the runtime if needed and refresh.");
             }
         }
@@ -505,6 +507,43 @@ public sealed partial class RemoteViewModel : Observable
         NotifyInspectionCommands();
     }
 
+    private void CloseClient(RemoteEstate estate)
+    {
+        if (Selected == estate) ObserveClient(null);
+        (estate.Client as IDisposable)?.Dispose();
+        estate.Client = null;
+    }
+
+    private IEstateApi OpenClient(RemoteEstate estate)
+    {
+        IEstateApi api = estate.Client = connections.Connect(estate.Connection);
+        if (Selected == estate) ObserveClient(api);
+        return api;
+    }
+
+    private void ObserveClient(IEstateApi? client)
+    {
+        if (observedClient is not null) observedClient.ConnectionPathChanged -= OnClientPathChanged;
+        observedClient = client as IPairedConnectionPath;
+        if (observedClient is not null) observedClient.ConnectionPathChanged += OnClientPathChanged;
+    }
+
+    private void OnClientPathChanged(object? sender, EventArgs args)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnClientPathChanged(sender, args));
+            return;
+        }
+
+        if (Selected is not { } estate || !ReferenceEquals(estate.Client, sender)) return;
+        SetConnectionPath(PathOf(estate));
+        if (Node is { } node) Node = node with { State = ConnectionWithPath };
+    }
+
+    private static string? PathOf(RemoteEstate estate) =>
+        (estate.Client as IPairedConnectionPath)?.ConnectionPath ?? estate.Connection.Observed?.Path;
+
     private void SetConnectionPath(string? path)
     {
         if (Set(ref connectionPath, path)) Raise(nameof(StatusLine));
@@ -513,7 +552,7 @@ public sealed partial class RemoteViewModel : Observable
     private void ShowNode(RemoteEstate estate, string state, string message)
     {
         RuntimeConnection c = estate.Connection;
-        SetConnectionPath(c.Observed?.Path);
+        SetConnectionPath(PathOf(estate));
         ConnectionState = state;
         ConnectionMessage = message;
         Node = new NodeView(

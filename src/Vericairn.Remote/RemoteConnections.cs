@@ -24,7 +24,7 @@ public interface IRemoteConnections
     /// <summary>Checks a connection now: connecting, then current, partial, denied, cached or unavailable, as the SDK observes it.</summary>
     Task<ConnectionStatus> ProbeAsync(RuntimeConnection connection, CancellationToken cancellationToken);
 
-    /// <summary>A client of the connection's runtime over the local network, signed by this phone's device key.</summary>
+    /// <summary>A client of the paired runtime over the local network or the relay, signed by this phone's device key.</summary>
     IEstateApi Connect(RuntimeConnection connection);
 
     /// <summary>Restores this connection's last observation from app storage; it always starts cached.</summary>

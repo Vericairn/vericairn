@@ -95,6 +95,7 @@ public sealed partial class RemoteViewModel
             estate.Connection = connection.Connection;
             if (connection.State is not (ConnectionStates.Current or ConnectionStates.Partial))
             {
+                CloseClient(estate);
                 estate.Current = false;
                 if (Selected == estate)
                 {
@@ -106,9 +107,8 @@ public sealed partial class RemoteViewModel
                 return;
             }
             if (Selected != estate || epoch != policyEpoch) return;
-            (estate.Client as IDisposable)?.Dispose();
-            estate.Client = null;
-            IEstateApi api = estate.Client = connections.Connect(estate.Connection);
+            CloseClient(estate);
+            IEstateApi api = OpenClient(estate);
             ShowNode(estate, connection.State, connection.Message);
             string observedAt = Now;
             IReadOnlyList<string> authority = await api.PolicyAccessAsync(estate.Connection.Principal).ConfigureAwait(true);

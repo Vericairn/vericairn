@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
+using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Updates;
@@ -30,7 +31,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private readonly IRuntimeManager runtime;
     private readonly Preferences preferences;
     private readonly ReleaseUpdates updates;
-    private readonly RuntimeConnections pairedConnections = new();
+    private readonly RuntimeConnections pairedConnections;
+    private readonly Func<RuntimeConnection, PairedEstateConnection> connectPaired;
     private string updateDisclosure = string.Empty;
     private string updateNotice = string.Empty;
     private PublishedRelease? availableRelease;
@@ -55,7 +57,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     public ShellViewModel(Func<string, IEstateConnection> connect, IRuntimeManager runtime, Preferences preferences)
         : this(connect, runtime, preferences, new ReleaseUpdates(Vericairn.Providers.GitHub.Releases.GitHubReleaseSource.Default)) { }
 
-    internal ShellViewModel(Func<string, IEstateConnection> connect, IRuntimeManager runtime, Preferences preferences, ReleaseUpdates updates)
+    internal ShellViewModel(Func<string, IEstateConnection> connect, IRuntimeManager runtime, Preferences preferences, ReleaseUpdates updates,
+        RuntimeConnections? pairedConnections = null, Func<RuntimeConnection, PairedEstateConnection>? connectPaired = null)
     {
         RefreshCommand = new AsyncCommand(() => RefreshAsync(), () => !IsBusy, Unexpected);
         CancelCommand = new AsyncCommand(() => { CancelCurrentRequest(); return Task.CompletedTask; }, () => IsBusy, Unexpected);
@@ -63,6 +66,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         this.runtime = runtime;
         this.preferences = preferences;
         this.updates = updates;
+        this.pairedConnections = pairedConnections ?? new RuntimeConnections();
+        this.connectPaired = connectPaired ?? (target => new PairedEstateConnection(target, this.pairedConnections));
         layout = preferences.LoadLayout();
         Regions = new ObservableCollection<Region>(
         [
@@ -322,9 +327,22 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         connection?.Dispose();
         updatePin = default;
         UpdateNotice = string.Empty;
-        connection = new PairedEstateConnection(target, pairedConnections);
+        PairedEstateConnection paired = connectPaired(target);
+        paired.PathChanged += OnPairedPathChanged;
+        connection = paired;
         EstateOpened();
         await RefreshCoreAsync(cancellationToken).ConfigureAwait(true);
+    }
+
+    private void OnPairedPathChanged(object? sender, EventArgs args)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnPairedPathChanged(sender, args));
+            return;
+        }
+
+        if (ReferenceEquals(sender, connection)) Raise(nameof(RuntimeLabel));
     }
 
     private void ClearPairedTargetViews()

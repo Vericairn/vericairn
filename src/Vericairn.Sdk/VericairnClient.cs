@@ -21,18 +21,19 @@ namespace Vericairn.Sdk;
 /// the local network a paired device presents a certificate its key issued, has the runtime identity it pinned prove each
 /// connection, and signs every request. It presents, requests and observes; it never evaluates authority.
 /// </summary>
-public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDisposable
+public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPairedConnectionPath, IDisposable
 {
     private readonly HttpClient http;
     private readonly HttpClient asyncHttp;
     private readonly LocalNetworkCredential? credential;
+    private readonly string transport;
 
     /// <summary>Connects over the local socket of a published endpoint.</summary>
     public VericairnClient(DaemonEndpoint endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         Endpoint = endpoint;
-        Transport = endpoint.Kind;
+        transport = endpoint.Kind;
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -73,7 +74,7 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     private VericairnClient(DaemonEndpoint endpoint, LoopbackEndpoint loopback, IRequestSigner? signer)
     {
         Endpoint = endpoint;
-        Transport = "loopback";
+        transport = "loopback";
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -91,18 +92,34 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
 
     private VericairnClient(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout, TimeProvider clock, RelayRoute? route = null, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect = null, PairedConnectionTransport? preferred = null)
     {
-        Transport = route is null ? "local-network" : "relay";
-        Endpoint = new DaemonEndpoint(Transport, connection.Address, 0, string.Empty, string.Empty, ApiVersion.Current);
+        transport = route is null ? "local-network" : "relay";
+        Endpoint = new DaemonEndpoint(transport, connection.Address, 0, string.Empty, string.Empty, ApiVersion.Current);
         OperationTimeout = _ => timeout;
         OperationClock = clock;
         credential = new LocalNetworkCredential(signer, Base64Url.DecodeFromChars(connection.DevicePublicKey));
         LocalNetworkCredential own = credential;
-        ValueTask<Stream> Connect(bool classifyRefusal, CancellationToken cancellationToken) =>
-            preferred is null
-                ? LocalNetworkTransport.ConnectAsync(connection, signer, own, cancellationToken, classifyRefusal, route: route, relayConnect: relayConnect)
-                : preferred.ConnectAsync(
-                    (candidate, token) => LocalNetworkTransport.ConnectAsync(connection, signer, own, token, classifyRefusal, route: candidate, relayConnect: relayConnect),
-                    cancellationToken);
+        async ValueTask<Stream> Connect(bool classifyRefusal, CancellationToken cancellationToken)
+        {
+            async ValueTask<Stream> Dial(RelayRoute? candidate, CancellationToken token)
+            {
+                Stream stream = await LocalNetworkTransport.ConnectAsync(connection, signer, own, token, classifyRefusal, route: candidate, relayConnect: relayConnect).ConfigureAwait(false);
+                string path = candidate is null ? ConnectionPaths.Direct : ConnectionPaths.Relayed;
+                return TrackConnectionPath(stream, path);
+            }
+
+            try
+            {
+                return preferred is null
+                    ? await Dial(route, cancellationToken).ConfigureAwait(false)
+                    : await preferred.ConnectAsync(Dial, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                    ObserveConnectionPath(preferred?.Path ?? (route is null ? ConnectionPaths.Direct : ConnectionPaths.Relayed));
+                throw;
+            }
+        }
 
         var handler = new SocketsHttpHandler
         {
@@ -130,8 +147,8 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     /// <summary>The endpoint this client talks to.</summary>
     public DaemonEndpoint Endpoint { get; }
 
-    /// <summary>unix, pipe, loopback or local-network.</summary>
-    public string Transport { get; }
+    /// <summary>The socket, pipe, loopback or HTTP transport, or the paired connection's direct or relayed path once used.</summary>
+    public string Transport => ConnectionPath ?? transport;
 
     /// <summary>Connects over loopback TLS pinned to the runtime certificate; every request is signed by the device, and an unsigned client is denied.</summary>
     public static VericairnClient Loopback(DaemonEndpoint endpoint, IRequestSigner? signer)

@@ -35,6 +35,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
 
     public Queue<(string State, string Message)> Checks { get; } = new();
     public string? ConnectionPath { get; set; }
+    public CountingApi? ActiveClient { get; private set; }
 
     public IReadOnlyList<RuntimeConnection> List() => Kept;
 
@@ -129,6 +130,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     {
         ConnectionsMade++;
         IEstateApi client = DispatchProxy.Create<IEstateApi, CountingApi>();
+        ActiveClient = (CountingApi)client;
         ((CountingApi)client).Inner = service;
         ((CountingApi)client).Called = () => ApiCalls++;
         ((CountingApi)client).BeforeCall = name => BeforeApiCall?.Invoke(name);
@@ -143,8 +145,17 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy generates a subclass at runtime.")]
-    public class CountingApi : DispatchProxy
+    public class CountingApi : DispatchProxy, IPairedConnectionPath
     {
+        public string? ConnectionPath { get; private set; }
+        public event EventHandler? ConnectionPathChanged;
+
+        public void ChangeConnectionPath(string path)
+        {
+            ConnectionPath = path;
+            ConnectionPathChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         public IEstateApi Inner { get; set; } = null!;
         public Action Called { get; set; } = null!;
         public Action<string> BeforeCall { get; set; } = null!;

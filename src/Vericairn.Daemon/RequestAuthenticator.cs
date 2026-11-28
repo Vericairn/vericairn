@@ -300,7 +300,8 @@ internal sealed class RequestAuthenticator
 
         if (MachineLocal.Contains(operation))
         {
-            return Denied($"{operation} acts on the runtime's own machine and is refused over the local network; run it on that machine.");
+            string path = profile == RelayProfile ? "the relay" : "the local network";
+            return Denied($"{operation} acts on the runtime's own machine and is refused over {path}; run it on that machine.");
         }
 
         context.Items[DeviceItem] = new AuthenticatedDevice(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true) { NetworkProfile = profile };
