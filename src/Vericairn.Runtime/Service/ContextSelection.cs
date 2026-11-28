@@ -7,14 +7,16 @@ using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
 /// <summary>The working instructions and effects of one step, their pinned inputs, and only the optional documents they name.</summary>
 internal static partial class ContextSelection
 {
-    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null, Func<RecordEnvelope, bool>? includeRelated = null)
+    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null, Func<RecordEnvelope, bool>? canExpand = null)
     {
         var working = new HashSet<string>(model.Chain(order), StringComparer.Ordinal);
         var required = new HashSet<string>(StringComparer.Ordinal);
@@ -36,7 +38,10 @@ internal static partial class ContextSelection
             {
                 if (working.Contains(record.Id))
                 {
-                    foreach (string id in References(record).Where(model.ById.ContainsKey))
+                    bool includeBody = canExpand?.Invoke(record) != false;
+                    if (!includeBody && canExpand is not null)
+                        required.UnionWith(WithheldRunDevices(model, record, canExpand));
+                    foreach (string id in References(record, includeBody).Where(model.ById.ContainsKey))
                     {
                         RecordEnvelope input = model.ById[id];
                         AddChain(model, required, input);
@@ -54,8 +59,7 @@ internal static partial class ContextSelection
                 else if (((record.Subject is { } subject && working.Contains(subject.Id)) ||
                     (record.Type == "decision" && record.Body.TryGetProperty("affects", out JsonElement affects) && Strings(affects).Any(working.Contains)) ||
                     (record.Type is "operation" or "goal" or "ask" && References(record).Any(id => working.Contains(id) &&
-                        model.ById[id].Type is "work-order" or "assignment" or "attempt" or "result" or "operation" or "goal")))
-                    && includeRelated?.Invoke(record) != false)
+                        model.ById[id].Type is "work-order" or "assignment" or "attempt" or "result" or "operation" or "goal"))))
                 {
                     changed |= AddChain(model, working, record);
                 }
@@ -87,9 +91,10 @@ internal static partial class ContextSelection
         // Optional material is named by the work, its inputs or governing decisions, never
         // inferred merely from catalogue membership. An exact revision reference stays exact.
         List<RecordEnvelope> naming = model.Records.Where(r => required.Contains(r.Id) &&
-            r.Type is not ("estate" or "principal" or "device" or "admission" or "authority" or "roster" or "document-revision")).ToList();
+            r.Type is not ("estate" or "principal" or "device" or "admission" or "authority" or "roster" or "document-revision") &&
+            canExpand?.Invoke(r) != false).ToList();
         var documents = new HashSet<string>(requiredDocuments, StringComparer.Ordinal);
-        documents.UnionWith(naming.SelectMany(References).Where(id => model.ById.TryGetValue(id, out RecordEnvelope? r) && r.Type == "document-revision"));
+        documents.UnionWith(naming.SelectMany(record => References(record)).Where(id => model.ById.TryGetValue(id, out RecordEnvelope? r) && r.Type == "document-revision"));
         // Prompt comments cannot select additional documents, records or disclosure scope.
         List<string> names = naming.SelectMany(r => ContextFields(r).SelectMany(p => Strings(p.Value))).ToList();
         foreach (RecordEnvelope revision in model.Current("document-revision"))
@@ -181,7 +186,24 @@ internal static partial class ContextSelection
         return selected.Count != before;
     }
 
-    private static IEnumerable<string> References(RecordEnvelope record)
+    private static IEnumerable<string> WithheldRunDevices(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, bool> canExpand)
+    {
+        if (record.Type != "operation" || EstateModel.BodyString(record, "action") != OperationType.AgentRun)
+            yield break;
+
+        // Run device and custody evidence are structured device links. An inaccessible
+        // intent may report its withheld devices without selecting other originals.
+        JsonElement exposure = RunExposure.Child(RunExposure.Child(record.Body, "execution"), "exposure");
+        foreach (string id in Strings(RunExposure.Child(exposure, "runDevice"))
+            .Concat(Strings(RunExposure.Child(exposure, "machineDevices")))
+            .Concat(Strings(RunExposure.Child(exposure, "listedDevices"))))
+        {
+            if (model.ById.TryGetValue(id, out RecordEnvelope? device) && device.Type == "device" && !canExpand(device))
+                yield return id;
+        }
+    }
+
+    private static IEnumerable<string> References(RecordEnvelope record, bool includeBody = true)
     {
         if (record.Subject is { } subject)
         {
@@ -197,6 +219,8 @@ internal static partial class ContextSelection
         {
             yield return signature.Device;
         }
+
+        if (!includeBody) yield break;
 
         // A decision's affected peers are targets of that decision, not extra inputs to this step.
         foreach (string value in ContextFields(record).Where(p => record.Type != "decision" || p.Name != "affects").SelectMany(p => Strings(p.Value)))

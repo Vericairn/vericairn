@@ -85,11 +85,11 @@ public sealed partial class EstateService
                 string? id = source.Identity["id"]?.GetValue<string>() ?? source.Identity["revision"]?.GetValue<string>();
                 if (id is not null && model.ById.TryGetValue(id, out RecordEnvelope? record) && McpCanServe(model, record))
                     visible.Add(source);
-                else if (source.Mandatory)
+                else
                     visible.Add(source with { Original = null, Inline = false, AccessWithheld = true });
             }
             // The order itself was checked above. Withhold its inaccessible dependencies while
-            // keeping the brief and the exact pins of its mandatory sources available.
+            // keeping the brief and the exact pins of its selected sources available.
             sources = visible;
         }
 

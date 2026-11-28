@@ -31,10 +31,10 @@ internal static class ContextRendering
             SearchExcerpts(text, payload);
         }
         text.Append("\nThe lead is a deterministic view: irreversible reduction of this representation; original retained. ");
-        if (payload.GetProperty("withheld").EnumerateArray().Any(source => source.GetProperty("mandatory").GetBoolean()))
-            text.Append("Supplied originals follow in full.\n\n## Originals supplied\n");
-        else
+        if (payload.GetProperty("withheld").GetArrayLength() == 0)
             text.Append("Required originals follow in full.\n\n## Originals (complete)\n");
+        else
+            text.Append("Supplied originals follow in full.\n\n## Originals supplied\n");
         foreach (JsonElement source in payload.GetProperty("originals").EnumerateArray())
         {
             text.Append('\n').Append(source.GetProperty("kind").GetString()).Append(' ')

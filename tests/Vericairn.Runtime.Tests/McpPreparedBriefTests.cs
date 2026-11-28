@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
@@ -70,6 +73,72 @@ public sealed class McpPreparedBriefTests
             Assert.Equal(localOriginals[omitted[i]].GetProperty("content").GetBytesFromBase64(), original.Content);
         }
         Assert.True(ObservedMcpWrites.HasRead(directory));
+    }
+
+    [Fact]
+    public void AWithheldPreparedRunIntentAndItsDevicesStayInTheSelection()
+    {
+        using var fixture = new RunMcpTransportFixture(recordReach: "estate");
+        using EstateService service = EstateService.Open(fixture.Root);
+        string order = service.Record(fixture.Assignment)!.Envelope.GetProperty("subject").GetProperty("id").GetString()!;
+        BriefResponse local = Assert.IsType<BriefResponse>(service.BriefContext(order));
+        Assert.Null(local.Problem);
+        Dictionary<string, JsonElement> localOriginals = Originals(local.Json.GetProperty("context").GetProperty("payload"));
+        Assert.Equal(15, localOriginals.Count);
+        RecordEnvelope intent = service.Session.Load().ById[fixture.Run];
+        service.Session.Live.SetMeta(ExposureOrigins.SessionWriteKey(intent), "fixture");
+        string[] omitted = [intent.Id, fixture.BuilderDevice, fixture.Device];
+
+        using IDisposable mcp = service.ForMcpRequest();
+        BriefResponse brief = Assert.IsType<BriefResponse>(service.BriefContext(order));
+        Assert.Null(brief.Problem);
+        ContextResponse context = service.Context(order);
+        Assert.Null(context.Problem);
+        foreach (JsonElement payload in new[] { brief.Json.GetProperty("context").GetProperty("payload"), context.Package!.Payload })
+        {
+            Dictionary<string, JsonElement> originals = Originals(payload);
+            Assert.Equal(12, originals.Count);
+            Dictionary<string, JsonElement> withheld = payload.GetProperty("withheld").EnumerateArray()
+                .ToDictionary(source => source.GetProperty("id").GetString()!, StringComparer.Ordinal);
+            Assert.Equal(omitted.Order(StringComparer.Ordinal), localOriginals.Keys.Except(originals.Keys).Order(StringComparer.Ordinal));
+            Assert.Equal(omitted.Order(StringComparer.Ordinal), withheld.Keys.Order(StringComparer.Ordinal));
+            foreach (string id in omitted)
+            {
+                Assert.True(withheld[id].GetProperty("mandatory").GetBoolean());
+                Assert.Equal(localOriginals[id].GetProperty("pin").GetString(), withheld[id].GetProperty("pin").GetString());
+            }
+            Assert.Contains("Mandatory originals were withheld", payload.GetProperty("completeness").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void AWithheldOptionalDocumentLeavesTheSelectionIncomplete()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        estate.Add("work-order", estate.OperatorId, HandoffTests.Order.Replace("Continue from records.", "Read docs/notes.md for context.", StringComparison.Ordinal));
+        RecordEnvelope document = ContextTests.AddDocument(estate, "docs/notes.md", Encoding.UTF8.GetBytes("Notes.\n"));
+        using EstateService service = EstateService.Open(estate.Root);
+        BriefResponse local = Assert.IsType<BriefResponse>(service.Brief("H-1"));
+        Assert.Null(local.Problem);
+        JsonElement localPayload = local.Json.GetProperty("context").GetProperty("payload");
+        Assert.Contains(localPayload.GetProperty("originals").EnumerateArray(),
+            source => source.TryGetProperty("revision", out JsonElement id) && id.GetString() == document.Id);
+        service.Session.Live.SetMeta(ExposureOrigins.SessionWriteKey(document), "fixture");
+
+        using IDisposable mcp = service.ForMcpRequest();
+        BriefResponse brief = Assert.IsType<BriefResponse>(service.Brief("H-1"));
+        Assert.Null(brief.Problem);
+        ContextResponse context = service.Context("H-1");
+        Assert.Null(context.Problem);
+        foreach (JsonElement payload in new[] { brief.Json.GetProperty("context").GetProperty("payload"), context.Package!.Payload })
+        {
+            JsonElement withheld = Assert.Single(payload.GetProperty("withheld").EnumerateArray(),
+                source => source.TryGetProperty("id", out JsonElement id) && id.GetString() == document.Id);
+            Assert.False(withheld.GetProperty("mandatory").GetBoolean());
+            Assert.Equal("withheld-by-access", withheld.GetProperty("state").GetString());
+            Assert.StartsWith("Mandatory originals are inlined;", payload.GetProperty("completeness").GetString(), StringComparison.Ordinal);
+        }
+        Assert.DoesNotContain("## Originals (complete)", brief.Markdown, StringComparison.Ordinal);
     }
 
     private static Dictionary<string, JsonElement> Originals(JsonElement payload) => payload.GetProperty("originals").EnumerateArray()

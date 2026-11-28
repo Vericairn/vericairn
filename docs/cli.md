@@ -6,8 +6,8 @@ category discovery, reversible preferences and recorded uses with new work.
 
 `work brief <key> --agent-context` selects the same measured brief as the MCP
 `work_brief` tool and brief resource. Mandatory originals are included when
-accessible. MCP briefs that withhold mandatory originals list their exact pins
-and mark the selection incomplete. Named optional originals can be withheld
+accessible. MCP briefs list exact pins for withheld mandatory and optional
+sources. Any withheld original leaves the selection incomplete. Named optional originals can be withheld
 without a byte allocation.
 `--max-bytes <positive-integer>` implies `--agent-context` and admits optional
 originals only when they fit; required overflow refuses. These options preserve
