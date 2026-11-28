@@ -754,7 +754,9 @@ public sealed class DaemonHost : IAsyncDisposable
             if ((localNetwork || viaRelay) && RequestAuthenticator.Operation(context) == RequestAuthenticator.ProofRoute)
             {
                 string? nonce = context.Request.Query["nonce"];
-                if (PairingProtocol.IsNonce(nonce) && ProveIdentity(context, nonce!) is { } proof)
+                string? ticketDevice = viaRelay ? items![RelayListener.TicketDevice] as string : null;
+                if (PairingProtocol.IsNonce(nonce) && Authenticator.TakeIdentityProof(context, ticketDevice)
+                    && ProveIdentity(context, nonce!) is { } proof)
                 {
                     context.Response.Headers[RuntimeIdentityScheme.RefusalProofHeader] = proof.Signature;
                 }

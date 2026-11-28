@@ -109,6 +109,7 @@ internal sealed class RequestAuthenticator
 
     private readonly EstateService service;
     private readonly ReplayCache replays;
+    private readonly IdentityProofBudget proofBudget;
     private readonly Func<string?> identity;
     private readonly TimeProvider time;
     private DateTimeOffset acceptingSince = DateTimeOffset.MaxValue;
@@ -124,6 +125,7 @@ internal sealed class RequestAuthenticator
         this.identity = identity;
         this.time = time;
         replays = new ReplayCache(replayCapacity);
+        proofBudget = new IdentityProofBudget(time);
     }
 
     /// <summary>Sets the instance's signing cutoff immediately before its listeners open; it is never rounded down.</summary>
@@ -134,6 +136,21 @@ internal sealed class RequestAuthenticator
     /// immediately, without rounding the cutoff down and admitting a replay from a restart within the same second.
     /// </summary>
     internal DateTimeOffset FirstSigningTime => DateTimeOffset.FromUnixTimeSeconds(acceptingSince.ToUnixTimeSeconds() + 1);
+
+    /// <summary>Reserves a proof for an authenticated request or a refusal to a client whose certificate came from a recorded device key.</summary>
+    internal bool TakeIdentityProof(HttpContext context, string? ticketDevice = null)
+    {
+        if (context.Items[DeviceItem] is AuthenticatedDevice { LocalNetwork: true } authenticated)
+        {
+            return proofBudget.Take(authenticated.Identity, context.Connection.RemoteIpAddress, refused: false);
+        }
+
+        string? device = Header(context.Request, RequestSigning.DeviceHeader);
+        return device is not null && context.Connection.ClientCertificate is { } certificate
+            && service.Standing(device) is { } standing && (!DaemonHost.OnRelay(context) || standing.Identity == ticketDevice)
+            && IssuedBy(certificate, standing.PublicKey, time.GetUtcNow())
+            && proofBudget.Take(standing.Identity, context.Connection.RemoteIpAddress, refused: true);
+    }
 
     /// <summary>The operation a request reaches, as its method and route pattern, for example POST /v1/shutdown; the path itself when no route matched.</summary>
     internal static string Operation(HttpContext context)

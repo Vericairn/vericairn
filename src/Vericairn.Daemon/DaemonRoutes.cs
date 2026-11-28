@@ -200,6 +200,11 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "A proof answers a nonce of 32 random bytes in base64url.");
         }
 
+        if (!host.Authenticator.TakeIdentityProof(context))
+        {
+            return Problem(StatusCodes.Status429TooManyRequests, "unavailable", "The runtime's identity proof limit has been reached. Try again shortly.");
+        }
+
         if (host.ProveIdentity(context, nonce!) is not { } proof)
         {
             return Problem(StatusCodes.Status409Conflict, "refused", "This connection began under a runtime certificate that has since been replaced; connect again.");
