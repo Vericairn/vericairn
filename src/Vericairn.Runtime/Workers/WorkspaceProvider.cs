@@ -53,6 +53,9 @@ public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files
     public IReadOnlyList<string>? IgnoreChanges { get; init; }
 }
 
+/// <summary>The exact repository configuration bytes a person's signed review covers.</summary>
+public sealed record RepositoryConfigurationReview(string Config, string? WorktreeConfig);
+
 /// <summary>
 /// The workspace operations exposed by a source adapter: an isolated working tree on a work branch, made from this
 /// machine's registered clone of it and never the clone's own working tree. The workspace stays after the run, for review.
@@ -81,9 +84,17 @@ public interface IWorkspaceProvider
     /// <summary>Prepares at the requested directory, or reuses this branch's existing workspace only within the selected workspace root.</summary>
     PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot) => Prepare(clone, branch, baseReference, directory);
 
+    /// <summary>Prepares a workspace with the supplied signed reviews of its source configuration.</summary>
+    PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot,
+        IReadOnlyList<RepositoryConfigurationReview> configurationReviews) => Prepare(clone, branch, baseReference, directory, workspaceRoot);
+
     /// <summary>Prepares only the exact branch head's committed history, without earlier workspace residue.</summary>
     PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
         throw new ProviderRefusedException("This workspace provider does not implement clean checkout preparation. Upgrade it to vericairn.workspace/2 with PrepareClean, or select the built-in Git workspace provider.");
+
+    /// <summary>Prepares a clean checkout with the supplied signed reviews of its source configuration.</summary>
+    PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot,
+        IReadOnlyList<RepositoryConfigurationReview> configurationReviews) => PrepareClean(clone, branch, baseReference, directory, workspaceRoot);
 
     /// <summary>Reads the exact history a clean preparation would use, without making or updating a workspace.</summary>
     WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
