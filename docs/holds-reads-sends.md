@@ -25,13 +25,17 @@ Git objects in reach. The worker starts each launch from its branch's committed 
 runs the configured setup again. Preserve earlier uncommitted work before restarting. Estate-source folder
 snapshots and separate operating-system identities for reading runs are **planned**.
 
-A reading run stays open from intent until its termination is recorded. With unconfined custody the intent lists
-device identities that the worker finds in the estate and its local inventory of installed keys, including people's keys. A write observed from a
-listed device during that interval is outside-derived and cannot cut a hand-off. The runtime uses its own
-observation of the exact signed record, including when the interval cannot be ruled out. Unsettled runs stay open.
-A qualification later judged unverified counts the affected run's machine reach from intent. The runtime keeps
-positive write-time evidence by exact record hash and derives it again on reads. The inventory includes keys
-created for another estate through this runtime. Older external keys may need to be rotated through it to be seen.
+A reading run stays open from intent until a trusted settlement or reconciliation. With unconfined custody the
+intent lists device identities from the machine's inventory, including people's keys and keys of other estates.
+A write observed from a listed device during that interval is outside-derived and cannot cut a hand-off. A
+qualification later judged unverified counts the affected run's machine reach from intent. The runtime keeps
+positive write-time evidence by exact record hash and derives it again on reads.
+
+The inventory checks the active and default homes, homes found inside or linked into the user profile, and homes
+registered at their first writable runtime opening. Open a previously used external home once for writable runtime
+use to register it. An unknown unattended key from another estate needs classification through a device rotation in
+its owning estate. An unreadable store or exceeded discovery bound refuses launch and names the path or store.
+Restore access or use a separate operating-system account whose custody the worker can inventory.
 
 Any session the runtime did not launch, including ordinary stdio and signed MCP sessions, has unknown exposure.
 Its MCP writes and an agent's writes outside a bound run count as outside-derived. MCP withholds outside text and
@@ -99,7 +103,8 @@ its owner-only MCP capability with the run, principal and device. A binding stop
 Supplying only a run id leaves an ordinary session. The runtime attributes writes to the binding only when the
 named principal and signing device match. The run's settlement retains a capped list and a count of observed
 writes. Estate-reach runs can still use ordinary agent devices, whose writes carry unknown session exposure.
-Automatic run-device issuance and admission are planned. Same-user access to the retained capability remains a boundary.
+Requiring a run device for estate reach and authorizing unattended issuance and admission are **planned**. The
+retained capability stays within the same-user boundary.
 
 A triager assignment or a step pinning a conversation observation is narrowed to triage where the routing records
 identify it. Its built launch gate requires a public workspace, a bound run device, read-only tools and no
@@ -118,22 +123,32 @@ own does not qualify confined reads.
 ## Review a hand-off
 
 For commit coverage, a cut is a passing review of the exact repository revision and canonical rendering, signed by
-a person with a presence-required admitted key. The runtime that uses the cut keeps a local write receipt for the
-exact signed record. A reading run stays open from its intent to recorded settlement or reconciliation. Exact record
-references and durable local write order can show that the review fell outside the run. The receipt works with
-the embedded runtime and outlives the event journal. Imported reviews without local write evidence, agent
-reviews and reviews signed with unattended keys cannot cut. Changing the reviewed bytes or range requires
-rechecking the new input.
+a person with an admitted device that verifies presence. The runtime that uses the cut keeps a local write receipt
+for the exact signed record. Exact record references and local write order can show that the review fell outside
+a reading run's open interval. The receipt works with the embedded runtime and outlives the event journal.
+Imported reviews without local write evidence, agent reviews and reviews signed with unattended keys cannot cut.
+Changing the reviewed bytes or range requires a new review. If a clock or receipt write fails, the runtime names
+the refused record. Restore writable, undamaged exposure-write state before retrying.
 
-A legacy run recorded without exposure has unknown device reach. Its possible open interval counts signed
-records as outside-derived. An observed terminal revision bounds the interval for a later local write. Imported
-records remain ambiguous where exact record references and local write evidence do not establish the order.
+The worker closes a reading interval when its settlement uses the intent's worker signing device and the exact
+local receipt witnesses that the worker observed the harness exit. A terminal revision written by the run's
+principal or signed by a listed device leaves the interval open. An ordinary pre-upgrade terminal revision stays
+valid as history and has no exit witness. A human reconciliation signed with verified presence from an unlisted
+device can close the interval, including on a runtime reading a synced settlement without a local exit receipt.
 
-On a Mac with a Secure Enclave device that requires presence, use `worker runs` to verify that no unconfined
-reading run using that machine is open. If necessary, use `worker stop <run> --by <principal>` and wait for
-recorded settlement. Use `worker settle <run> --by <principal>` to reconcile an exited run with retained
-observations if settlement is missing. Through the runtime that will use the review, render the exact subject and
-sign the review with presence. Read the prompt only when it is the one you expect.
+A legacy run recorded without exposure has unknown device reach. When the order of an earlier signed record
+cannot be established against its possible open interval, the record is unknown outside-derived. A step that reads
+it cannot route to a live session. Assign the step to a person or launch it with restrictions that admit its reads.
+Range reviews and a baseline are available for repository commit coverage. Individual record cuts are planned in
+GOAL-15.
+
+On a Mac with a Secure Enclave device that requires presence, use `worker runs` to check for open reading intervals.
+If the harness is still active, use `worker stop <run> --by <principal>` and wait for settlement. `worker settle
+<run> --by <principal>` can recover a missing settlement from a retained exit observation. If exposure remains
+open after a terminal revision, confirm that the harness exited and use a verified presence device that the run did
+not list. Keep the terminal status and original subject, add a `reconciliation` field explaining the confirmed end,
+and use `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
+Then render the exact repository subject through the runtime that will use the cut and sign the review with presence.
 
 A phone's [Remote presence key](remote.md#keys-and-custody) can sign rendered actions that Remote supports. Phone
 rendering and signing of exposure cuts, including repository ranges and stop approvals, are **planned**. An

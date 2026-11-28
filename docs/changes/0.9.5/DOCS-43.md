@@ -9,6 +9,8 @@
 > hand-offs, and the checks a person can run before dispatch. For a presence-backed repository cut, use
 > the runtime that will use the review and a Mac with no unconfined reading run open. Phone exposure
 > cuts and generalized outward-effect approval are planned. Remote can show a stop and its evidence.
+> The guide explains how to reconcile an earlier terminal operation and how to route work when
+> earlier signed records have unknown provenance and cannot reach live sessions.
 
 ## docs/limitations-and-platforms.md
 

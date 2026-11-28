@@ -659,6 +659,12 @@ commit attribution. A legacy review supplies no range coverage. Earlier format-3
 a record carrying a new field or value, so update participating readers before writing them.
 `records describe <type>` reports the installed registry.
 
+For exposure, an ordinary terminal operation closes the interval only with the runtime's local receipt
+of a supervised exit and the intent's worker signing device. An authentic human reconciliation with
+verified presence can also close it. The run principal and devices listed by the run cannot close it.
+Older ordinary terminal records remain valid history. Unknown ordering relative to an open legacy
+interval can keep earlier signed records outside-derived.
+
 Generalized `renderedHash` is **planned in GOAL-15** for cutting reviews of ordinary records,
 acceptances, decisions, adopting possibilities and operator-request closures. The format accepts `renderedHash`
 for repository range reviews in this build. The planned outward-effect operation carries
