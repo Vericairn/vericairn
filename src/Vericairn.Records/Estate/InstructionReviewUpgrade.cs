@@ -80,18 +80,7 @@ public static class InstructionReviewUpgrade
         foreach (string text in Content(request))
         {
             if (text == Empty) continue;
-            if (Parse(text) is not { } item || !model.ById.TryGetValue(item.Repository.Id, out RecordEnvelope? pinned)
-                || item.Repository != pinned.Reference)
-            {
-                problem ??= IncompleteMessage;
-                continue;
-            }
-
-            // The request pins the reviewed bytes, while a review pins the resource revision.
-            // Follow a re-saved resource only within the same repository identity.
-            RecordEnvelope? repository = model.Chain(model.Latest(pinned)).Reverse().Select(id => model.ById[id])
-                .FirstOrDefault(revision => RepositoryInstructionReview.CurrentAt(model, revision, before));
-            if (repository is null || EstateModel.BodyString(repository, "kind") != "repository" || !SameRepository(pinned, repository))
+            if (Parse(text) is not { } item || RepositoryAt(model, item.Repository, before) is not { } repository)
             {
                 problem ??= IncompleteMessage;
                 continue;
@@ -110,6 +99,22 @@ public static class InstructionReviewUpgrade
             if (problem is null or IncompleteMessage) problem = detail ?? IncompleteMessage;
         }
         return problem;
+    }
+
+    internal static IEnumerable<string> ContentAtCurrentResources(EstateModel model, RecordEnvelope request) =>
+        Content(request).Select(text => Parse(text) is { } item && RepositoryAt(model, item.Repository, null) is { } repository
+            ? Text(item with { Repository = repository.Reference }) : text);
+
+    private static RecordEnvelope? RepositoryAt(EstateModel model, RecordReference reference, RecordEnvelope? before)
+    {
+        if (!model.ById.TryGetValue(reference.Id, out RecordEnvelope? pinned) || reference != pinned.Reference) return null;
+
+        // The request pins the reviewed bytes, while a review pins the resource revision.
+        // Follow a re-saved resource only within the same repository identity.
+        RecordEnvelope? repository = model.Chain(model.Latest(pinned)).Reverse().Select(id => model.ById[id])
+            .FirstOrDefault(revision => RepositoryInstructionReview.CurrentAt(model, revision, before));
+        return repository is not null && EstateModel.BodyString(repository, "kind") == "repository" && SameRepository(pinned, repository)
+            ? repository : null;
     }
 
     private static bool SameRepository(RecordEnvelope first, RecordEnvelope current) =>

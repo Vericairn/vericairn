@@ -22,18 +22,31 @@ public sealed partial class EstateService
     private static Problem InstructionInventoryPresenceRefusal() => new("rejected", InstructionReviewUpgrade.RevisionPresenceMessage,
         [new("error", InstructionReviewUpgrade.RevisionPresenceCode, "operator-request", InstructionReviewUpgrade.RevisionPresenceMessage)]);
 
+    private bool InstructionInventoryMatches(EstateModel model, RecordEnvelope request) =>
+        InstructionReviewUpgrade.ContentAtCurrentResources(model, request).Order(StringComparer.Ordinal)
+            .SequenceEqual(InstructionInventory(model).Order(StringComparer.Ordinal), StringComparer.Ordinal);
+
+    private static string InstructionInventoryMismatch(RecordEnvelope request) =>
+        $"Upgrade request {request.Id} disagrees with the committed repository instruction inventory on this machine.";
+
+    private const string InstructionInventoryRepair =
+        "Restore the registered clones and their inventory heads, or have the migration author sign a superseding request with the exact inventory using an admitted presence-required device.";
+
     private string? InstructionClosureProblem(EstateModel model, RecordEnvelope closure)
     {
         if (closure.Type != "operator-request-close" || EstateModel.BodyString(closure, "outcome") != "done"
             || closure.Subject is not { } subject || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
             || !InstructionReviewUpgrade.IsRequest(request)) return null;
 
+        if (!InstructionInventoryMatches(model, request))
+            return $"{InstructionInventoryMismatch(request)} {InstructionInventoryRepair} Then retry the closure.";
+
         ExposureOrigins origins = runAdmission.Origins(model);
         return InstructionReviewUpgrade.ClosureProblem(model, request, closure, review =>
             origins.CanCut(review) ? null : origins.InstructionReviewProblem(review) ?? InstructionReviewUpgrade.IncompleteMessage);
     }
 
-    private static Problem RefuseInstructionClosure(AuthoredRecord record, string problem) =>
+    private static Problem RefuseInstructionRequest(AuthoredRecord record, string problem) =>
         new("rejected", problem, [new("error", "operator-request.instructions", record.RelativePath, problem)]);
 
     private static bool NeedsInstructionRequest(EstateModel model, string? from, string? to, long format, RecordEnvelope? pending) =>

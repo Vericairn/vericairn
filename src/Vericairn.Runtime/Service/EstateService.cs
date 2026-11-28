@@ -1961,10 +1961,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 if (InstructionReviewUpgrade.Applies(plan.FromPin, plan.ToPin)
                     && ExistingInstructionRequest(model, pending) is { } existing
-                    && !InstructionReviewUpgrade.Content(existing).Order(StringComparer.Ordinal)
-                        .SequenceEqual(InstructionInventory(model).Order(StringComparer.Ordinal), StringComparer.Ordinal))
+                    && !InstructionInventoryMatches(model, existing))
                 {
-                    string message = $"Upgrade request {existing.Id} disagrees with the committed repository instruction inventory on this machine. Restore the registered clones and their inventory heads, or have the migration author sign a superseding request with the exact inventory using an admitted presence-required device. Then rerun the upgrade.";
+                    string message = $"{InstructionInventoryMismatch(existing)} {InstructionInventoryRepair} Then rerun the upgrade.";
                     return (null, new Problem("refused", message,
                         [new("error", "operator-request.instructions", "operator-request", message)]));
                 }
@@ -3074,7 +3073,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             if (rejected.Findings.Any(finding => finding.Code == "operator-request.instructions")
                 && InstructionClosureProblem(current, unsigned.Envelope) is string problem
                 && problem != InstructionReviewUpgrade.IncompleteMessage)
-                return (null, RefuseInstructionClosure(unsigned, problem));
+                return (null, RefuseInstructionRequest(unsigned, problem));
             return (null, rejected);
         }
 
@@ -3474,7 +3473,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (AuthoredRecord record in records)
             {
                 if (InstructionClosureProblem(proposed, record.Envelope) is not string problem) continue;
-                if (problem != InstructionReviewUpgrade.IncompleteMessage) return RefuseInstructionClosure(record, problem);
+                if (problem != InstructionReviewUpgrade.IncompleteMessage) return RefuseInstructionRequest(record, problem);
                 if (!relevant.HasErrors) relevant.Error("operator-request.instructions", record.RelativePath, problem);
             }
 
@@ -3482,6 +3481,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 foreach (AuthoredRecord record in records)
                 {
+                    if (record.Envelope.Supersedes is null && InstructionReviewUpgrade.IsRequest(record.Envelope)
+                        && InstructionReviewUpgrade.Content(record.Envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)
+                        && !InstructionInventoryMatches(proposed, record.Envelope))
+                        return RefuseInstructionRequest(record, $"{InstructionInventoryMismatch(record.Envelope)} Use the exact inventory from the registered clones, then retry the request.");
                     if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
                         && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
                         relevant.Error("review.range-baseline", record.RelativePath,

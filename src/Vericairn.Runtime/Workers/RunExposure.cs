@@ -28,7 +28,13 @@ internal sealed class RunExposure
 
     public string? InstructionReviewUnavailable { get; set; }
 
-    internal const string InstructionReviewReconciliationRemedy = "Preview with vericairn run reconcile --settled --check. Once the recorded processes are gone, reconcile with a separately enrolled presence device that no open run lists, using DeviceSignedRecords.ReconcileRunsWithPresenceAsync. The operator's Android phone can sign once REMOTE-13 pairs it with verified presence. Without an eligible device, no batch can sign here. After reconciliation, record a new review of the named bytes.";
+    internal const string InstructionReviewReconciliationRemedy = "Preview with vericairn run reconcile --settled --check and wait until the recorded processes are gone. "
+        + "On the runtime's machine, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+        + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run. "
+        + "For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
+        + "to sign with that same locally enrolled presence device. "
+        + "The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. "
+        + "After reconciliation, record a new review of the named bytes.";
 
     internal string? InstructionReviewOriginProblem { get; set; }
 
