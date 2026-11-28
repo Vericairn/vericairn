@@ -170,6 +170,8 @@ internal static class ExecutionRecord
             {
                 string? id = confinement.Ulid("record", true);
                 string? hash = confinement.Hash("hash", true);
+                // Authoring checks an intent's body before the draft joins the estate model.
+                RecordEnvelope intent = context.Model.ById.GetValueOrDefault(context.Model.Chain(context.Record)[0]) ?? context.Record;
                 if (id is not null && context.RequireReference("execution.confinement.record", id, "harness-qualification") is { } qualification
                     && (qualification.ComputedHash != hash || !qualification.Body.TryGetProperty("confinement", out _)
                         || EstateModel.BodyString(qualification, "status") != "qualified"
@@ -180,9 +182,9 @@ internal static class ExecutionRecord
                         || native.ValueKind != JsonValueKind.Object || !native.TryGetProperty("probes", out JsonElement actual)
                         || !qualification.Body.TryGetProperty("probes", out JsonElement expected)
                         || CanonicalJson.Serialize(actual) != CanonicalJson.Serialize(expected)
-                        || !GoalRules.Before(qualification, context.Model.ById[context.Model.Chain(context.Record)[0]])
+                        || !GoalRules.Before(qualification, intent)
                         || context.Model.SupersededBy.TryGetValue(id, out string? revoked)
-                            && GoalRules.Before(context.Model.ById[revoked], context.Model.ById[context.Model.Chain(context.Record)[0]])))
+                            && GoalRules.Before(context.Model.ById[revoked], intent)))
                     confinement.Error("operation.execution", "record", "Confinement pins the qualification of this exact launcher version.");
                 confinement.NoOtherKeys();
             }
