@@ -9,6 +9,76 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class RunMcpBindingTests
 {
+    [Theory]
+    [InlineData("loopback")]
+    [InlineData("local-network")]
+    [InlineData("relay")]
+    public void RunDeviceCreationRejectsNonLocalProfilesBeforeProvisioning(string profile)
+    {
+        using var estate = new RunEstate(recordFormat: 3);
+        int devices = estate.Service.Devices().Count;
+        WriteOutcome refused = estate.Service.DeviceCreate(new(estate.Estate.BuilderId, "Run device", "file", ["embedded", profile])
+        {
+            Purpose = "run",
+        });
+
+        Assert.False(refused.Ok);
+        Assert.Contains("Run devices require", refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.Equal(devices, estate.Service.Devices().Count);
+    }
+
+    [Fact]
+    public void SettlementRemovesTheTicketAndEndsItsAuthority()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string agent = estate.Estate.BuilderId;
+        string person = estate.Estate.OperatorId;
+        string device = RunEstate.Ok(estate.Service.DeviceCreate(new(agent, "Run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(estate.Service.DeviceAdmit(new(device, person, "Admit the fixture run device.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(estate.OperatorDevice);
+        string? ticket = null;
+        estate.Service.WorkerOptions = estate.Service.WorkerOptions with
+        {
+            BeforeReadersStart = directory => ticket = File.ReadAllText(RunMcpBinding.TicketFile(directory)),
+        };
+
+        RunResponse started = estate.Start("generic", "generic", estate.Report("bound-settlement"));
+        Assert.True(started.Ok, started.Message);
+        Assert.Equal("observed-success", estate.Settled(started.Run).Status);
+        Assert.NotNull(ticket);
+        var directory = new RunDirectory(estate.Service.Session.Manifest.Estate, started.Run);
+        Assert.False(File.Exists(RunMcpBinding.TicketFile(directory)));
+        Assert.Null(estate.Service.ForRunMcp(ticket));
+    }
+
+    [Fact]
+    public void TheDaemonFilterLetsEstateReachDispatchItsWritesToTheService()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string agent = estate.Estate.BuilderId;
+        string person = estate.Estate.OperatorId;
+        string device = RunEstate.Ok(estate.Service.DeviceCreate(new(agent, "Run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(estate.Service.DeviceAdmit(new(device, person, "Admit the fixture run device.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(estate.OperatorDevice);
+        var admitted = RunAdmissionServiceTests.Prepare(estate, RunAdmissionServiceTests.Admission(estate, new object()));
+        string ticket = File.ReadAllText(RunMcpBinding.TicketFile(admitted.Directory));
+
+        foreach (string route in new[]
+        {
+            "POST /v1/work/review", "POST /v1/goals", "POST /v1/goals/{id}/activate", "POST /v1/goals/{id}/step",
+            "POST /v1/prompts", "POST /v1/prompts/use", "POST /v1/prompts/copy", "POST /v1/prompts/preferences",
+        })
+        {
+            var result = estate.Service.ForRunMcpOperation(ticket, route);
+            using IDisposable? scope = result.Scope;
+            Assert.True(result.Problem is null, route + " was stopped at the binding filter.");
+            Assert.NotNull(scope);
+            Assert.Equal(admitted.Run, estate.Service.Health().BoundRun);
+        }
+
+        Assert.Equal("mcp.binding", estate.Service.ForRunMcpOperation(ticket, "POST /v1/devices").Problem?.Code);
+    }
+
     [Fact]
     public void BriefReachBindsTheExactRunAndDeviceAndServesOnlyPinsAndItsWrites()
     {

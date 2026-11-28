@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -45,5 +46,11 @@ public sealed partial class EstateService
             if (receipt is not null) File.Delete(receipt);
             throw;
         }
+
+        if (envelope is { Type: "operation", Supersedes: string prior }
+            && EstateModel.BodyString(envelope, "action") == OperationType.AgentRun
+            && EstateModel.BodyString(envelope, "status") is "observed-success" or "known-failure" or "canceled"
+            && model.ById.TryGetValue(prior, out RecordEnvelope? previous))
+            RunMcpBinding.RemoveTicket(session.Manifest.Estate, model.Chain(previous)[0]);
     }
 }

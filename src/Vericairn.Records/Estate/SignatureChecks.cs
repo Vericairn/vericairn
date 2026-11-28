@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Estate;
@@ -99,6 +100,22 @@ public static class SignatureChecks
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(record);
         return model.Trust.Authentic(record);
+    }
+
+    internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?> reportedPresence)
+    {
+        if (!GoalRules.IsPerson(model, record.By)) return false;
+        return record.Signatures.Count > 0 && record.Signatures.All(signature =>
+        {
+            if (!model.ById.TryGetValue(signature.Device, out var device)) return false;
+            // A rename or rotation can leave several historical revisions. Judge the key that actually verified this signature.
+            byte[] digest = RecordSigning.Digest(record.ComputedHash);
+            RecordEnvelope[] verifying = model.Chain(model.Latest(device)).Select(id => model.ById[id])
+                .Where(revision => EstateModel.BodyString(revision, "publicKey") is string key
+                    && RecordSigning.Verify(key, digest, signature.Signature)).ToArray();
+            return verifying.Length != 0 && verifying.All(revision => reportedPresence(revision) == "required"
+                && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(revision, "custody") ?? ""));
+        });
     }
 
     /// <summary>True when the id names a recovery device, one whose key is kept offline for emergency access.</summary>

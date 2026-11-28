@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -31,8 +32,11 @@ public sealed partial class GitWorktreeWorkspaces
 
     private static WorkspaceInstructions ReadInstructions(string repository, string commit)
     {
+        const int treeLimit = 100_000;
+        const int fileLimit = 1024 * 1024;
+        const int totalLimit = 8 * 1024 * 1024;
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        var error = new WorkspaceInstructions(files, "The commit's instruction files could not be completely inspected.");
+        var error = new WorkspaceInstructions(files, "The commit's instruction files could not be completely inspected. Verify that the registered clone contains the complete commit, or register a complete clone. If the tree listing exceeds the inspection budget, select a commit with a smaller tree.");
         try
         {
             if (!Patterns.GitObjectId.IsMatch(commit)) return error;
@@ -40,32 +44,50 @@ public sealed partial class GitWorktreeWorkspaces
             var clock = Stopwatch.StartNew();
             if (GitFileSource.RunIsolated(view, repository, out byte[] tree, "ls-tree", "-r", "-t", "-z", "--full-tree", commit) != 0)
                 return error;
-            string[] entries = new UTF8Encoding(false, true).GetString(tree).Split('\0', StringSplitOptions.RemoveEmptyEntries);
-            if (entries.Length > 100000) return error;
             var objectsByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string entry in entries)
+            ReadOnlySpan<byte> treeBytes = tree;
+            int count = 0;
+            foreach (Range record in treeBytes.Split((byte)0))
             {
-                int tab = entry.IndexOf('\t', StringComparison.Ordinal);
+                ReadOnlySpan<byte> entry = treeBytes[record];
+                if (entry.IsEmpty) continue;
+                if (++count > treeLimit)
+                    return new(files, "The commit exceeds the 100,000-entry tree limit, including directories. Select a workspace base with at most 100,000 tree entries, or commit a smaller tree.");
+
+                int tab = entry.IndexOf((byte)'\t');
                 if (tab <= 0) return error;
-                string path = entry[(tab + 1)..];
-                if (!RepositoryInstructionReview.IsInstruction(path)) continue;
-                string[] metadata = entry[..tab].Split(' ');
-                if (!RepositoryInstructionReview.ValidPath(path) || metadata.Length != 3
-                    || metadata[0] is not ("100644" or "100755") || metadata[1] != "blob"
-                    || !Patterns.GitObjectId.IsMatch(metadata[2]) || !objectsByPath.TryAdd(path, metadata[2])
-                    || objectsByPath.Count > RepositoryInstructionReview.MaximumFiles)
-                    return new(files, "An instruction file is ambiguous, exceeds the inventory limit, or is not a regular committed file.");
+                ReadOnlySpan<byte> pathBytes = entry[(tab + 1)..];
+                // Git paths are bytes. Only an instruction leaf needs a path that can be represented in a review.
+                string leaf = Encoding.UTF8.GetString(pathBytes[(pathBytes.LastIndexOf((byte)'/') + 1)..]);
+                if (!RepositoryInstructionReview.IsInstruction(leaf)) continue;
+                string path = Encoding.UTF8.GetString(pathBytes);
+                string quotedPath = JsonSerializer.Serialize(path);
+                if (!RepositoryInstructionReview.ValidPath(path))
+                    return new(files, $"The committed instruction path {quotedPath} is invalid. Rename it to a valid UTF-8 repository-relative path of at most 400 characters and commit the fix.");
+
+                string[] metadata = Encoding.ASCII.GetString(entry[..tab]).Split(' ');
+                if (metadata.Length != 3 || !Patterns.GitObjectId.IsMatch(metadata[2])) return error;
+                if (metadata[0] is not ("100644" or "100755") || metadata[1] != "blob")
+                    return new(files, $"The committed instruction path {quotedPath} is not a regular file. Replace it with a regular file or remove it, and commit the fix.");
+                if (!objectsByPath.TryAdd(path, metadata[2]))
+                    return new(files, $"The committed instruction path {quotedPath} collides with another instruction path when compared without case. Rename or remove a conflicting file and commit the fix.");
+                if (objectsByPath.Count > RepositoryInstructionReview.MaximumFiles)
+                    return new(files, $"The commit exceeds the {RepositoryInstructionReview.MaximumFiles}-instruction-file limit. Consolidate or remove instruction files and commit the fix.");
             }
             if (objectsByPath.Count == 0) return new(files, null);
 
             using GitBlobBatch? reader = GitBlobBatch.Start(repository, view);
             if (reader is null) return error;
-            long remaining = 8 * 1024 * 1024;
+            long remaining = totalLimit;
             foreach ((string path, string id) in objectsByPath.OrderBy(item => item.Key, StringComparer.Ordinal))
             {
                 TimeSpan time = TimeSpan.FromSeconds(30) - clock.Elapsed;
-                if (time <= TimeSpan.Zero || reader.Read(id, Math.Min(1048576, remaining), time) is not byte[] bytes)
-                    return error;
+                if (time <= TimeSpan.Zero) return error;
+                string quotedPath = JsonSerializer.Serialize(path);
+                if (reader.Read(id, Math.Min(fileLimit, remaining), time, out bool oversized) is not byte[] bytes)
+                    return oversized
+                        ? new(files, $"The committed instruction file {quotedPath} exceeds 1 MiB or takes the inventory over 8 MiB. Shorten or remove instruction files and commit the fix.")
+                        : error;
                 remaining -= bytes.Length;
                 files.Add(path, bytes);
             }
@@ -87,9 +109,10 @@ public sealed partial class GitWorktreeWorkspaces
             int delimiter = fingerprint.IndexOf(':', StringComparison.Ordinal);
             if (delimiter < 0 || fingerprint.StartsWith("link:", StringComparison.Ordinal)
                 || !expected.TryGetValue(path, out string? hash) || !hash.Equals("sha256:" + fingerprint[(delimiter + 1)..], StringComparison.OrdinalIgnoreCase))
-                return "The prepared workspace's instruction files differ from the reviewed commit. Restore the exact reviewed bytes before starting a run.";
+                return $"The prepared workspace's instruction files differ from the reviewed commit at {JsonSerializer.Serialize(path)}. "
+                    + "Remove any checkout conversion of that file from .gitattributes and commit the fix. Correct any setup command that changes instruction files, then prepare a fresh checkout.";
             seen.Add(path);
         }
-        return seen.Count == expected.Count ? null : "The prepared workspace is missing instruction files from the reviewed commit.";
+        return seen.Count == expected.Count ? null : "The prepared workspace is missing instruction files from the reviewed commit. Correct any setup command that removes them, then prepare a fresh checkout.";
     }
 }

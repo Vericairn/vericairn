@@ -96,8 +96,11 @@ public class SourceProgramIsolationTests
             string @base = probe.Git("rev-parse", "HEAD");
             File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "the exact review text\n");
             byte[] instructions = "Run the package tests.\n"u8.ToArray();
-            File.WriteAllBytes(Path.Combine(probe.Repository, "AGENTS.md"), instructions);
-            probe.Git("add", "widget.dat", "AGENTS.md");
+            const string instructionPath = "example \u202E/AGENTS.md";
+            string instructionsFile = Path.Combine(probe.Repository, instructionPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(instructionsFile)!);
+            File.WriteAllBytes(instructionsFile, instructions);
+            probe.Git("add", "widget.dat", instructionPath);
             probe.Git("commit", "-qm", "Review this exact change");
             string head = probe.Git("rev-parse", "HEAD");
             var resource = CliHarness.Ok("--estate", root, "--json", "sources", "adopt", probe.Repository,
@@ -123,10 +126,13 @@ public class SourceProgramIsolationTests
             var files = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--instructions", "--head", head).Json;
             Assert.Equal($"resource:{id}:{hash}", files.GetProperty("subject").GetString());
             var pin = Assert.Single(files.GetProperty("files").EnumerateArray());
-            Assert.Equal("AGENTS.md", pin.GetProperty("path").GetString());
+            Assert.Equal(instructionPath, pin.GetProperty("path").GetString());
             Assert.Equal(head, pin.GetProperty("commit").GetString());
             Assert.Equal(ContentHash.Sha256(instructions), pin.GetProperty("hash").GetString());
             Assert.Equal(instructions, Assert.Single(files.GetProperty("rendering").EnumerateArray()).GetProperty("bytes").GetBytesFromBase64());
+            string rendered = CliHarness.Ok("--estate", root, "sources", "render-review", id, "--instructions", "--head", head).Out;
+            Assert.Contains(System.Text.Json.JsonSerializer.Serialize(instructionPath), rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain(instructionPath, rendered, StringComparison.Ordinal);
             var baseline = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--head", head).Json;
             Assert.Equal(head, baseline.GetProperty("range").GetProperty("head").GetString());
             var refusal = CliHarness.Run("--estate", root, "sources", "render-review", id, "--head", later);

@@ -14,9 +14,11 @@ internal sealed class WorkerQualifyCommand : Command
         var qualifyLauncher = new Option<string>("--launcher") { Description = "The native launcher: codex or claude-code.", Required = true };
         var qualifyBy = new Option<string>("--by") { Description = "A human operator or human explicitly granted the qualify scope; never an agent.", Required = true };
         var qualifySettings = new Option<string[]>("--setting") { Description = "Local launcher setting as name=value, including command=<executable or JSON array>; repeatable. Values are never recorded.", AllowMultipleArgumentsPerToken = false };
+        var requireConfinement = new Option<bool>("--confinement") { Description = "Refuse unless the installed harness establishes confinement on this platform." };
         Options.Add(qualifyLauncher);
         Options.Add(qualifyBy);
         Options.Add(qualifySettings);
-        SetAction(parseResult => operations.WorkerQualify(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(qualifyLauncher)!, parseResult.GetValue(qualifyBy)!, parseResult.GetValue(qualifySettings) ?? [], parseResult.GetValue(context.JsonOption)));
+        Options.Add(requireConfinement);
+        SetAction(parseResult => operations.WorkerQualify(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(qualifyLauncher)!, parseResult.GetValue(qualifyBy)!, parseResult.GetValue(qualifySettings) ?? [], parseResult.GetValue(context.JsonOption), parseResult.GetValue(requireConfinement)));
     }
 }
