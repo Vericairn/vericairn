@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Vericairn.Records.Processes;
+
+/// <summary>Opens ordinary files and traverses directories without following links.</summary>
+internal static partial class RegularFileHandle
+{
+    internal const int DirectoryMode = 0x4000;
+    internal const int RegularMode = 0x8000;
+    private const int SymbolicLinkMode = 0xa000;
+    private const int FileTypeMask = 0xf000;
+
+    internal static bool SafeName(string name) => name.Length > 0 && name is not ("." or "..")
+        && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
+        && (!OperatingSystem.IsWindows() || name[^1] is not ('.' or ' '));
+
+    internal static OpenedDirectory OpenRoot(string root)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (OperatingSystem.IsMacOS()) full = ResolveMacSystemAlias(full);
+        string filesystem = Path.GetPathRoot(full)!;
+        bool windows = OperatingSystem.IsWindows();
+        var current = new OpenedDirectory(filesystem, windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem));
+        try
+        {
+            // The caller resolved the selected boundary. Pin its full ancestry so a newly introduced link above it is refused too.
+            foreach (string component in full[filesystem.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                OpenedDirectory child = current.OpenDirectory(component, retainParent: windows);
+                if (!windows) current.Dispose();
+                current = child;
+            }
+            return current;
+        }
+        catch
+        {
+            current.Dispose();
+            throw;
+        }
+    }
+
+    private static string ResolveMacSystemAlias(string full)
+    {
+        // macOS supplies these aliases even for paths created by the system temporary directory API.
+        int end = full.IndexOf('/', 1);
+        string alias = end < 0 ? full : full[..end];
+        if (alias is not ("/etc" or "/tmp" or "/var")) return full;
+        string physical = "/private" + alias;
+        string? target = new DirectoryInfo(alias).LinkTarget;
+        return target == physical || target == physical[1..] ? "/private" + full : full;
+    }
+
+    /// <summary>Refuses links at the final component of a path whose parents the caller observes separately.</summary>
+    internal static SafeFileHandle Open(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (OperatingSystem.IsWindows()) return OpenWindows(full, directory: false, fileShare: 7);
+        RequireRegular(ClassifyUnix(-1, full, full), singleLink: false);
+        return OpenUnixFile(-1, full, full, singleLink: false, out _);
+    }
+
+    internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null) : IDisposable
+    {
+        private int Descriptor => handle.DangerousGetHandle().ToInt32();
+
+        private string FullPath => path;
+
+        internal bool HasEntry(string leaf)
+        {
+            try { _ = Classify(leaf); return true; }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        }
+
+        internal Entry Classify(string leaf)
+        {
+            string full = Path.Combine(path, leaf);
+            if (OperatingSystem.IsWindows())
+            {
+                FileAttributes attributes = File.GetAttributes(full);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) throw new LinkRefusedException(full);
+                return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1);
+            }
+
+            return ClassifyUnix(Descriptor, leaf, full);
+        }
+
+        internal OpenedDirectory OpenDirectory(string leaf, bool retainParent = false)
+        {
+            string child = Path.Combine(path, leaf);
+            return new OpenedDirectory(child, OperatingSystem.IsWindows() ? OpenWindows(child, directory: true) : OpenUnix(Descriptor, leaf, directory: true, child),
+                retainParent ? this : null);
+        }
+
+        internal SafeFileHandle OpenFile(string leaf, Entry before, out int mode, bool singleLink = true)
+        {
+            RequireRegular(before, singleLink);
+            string full = Path.Combine(path, leaf);
+            if (!OperatingSystem.IsWindows()) return OpenUnixFile(Descriptor, leaf, full, singleLink, out mode);
+            mode = RegularMode;
+            return OpenWindows(full, directory: false, singleLink: singleLink);
+        }
+
+        internal IEnumerable<string> Names()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // Ancestor directory handles stay open without delete sharing while their children are opened.
+                foreach (string entry in Directory.EnumerateFileSystemEntries(path))
+                    yield return Path.GetFileName(entry);
+                yield break;
+            }
+
+            // Open "." relative to the pinned directory for enumeration. fdopendir takes ownership of this second descriptor.
+            int descriptor = openat(Descriptor, ".", UnixOpenFlags(directory: true));
+            if (descriptor < 0) throw NativeFailure("the directory could not be opened for enumeration.");
+            nint directory = MacIntel ? FdOpenDirMac(descriptor) : fdopendir(descriptor);
+            if (directory == 0)
+            {
+                int error = Marshal.GetLastPInvokeError();
+                _ = close(descriptor);
+                throw new IOException("the directory could not be enumerated.", new System.ComponentModel.Win32Exception(error));
+            }
+            try
+            {
+                while (true)
+                {
+                    nint entry = MacIntel ? ReadDirMac(directory) : readdir(directory);
+                    if (entry == 0)
+                    {
+                        if (Marshal.GetLastPInvokeError() != 0) throw NativeFailure("the directory could not be completely enumerated.");
+                        break;
+                    }
+                    // Darwin's 64-bit dirent adds a 16-bit d_namlen before d_type. Both platforms NUL-terminate d_name.
+                    string leaf = Marshal.PtrToStringUTF8(entry + (OperatingSystem.IsMacOS() ? 21 : 19))!;
+                    if (leaf is not ("." or "..")) yield return leaf;
+                }
+            }
+            finally
+            {
+                _ = closedir(directory);
+            }
+        }
+
+        public void Dispose()
+        {
+            handle.Dispose();
+            parent?.Dispose();
+        }
+    }
+
+    private static bool MacIntel => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+
+    internal readonly record struct Entry(int Mode, ulong Links)
+    {
+        internal int Type => Mode & FileTypeMask;
+    }
+
+    private static void RequireRegular(Entry entry, bool singleLink)
+    {
+        if (entry.Type != RegularMode) throw new IOException("the entry is a symbolic link or another kind of non-regular file.");
+        if (singleLink && entry.Links != 1) throw new HardLinkedFileException();
+    }
+
+    internal sealed class HardLinkedFileException() : IOException("hard links are refused.");
+
+    internal sealed class LinkRefusedException(string path) : IOException("symbolic links and reparse points are refused.")
+    {
+        internal string Path { get; } = path;
+    }
+
+    // Native stat layout on supported 64-bit platforms. Only mode and link count are used.
+    private static Entry Stat(byte[] stat)
+    {
+        if (OperatingSystem.IsMacOS()) return new Entry(BitConverter.ToUInt16(stat, 4), BitConverter.ToUInt16(stat, 6));
+        return RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.Arm64 => new Entry(BitConverter.ToUInt16(stat, 16), BitConverter.ToUInt32(stat, 20)),
+            Architecture.X64 => new Entry(BitConverter.ToUInt16(stat, 24), BitConverter.ToUInt64(stat, 16)),
+            _ => throw new IOException("this architecture cannot safely classify repository files."),
+        };
+    }
+
+    private static Entry ClassifyUnix(int parent, string name, string full)
+    {
+        byte[] stat = new byte[256];
+        int flags = OperatingSystem.IsMacOS() ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
+        int result = MacIntel ? FstatAtMac(parent, name, stat, flags) : fstatat(parent, name, stat, flags);
+        if (result != 0) throw OpenFailure(Marshal.GetLastPInvokeError(), full, "the file could not be classified without following links.");
+        Entry entry = Stat(stat);
+        if (entry.Type == SymbolicLinkMode) throw new LinkRefusedException(full);
+        return entry;
+    }
+
+    private static SafeFileHandle OpenUnixFile(int parent, string name, string full, bool singleLink, out int mode)
+    {
+        SafeFileHandle file = OpenUnix(parent, name, directory: false, full);
+        try
+        {
+            byte[] stat = new byte[256];
+            int result = MacIntel ? FstatMac(file, stat) : fstat(file, stat);
+            if (result != 0) throw NativeFailure("the opened file could not be classified.");
+            Entry current = Stat(stat);
+            RequireRegular(current, singleLink);
+            mode = current.Mode;
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    private static SafeFileHandle OpenUnix(int parent, string name, bool directory, string full)
+    {
+        int descriptor = openat(parent, name, UnixOpenFlags(directory));
+        if (descriptor >= 0) return new SafeFileHandle(descriptor, ownsHandle: true);
+        int error = Marshal.GetLastPInvokeError();
+        int linkLoop = OperatingSystem.IsMacOS() ? 62 : 40; // ELOOP
+        if (error == linkLoop) throw new LinkRefusedException(full);
+        // On Linux, O_DIRECTORY can take precedence over the no-follow error.
+        if (directory && error == 20) _ = ClassifyUnix(parent, name, full); // ENOTDIR
+        throw OpenFailure(error, full, directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.");
+    }
+
+    private static int UnixOpenFlags(bool directory)
+    {
+        // Native O_RDONLY is zero on all supported platforms. The other bits come from XNU's sys/fcntl.h
+        // and the Linux UAPI asm/fcntl.h for the running process architecture.
+        const int readOnly = 0;
+        (int noFollow, int closeOnExec, int directoryOnly, int nonBlock, int noControllingTerminal) =
+            (OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(), RuntimeInformation.ProcessArchitecture) switch
+            {
+                (true, _, Architecture.X64 or Architecture.Arm64) => (0x100, 0x01000000, 0x100000, 0x4, 0x20000),
+                (_, true, Architecture.X64) => (0x20000, 0x80000, 0x10000, 0x800, 0x100),
+                (_, true, Architecture.Arm64) => (0x8000, 0x80000, 0x4000, 0x800, 0x100),
+                _ => throw new IOException("this platform cannot safely open repository files."),
+            };
+        return readOnly | noFollow | closeOnExec | (directory ? directoryOnly : nonBlock | noControllingTerminal);
+    }
+
+    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1)
+    {
+        const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
+        SafeFileHandle handle = CreateFileW(ExtendedWindowsPath(path),
+            directory ? 0x81u : 0x80000000u, directory ? 3u : fileShare, 0, 3, openReparsePoint | (directory ? backupSemantics : 0u), 0);
+        string error = directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.";
+        try
+        {
+            if (handle.IsInvalid) throw OpenFailure(Marshal.GetLastPInvokeError(), path, error);
+            if (GetFileType(handle) != 1 || !GetFileInformationByHandle(handle, out WindowsFileInfo info)) throw NativeFailure(error);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0) throw new LinkRefusedException(path);
+            if ((info.Attributes & FileAttributes.Directory) != (directory ? FileAttributes.Directory : 0)) throw new IOException(error);
+            if (singleLink && info.Links != 1) throw new HardLinkedFileException();
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    internal static string ExtendedWindowsPath(string full) =>
+        full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full
+            : full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+
+    private static IOException OpenFailure(int error, string path, string detail) => error switch
+    {
+        2 => new FileNotFoundException("the entry is absent.", path), // ENOENT / ERROR_FILE_NOT_FOUND
+        3 when OperatingSystem.IsWindows() => new DirectoryNotFoundException("the directory is absent."), // ERROR_PATH_NOT_FOUND
+        _ => new IOException(detail, new System.ComponentModel.Win32Exception(error)),
+    };
+
+    private static IOException NativeFailure(string detail) =>
+        new(detail, new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowsFileInfo
+    {
+        public FileAttributes Attributes;
+        public uint CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+#pragma warning disable SYSLIB1054 // The project does not use unsafe code.
+#pragma warning disable CA2101 // Explicit UTF-8 Unix paths and Unicode Windows paths.
+    [DllImport("libc", SetLastError = true)] private static extern int openat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int close(int descriptor);
+    [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
+    [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)] private static extern int FstatMac(SafeFileHandle file, [Out] byte[] stat);
+    [DllImport("libc", SetLastError = true)] private static extern int fstatat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
+    [DllImport("libc", EntryPoint = "fstatat$INODE64", SetLastError = true)] private static extern int FstatAtMac(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern nint fdopendir(int descriptor);
+    [DllImport("libc", EntryPoint = "fdopendir$INODE64", SetLastError = true)] private static extern nint FdOpenDirMac(int descriptor);
+    [DllImport("libc", SetLastError = true)] private static extern nint readdir(nint directory);
+    [DllImport("libc", EntryPoint = "readdir$INODE64", SetLastError = true)] private static extern nint ReadDirMac(nint directory);
+    [DllImport("libc")] private static extern int closedir(nint directory);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint creation, uint flags, nint template);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(SafeFileHandle handle);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out WindowsFileInfo info);
+#pragma warning restore CA2101
+#pragma warning restore SYSLIB1054
+}
