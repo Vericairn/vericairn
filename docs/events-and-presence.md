@@ -141,12 +141,13 @@ within each priority. The phone queues an early live alert and posts waiting ale
 available in the rolling two-minute allowance. It clamps future allowance timestamps to the
 current time on startup, on resume and on system clock changes the platform reports.
 
-A forward clock jump across closing can raise a provisional miss. If the clock is corrected to
-before closing, the daemon withdraws that provisional miss. An already posted system alert can
-remain in the phone's notification history. Remote removes the withdrawn notice from its list and
-a tap checks the current Attention state. If the window later closes unattended after a withdrawal,
-the genuine miss has the same window occurrence and a fresh event key. A confirmed miss keeps its
-event key through later clock corrections.
+A forward clock jump across closing can raise a provisional miss. After sleep or a forward jump,
+the daemon uses wall time to confirm closing once it advances in step with the monotonic clock again.
+A restart starts a fresh clock comparison. A correction back across closing can withdraw a
+provisional miss. An already posted system alert can remain in the phone's notification history.
+Remote removes the withdrawn notice from its list and a tap checks the current Attention state.
+If the window later closes unattended after a withdrawal, the genuine miss has the same window
+occurrence and a fresh event key. A confirmed miss keeps its event key through later clock corrections.
 
 Human status shows the reminder text with its UTC window and scheduled zone. The Attention
 API exposes the exact source revision, delivery attempts, and the recipient's acknowledgement.

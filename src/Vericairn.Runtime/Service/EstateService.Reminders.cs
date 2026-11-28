@@ -23,7 +23,7 @@ public sealed partial class EstateService
     private static readonly TimeSpan ReminderDeliveryGrace = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ReminderClockTolerance = TimeSpan.FromSeconds(1);
     private readonly ConcurrentDictionary<string, byte> remindersReadOverNetwork = new(StringComparer.Ordinal);
-    private ReminderClockSample? reminderClockBaseline;
+    private ReminderClockSample? reminderClockSample;
 
     internal void ObserveReminderRead(string key, string kind, string subjectType, string? profile)
     {
@@ -48,10 +48,10 @@ public sealed partial class EstateService
 
     private sealed record ReminderAttempt(string Epoch, DateTimeOffset ObservedAt, bool Committed = false);
 
-    private sealed record ReminderClockSample(DateTimeOffset WallTime, long Timestamp);
+    private sealed record ReminderClockSample(DateTimeOffset WallTime, long Timestamp, DateTimeOffset ConfirmedTime);
 
     private sealed record ReminderNotice(string Kind, DateTimeOffset Due, List<ReminderAttempt> Attempts, bool NetworkRead = false,
-        int Generation = 0, bool ClosingConfirmed = false, ReminderClockSample? ProvisionalClock = null)
+        int Generation = 0, bool ClosingConfirmed = false)
     {
         internal string Name => Kind + "/" + Due.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) +
             (Generation == 0 ? string.Empty : "/" + Generation.ToString(CultureInfo.InvariantCulture));
@@ -162,20 +162,29 @@ public sealed partial class EstateService
         }
     }
 
-    private DateTimeOffset ReminderTimeConfirmedByElapsedTime(DateTimeOffset now, long clockStamp)
+    private (DateTimeOffset ConfirmedTime, bool ElapsedObserved) ObserveReminderClock(DateTimeOffset now, long clockStamp)
     {
-        if (reminderClockBaseline is { } baseline)
+        DateTimeOffset confirmedTime = now;
+        bool elapsedObserved = false;
+        if (reminderClockSample is { } sample && clockStamp >= sample.Timestamp)
         {
-            // A machine restart can reset the monotonic clock. Start measuring again from the saved wall time.
-            if (clockStamp < baseline.Timestamp)
-                reminderClockBaseline = baseline = baseline with { Timestamp = clockStamp };
-            TimeSpan elapsed = eventClock.GetElapsedTime(baseline.Timestamp, clockStamp);
-            if (now - baseline.WallTime - elapsed > ReminderClockTolerance)
-                return baseline.WallTime + elapsed;
+            TimeSpan elapsed = eventClock.GetElapsedTime(sample.Timestamp, clockStamp);
+            elapsedObserved = elapsed >= ReminderClockTolerance;
+            DateTimeOffset projected = sample.ConfirmedTime + elapsed;
+            if (now > projected && (now - sample.WallTime - elapsed).Duration() > ReminderClockTolerance)
+            {
+                // Keep the elapsed-time estimate on this pass, and measure recovery from the new wall time.
+                confirmedTime = projected;
+            }
+            else if (!elapsedObserved && (now >= sample.WallTime || now > projected))
+            {
+                // Accumulate a full observation interval, including brief corrections that are still ahead of the estimate.
+                return (sample.ConfirmedTime < sample.WallTime && projected < now ? projected : now, false);
+            }
         }
 
-        reminderClockBaseline = new(now, clockStamp);
-        return now;
+        reminderClockSample = new(now, clockStamp, confirmedTime);
+        return (confirmedTime, elapsedObserved);
     }
 
     private (List<PendingEvent> Pending, Action Committed) ReminderEvents(EstateModel model, DateTimeOffset now, long clockStamp, EventJournal events)
@@ -186,11 +195,7 @@ public sealed partial class EstateService
         var windows = FlowReminderWindows(model, now, estateOperator, errors).Concat(DutyReminderWindows(model, now, estateOperator, errors))
             .ToDictionary(window => window.Occurrence, StringComparer.Ordinal);
         Dictionary<string, KeptWindow> kept = ReadReminders();
-        // A runtime restarted while the wall clock is still fast must judge an existing provisional miss
-        // against the earlier sample before trusting its first wall-clock reading.
-        reminderClockBaseline ??= kept.Values.SelectMany(state => state.Notices.Values)
-            .Select(notice => notice.ProvisionalClock).OfType<ReminderClockSample>().MaxBy(sample => sample.Timestamp);
-        DateTimeOffset confirmedTime = ReminderTimeConfirmedByElapsedTime(now, clockStamp);
+        (DateTimeOffset confirmedTime, bool elapsedObserved) = ObserveReminderClock(now, clockStamp);
         var pending = new List<PendingEvent>();
         var attempted = new List<ReminderNotice>();
         var withdrawn = new List<string>();
@@ -311,13 +316,15 @@ public sealed partial class EstateService
 
                 bool closingConfirmed = kind == ReminderMissed && confirmedTime >= window.Closing;
                 var notice = new ReminderNotice(kind, due, [], Generation: kind == ReminderMissed ? state.MissedGeneration : 0,
-                    ClosingConfirmed: closingConfirmed, ProvisionalClock: kind == ReminderMissed && !closingConfirmed ? reminderClockBaseline : null);
+                    ClosingConfirmed: closingConfirmed);
                 if (!state.Notices.TryAdd(notice.Name, notice))
                 {
                     notice = state.Notices[notice.Name];
-                    if (closingConfirmed && !notice.ClosingConfirmed)
+                    // A fresh wall-clock reading after restart is enough for new misses. Existing provisional misses
+                    // still need elapsed-time evidence before they can survive a correction.
+                    if (closingConfirmed && elapsedObserved && !notice.ClosingConfirmed)
                     {
-                        notice = notice with { ClosingConfirmed = true, ProvisionalClock = null };
+                        notice = notice with { ClosingConfirmed = true };
                         state.Notices[notice.Name] = notice;
                         changed = true;
                     }

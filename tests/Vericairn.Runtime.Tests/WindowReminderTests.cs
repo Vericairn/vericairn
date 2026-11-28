@@ -218,6 +218,76 @@ public sealed class WindowReminderTests
     }
 
     [Theory]
+    [InlineData(60)]
+    [InlineData(10)]
+    public void AStableClockAfterSleepConfirmsTheMiss(int sleepMinutes)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        TimeSpan sleep = TimeSpan.FromMinutes(sleepMinutes);
+        var clock = new ReminderClock(Utc("12:00:00") - sleep);
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        // Sleep advances the wall clock alone. Wake five hours before closing and then resume normal passes.
+        clock.Now += sleep;
+        service.DeriveEvents();
+        clock.Advance(TimeSpan.FromHours(5) - TimeSpan.FromSeconds(5));
+        service.DeriveEvents();
+        clock.Advance(TimeSpan.FromSeconds(10));
+        EventEnvelope missed = Assert.Single(service.Events(after: before, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+        Assert.Equal(("raised", "2026-10-16T17:00:05Z"), (missed.Change, missed.At));
+
+        clock.Now = Utc("16:59:59");
+        Assert.DoesNotContain(Reminders(service, principal), item => item.State == "missed");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal(missed.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
+        Assert.DoesNotContain(service.Events(after: missed.Cursor, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+    }
+
+    [Fact]
+    public void ANewProcessDoesNotUseAnEarlierProvisionalClockForTheNextWindow()
+    {
+        using var fixture = new FlowFixture(FlowFixture.Timed(When("17:00"), reserved: true));
+        fixture.Marked("PREPARED");
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        var oldClock = new ReminderClock(Utc("16:30:00"));
+        EventEnvelope provisional;
+
+        using (EstateService service = Open(fixture, journalPath, oldClock))
+        {
+            string before = service.AttentionGet(principal).EventsCursor!;
+            oldClock.Now = Utc("17:00:05");
+            provisional = Assert.Single(service.Events(after: before, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+
+            // Reopen an earlier-format outbox that kept a monotonic sample with each provisional miss.
+            JsonObject outbox = JsonNode.Parse(service.Session.Live.Meta("reminders:1")!)!.AsObject();
+            JsonObject notices = Assert.Single(outbox).Value!["notices"]!.AsObject();
+            JsonObject saved = Assert.Single(notices.Select(pair => pair.Value!.AsObject()), item => item["kind"]!.GetValue<string>() == "reminder-missed");
+            saved["provisionalClock"] = new JsonObject { ["wallTime"] = "2026-10-16T16:30:00Z", ["timestamp"] = 0 };
+            service.Session.Live.SetMeta("reminders:1", outbox.ToJsonString());
+        }
+
+        fixture.Estate.SetClock(Utc("17:15:00"));
+        var options = new JsonObject { ["when.timed"] = When("18:00").ToJsonString() };
+        RecordEnvelope revised = fixture.Add("goal", fixture.GoalBody(options), supersedes: fixture.Goal.Id);
+        fixture.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activate the revised window." }, subject: revised.Reference);
+
+        var clock = new ReminderClock(Utc("18:00:05"));
+        using EstateService restarted = Open(fixture, journalPath, clock);
+        EventEnvelope missed = Assert.Single(restarted.Events(after: provisional.Cursor, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+        Assert.Equal("raised", missed.Change);
+        Assert.NotEqual(provisional.Subject, missed.Subject);
+
+        clock.Now = Utc("17:59:59");
+        restarted.DeriveEvents();
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal(missed.Key, Assert.Single(Reminders(restarted, principal), item => item.State == "missed").Reminder!.EventKey);
+        Assert.DoesNotContain(restarted.Events(after: missed.Cursor, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
