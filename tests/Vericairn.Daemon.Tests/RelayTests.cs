@@ -353,6 +353,8 @@ public partial class RelayTests
         private long written;
         private long read;
 
+        internal bool Rewritten { get; private set; }
+
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => true;
@@ -369,7 +371,11 @@ public partial class RelayTests
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             int count = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (!sent && read <= offset && offset < read + count) buffer.Span[(int)(offset - read)] ^= 0x01;
+            if (!sent && read <= offset && offset < read + count)
+            {
+                buffer.Span[(int)(offset - read)] ^= 0x01;
+                Rewritten = true;
+            }
             read += count;
             return count;
         }
@@ -380,6 +386,7 @@ public partial class RelayTests
             {
                 byte[] copy = buffer.ToArray();
                 copy[offset - written] ^= 0x01;
+                Rewritten = true;
                 buffer = copy;
             }
 
