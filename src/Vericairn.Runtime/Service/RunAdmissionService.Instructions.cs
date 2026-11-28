@@ -41,7 +41,7 @@ internal sealed partial class RunAdmissionService
 
         var inventories = new Dictionary<string, WorkspaceInstructions>(StringComparer.Ordinal) { [head] = inventory };
         var approvals = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
-        foreach ((RecordEnvelope review, RepositoryInstructionReview file) in RepositoryInstructionReview.Passing(model, repository, canCut: canCut))
+        foreach ((RecordEnvelope review, RepositoryInstructionReview file) in RepositoryInstructionReview.Passing(model, repository, before: null, canCut: canCut))
         {
             if (approvals.ContainsKey(file.Path) || hashes.GetValueOrDefault(file.Path) != file.Hash
                 || !history.Parents.ContainsKey(file.Commit)) continue;

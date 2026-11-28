@@ -31,9 +31,6 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         RecordEnvelope? before = null) => Passing(model, repository, before, null);
 
     internal static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
-        Func<RecordEnvelope, bool>? canCut) => Passing(model, repository, null, canCut);
-
-    private static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
         RecordEnvelope? before, Func<RecordEnvelope, bool>? canCut)
     {
         if (!CurrentAt(model, repository, before)) yield break;
