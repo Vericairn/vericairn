@@ -2931,6 +2931,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
+        if (IsPerRunReconciliation(current, record.Envelope.Type, record.Envelope.By, record.Envelope.Body, record.Envelope.Supersedes)
+            && PerRunReconciliationSignerProblem(session.Load(), record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
+            return WriteOutcome.Fail(listed);
+
         if (JudgeProposedLocked([record]) is Problem rejected)
         {
             return WriteOutcome.Fail(rejected);
@@ -2974,8 +2978,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     private (AuthoredRecord? Record, Problem? Problem) AuthorLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null, bool scanContent = false) =>
         AuthorCheckedLocked(draft, current, signers, scanContent);
 
-    private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true)
+    private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
+        bool batchReconciliation = false)
     {
+        if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
+            return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
         // From 0.9.4 (FIX-159): every signature made on this machine, and every record prepared unsigned, passes here; none is made while
         // the estate leaves records unread.
         if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
@@ -3037,6 +3044,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             draft = draft with { At = predecessor.AtTime };
         }
 
+        if (signers is null || signers.Any(signer => signer is not PresignedSigner))
+            draft = WithPerRunReconciliationBasis(current, draft);
+
         AuthoredRecord unsigned;
         try
         {
@@ -3069,6 +3079,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
         if (signers.Count == 0) return (unsigned, null);
+        if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
+            return (null, listed);
         draft = draft with { At = unsigned.Envelope.AtTime, Id = unsigned.Envelope.Id };
 
         // A signing failure is described by its kind and type, never by its message, which may name a path on this machine and reaches
@@ -3181,6 +3193,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             return ([], denied);
         }
+
+        foreach (AuthoredRecord record in records)
+            if (PerRunReconciliationSignerProblem(current, record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
+                return ([], listed);
 
         if (JudgeProposedLocked(records) is Problem rejected)
         {

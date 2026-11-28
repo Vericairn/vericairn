@@ -16,7 +16,7 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    /// <summary>Qualifies an installed native harness by an authorized person's local probes, without starting an agent.</summary>
+    /// <summary>Qualifies an installed native harness by an authorized person's local probes, without external inference or assignment dispatch.</summary>
     public WriteOutcome QualifyHarness(HarnessQualifyRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -32,6 +32,8 @@ public sealed partial class EstateService
         }
         IAgentLauncher? launcher = request.Launcher is "codex" or "claude-code" ? Providers.Launcher(request.Launcher) : null;
         if (launcher is null) return Refuse("Qualification requires an available codex or claude-code launcher.");
+        string? confinementProblem = (launcher as IHarnessConfinementProbe)?.ConfinementProblem;
+        if (request.RequireConfinement && confinementProblem is not null) return Refuse(confinementProblem);
         IReadOnlyDictionary<string, string> settings = request.Settings ?? new Dictionary<string, string>(StringComparer.Ordinal);
         if (settings.Keys.Any(k => launcher.Descriptor.DeclaredSettings.All(s => s.Name != k))) return Refuse("An unknown launcher setting was supplied.");
 
@@ -66,13 +68,15 @@ public sealed partial class EstateService
             };
             if (session.Manifest.RecordFormat >= 3)
             {
-                JsonObject? confinement = HarnessConfinementProbe.Measure(launcher, prepared, observed, body, scratch, WorkerOptions.VericairnCommand());
+                JsonObject? confinement = confinementProblem is null
+                    ? HarnessConfinementProbe.Measure(launcher, prepared, observed, body, scratch, WorkerOptions.VericairnCommand()) : null;
                 if (request.RequireConfinement)
                 {
-                    string? problem = (launcher as IHarnessConfinementProbe)?.ConfinementProblem;
-                    if (problem is not null) return Refuse(problem);
-                    if (confinement is null || !HarnessConfinementRecord.FullyBlocked(Element(confinement)))
-                        return Refuse("The installed harness did not prove blocked reads, writes, local sockets, CLI execution, network and every key custodian on this platform.");
+                    if (confinement is null)
+                        return Refuse("The installed harness returned no complete confinement observation for reads, writes, local sockets, CLI execution, network and key custody.");
+                    JsonElement measurement = Element(confinement);
+                    if (!HarnessConfinementRecord.FullyBlocked(measurement))
+                        return Refuse("The installed harness did not establish confinement for: " + HarnessConfinementRecord.FailedChecks(measurement) + ".");
                 }
                 if (confinement is not null) body["confinement"] = confinement;
                 // From 0.9.4 (CODE-82): a marker outside the workspace and a test host, read by a probe in the harness's place, with the
@@ -90,7 +94,7 @@ public sealed partial class EstateService
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
         {
             // A subprocess error may include command arguments, local paths or credentials. Never retain or repeat it.
-            return Refuse("The local harness qualification probes failed; no qualification was recorded and no agent was launched.");
+            return Refuse("The local harness qualification probes failed; no qualification was recorded and no assignment was dispatched.");
         }
         finally
         {

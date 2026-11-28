@@ -144,7 +144,7 @@ internal sealed partial class RunAdmissionService(
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
             {
                 deferredConfinement = !prepareOnly && !exposure.HasInstructionRefusal
-                    && launcher is IHarnessConfinementProbe { ConfinementProblem: null }
+                    && HarnessConfinement.CanMeasureForAdmission(model, launcher, WorkerOptions.Clock.GetUtcNow())
                     && (exposure.ProbeCanResolveRestriction || exposure.Restriction is null && refused.Code is "operation.exposure" or "operation.exposure-unknown");
                 if (!deferredConfinement) return ExposureResponse(pending, refused);
             }
@@ -305,6 +305,7 @@ internal sealed partial class RunAdmissionService(
         RunPreflight preflight;
         RunEnvironmentPolicy? environmentPolicy = configuration.EnvironmentPolicy;
         string? admittedBinding;
+        bool locallyObservedConfinement;
         try
         {
             directory.Create();
@@ -345,6 +346,8 @@ internal sealed partial class RunAdmissionService(
                     environmentPolicy ??= new("qualified-" + launcher.Launcher, preflight.Components);
                 }
             }
+            locallyObservedConfinement = HarnessConfinement.MeasureForAdmission(session.Load(), launcher, launch, preflight,
+                WorkerOptions.Clock.GetUtcNow(), directory.Path, WorkerOptions.VericairnCommand());
             admittedBinding = preflight.LocalBindingHash;
             RunSelection.ResolveRevision(plan.Selection, preflight.ModelRevision);
             plan.Selection["harnessVersion"] = preflight.HarnessVersion;
@@ -398,7 +401,7 @@ internal sealed partial class RunAdmissionService(
                 return Refused(RunProblem(pending, "not-started", "refused", watchRefusal + " Nothing was recorded."));
             }
 
-            HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
+            HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now, locallyObservedConfinement);
             MachineDeviceInventory intentCustody = plan.Exposure!.Custody!;
             intentCustody.Refresh();
             RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: intentCustody);
@@ -530,7 +533,7 @@ internal sealed partial class RunAdmissionService(
         }
 
         admitted = new AdmittedRun(request, plan, launcher, configuration, workspaces, workspace, baseline, configuredRoot,
-            directory, launch, environment, limits, environmentPolicy, admittedBinding, run, where, intent, Refused, efficiency, prepared);
+            directory, launch, environment, limits, environmentPolicy, admittedBinding, locallyObservedConfinement, run, where, intent, Refused, efficiency, prepared);
         return null;
     }
 
@@ -668,7 +671,7 @@ internal sealed partial class RunAdmissionService(
             {
                 throw new ProviderRefusedException("The effective inventory or model resolution changed after admission; no harness was dispatched.");
             }
-            HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow());
+            HarnessConfinement? dispatchConfinement = UsableConfinement(dispatchModel, launcher, dispatchPreflight, WorkerOptions.Clock.GetUtcNow(), admitted.LocallyObservedConfinement);
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
             RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components, plan.Exposure?.Custody);
@@ -981,8 +984,8 @@ internal sealed partial class RunAdmissionService(
         ? [plan.Selection["requested"]!["destination"]!.GetValue<string>(), "estate", "local"]
         : [plan.Selection["requested"]!["destination"]!.GetValue<string>(), "estate", "local", RetrievalAdmission.Destination];
 
-    private static HarnessConfinement? UsableConfinement(EstateModel model, IAgentLauncher launcher, RunPreflight observed, DateTimeOffset now) =>
-        HarnessConfinement.Resolve(model, launcher, observed, now) is { } evidence && (evidence.Reads || evidence.Writes) ? evidence : null;
+    private static HarnessConfinement? UsableConfinement(EstateModel model, IAgentLauncher launcher, RunPreflight observed, DateTimeOffset now, bool locallyObserved) =>
+        HarnessConfinement.Resolve(model, launcher, observed, now, locallyObserved) is { } evidence && (evidence.Reads || evidence.Writes) ? evidence : null;
 
     private static string? RetrievalChanged(EstateModel model, RunPlan plan)
     {
@@ -1137,6 +1140,6 @@ internal sealed partial class RunAdmissionService(
     internal sealed record AdmittedRun(RunStartRequest Request, RunPlan Plan, IAgentLauncher Launcher, RunConfiguration Configuration,
         IWorkspaceProvider Workspaces, PreparedWorkspace Workspace, WorkspaceSnapshot Baseline, string? ConfiguredRoot,
         RunDirectory Directory, LaunchContext Launch, Dictionary<string, string> Environment, RunLimits Limits,
-        RunEnvironmentPolicy? EnvironmentPolicy, string? AdmittedBinding, string Run, string Where, RecordWritten Intent,
+        RunEnvironmentPolicy? EnvironmentPolicy, string? AdmittedBinding, bool LocallyObservedConfinement, string Run, string Where, RecordWritten Intent,
         Func<RunResponse, RunResponse> Refused, EfficiencyRun? Efficiency, WorkspacePreparation? Preparation);
 }

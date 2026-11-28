@@ -180,6 +180,7 @@ internal sealed partial class RunAdmissionService
 
         bool confinedCustody = confinement?.BlocksSigning(shellless) == true;
         exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinedCustody);
+        exposure.PriorReconciliations = origins.ReconciliationsBy(exposure.MachineDevices);
 
         return exposure;
     }
