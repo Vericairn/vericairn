@@ -18,12 +18,16 @@ public sealed class EstatePathRefusalTests
         DaemonTestHome.Ensure();
         using var estate = new TestEstate();
         estate.WriteFile("docs/source.md", "# Fixture document\n");
+        estate.Add("retirement", estate.BuilderId,
+            """{"path":".vericairn/linked.md","reason":"Fixture.","condition":"After review.","retiredAt":"2026-10-13T12:00:00Z"}""");
         using var service = EstateService.Open(estate.Root);
 
-        string link = Path.Combine(estate.Root, "docs", "linked.md");
+        string metadata = Path.Combine(estate.Root, ".vericairn");
+        Directory.CreateDirectory(metadata);
+        string link = Path.Combine(metadata, "linked.md");
         try
         {
-            File.CreateSymbolicLink(link, "source.md");
+            File.CreateSymbolicLink(link, "../docs/source.md");
         }
         catch (Exception error) when (OperatingSystem.IsWindows()
             && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
@@ -48,7 +52,7 @@ public sealed class EstatePathRefusalTests
             Problem? refused = await JsonSerializer.DeserializeAsync<Problem>(body, ProtocolJson.Options, context.RequestAborted);
             Assert.NotNull(refused);
             Assert.Equal("refused", refused.Code);
-            Assert.Equal("Refusing estate path \"docs/linked.md\": symbolic links and reparse points are not permitted.", refused.Message);
+            Assert.Equal("Refusing estate path \".vericairn/linked.md\": symbolic links and reparse points are not permitted.", refused.Message);
             Assert.Empty(refused.Findings);
         }
         finally

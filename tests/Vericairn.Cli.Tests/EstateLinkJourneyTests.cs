@@ -131,7 +131,7 @@ public sealed class EstateLinkJourneyTests
     }
 
     [Fact]
-    public async Task McpStatusRefusesALinkWithinTheClone()
+    public async Task CheckAndMcpStatusReportALinkAndContinueWalking()
     {
         string scratch = CliHarness.TempDirectory("estate-link-mcp");
         string root = Path.Combine(scratch, "clone");
@@ -143,8 +143,15 @@ public sealed class EstateLinkJourneyTests
             Directory.CreateDirectory(Path.Combine(root, "docs"));
             string design = Path.Combine(root, "design");
             Directory.CreateDirectory(design);
+            File.WriteAllText(Path.Combine(design, "target-only.txt"), "Fixture file below the link's target.");
+            File.WriteAllText(Path.Combine(root, "docs", "zz.md"), "A later file.\r\n");
             CreateDirectoryLink(link, design);
             linked = true;
+
+            CliHarness.Outcome check = CliHarness.Run("--estate", root, "--json", "estate", "check");
+            Assert.True(check.Code == 1, $"Check exited {check.Code}.\n{check.Out}{check.Err}");
+            using (JsonDocument report = JsonDocument.Parse(check.Out))
+                AssertFindings(report.RootElement, "Code", "Location");
 
             const string messages = """
                 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
@@ -184,14 +191,28 @@ public sealed class EstateLinkJourneyTests
             using JsonDocument reply = JsonDocument.Parse(replies[1]);
             Assert.Equal(2, reply.RootElement.GetProperty("id").GetInt32());
             Assert.True(reply.RootElement.TryGetProperty("result", out JsonElement result), reply.RootElement.GetRawText());
-            Assert.True(result.GetProperty("isError").GetBoolean());
-            JsonElement refusal = Assert.Single(result.GetProperty("content").EnumerateArray());
-            Assert.Equal("Refusing estate path \"docs/linked\": symbolic links and reparse points are not permitted.", refusal.GetProperty("text").GetString());
+            Assert.False(result.GetProperty("isError").GetBoolean());
+            JsonElement content = Assert.Single(result.GetProperty("content").EnumerateArray());
+            using JsonDocument status = JsonDocument.Parse(content.GetProperty("text").GetString()!);
+            AssertFindings(status.RootElement, "code", "location");
         }
         finally
         {
             if (linked) Directory.Delete(link);
             CliHarness.Delete(scratch);
+        }
+
+        static void AssertFindings(JsonElement report, string code, string location)
+        {
+            JsonElement[] findings = [.. report.GetProperty("findings").EnumerateArray()];
+            JsonElement entry = Assert.Single(findings, f => f.GetProperty(code).GetString() == "layout.symlink");
+            Assert.Equal("docs/linked", entry.GetProperty(location).GetString());
+            Assert.Equal("error", entry.GetProperty("severity").GetString());
+            Assert.DoesNotContain("target-only.txt", entry.GetRawText(), StringComparison.Ordinal);
+            Assert.Contains(findings, f => f.GetProperty(code).GetString() == "layout.line-endings"
+                && f.GetProperty(location).GetString() == "docs/zz.md");
+            JsonElement repository = Assert.Single(report.GetProperty("policies").GetProperty("basis").GetProperty("repositories").EnumerateArray());
+            Assert.False(repository.GetProperty("complete").GetBoolean());
         }
     }
 

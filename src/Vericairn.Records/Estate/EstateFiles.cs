@@ -126,23 +126,24 @@ internal static partial class EstateFiles
         foreach (string path in ProtectedTrees) Walk(root, path, recursive: true, static (_, _, _) => { });
     }
 
-    internal static IReadOnlyList<string> EnumerateFiles(string root, string path, bool recursive = true, bool exactCase = false)
+    internal static IReadOnlyList<string> EnumerateFiles(string root, string path, bool recursive = true, bool exactCase = false,
+        Func<EstatePathRefusedException, bool>? reportLink = null)
     {
         var result = new List<string>();
-        Walk(root, path, recursive, (relative, _, _) => result.Add(relative), exactCase);
+        Walk(root, path, recursive, (relative, _, _) => result.Add(relative), exactCase, reportLink: reportLink);
         result.Sort(StringComparer.Ordinal);
         return result;
     }
 
     internal static bool VisitFiles(string root, string path, Action<string, FileStream> read, Func<string, bool>? select = null,
-        Predicate<string>? skipEntry = null)
+        Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null)
     {
         return Walk(root, path, recursive: true, (relative, parent, entry) =>
         {
             if (select is not null && !select(relative)) return;
             using FileStream stream = Open(parent, Path.GetFileName(relative), entry, out _);
             read(relative, stream);
-        }, skipEntry: skipEntry);
+        }, skipEntry: skipEntry, reportLink: reportLink);
     }
 
     internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false) =>
@@ -186,13 +187,13 @@ internal static partial class EstateFiles
         => new(parent.OpenFile(leaf, entry, out mode, singleLink: false), FileAccess.Read);
 
     private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file, bool exactCase = false,
-        Predicate<string>? skipEntry = null)
+        Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null)
     {
         return Visit(root, path, (parent, leaf, entry) =>
         {
             Descend(parent, leaf, entry, path, 0);
             return true;
-        }, exactCase);
+        }, exactCase, reportLink: reportLink);
 
         void Descend(OpenedDirectory parent, string leaf, Entry entry, string relative, int depth)
         {
@@ -217,17 +218,25 @@ internal static partial class EstateFiles
                         Entry found = child.Classify(name);
                         if (recursive || found.Type != DirectoryMode) Descend(child, name, found, next, depth + 1);
                     }
-                    catch (LinkRefusedException) { throw new EstatePathRefusedException(next); }
+                    catch (LinkRefusedException)
+                    {
+                        var refused = new EstatePathRefusedException(next);
+                        if (reportLink?.Invoke(refused) != true) throw refused;
+                    }
                     catch (Exception error) when (IsMissing(error)) { } // The child was removed after enumeration.
                 }
             }
-            catch (LinkRefusedException) { throw RefuseLink(parent, leaf, relative); }
+            catch (LinkRefusedException)
+            {
+                EstatePathRefusedException refused = RefuseLink(parent, leaf, relative);
+                if (reportLink?.Invoke(refused) != true) throw refused;
+            }
             catch (NonRegularFileException) { throw RefuseType(relative); }
         }
     }
 
     private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read, bool exactCase = false,
-        Func<OpenedDirectory, string, T>? readLink = null)
+        Func<OpenedDirectory, string, T>? readLink = null, Func<EstatePathRefusedException, bool>? reportLink = null)
     {
         string[] names = path.Split('/');
         if (!names.All(SafeEstateName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
@@ -238,7 +247,7 @@ internal static partial class EstateFiles
         catch (LinkRefusedException) { throw new EstatePathRefusedException("."); }
         catch (Exception error) when (IsMissing(error)) { return default; }
 
-        T Descend(OpenedDirectory parent, int index, string prefix)
+        T? Descend(OpenedDirectory parent, int index, string prefix)
         {
             string name = names[index];
             string relative = prefix + name;
@@ -256,7 +265,9 @@ internal static partial class EstateFiles
             catch (LinkRefusedException)
             {
                 if (index == names.Length - 1 && readLink is not null) return readLink(parent, name);
-                throw RefuseLink(parent, name, relative);
+                EstatePathRefusedException refused = RefuseLink(parent, name, relative);
+                if (reportLink?.Invoke(refused) == true) return default;
+                throw refused;
             }
             catch (NonRegularFileException) { throw RefuseType(relative); }
         }

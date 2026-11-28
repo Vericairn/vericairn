@@ -38,10 +38,14 @@ public static partial class EstateChecks
         {
             if (!ProtectedTopLevel.Contains(name) && ignoredTopLevel?.Contains(name) == true) continue;
 
-            if (!EstateLayout.AllowedTopLevel.Contains(name) && !(EstateLayout.OwnerInstructionFiles.Contains(name) && EstateFiles.Exists(root, name)))
-                findings.Error("layout.unexpected", name, "Not an allowed top-level entry of an estate repository. Scratch, builds and tooling live outside the repository.");
+            try
+            {
+                if (!EstateLayout.AllowedTopLevel.Contains(name) && !(EstateLayout.OwnerInstructionFiles.Contains(name) && EstateFiles.Exists(root, name)))
+                    findings.Error("layout.unexpected", name, "Not an allowed top-level entry of an estate repository. Scratch, builds and tooling live outside the repository.");
+            }
+            catch (EstatePathRefusedException refused) when (refused.IsLink && ReportLink(refused)) { continue; }
 
-            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile);
+            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile, reportLink: ReportLink);
         }
 
         InstructionFileChecks.CheckRepositories(model, findings);
@@ -49,6 +53,12 @@ public static partial class EstateChecks
         CheckDocuments(model, findings);
         CheckLivingDocuments(model, findings);
         return findings;
+
+        bool ReportLink(EstatePathRefusedException refused)
+        {
+            findings.Error("layout.symlink", refused.Path, "Symbolic links and junctions are not portable; store the content itself.");
+            return true;
+        }
 
         void CheckFile(string relative, FileStream file)
         {

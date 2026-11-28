@@ -3257,7 +3257,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         using IDisposable stage = ClientOperationActivity.Stage("running the repository checks (the working tree walk and the writing scan)");
         session.Judgments.CheckedRepository();
-        return EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
+        FindingList checks = EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
+        // Protected trees are a read boundary, including aliases with a different on-disk case.
+        if (checks.FirstOrDefault(f => f.Code == "layout.symlink" && EstateFiles.IsProtected(f.Location)) is { } linked)
+            throw new EstatePathRefusedException(linked.Location);
+        return checks;
     }
 
     /// <summary>
@@ -3395,6 +3399,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return relevant.HasErrors
                 ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
                 : JudgePolicySources(records, proposed);
+        }
+        catch (EstatePathRefusedException refusal)
+        {
+            return new Problem("refused", "Not written: " + refusal.Message, []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {

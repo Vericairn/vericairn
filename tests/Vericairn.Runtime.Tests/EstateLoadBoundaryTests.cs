@@ -88,8 +88,9 @@ public sealed class EstateLoadBoundaryTests
         Assert.Contains(result.Id, loaded.ById.Keys);
         AssertLinkFinding(loaded, location);
         Assert.DoesNotContain(loaded.Findings, finding => finding.Code == "result.output-changed");
-        EstatePathRefusedException refusal = Assert.Throws<EstatePathRefusedException>(() => EstateChecks.Run(loaded));
-        Assert.Contains(location, refusal.Message, StringComparison.Ordinal);
+        Finding[] links = EstateChecks.Run(loaded).Where(f => f.Code == "layout.symlink").ToArray();
+        Assert.Equal(absolute ? [location] : [location, "docs/terminal.md"], links.Select(f => f.Location).ToArray());
+        Assert.All(links, finding => Assert.Equal(Severity.Error, finding.Severity));
     }
 
     [Fact]
