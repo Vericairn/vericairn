@@ -197,10 +197,14 @@ public sealed partial class EstateService
     /// Prepares a draft whose id and time are fixed for a device's signature: the authoring checks every write runs, with no
     /// signature, and the plan kept for that device alone until it lapses. Writes nothing. Caller holds the gate.
     /// </summary>
-    private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now, string? signingDevice = null)
+    private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now,
+        string? signingDevice = null, bool allowLegacyAlternate = false)
     {
         draft = draft with { Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
-        if (RecordPresenceRefusal(model, draft, signingDevice ?? device) is Problem signerRefusal)
+        // Older record API clients name an alternate only at submission. They may prepare an unbound plan when an eligible
+        // alternate exists. The actual signer always goes through the presence check again when the signature is submitted.
+        if (RecordPresenceRefusal(model, draft, signingDevice ?? device) is Problem signerRefusal
+            && !(allowLegacyAlternate && signingDevice is null && HasVerifiedAlternateSigner(model, device, draft.By)))
         {
             return (null, signerRefusal);
         }

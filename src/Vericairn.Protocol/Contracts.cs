@@ -162,7 +162,10 @@ public sealed record RecordResponse(string Path, string Id, string Type, string 
 /// <param name="Expected">Required for policy and placement authoring: the current predecessor or policy hash, or canonical body hash for a creation.</param>
 public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null)
 {
-    /// <summary>When preparing a device-signed record, the intended signing device. When omitted, the requesting device is checked.</summary>
+    /// <summary>
+    /// Binds a prepared record to the intended signing device. When omitted, the requesting device is checked first and a person's
+    /// admitted verified alternate can sign an unbound plan when presence is required.
+    /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SigningDevice { get; init; }
 }

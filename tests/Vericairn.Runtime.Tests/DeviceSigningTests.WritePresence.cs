@@ -95,6 +95,54 @@ public sealed partial class DeviceSigningTests
     }
 
     [Theory]
+    [InlineData("decision")]
+    [InlineData("acceptance")]
+    [InlineData("goal-status")]
+    public void APlanPreparedWithoutANamedSignerCanOnlyBeWrittenByTheVerifiedAlternate(string type)
+    {
+        using var estate = new TestEstate(3);
+        NewRecordRequest request = PresenceDraft(estate, type);
+        using EstateService service = EstateService.Open(estate.Root);
+        PairingAuthority authority = Authority(estate, service);
+        using var evidence = new SyntheticAndroidAttestation();
+        using ECDsa requestKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string requester = PairSigningDevice(estate, service, authority, evidence, requestKey, "none");
+        string signer = AdmitDesktopSigner(estate, service, signingKey);
+        string requestPublicKey = EncodedKey(requestKey);
+
+        DeviceSigning ownDevice = DeviceSigning.Prepare();
+        using (service.ForDeviceRequest(requester, requestPublicKey, "local-network", ownDevice))
+        {
+            AssertPresenceRefusal(service.NewRecord(request).Problem, requester);
+            Assert.Null(ownDevice.Prepared);
+        }
+
+        using var scope = service.ForDeviceRequest(requester, requestPublicKey, "local-network");
+        RecordPrepareResponse explicitlyUnverified = service.PrepareRecord(request with { SigningDevice = requester });
+        AssertPresenceRefusal(explicitlyUnverified.Problem, requester);
+        Assert.Null(explicitlyUnverified.Prepared);
+
+        RecordPrepareResponse prepared = service.PrepareRecord(request);
+        Assert.True(prepared.Ok, prepared.Problem?.Message);
+        RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
+        Assert.False(plan.Record.TryGetProperty("signatures", out _));
+        Assert.False(estate.Load().ById.ContainsKey(plan.Id));
+
+        WriteOutcome refused = service.NewSignedRecord(new(plan.Plan, SignRecord(requestKey, plan)));
+        AssertPresenceRefusal(refused.Problem, requester);
+        Assert.Null(refused.Written);
+        Assert.False(estate.Load().ById.ContainsKey(plan.Id));
+
+        RecordPrepared retry = Assert.IsType<RecordPrepared>(service.PrepareRecord(request).Prepared);
+        WriteOutcome written = service.NewSignedRecord(new(retry.Plan, SignRecord(signingKey, retry)) { Device = signer });
+        Assert.True(written.Ok, written.Problem?.Message);
+        RecordEnvelope stored = estate.Load().ById[written.Written!.Id];
+        Assert.Equal(retry.Hash, stored.ComputedHash);
+        Assert.Equal(signer, Assert.Single(stored.Signatures).Device);
+    }
+
+    [Theory]
     [InlineData("decision", "declared")]
     [InlineData("decision", "none")]
     [InlineData("acceptance", "declared")]

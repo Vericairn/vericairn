@@ -57,7 +57,8 @@ public sealed partial class EstateService
                 return new(false, Problem: presence);
             if (InterventionRefusal(model, draft) is { } intervention) return new(false, Problem: intervention);
             string? signingDevice = string.IsNullOrEmpty(request.SigningDevice) ? null : signer.Identity;
-            (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device, draft, now, signingDevice);
+            (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device, draft, now, signingDevice,
+                allowLegacyAlternate: request.SigningDevice is null);
             return prepared is null ? new(false, Problem: problem) : new(true, prepared);
         }
     }
@@ -126,6 +127,12 @@ public sealed partial class EstateService
     private static DeviceStanding? PreparedSigner(EstateModel model, DeviceStanding requester, string? named) =>
         string.IsNullOrEmpty(named) ? requester
             : Standing(model, named) is { Admission: "admitted" } signer && signer.Principal == requester.Principal ? signer : null;
+
+    private bool HasVerifiedAlternateSigner(EstateModel model, string requester, string principal) =>
+        GoalRules.IsPerson(model, principal) && model.Current("device")
+            .Where(device => EstateModel.BodyString(device, "principal") == principal)
+            .Select(device => model.Chain(device)[0])
+            .Any(identity => identity != requester && IsVerifiedPresenceSigner(model, identity, principal));
 
     private static Problem ForeignPreparedSigner(string signer, string requester) =>
         new("denied", $"Device {signer} is not an admitted device of device {requester}'s principal, so it cannot sign this plan.", []);
