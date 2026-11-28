@@ -27,6 +27,22 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Run07DocumentsTheDiagnosticAndItsFixtureLimits()
+    {
+        string root = RepositoryRoot();
+        if (Frozen(root).Contains("0.9.5")) return;
+        string fragment = File.ReadAllText(Path.Combine(root, "docs", "changes", "0.9.5", "RUN-07.md"));
+        Assert.Contains("OPS-25 cannot produce a confined result for either shipped launcher on macOS or Linux in 0.9.5", fragment, StringComparison.Ordinal);
+        Assert.Contains("`edit`, narrower Codex tool sets and retrieval stay refused there", fragment, StringComparison.Ordinal);
+        Assert.Contains("alongside the harness temporary directory", fragment, StringComparison.Ordinal);
+        Assert.Contains("run folder under the Vericairn home", fragment, StringComparison.Ordinal);
+        Assert.Contains("disposable keychain, separate from the login keychain", fragment, StringComparison.Ordinal);
+        Assert.Contains("single loopback listener", fragment, StringComparison.Ordinal);
+        Assert.Contains("A deny-list sandbox covering those folders, or a proxy sandbox allowing only listed domains", fragment, StringComparison.Ordinal);
+        Assert.Contains("trusts the exact harness binary to relay the probe's output faithfully", fragment, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheLayoutGuideNamesEveryHeldGuideAndTheCompatibilityNotes()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "changes", "README.md"));
