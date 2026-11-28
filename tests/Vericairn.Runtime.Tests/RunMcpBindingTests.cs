@@ -10,6 +10,34 @@ namespace Vericairn.Runtime.Tests;
 public sealed class RunMcpBindingTests
 {
     [Fact]
+    public void TheDaemonFilterLetsEstateReachDispatchItsWritesToTheService()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string agent = estate.Estate.BuilderId;
+        string person = estate.Estate.OperatorId;
+        string device = RunEstate.Ok(estate.Service.DeviceCreate(new(agent, "Run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(estate.Service.DeviceAdmit(new(device, person, "Admit the fixture run device.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(estate.OperatorDevice);
+        var admitted = RunAdmissionServiceTests.Prepare(estate, RunAdmissionServiceTests.Admission(estate, new object()));
+        string ticket = File.ReadAllText(RunMcpBinding.TicketFile(admitted.Directory));
+
+        foreach (string route in new[]
+        {
+            "POST /v1/work/review", "POST /v1/goals", "POST /v1/goals/{id}/activate", "POST /v1/goals/{id}/step",
+            "POST /v1/prompts", "POST /v1/prompts/use", "POST /v1/prompts/copy", "POST /v1/prompts/preferences",
+        })
+        {
+            var result = estate.Service.ForRunMcpOperation(ticket, route);
+            using IDisposable? scope = result.Scope;
+            Assert.True(result.Problem is null, route + " was stopped at the binding filter.");
+            Assert.NotNull(scope);
+            Assert.Equal(admitted.Run, estate.Service.Health().BoundRun);
+        }
+
+        Assert.Equal("mcp.binding", estate.Service.ForRunMcpOperation(ticket, "POST /v1/devices").Problem?.Code);
+    }
+
+    [Fact]
     public void BriefReachBindsTheExactRunAndDeviceAndServesOnlyPinsAndItsWrites()
     {
         using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
