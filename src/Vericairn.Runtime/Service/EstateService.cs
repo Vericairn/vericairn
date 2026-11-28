@@ -1986,8 +1986,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     EnableUpgradeWrites();
                     if (instructionRequestNeeded)
                     {
-                        (AuthoredRecord? instruction, string? refusal) = InstructionRequest(model, pending);
-                        if (instruction is null) return (null, new Problem("refused", refusal!, []));
+                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending);
+                        if (instruction is null) return (null, refusal);
                         (IReadOnlyList<RecordWritten> recorded, Problem? problem) = StoreTogetherLocked([instruction],
                             "Record the upgrade instruction-file review request.", null);
                         if (recorded.Count == 0) return (null, problem);
