@@ -199,7 +199,7 @@ internal sealed class WorkerOperations(CommandContext context)
 
         foreach (RunRow row in response.Runs)
         {
-            RunConsole.PrintRun(context, row);
+            RunConsole.PrintRun(context, row, summarizeExposure: true);
         }
 
         if (response.ReadingRunsByMachine.Count > 0)

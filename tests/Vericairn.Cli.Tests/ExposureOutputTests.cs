@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -13,6 +14,46 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class ExposureOutputTests
 {
+    [Fact]
+    public void WorkerRunsSummarizesLargeExposureAndPreservesEveryFactInJson()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        string[] kinds = ["holds", "reads", "sends"];
+        JsonElement execution = JsonSerializer.SerializeToElement(new
+        {
+            exposure = new
+            {
+                verdict = "pass",
+                facts = Enumerable.Range(0, 23_000).Select(index => new
+                {
+                    kind = kinds[index % kinds.Length], name = $"fact-{index}", state = "present", source = "operator fixture",
+                }),
+            },
+        }, ProtocolJson.Options);
+        JsonElement cap = JsonSerializer.SerializeToElement(new { wallMinutes = 10 });
+        var row = new RunRow("fixture-run", "fixture-run", "stand-in", estate.BuilderId, null, null, "workspace", "not-started",
+            cap, null, cap, null, null, false, false, Execution: execution);
+        var runs = new RunsResponse([row], []);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, FixedRunsApi>();
+        ((FixedRunsApi)api).Target = service;
+        ((FixedRunsApi)api).Response = runs;
+
+        CliHarness.Outcome text = CliHarness.RunWithApi(api, null, "--estate", estate.Root, "worker", "runs");
+        Assert.Equal(0, text.Code);
+        string[] lines = text.Out.Split('\n');
+        Assert.InRange(lines.Length, 1, 40);
+        foreach (string kind in kinds)
+            Assert.Equal(4, lines.Count(line => line.StartsWith($"  {kind} fact-", StringComparison.Ordinal)));
+        Assert.Contains("holds 7667, reads 7667, sends 7666", text.Out, StringComparison.Ordinal);
+        Assert.Contains("vericairn --json worker runs", text.Out, StringComparison.Ordinal);
+
+        CliHarness.Outcome json = CliHarness.RunWithApi(api, null, "--estate", estate.Root, "--json", "worker", "runs");
+        Assert.Equal(0, json.Code);
+        Assert.Equal(23_000, json.Json.GetProperty("runs")[0].GetProperty("execution").GetProperty("exposure").GetProperty("facts").GetArrayLength());
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(runs, ProtocolJson.Options), json.Json));
+    }
+
     [Fact]
     public void StatusAndWorkerRunsPrintOpenReadingRunsLocalRefusalsAndCodedFences()
     {
@@ -52,5 +93,18 @@ public sealed class ExposureOutputTests
             Assert.Contains("draft", text, StringComparison.Ordinal);
             Assert.Contains("Source fixture repository.", text, StringComparison.Ordinal);
         }
+    }
+
+    public class FixedRunsApi : DispatchProxy
+    {
+        internal IEstateApi Target { get; set; } = null!;
+        internal RunsResponse Response { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod!.Name switch
+        {
+            nameof(IEstateApi.Runs) => Response,
+            nameof(IEstateApi.RunsAsync) => Task.FromResult(Response),
+            _ => targetMethod.Invoke(Target, args),
+        };
     }
 }

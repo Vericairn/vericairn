@@ -13,6 +13,8 @@
 ### In "18. Routing, asks and the worker", after the first `worker runs` example
 
 > From 0.9.5 (CODE-86), `status` summarizes exposure for open run intervals. `status --run-history` includes closed ones.
+> The `worker runs` text shows up to four exposure facts per kind and reports the counts.
+> Use `vericairn --json worker runs` for the complete admission facts and hand-offs.
 > Status and `worker runs` show exposure stops and group open reading intervals by worker installation. A reading run stays in the group until this runtime verifies a worker settlement or a
 > person's reconciliation. A clone without the local settlement witness can still show a run as open for exposure.
 > Older runs can have an unknown installation. Recent local exposure refusals show their code and reason in live status
