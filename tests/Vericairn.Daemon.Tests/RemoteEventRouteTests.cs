@@ -419,16 +419,15 @@ public sealed class RemoteEventRouteTests
         foreach (PendingEvent failure in failures)
             Assert.Equal(failure.Key, (await first.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
 
-        var retry = TestTiming.Signal();
-        fixture.Time.TimerCreated = due => { if (due == RemoteNoticeRate.Window) retry.TrySetResult(); };
         PendingEvent information = fixture.Notice("information", 'b');
         fixture.Append(information);
         EventStreamItem held = await second.NextAsync().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Null(held.Event);
         Assert.Equal(new RemoteNotificationBacklog(1, 0), held.NotificationBacklog);
 
-        await retry.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         fixture.Time.Advance(RemoteNoticeRate.Window);
+        // The journal wake avoids waiting for the stream's real-time keep-alive.
+        fixture.Append(fixture.Notice("blocked", 'c'));
         Assert.Equal(information.Key, (await second.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
     }
 
