@@ -1162,10 +1162,13 @@ from intent.
 
 An unconfined run stays open after settlement. For a reading run, signatures from its listed devices count as outside-derived
 during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
-recorded exit observation and the result of the runtime's process liveness check. The runtime checks on this machine
-that the worker's recorded processes are gone, matching process identities and start times. A worker's own settlement
-and a settlement from before RUN-06 are eligible when the runtime can observe that those processes are gone.
-A process that escaped the worker's tracking is outside this check.
+recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
+that the worker's recorded processes are gone. It compares process identities and start times when the state file
+records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched,
+with a launch-time window to check for reuse. A settlement is eligible regardless of who wrote it if the runtime
+can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
+tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
+or a process that escaped the worker's tracking is outside that protection.
 
 Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
 presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
