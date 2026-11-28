@@ -7,7 +7,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Authoring/android-attestation-roots.pem" LogicalName="Vericairn.AndroidAttestationRoots.pem" />
     <Compile Include="../Shared/PresentationContent.cs" Link="Templates/PresentationContent.cs" />
     <Compile Include="../Shared/PresentationContracts.cs" Link="Templates/PresentationContracts.cs" />
     <InternalsVisibleTo Include="Vericairn.Records.Tests" />
