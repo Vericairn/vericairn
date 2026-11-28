@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -84,7 +85,9 @@ public sealed class RuntimeConnections
         ArgumentNullException.ThrowIfNull(presenceKeys);
         var options = new PairingOptions(name) { KeyStore = presenceKeys, Presence = true, Joining = connection, Timeout = PresencePairingTimeout };
         PairedRuntime paired = await RuntimePairing.PairAsync(connection.Address, code, options, cancellationToken).ConfigureAwait(false);
-        using FileStream? held = File.Exists(PathOf(connection.Id)) ? Acquire() : null;
+        using FileStream? held = File.Exists(PathOf(connection.Id))
+            ? await AcquireAsync(cancellationToken).ConfigureAwait(false) ?? throw Busy()
+            : null;
         RuntimeConnection? kept = held is null ? null : Find(connection.Id);
         RuntimeConnection updated = (kept ?? connection) with { PresenceDevice = paired.Device, PresenceDevicePublicKey = paired.DevicePublicKey };
         if (kept is not null) Save(updated);
@@ -133,7 +136,7 @@ public sealed class RuntimeConnections
     {
         RuntimeConnection? connection = Find(id);
         if (connection is null) return null;
-        using FileStream held = Acquire();
+        using FileStream held = AcquireAsync(CancellationToken.None).GetAwaiter().GetResult() ?? throw Busy();
         connection = Find(id);
         if (connection is not null) File.Delete(PathOf(connection.Id));
         return connection;
@@ -283,15 +286,26 @@ public sealed class RuntimeConnections
             LastCurrent = state == ConnectionStates.Current ? observation : connection.LastCurrent,
         };
         if (File.Exists(PathOf(connection.Id)))
-            updated = KeepObservation(updated);
+        {
+            try
+            {
+                updated = await KeepObservationAsync(updated, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new ClientCancelledException(false, cancellationToken, exception);
+            }
+        }
 
         progress?.Invoke(state);
         return new ConnectionStatus(updated, state, message);
     }
 
-    private RuntimeConnection KeepObservation(RuntimeConnection observed)
+    private async Task<RuntimeConnection> KeepObservationAsync(RuntimeConnection observed, CancellationToken cancellationToken)
     {
-        using FileStream held = Acquire();
+        using FileStream? held = await AcquireAsync(cancellationToken).ConfigureAwait(false);
+        // A check still returns what it observed when another client holds the file past the wait.
+        if (held is null) return observed;
         RuntimeConnection? kept = Find(observed.Id);
         if (kept is null || !SameBinding(kept, observed)) return observed;
         RelayRoute? route = RuntimeConnection.NewerRelayRoute(kept.Relay, observed.Relay);
@@ -319,12 +333,31 @@ public sealed class RuntimeConnections
     private string PathOf(string id) => Ulid.IsValid(id) ? Path.Combine(directory, id + ".json") : throw new ArgumentException("A connection id is a ULID.", nameof(id));
 
     // Serializes small read/modify/write updates with other clients, including a concurrent remove or ticket renewal.
-    private FileStream Acquire()
+    private async Task<FileStream?> AcquireAsync(CancellationToken cancellationToken)
     {
         var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return new FileStream(Path.Combine(directory, "connections.lock"), options);
+        string path = Path.Combine(directory, "connections.lock");
+        long start = Stopwatch.GetTimestamp();
+        TimeSpan wait = TimeSpan.FromSeconds(2);
+        TimeSpan interval = TimeSpan.FromMilliseconds(25);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(path, options);
+            }
+            catch (IOException exception) when (exception is not (DirectoryNotFoundException or FileNotFoundException))
+            {
+                TimeSpan remaining = wait - Stopwatch.GetElapsedTime(start);
+                if (remaining <= TimeSpan.Zero) return null;
+                await Task.Delay(remaining < interval ? remaining : interval, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
+
+    private static IOException Busy() => new("Another client is updating the kept connections. Try again.");
 
     private void Save(RuntimeConnection connection)
     {
