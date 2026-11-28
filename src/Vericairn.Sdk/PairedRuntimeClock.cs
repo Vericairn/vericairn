@@ -9,6 +9,8 @@ internal sealed class PairedRuntimeClock(TimeProvider clock)
     private static readonly TimeSpan SampleLifetime = TimeSpan.FromMinutes(1);
     private Sample? latest;
 
+    internal DateTimeOffset LocalNow => clock.GetUtcNow();
+
     internal DateTimeOffset Now => Volatile.Read(ref latest) is { } sample
         ? sample.At + clock.GetElapsedTime(sample.ReceivedTimestamp)
         : clock.GetUtcNow();

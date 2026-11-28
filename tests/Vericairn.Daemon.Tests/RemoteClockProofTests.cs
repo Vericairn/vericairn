@@ -4,6 +4,7 @@
 using System.Buffers.Text;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
@@ -91,9 +92,58 @@ public sealed class RemoteClockProofTests
         }
     }
 
-    private static byte[] HttpResponse(string status, DateTimeOffset date, byte[] body)
+    [Theory]
+    [InlineData(960, true, -2, "16 minutes ahead of")]
+    [InlineData(-86400, true, -2, "24 hours behind")]
+    [InlineData(660, true, -2, null)]
+    [InlineData(960, false, -2, null)]
+    [InlineData(0, false, 720, "2 minutes before its TLS credential becomes valid")]
+    public async Task AnUnprovenRefusalCanExplainSkewOnlyWithEvidenceOfACredentialTimeMismatch(int seconds, bool sendDate, int issuedSeconds, string? estimate)
     {
-        string head = FormattableString.Invariant($"HTTP/1.1 {status}\r\nDate: {date.ToString("R", CultureInfo.InvariantCulture)}\r\nContent-Length: {body.Length}\r\n\r\n");
+        DateTimeOffset runtime = new(2026, 11, 28, 21, 10, 46, TimeSpan.Zero);
+        var phone = new ManualTime(runtime.AddSeconds(seconds));
+        var clock = new PairedRuntimeClock(phone);
+        using var deviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string publicKey = Base64Url.EncodeToString(deviceKey.ExportSubjectPublicKeyInfo());
+        var connection = new RuntimeConnection("phone-connection", "127.0.0.1:7443", "test-estate", "Test Estate", publicKey, "phone-device",
+            publicKey, "operator", "Operator", ["local-network"], RequestSigning.FormatTime(runtime));
+        var signer = new PhoneSigner(connection.Device, deviceKey);
+        // Two seconds since issuance puts a one-day skew past expiry. A future issuance models a rewind on the phone.
+        DateTimeOffset issued = phone.GetUtcNow().AddSeconds(issuedSeconds);
+        var name = new X500DistinguishedName("CN=phone fixture");
+        using X509Certificate2 credential = new CertificateRequest(name, deviceKey, HashAlgorithmName.SHA256)
+            .Create(name, X509SignatureGenerator.CreateForECDsa(deviceKey), issued.AddMinutes(-10), issued.AddDays(1), [1]);
+        byte[] problem = JsonSerializer.SerializeToUtf8Bytes(new Problem("denied", "A new device pairs first.", []), ProtocolJson.Options);
+        int requests = 0;
+        using var stream = new ProofStream(_ =>
+        {
+            ++requests;
+            return HttpResponse("401 Unauthorized", sendDate ? runtime : null, problem, close: true);
+        });
+
+        RuntimeConnectionException refusal = await Assert.ThrowsAsync<RuntimeConnectionException>(() => LocalNetworkTransport.ProveAsync(
+            stream, connection, signer, RuntimeIdentityScheme.CertificateFingerprint("runtime certificate"u8),
+            RuntimeIdentityScheme.CertificateFingerprint(credential.RawData), clock, TestContext.Current.CancellationToken, credential));
+        Assert.Equal(ConnectionStates.Denied, refusal.State);
+        if (estimate is not null)
+        {
+            Assert.Contains("The phone's clock may be wrong", refusal.Message, StringComparison.Ordinal);
+            Assert.Contains(estimate, refusal.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal("A new device pairs first.", refusal.Message);
+        }
+        Assert.Equal(1, requests);
+        Assert.False(clock.Current);
+        Assert.Equal(phone.GetUtcNow(), clock.Now);
+    }
+
+    private static byte[] HttpResponse(string status, DateTimeOffset? date, byte[] body, bool close = false)
+    {
+        string clock = date is { } at ? $"Date: {at.ToString("R", CultureInfo.InvariantCulture)}\r\n" : "";
+        string connection = close ? "Connection: close\r\n" : "";
+        string head = FormattableString.Invariant($"HTTP/1.1 {status}\r\n{clock}{connection}Content-Length: {body.Length}\r\n\r\n");
         return [.. Encoding.ASCII.GetBytes(head), .. body];
     }
 

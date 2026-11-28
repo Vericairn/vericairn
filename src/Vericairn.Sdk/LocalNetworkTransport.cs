@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -33,6 +34,7 @@ internal static class LocalNetworkTransport
         Stream? transport = null;
         SslStream? tls = null;
         TlsScreenStream? screen = null;
+        X509Certificate2? own = null;
         try
         {
             transport = route is null
@@ -41,7 +43,7 @@ internal static class LocalNetworkTransport
             // The screen refuses a runtime certificate that names an address to fetch before this machine's TLS reads it.
             screen = new TlsScreenStream(transport);
             tls = new SslStream(screen, leaveInnerStreamOpen: false);
-            X509Certificate2 own = credential.Current();
+            own = credential.Current();
             byte[]? presented = null;
             // Any certificate completes the handshake: the runtime identity's proof that follows decides whether it is the runtime's.
             SslClientAuthenticationOptions options = LocalNetworkTls.ClientOptions(tlsPlatform, (_, certificate, _, _) =>
@@ -50,7 +52,7 @@ internal static class LocalNetworkTransport
                 return certificate is not null;
             }, own);
             await LocalNetworkTls.AuthenticateAsync(tls, options, tlsPlatform, cancellationToken).ConfigureAwait(false);
-            await ProveAsync(tls, connection, signer, RuntimeIdentityScheme.CertificateFingerprint(presented ?? []), RuntimeIdentityScheme.CertificateFingerprint(own.RawData), clock, cancellationToken).ConfigureAwait(false);
+            await ProveAsync(tls, connection, signer, RuntimeIdentityScheme.CertificateFingerprint(presented ?? []), RuntimeIdentityScheme.CertificateFingerprint(own.RawData), clock, cancellationToken, own).ConfigureAwait(false);
             return tls;
         }
         catch (Exception exception)
@@ -64,7 +66,11 @@ internal static class LocalNetworkTransport
                 transport?.Dispose();
             }
 
-            if (classifyRefusal && (screen?.RefusedPeer == true || exception is System.Security.Authentication.AuthenticationException or RuntimeConnectionException))
+            if (exception is AuthenticationException && screen?.RefusedPeer != true && clock is not null && own is not null
+                && LocalCredentialClockProblem(own, clock.LocalNow) is string problem)
+                throw new ClientRefusedException(problem, exception);
+
+            if (classifyRefusal && (screen?.RefusedPeer == true || exception is AuthenticationException or RuntimeConnectionException))
                 throw new ClientRefusedException(exception.Message, exception);
             throw;
         }
@@ -113,7 +119,8 @@ internal static class LocalNetworkTransport
     }
 
     /// <summary>Asks for the runtime identity's proof of this connection's certificates with a fresh nonce, and verifies it with the pinned identity.</summary>
-    internal static async Task ProveAsync(Stream tls, RuntimeConnection connection, IRequestSigner signer, string certificate, string client, PairedRuntimeClock? clock, CancellationToken cancellationToken)
+    internal static async Task ProveAsync(Stream tls, RuntimeConnection connection, IRequestSigner signer, string certificate, string client,
+        PairedRuntimeClock? clock, CancellationToken cancellationToken, X509Certificate2? own = null)
     {
         string nonce = PairingProtocol.NewNonce();
         var (status, body, date, closed) = await RequestProofAsync(nonce, clock?.Now ?? DateTimeOffset.UtcNow).ConfigureAwait(false);
@@ -126,6 +133,26 @@ internal static class LocalNetworkTransport
         }
         if (status == 401)
         {
+            // A refusal's Date is unproven. Use it only to explain a likely time failure when it also puts this
+            // connection's credential outside the runtime's acceptance window.
+            if (clock is not null && own is not null)
+            {
+                DateTimeOffset phone = clock.LocalNow;
+                if (date is { } reported)
+                {
+                    TimeSpan outside = OutsideCredentialValidity(own, reported);
+                    TimeSpan difference = phone - reported;
+                    if ((outside < -RequestSigning.MaxSkew || outside > TimeSpan.Zero) && difference.Duration() > TimeSpan.FromMinutes(10))
+                    {
+                        string direction = difference > TimeSpan.Zero ? "ahead of" : "behind";
+                        throw new RuntimeConnectionException(ConnectionStates.Denied,
+                            $"The phone's clock may be wrong. It appears to be about {ApproximateDuration(difference)} {direction} the time reported by the connection that refused it. Check the phone and runtime clocks.");
+                    }
+                }
+                if (LocalCredentialClockProblem(own, phone) is string problem)
+                    throw new RuntimeConnectionException(ConnectionStates.Denied, problem);
+            }
+
             throw new RuntimeConnectionException(ConnectionStates.Denied, RawHttp.ProblemOf(body)?.Message ?? $"The runtime at {connection.Address} refused device {signer.DeviceId}.");
         }
 
@@ -169,4 +196,27 @@ internal static class LocalNetworkTransport
         }
     }
 
+    private static string? LocalCredentialClockProblem(X509Certificate2 credential, DateTimeOffset phone)
+    {
+        TimeSpan outside = OutsideCredentialValidity(credential, phone);
+        if (outside == TimeSpan.Zero) return null;
+        string boundary = outside < TimeSpan.Zero ? "before its TLS credential becomes valid" : "after its TLS credential expires";
+        return $"The phone's clock may be wrong. It shows a time about {ApproximateDuration(outside)} {boundary}. Check the phone and runtime clocks.";
+    }
+
+    private static TimeSpan OutsideCredentialValidity(X509Certificate2 credential, DateTimeOffset at)
+    {
+        DateTimeOffset begins = new(credential.NotBefore.ToUniversalTime());
+        DateTimeOffset ends = new(credential.NotAfter.ToUniversalTime());
+        if (at < begins) return at - begins;
+        return at > ends ? at - ends : TimeSpan.Zero;
+    }
+
+    private static string ApproximateDuration(TimeSpan difference)
+    {
+        TimeSpan magnitude = difference.Duration();
+        if (magnitude.TotalHours >= 2) return FormattableString.Invariant($"{magnitude.TotalHours:0.#} hours");
+        if (magnitude.TotalMinutes >= 2) return FormattableString.Invariant($"{magnitude.TotalMinutes:0} minutes");
+        return FormattableString.Invariant($"{Math.Max(1, magnitude.TotalSeconds):0} seconds");
+    }
 }

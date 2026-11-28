@@ -118,6 +118,22 @@ public sealed class RemoteClockTransportTests
         Assert.False((await client.StatusAsync(token)).HasErrors);
     }
 
+    [Theory]
+    [InlineData(960, "16 minutes ahead of")]
+    [InlineData(-86460, "24 hours behind")]
+    public async Task APreviouslyPairedPhoneReportsSkewBeyondTheCredentialWindow(int seconds, string estimate)
+    {
+        // Kestrel supplies the Date on an admission refusal, so use the same clock for the runtime.
+        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(systemClock: true);
+        RuntimeConnection connection = harness.Pair(harness.Estate.BuilderId);
+        var phone = new OffsetTime(TimeProvider.System, TimeSpan.FromSeconds(seconds));
+        using VericairnClient client = VericairnClient.LocalNetwork(connection, harness.Signer(connection), timeout: null, clock: phone, useRuntimeTime: true);
+
+        ClientRefusedException refusal = await Assert.ThrowsAsync<ClientRefusedException>(() => client.HealthAsync(TestContext.Current.CancellationToken));
+        Assert.Contains("The phone's clock may be wrong", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(estimate, refusal.Message, StringComparison.Ordinal);
+    }
+
     private sealed class StandInSigner(string id, ECDsa key) : IRecordSigner
     {
         public string DeviceId => id;

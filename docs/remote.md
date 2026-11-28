@@ -153,7 +153,9 @@ head moved is refused rather than recorded on a stale basis. The answer pins the
 
 From 0.9.5 (FIX-186), Remote uses the runtime's clock to date its decisions, answers, acceptances and acts. On a current
 connection, if the phone's clock differs from the runtime's by more than ten minutes, Remote shows the difference and stops
-before signing.
+before signing. Larger clock differences can also make the connection's TLS credential appear too early or expired. If the
+phone can identify a time mismatch, Remote shows an estimate from the available clock and credential information. A refusal
+without usable time information can still show the usual connection or pairing message.
 
 A result or candidate review includes its complete recorded fields, reviews of that exact subject, verification records
 and evidence summaries. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
