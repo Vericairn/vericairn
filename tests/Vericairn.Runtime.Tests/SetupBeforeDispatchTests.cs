@@ -13,14 +13,17 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>
 /// A workspace setup command configured on the machine (FIX-86): run in the workspace before dispatch, as the person and outside the
 /// harness, with a harness's filtered environment and the variables it names (FIX-96), its outcome alone recorded when it succeeds; a
-/// failure, a timeout, a new link or a change outside the permitted paths refuses before the intent, so nothing is recorded.
+/// failure, a timeout, an unsafe instruction path or a change outside the permitted paths refuses before the intent.
 /// </summary>
 [Collection("home")]
 public sealed class SetupBeforeDispatchTests
 {
-    [Fact]
-    public void ASetupCommandRunsInTheWorkspaceAsThePersonAndOnlyItsOutcomeIsRecorded()
+    [Theory]
+    [InlineData("setup-install")]
+    [InlineData("setup-link")]
+    public void ASetupCommandRunsInTheWorkspaceAsThePersonAndOnlyItsOutcomeIsRecorded(string scenario)
     {
+        Assert.SkipWhen(scenario == "setup-link" && OperatingSystem.IsWindows(), "Symbolic-link creation requires a Windows privilege not granted by this fixture.");
         using RunEstate run = PrepareOnlyWorkspaceTests.Ignoring(new RunEstate());
         string mark = "person-" + Ulid.NewUlid().Value;
         // Credential-shaped names are assembled here, so no literal credential name or value sits in the source.
@@ -34,7 +37,7 @@ public sealed class SetupBeforeDispatchTests
             },
         };
         string setup = run.Report("setup");
-        using Configured configured = new(run, new() { Command = FakeHarness.Command("setup-install", setup), Variables = ["PERSON_SETTING", named] });
+        using Configured configured = new(run, new() { Command = FakeHarness.Command(scenario, setup), Variables = ["PERSON_SETTING", named] });
         string report = run.Report("run");
 
         RunResponse started = run.Start("claude-code", "claude", report);
@@ -61,7 +64,7 @@ public sealed class SetupBeforeDispatchTests
         Assert.Contains(recorded.Intent.Body.GetProperty("evidence").EnumerateArray(), e => e.GetProperty("summary").GetString()!
             .StartsWith("A workspace setup command configured on the machine that ran the worker ran before dispatch: status exited, exit code 0, ", StringComparison.Ordinal));
         string text = recorded.Intent.Body.GetRawText();
-        foreach (string absent in new[] { "setup-install", setup, mark, "installed 1 package", "left-pad" })
+        foreach (string absent in new[] { scenario, setup, mark, "installed 1 package", "left-pad" })
             Assert.DoesNotContain(absent, text, StringComparison.Ordinal);
 
         // Settlement judges the agent from what setup left: the installed files are no change of its.
@@ -99,20 +102,18 @@ public sealed class SetupBeforeDispatchTests
             Assert.Throws<ArgumentException>(() => Process.GetProcessById(started["process"]!.GetValue<int>()));
     }
 
-    [Theory]
-    [InlineData("setup-link", "node_modules/.bin/left-pad", "holds a symbolic link or reparse point at")]
-    [InlineData("setup-outside", "README.md", "changed outside the assignment's permitted changes after its setup command")]
-    public void ASetupThatLeavesALinkOrAChangeOutsideThePermittedPathsIsRefusedWithThePathNamed(string scenario, string path, string why)
+    [Fact]
+    public void ASetupChangeOutsideThePermittedPathsIsRefusedWithThePathNamed()
     {
         using RunEstate run = PrepareOnlyWorkspaceTests.Ignoring(new RunEstate());
-        using Configured configured = new(run, new() { Command = FakeHarness.Command(scenario, run.Report("setup")) });
+        using Configured configured = new(run, new() { Command = FakeHarness.Command("setup-outside", run.Report("setup")) });
         int records = run.Estate.Load().ById.Count;
 
         RunResponse refused = run.Start("claude-code", "claude", run.Report("run"));
 
         Assert.False(refused.Ok);
-        Assert.Contains(why, refused.Message, StringComparison.Ordinal);
-        Assert.Contains(path, refused.Message, StringComparison.Ordinal);
+        Assert.Contains("changed outside the assignment's permitted changes after its setup command", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("README.md", refused.Message, StringComparison.Ordinal);
         Assert.Contains("Nothing was recorded.", refused.Message, StringComparison.Ordinal);
         Assert.Equal(records, run.Estate.Load().ById.Count);
         Assert.Empty(run.Service.Runs().Runs);

@@ -173,7 +173,8 @@ internal static class WorkspaceScopeAudit
                     FileAttributes attributes = File.GetAttributes(path);
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                     {
-                        if (checkAliases && boundary is not null && instructionProblem is null) CheckLink(path, name, boundary);
+                        if (checkAliases && boundary is not null && instructionProblem is null)
+                            CheckLink(path, name, boundary, attributes, instruction is not null);
                         inventory[name] = "link:" + Hash(Encoding.UTF8.GetBytes(new FileInfo(path).LinkTarget ?? "unreadable-link"));
                     }
                     else if ((attributes & FileAttributes.Directory) != 0)
@@ -238,23 +239,38 @@ internal static class WorkspaceScopeAudit
             }
         }
 
-        void CheckLink(string path, string name, string root)
+        void CheckLink(string path, string name, string root, FileAttributes attributes, bool instructionName)
         {
-            // Resolve through intermediate links too, without opening the target's content.
+            string link = $"The prepared workspace link {JsonSerializer.Serialize(name)}";
+            if (instructionName)
+            {
+                instructionProblem = link + " uses a repository instruction-file name. "
+                    + "Rename it or replace it with a regular file in the reviewed commit. Correct any setup command that creates it, then prepare a fresh checkout.";
+                return;
+            }
+
+            // Follow the complete chain to classify the target, without reading its content.
             string reason;
             try
             {
                 string target = WorkspacePaths.Canonical(path);
+                FileAttributes targetAttributes = File.GetAttributes(target);
+                if ((targetAttributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("The resolved link target changed during inspection.");
+                if (((attributes | targetAttributes) & FileAttributes.Directory) == 0) return;
                 string prefix = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
                 if (target == root || target.StartsWith(prefix, StringComparison.Ordinal)) return;
-                reason = "resolves outside the workspace";
+                reason = "resolves outside the workspace to a directory";
             }
-            catch (ProviderRefusedException)
+            catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
             {
-                reason = "has a target that could not be verified";
+                // Windows stores a file/directory flag in its symlinks. POSIX dangling symlinks carry no target type.
+                if (OperatingSystem.IsWindows() && (attributes & FileAttributes.Directory) == 0 && new FileInfo(path).LinkTarget is not null)
+                    return;
+                reason = "has a target whose type or location could not be verified";
             }
-            instructionProblem = $"The prepared workspace link {JsonSerializer.Serialize(name)} {reason}. "
-                + "Remove the link or point it to a verified target within the workspace before preparing a fresh checkout.";
+            instructionProblem = $"{link} {reason}. "
+                + "Remove it or point it to an existing file or a directory inside the workspace. Correct any setup command that creates it, then prepare a fresh checkout.";
         }
 
         void CheckAncestors(string root)

@@ -245,7 +245,7 @@ internal sealed partial class RunAdmissionService(
 
             RunExposure admittedExposure = plan.Exposure!;
             if (PreparedInstructions(workspaces, workspace, admittedExposure) is string beforeSetup)
-                return Refused(ExposureResponse(pending, ExposureChanged(admittedExposure, beforeSetup)));
+                return Refused(ExposureResponse(pending, PreparedInstructionRefusal(admittedExposure, beforeSetup)));
 
             WorkspaceSetupConfiguration? configured = new WorkerConfigurationStore().ReadSetup(launcher.Launcher, plan.RepositoryIds);
             if (configured is not null)
@@ -264,8 +264,8 @@ internal sealed partial class RunAdmissionService(
                 }
 
                 if (PreparedInstructions(workspaces, workspace, admittedExposure) is string afterSetup)
-                    return Refused(ExposureResponse(pending, ExposureChanged(admittedExposure, afterSetup)));
-                WorkspacePreparation.Check(workspaces, workspace, workspace.Commit, baseline, permitted, "after its setup command");
+                    return Refused(ExposureResponse(pending, PreparedInstructionRefusal(admittedExposure, afterSetup)));
+                WorkspacePreparation.CheckScope(workspaces, workspace, workspace.Commit, baseline, permitted, "after its setup command");
                 brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
 
                 // Settlement judges the agent's changes from what setup left.
@@ -413,7 +413,7 @@ internal sealed partial class RunAdmissionService(
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
                 return Refused(ExposureResponse(pending, ExposureChanged(currentExposure)));
             if (PreparedInstructions(workspaces, workspace, currentExposure) is string changedInstructions)
-                return Refused(ExposureResponse(pending, ExposureChanged(currentExposure, changedInstructions)));
+                return Refused(ExposureResponse(pending, PreparedInstructionRefusal(currentExposure, changedInstructions)));
             try { workspaces.CheckPreparedHistory(workspace); }
             catch (ProviderRefusedException exception)
             {

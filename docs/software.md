@@ -1105,8 +1105,10 @@ what the command needs, prefer an installer's options that run no scripts, and r
 before its next run starts. In 0.9.1 the command received the worker's whole environment less the `VERICAIRN_`
 variables. It runs in its own process group (a Job Object on Windows) under its deadline; its
 output is discarded, and whatever it leaves running is ended when it exits. The workspace must then still be the
-branch's own repository, and the checks above follow, from the workspace as it was just before setup, or as it was
-prepared when a checkpoint exists: no new link, a complete inventory, and no change outside the permitted paths. When
+branch's own repository, with a complete inventory and no change outside the permitted paths since before setup.
+The instruction-file audit checks links before and after setup, including in ignored directories. Ordinary file links
+such as a virtual environment's interpreter can point outside the workspace. Directory links must resolve inside
+the workspace, and instruction-file names must refer to reviewed regular files. When
 setup fails, times out or cannot be observed to its end, the run is refused before its intent, with the command's status,
 exit code and duration, and nothing is recorded; run the command in the workspace to see its output. When it succeeds,
 the intent's evidence records its status, exit code and duration, never its command, environment or output, and

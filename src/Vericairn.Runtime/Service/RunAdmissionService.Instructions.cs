@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -79,6 +80,9 @@ internal sealed partial class RunAdmissionService
             }
         }
     }
+
+    private static Problem PreparedInstructionRefusal(RunExposure exposure, string detail) =>
+        new("operation.exposure-unknown", detail, exposure.Findings("operation.exposure-unknown"));
 
     private static string? PreparedInstructions(IWorkspaceProvider workspaces, PreparedWorkspace workspace, RunExposure exposure)
     {
