@@ -3071,6 +3071,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         // write lock, where the refusal includes findings for every affected record.
         if (CheckRecordBody(current, unsigned, scanContent) is Problem rejected)
         {
+            if (rejected.Findings.Any(finding => finding.Code == "operator-request.instructions")
+                && InstructionClosureProblem(current, unsigned.Envelope) is string problem
+                && problem != InstructionReviewUpgrade.IncompleteMessage)
+                return (null, RefuseInstructionClosure(unsigned, problem));
             return (null, rejected);
         }
 
@@ -3469,21 +3473,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             ConcurrentPathsStart(proposed, records, relevant);
             foreach (AuthoredRecord record in records)
             {
-                if (record.Envelope.Type == "operator-request-close" && EstateModel.BodyString(record.Envelope, "outcome") == "done"
-                    && record.Envelope.Subject is { } subject && proposed.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
-                    && InstructionReviewUpgrade.IsRequest(request))
-                {
-                    ExposureOrigins origins = runAdmission.Origins(proposed);
-                    string? problem = InstructionReviewUpgrade.ClosureProblem(proposed, request, record.Envelope, review =>
-                        origins.CanCut(review) ? null : RepositoryInstructionReview.HasRecordedPresence(proposed, review)
-                            && !RepositoryInstructionReview.HasWriteReceipt(proposed, review)
-                            ? InstructionReviewUpgrade.WaitingForReceiptMessage : InstructionReviewUpgrade.IncompleteMessage);
-                    if (problem is not null && problem != InstructionReviewUpgrade.IncompleteMessage)
-                        return new Problem("rejected", problem,
-                            [new("error", "operator-request.instructions", record.RelativePath, problem)]);
-                    if (problem is not null && !relevant.HasErrors)
-                        relevant.Error("operator-request.instructions", record.RelativePath, problem);
-                }
+                if (InstructionClosureProblem(proposed, record.Envelope) is not string problem) continue;
+                if (problem != InstructionReviewUpgrade.IncompleteMessage) return RefuseInstructionClosure(record, problem);
+                if (!relevant.HasErrors) relevant.Error("operator-request.instructions", record.RelativePath, problem);
             }
 
             if (!relevant.HasErrors)

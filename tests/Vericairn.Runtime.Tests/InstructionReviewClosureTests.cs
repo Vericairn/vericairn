@@ -216,6 +216,54 @@ public sealed class InstructionReviewClosureTests
         finally { Directory.Move(hidden, receipts); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReviewRefusalNamesTheOrdinaryRunAndHowToReconcileIt(bool hideRunReceipt)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(presence.DeviceId, "macos-secure-enclave")], []);
+        try
+        {
+            RunResponse earlier = Start(run, "ordinary");
+            Assert.True(earlier.Ok, earlier.Message);
+            Assert.Equal("observed-success", run.Settled(earlier.Run).Status);
+            string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+            using var fixture = new PublishedReleaseFixture("0.9.5");
+            using var client = new HttpClient(fixture);
+            EstateService service = Wire(run, fixture, client);
+            RecordEnvelope request = Upgrade(run, service);
+            presence.Write(run, Review(run, commit));
+
+            if (hideRunReceipt)
+            {
+                EstateModel model = run.Estate.Load();
+                string path = ExposureReceiptFiles.PathFor(VericairnHome.Path(), model.Manifest!.Estate, model.ById[earlier.Run!])!;
+                File.Move(path, path + ".parked");
+            }
+
+            string cause = hideRunReceipt ? "is missing local write receipts" : "remains open for exposure accounting";
+            WriteOutcome closed = service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash));
+            Assert.False(closed.Ok);
+            AssertRunRemedy(closed.Problem!.Message);
+
+            RunResponse refused = Start(run, "must-review-again");
+            Assert.Equal("operation.exposure", refused.Problem?.Code);
+            AssertRunRemedy(refused.Message);
+
+            void AssertRunRemedy(string message)
+            {
+                Assert.Contains($"Run {earlier.Run} ", message, StringComparison.Ordinal);
+                Assert.Contains(cause, message, StringComparison.Ordinal);
+                Assert.Contains("vericairn run reconcile --settled --check", message, StringComparison.Ordinal);
+                Assert.Contains("no batch can sign here", message, StringComparison.Ordinal);
+            }
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
     private static void Reconcile(RunEstate run, EstateService service, RunExposureJourneyTests.PresenceDevice presence, string runId)
     {
         RunReconcileResponse preview = service.RunReconcile(new());

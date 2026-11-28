@@ -28,7 +28,7 @@ internal sealed class RunExposure
 
     public string? InstructionReviewUnavailable { get; set; }
 
-    internal const string LegacyInstructionReviewRemedy = "Preview with vericairn run reconcile --settled --check, then reconcile the settled runs with vericairn run reconcile --settled using an admitted presence-required device. After reconciliation, record a new review of the named bytes.";
+    internal const string InstructionReviewReconciliationRemedy = "Preview with vericairn run reconcile --settled --check. Once the recorded processes are gone, reconcile with a separately enrolled presence device that no open run lists, using DeviceSignedRecords.ReconcileRunsWithPresenceAsync. The operator's Android phone can sign once REMOTE-13 pairs it with verified presence. Without an eligible device, no batch can sign here. After reconciliation, record a new review of the named bytes.";
 
     internal string? InstructionReviewOriginProblem { get; set; }
 
@@ -59,7 +59,10 @@ internal sealed class RunExposure
             if (instructionInventoryProblem is not null)
                 reason += "Run admission needs a complete repository instruction inventory. " + instructionInventoryProblem + " ";
             if (instructionsUnreviewed)
-                reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " " + InstructionReviewOriginProblem;
+            {
+                reason += InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run.";
+                reason += " " + (InstructionReviewOriginProblem ?? "Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " ";
+            }
             string message = reason + DescribeFacts() + (combined ? " " + Remedies : "");
             return new Problem(code, message, Findings(code));
         }

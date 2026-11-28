@@ -22,6 +22,20 @@ public sealed partial class EstateService
     private static Problem InstructionInventoryPresenceRefusal() => new("rejected", InstructionReviewUpgrade.RevisionPresenceMessage,
         [new("error", InstructionReviewUpgrade.RevisionPresenceCode, "operator-request", InstructionReviewUpgrade.RevisionPresenceMessage)]);
 
+    private string? InstructionClosureProblem(EstateModel model, RecordEnvelope closure)
+    {
+        if (closure.Type != "operator-request-close" || EstateModel.BodyString(closure, "outcome") != "done"
+            || closure.Subject is not { } subject || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
+            || !InstructionReviewUpgrade.IsRequest(request)) return null;
+
+        ExposureOrigins origins = runAdmission.Origins(model);
+        return InstructionReviewUpgrade.ClosureProblem(model, request, closure, review =>
+            origins.CanCut(review) ? null : origins.InstructionReviewProblem(review) ?? InstructionReviewUpgrade.IncompleteMessage);
+    }
+
+    private static Problem RefuseInstructionClosure(AuthoredRecord record, string problem) =>
+        new("rejected", problem, [new("error", "operator-request.instructions", record.RelativePath, problem)]);
+
     private static bool NeedsInstructionRequest(EstateModel model, string? from, string? to, long format, RecordEnvelope? pending) =>
         format >= 3 && InstructionReviewUpgrade.Applies(from, to)
         && ExistingInstructionRequest(model, pending) is null;
@@ -86,7 +100,7 @@ public sealed partial class EstateService
             to = operatorId,
             askedBy = migration.By,
             action = "Review repository instruction files after the Vericairn upgrade.",
-            why = "Worker run admission requires signed human reviews of the exact instruction bytes. An unreconciled run from before 0.9.5 has no device inventory, so it can affect every signer. " + RunExposure.LegacyInstructionReviewRemedy,
+            why = "Worker run admission requires signed human reviews of the exact instruction bytes. An unreconciled run from before 0.9.5 has no device inventory, so it can affect every signer. " + RunExposure.InstructionReviewReconciliationRemedy,
             recommendation = "Follow the remedy on any unavailable inventory line. Render each named or repaired commit with vericairn sources render-review <resource> --head <commit> --instructions. The migration author can replace unavailable or outdated lines with the exact inventory in a superseding request signed with an admitted presence-required device using vericairn records new operator-request --supersedes <request> --by <migration-author> --subject <migration-pin> --body <file>. Then record the passing reviews with the reviewers' admitted presence-required devices from sessions with no outside-derived exposure, and close the request.",
             consequence = "Runs that use instruction files without reviews at their current hashes wait.",
             kind = "action",

@@ -366,6 +366,30 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             && SignedWithHumanPresence(model, record, reportedPresence);
     }
 
+    internal string? InstructionReviewProblem(RecordEnvelope review)
+    {
+        if (!RepositoryInstructionReview.HasRecordedPresence(model, review)) return null;
+
+        string? missingReviewReceipt = Observed(review) is null ? InstructionReviewUpgrade.WaitingForReceiptMessage : null;
+        AgentRuns.Run? run = Of(review).Select(origin => origin.Run).OfType<AgentRuns.Run>().FirstOrDefault();
+        if (run is null) return missingReviewReceipt;
+        Interval interval = intervals.First(candidate => candidate.Run.Id == run.Id);
+
+        string reason;
+        if (Child(Child(run.Intent.Body, "execution"), "exposure").ValueKind != JsonValueKind.Object)
+            reason = $"Run {run.Id} predates 0.9.5. It did not record a device inventory, so it can affect every review signer.";
+        else if (Observed(run.Intent) is null || (Terminal(run.Latest) && Observed(run.Latest) is null))
+            reason = $"Run {run.Id} is missing local write receipts. This machine cannot establish that the review was signed outside the run's exposure interval.";
+        else if (interval.OpenForReconciliation)
+            reason = $"Run {run.Id} lists the review's signing device and remains open for exposure accounting.";
+        else
+            reason = $"Run {run.Id} affects the review's origin because the review was signed during its exposure interval.";
+
+        string remedy = interval.OpenForReconciliation ? InstructionReviewReconciliationRemedy
+            : "Record a new review of the named bytes outside the run's exposure interval.";
+        return string.Join(" ", new[] { reason, remedy, missingReviewReceipt }.OfType<string>());
+    }
+
     internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence) =>
         reportedPresence is not null && SignatureChecks.SignedWithHumanPresence(model, record, reportedPresence);
 
