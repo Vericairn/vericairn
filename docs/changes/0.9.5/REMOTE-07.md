@@ -16,6 +16,7 @@
 > machine to reach its estate.
 > Remote checks the paired runtime before reading a policy or preparing its read-only desktop handoff on either path.
 > If Remote cannot open the checked connection, it shows the runtime as unavailable and keeps any earlier observation marked as cached.
+> A connection opened by a companion read updates the displayed path when it switches between direct and relayed.
 
 ## docs/limitations-and-platforms.md
 

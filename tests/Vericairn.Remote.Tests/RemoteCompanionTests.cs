@@ -40,6 +40,35 @@ public sealed class RemoteCompanionTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task StatusLineFollowsTheClientOpenedByACompanionRead()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = CompanionConnections(estate);
+        connections.ConnectionPath = ConnectionPaths.Direct;
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            FakeConnections.CountingApi? original = connections.ActiveClient;
+
+            connections.ConnectionPath = ConnectionPaths.Relayed;
+            connections.Checks.Enqueue((ConnectionStates.Unavailable, "The paired runtime did not answer."));
+            await model.RefreshCommand.ExecuteAsync();
+            Assert.Equal(ConnectionStates.Unavailable, model.ConnectionState);
+
+            connections.ConnectionPath = ConnectionPaths.Direct;
+            await model.OpenCompanionsCommand.ExecuteAsync();
+            Assert.NotEmpty(model.CompanionCollections);
+            FakeConnections.CountingApi client = Assert.IsType<FakeConnections.CountingApi>(connections.ActiveClient, exactMatch: false);
+            Assert.NotSame(original, client);
+            Assert.StartsWith("Connection current · direct · ", model.StatusLine, StringComparison.Ordinal);
+
+            client.ChangeConnectionPath(ConnectionPaths.Relayed);
+            Assert.StartsWith("Connection current · relayed · ", model.StatusLine, StringComparison.Ordinal);
+            return true;
+        });
+    }
+
+    [Fact]
     [Trait("Journey", "D19-E")]
     public async Task ARevokedReaderSeesNoCompanionTextOrSourceMetadata()
     {

@@ -119,7 +119,7 @@ public sealed partial class RemoteViewModel
         if (Selected != estate) return null;
         ShowNode(estate, status.State, status.Message);
         if (status.State == ConnectionStates.Current || (allowPartial && status.State == ConnectionStates.Partial))
-            return estate.Client ??= connections.Connect(estate.Connection);
+            return estate.Client ?? OpenClient(estate);
         estate.Current = false;
         return null;
     }
