@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
@@ -173,6 +174,10 @@ public sealed partial class EstateService
                 "withdrawn" => "withdraws the release candidate",
                 _ => "records the release candidate for your acceptance",
             }),
+            "observation" when BodyText(body, "kind") == ObservationType.RunReconciliation
+                && body.TryGetProperty("facts", out JsonElement facts) && facts.ValueKind == JsonValueKind.Object
+                && facts.TryGetProperty("settlements", out JsonElement settlements) && settlements.ValueKind == JsonValueKind.Array =>
+                ReconciliationPresence(settlements.GetArrayLength()),
             "document-revision" => PinSignature(BodyText(body, "path") ?? "the document"),
             "history-checkpoint" when HistoryCheckpointType.GitRemovals(body, draft.Id ?? "", out _) is { Count: > 0 } deletions =>
                 new("history-checkpoint", deletions[0].Id, deletions.Count == 1
@@ -189,6 +194,10 @@ public sealed partial class EstateService
             _ => new(draft.Type, BodyText(body, "key") ?? subject ?? draft.Supersedes ?? "new", $"records {revision} {draft.Type}"),
         };
     }
+
+    private static PresenceSignature ReconciliationPresence(int count) =>
+        new("observation", "run reconciliation",
+            $"reconciles {count.ToString(CultureInfo.InvariantCulture)} settled reading {(count == 1 ? "run" : "runs")} at their exact settlement hashes");
 
     // What a subject is called: a result or work order by its work order's key, a release by its version, anything else by type and id.
     private static string SubjectKey(EstateModel model, RecordReference subject)
