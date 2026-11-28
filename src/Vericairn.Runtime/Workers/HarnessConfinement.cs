@@ -31,12 +31,17 @@ internal sealed class HarnessConfinement
 
     internal bool Keys => HasBlockedKeys(measurement);
 
+    internal bool BlocksLocalSigning => HasBlockedLocalSigning(measurement);
+
+    internal static bool HasBlockedLocalSigning(JsonElement measurement) =>
+        Text(measurement, "sockets") == "blocked" && Text(measurement, "cli") == "blocked";
+
     internal static bool HasBlockedKeys(JsonElement measurement) =>
         HarnessConfinementRecord.KeyCustodies(Text(measurement, "platform")) is { IsEmpty: false } keys
         && Object(measurement, "keyCustody", out JsonElement custody) && keys.All(key => Text(custody, key) == "blocked");
     internal bool Reads => Keys && Blocked("reads");
     internal bool Writes => Keys && Blocked("writes");
-    internal bool Commands => Reads && Writes && Blocked("sockets") && Blocked("cli") && Blocked("network");
+    internal bool Commands => Reads && Writes && BlocksLocalSigning && Blocked("network");
     internal bool FullyConfined => Commands;
 
     private bool Blocked(string channel) => Text(measurement, channel) == "blocked";

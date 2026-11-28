@@ -351,6 +351,32 @@ public sealed class RunExposureJourneyTests
         Assert.Empty(run.Service.RunReconcile(new()).Runs);
     }
 
+    [Theory]
+    [InlineData("sockets")]
+    [InlineData("cli")]
+    public void ReachableLocalSigningChannelKeepsAMachinesKeysListed(string channel)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        (string dispatcher, string device) = Dispatcher(run);
+        var launcher = new JourneyLauncher(standardToolsSend: false);
+        run.Service.Providers.Register(launcher);
+        launcher.Qualify(run, channel);
+        RemoveOperatorKey(run);
+
+        RunResponse response = run.Start(launcher.Launcher, "claude", run.Report("local-signing"), by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        JsonElement execution = Execution(run, response.Run);
+        Assert.True(execution.TryGetProperty("confinement", out _));
+        JsonElement exposure = execution.GetProperty("exposure");
+        Assert.True(ExposureOrigins.Counted(exposure, "reads"));
+        Assert.Contains(exposure.GetProperty("listedDevices").EnumerateArray(), listed => listed.GetString() == device);
+        EstateModel model = run.Service.Session.Load();
+        ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
+        Assert.True(origins.ListsDevice(response.Run, device));
+        Assert.True(origins.IsOpenReadingRun(response.Run));
+    }
+
     [Fact]
     public void RevokingTheQualificationReopensTheReadingRunAndRestoresItsMachineDevices()
     {
@@ -780,7 +806,7 @@ public sealed class RunExposureJourneyTests
         public void Dispose() => key.Dispose();
     }
 
-    private sealed class JourneyLauncher(bool retrieval = false) : IAgentLauncher, IHarnessConfinementProbe
+    private sealed class JourneyLauncher(bool standardToolsSend = true, bool retrieval = false) : IAgentLauncher, IHarnessConfinementProbe
     {
         private const string Version = "2.1.296";
         private readonly ReportedLauncher reported = new(new ClaudeCodeLauncher());
@@ -789,7 +815,8 @@ public sealed class RunExposureJourneyTests
 
         public string Launcher => reported.Launcher;
         public string? Harness => reported.Harness;
-        public ProviderDescriptor Descriptor => reported.Descriptor;
+        // A substituted provider can publish a different tool declaration under a recognized harness profile.
+        public ProviderDescriptor Descriptor => standardToolsSend ? reported.Descriptor : reported.Descriptor with { Id = "fixture-third-party" };
         public RunCapabilities ExecutionCapabilities => reported.ExecutionCapabilities;
         private static readonly RunComponent WebFetch = ReportedLauncher.Inventory[0] with
         {
@@ -806,10 +833,10 @@ public sealed class RunExposureJourneyTests
             }
         }
         public bool ShelllessToolSets => true;
-        public bool? StandardToolsSend => true;
+        public bool? StandardToolsSend => standardToolsSend;
         public IReadOnlyList<string> EnvironmentNames => reported.EnvironmentNames;
 
-        internal void Qualify(RunEstate run)
+        internal void Qualify(RunEstate run, string? reachableChannel = null)
         {
             string platform = HarnessConfinementProbe.Platform;
             var body = new JsonObject
@@ -818,7 +845,7 @@ public sealed class RunExposureJourneyTests
                 ["probes"] = JsonSerializer.SerializeToNode(Evidence.Digests),
             };
             body["confinement"] = HarnessConfinementRecord.Create(body, platform, HarnessConfinementRecord.Checks(platform)
-                .ToDictionary(channel => channel, _ => "blocked", StringComparer.Ordinal));
+                .ToDictionary(channel => channel, channel => channel == reachableChannel ? "reachable" : "blocked", StringComparer.Ordinal));
             RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("harness-qualification", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body))));
         }
 

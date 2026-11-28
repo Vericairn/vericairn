@@ -167,7 +167,8 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
-        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinement?.Keys == true);
+        bool confinedCustody = confinement?.Keys == true && (confinedReads || confinement.BlocksLocalSigning);
+        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinedCustody);
 
         return exposure;
     }

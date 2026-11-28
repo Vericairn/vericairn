@@ -50,25 +50,39 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     private static Interval[] Intervals(EstateModel model, Func<RecordEnvelope, long?> observed,
         Func<RecordEnvelope, RecordReference?>? supervisedExit, Func<RecordEnvelope, string?>? reportedPresence)
     {
-        var qualifications = new Dictionary<(string?, string?), (bool Unverified, bool KeyCustody)>();
+        var qualifications = new Dictionary<(string?, string?), (bool Unverified, bool Keys, bool LocalSigning, string? Source)>();
         Interval[] intervals = AgentRuns.All(model).Select(run =>
         {
             JsonElement execution = Child(run.Intent.Body, "execution");
             JsonElement exposure = Child(execution, "exposure");
             JsonElement confinement = Child(execution, "confinement");
-            (bool unverified, bool keyCustody) = (false, false);
-            if (confinement.ValueKind == JsonValueKind.Object)
+            bool hasConfinement = confinement.ValueKind == JsonValueKind.Object;
+            bool unverified = false;
+            bool keyCustody = false;
+            if (hasConfinement)
             {
                 var qualification = (Text(confinement, "record"), Text(confinement, "hash"));
                 if (!qualifications.TryGetValue(qualification, out var verified))
                 {
-                    unverified = HarnessConfinement.IsUnverified(model, confinement);
-                    keyCustody = !unverified && HarnessConfinement.HasBlockedKeys(model.ById[qualification.Item1!].Body.GetProperty("confinement"));
-                    qualifications.Add(qualification, (unverified, keyCustody));
+                    if (HarnessConfinement.IsUnverified(model, confinement)) verified = (true, false, false, null);
+                    else
+                    {
+                        RecordEnvelope pin = model.ById[qualification.Item1!];
+                        JsonElement channels = pin.Body.GetProperty("confinement");
+                        verified = (false, HarnessConfinement.HasBlockedKeys(channels),
+                            HarnessConfinement.HasBlockedLocalSigning(channels), pin.Reference.ToString());
+                    }
+                    qualifications.Add(qualification, verified);
                 }
-                else (unverified, keyCustody) = verified;
+                unverified = verified.Unverified;
+                // Admission records absent file reach only with confined commands or a shell-less tool set.
+                keyCustody = verified.Keys && (verified.LocalSigning || Items(Child(exposure, "facts")).Any(fact =>
+                    Text(fact, "kind") == "holds" && Text(fact, "name") == "same-user file reach" && Text(fact, "state") == "absent"
+                    && Text(fact, "source") == verified.Source));
             }
-            JsonElement devices = Child(exposure, unverified ? "machineDevices" : "listedDevices");
+            bool reads = unverified || Counted(exposure, "reads");
+            bool useMachineDevices = hasConfinement && reads && !keyCustody;
+            JsonElement devices = Child(exposure, useMachineDevices ? "machineDevices" : "listedDevices");
             if (devices.ValueKind != JsonValueKind.Array) devices = Child(exposure, "listedDevices");
             HashSet<string> listed = Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
                 .Select(device => Identity(model, device.GetString()!)).ToHashSet(StringComparer.Ordinal);
@@ -78,7 +92,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                 : run.Revisions.FirstOrDefault(revision => HumanReconciliation(model, run, revision, listed, reportedPresence));
             return new Interval(run, settlement, listed, runDevice,
                 exposure.ValueKind != JsonValueKind.Object || unverified && devices.ValueKind != JsonValueKind.Array,
-                unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"), keyCustody, workerSettled);
+                unverified || Counted(exposure, "holds"), reads, keyCustody, workerSettled);
         }).ToArray();
 
         ApplyBatchReconciliations(model, intervals, observed, reportedPresence);
