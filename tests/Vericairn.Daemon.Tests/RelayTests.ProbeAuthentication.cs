@@ -83,14 +83,8 @@ public partial class RelayTests
         var keys = new FileKeyStore(home.Path);
         string device = Ulid.NewUlid().Value;
         byte[] key = keys.Create(device);
-        using ECDsa runtime = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using ECDsa registration = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var kept = new RuntimeConnection(Ulid.NewUlid().Value, "127.0.0.1:1", Ulid.NewUlid().Value, null,
-            Base64Url.EncodeToString(runtime.ExportSubjectPublicKeyInfo()), device, Base64Url.EncodeToString(key), Ulid.NewUlid().Value, null,
-            ["local-network", "relay"], "")
+        RuntimeConnection kept = PairedRelayConnection(device, key) with
         {
-            Relay = new RelayRoute("https://relay.invalid", RelayProtocol.Issue(registration, RelayProtocol.RandomId(),
-                device, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 1)),
             LastCurrent = new ConnectionObservation(ConnectionStates.Current, "2026-11-27T00:00:00Z", "Earlier check."),
         };
 
@@ -105,7 +99,50 @@ public partial class RelayTests
         });
 
         var connections = new RuntimeConnections(home.Path, keys) { ConnectRelay = relay.ConnectAsync };
+        var signer = new DeviceRequestSigner(keys, device);
+        using var credential = new LocalNetworkCredential(signer, key);
+        RuntimeConnectionException failure = await Assert.ThrowsAsync<RuntimeConnectionException>(async () =>
+        {
+            await using Stream stream = await LocalNetworkTransport.ConnectAsync(kept, signer, credential, TestStop, classifyRefusal: true,
+                route: kept.Relay, relayConnect: relay.ConnectAsync);
+        });
+        Assert.Equal(ConnectionStates.Unavailable, failure.State);
+        Assert.Equal("The relayed connection did not reach the paired runtime.", failure.Message);
         await AssertUnauthenticatedRelayAsync(connections, kept);
+    }
+
+    [Fact]
+    public async Task RelayDialFailureIsUnavailableAtTheTransport()
+    {
+        using var home = new Scratch(Directory.CreateTempSubdirectory("vericairn-relay-dial-"));
+        var keys = new FileKeyStore(home.Path);
+        string device = Ulid.NewUlid().Value;
+        byte[] key = keys.Create(device);
+        RuntimeConnection connection = PairedRelayConnection(device, key);
+        var signer = new DeviceRequestSigner(keys, device);
+        using var credential = new LocalNetworkCredential(signer, key);
+
+        RuntimeConnectionException failure = await Assert.ThrowsAsync<RuntimeConnectionException>(async () =>
+        {
+            await using Stream stream = await LocalNetworkTransport.ConnectAsync(connection, signer, credential, TestStop, classifyRefusal: true,
+                route: connection.Relay, relayConnect: (_, _) => Task.FromException<WebSocket>(new WebSocketException("A relay dial failed.")));
+        });
+
+        Assert.Equal(ConnectionStates.Unavailable, failure.State);
+        Assert.Equal("The relayed connection did not reach the paired runtime.", failure.Message);
+    }
+
+    private static RuntimeConnection PairedRelayConnection(string device, byte[] key)
+    {
+        using ECDsa runtime = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa registration = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new RuntimeConnection(Ulid.NewUlid().Value, "127.0.0.1:1", Ulid.NewUlid().Value, null,
+            Base64Url.EncodeToString(runtime.ExportSubjectPublicKeyInfo()), device, Base64Url.EncodeToString(key), Ulid.NewUlid().Value, null,
+            ["local-network", "relay"], "")
+        {
+            Relay = new RelayRoute("https://relay.invalid", RelayProtocol.Issue(registration, RelayProtocol.RandomId(),
+                device, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 1)),
+        };
     }
 
     [Fact]
