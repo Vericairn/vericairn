@@ -240,15 +240,16 @@ public class LocalNetworkConformanceTests
             Assert.Contains("pairs first", body, StringComparison.Ordinal);
         }
 
-        // Through the SDK it is refused while the connection is set up, before any request of its own.
+        // A never-paired device gets a bare 401 during setup. The SDK reports unavailable because a relay could forge that refusal.
         var pretend = new RuntimeConnection(Ulid.NewUlid().Value, harness.Address, harness.Estate.Estate.Id, null, harness.Host.IdentityPublicKey!, id, Base64Url.EncodeToString(spki), harness.Estate.BuilderId, null, ["local-network"], "2026-10-15T00:00:00Z");
         using (VericairnClient client = VericairnClient.LocalNetwork(pretend, strangerSigner))
         {
-            HttpRequestException refused = Assert.Throws<HttpRequestException>(() => client.Health());
-            Assert.Equal(ConnectionStates.Denied, Refusal(refused).State);
-            ClientRefusedException asynchronous = await Assert.ThrowsAsync<ClientRefusedException>(() => client.NewRecordAsync(null!, TestContext.Current.CancellationToken));
+            RuntimeConnectionException unavailable = Refusal(Assert.Throws<HttpRequestException>(() => client.Health()));
+            Assert.Equal(ConnectionStates.Unavailable, unavailable.State);
+            Assert.Contains("without proving its identity", unavailable.Message, StringComparison.Ordinal);
+            ClientUnavailableException asynchronous = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.NewRecordAsync(null!, TestContext.Current.CancellationToken));
             Assert.False(asynchronous.OutcomeUnknown);
-            Assert.Equal("refused", ClientFailure.FromException(asynchronous)!.Code);
+            Assert.Equal("unavailable", ClientFailure.FromException(asynchronous)!.Code);
         }
 
         // A paired device's certificate makes no other key's requests acceptable, nor does its key make another certificate acceptable.
