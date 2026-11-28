@@ -6,8 +6,8 @@ using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
-using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -253,6 +253,51 @@ public sealed class MachineDeviceInventoryTests
         }, knownBus: true);
         Assert.Equal(new[] { unlocked, locked }.Order(StringComparer.Ordinal), inventory.Keys.Select(key => key.Device).Order(StringComparer.Ordinal));
         Assert.Empty(inventory.Unavailable);
+    }
+
+    [Theory]
+    [InlineData(0, "([unexpected], [unexpected])")]
+    [InlineData(1, "org.freedesktop.DBus.Error.AccessDenied")]
+    public void BrokenOrInaccessibleSecretServiceMetadataRefusesLaunch(int code, string response)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var previous = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => LinuxDeviceInventory.Inspect((_, _, _) => (code, response), knownBus: true);
+        try
+        {
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
+                .Prepare(Request(run), null, out var admitted, out _);
+            Assert.Null(admitted);
+            Assert.Contains("linux-secret-service", refused?.Problem?.Message, StringComparison.Ordinal);
+            Assert.Contains("gdbus", refused?.Problem?.Message, StringComparison.Ordinal);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previous; }
+    }
+
+    [Fact]
+    public void CngReadsOnlyDeviceNamesAndRefusesAnUnreadableProvider()
+    {
+        string software = Ulid.NewUlid().Value, hardware = Ulid.NewUlid().Value;
+        NativeDeviceInventory Probe(bool readable) => WindowsDeviceInventory.Inspect(["Software", "Hardware"], provider => provider == "Software"
+            ? (true, [WindowsDeviceInventory.DeviceNamePrefix + software, "unrelated-" + hardware, WindowsDeviceInventory.DeviceNamePrefix + "malformed"])
+            : (readable, [WindowsDeviceInventory.DeviceNamePrefix + hardware, WindowsDeviceInventory.DeviceNamePrefix + software]));
+        Assert.Equal(new[] { software, hardware }.Order(StringComparer.Ordinal), Probe(true).Keys.Select(key => key.Device).Order(StringComparer.Ordinal));
+        Assert.Empty(Probe(true).Unavailable);
+
+        using var run = new RunEstate(recordFormat: 3);
+        var previous = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => Probe(false);
+        try
+        {
+            MachineDeviceInventory.Remember(software, person: false, presence: false, "windows-cng");
+            MachineDeviceInventory.Remember(hardware, person: false, presence: false, "windows-cng");
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
+                .Prepare(Request(run), null, out var admitted, out _);
+            Assert.Null(admitted);
+            Assert.Contains("windows-cng provider 'Hardware'", refused?.Problem?.Message, StringComparison.Ordinal);
+            Assert.Contains("Restore read access", refused?.Problem?.Message, StringComparison.Ordinal);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previous; }
     }
 
     [Fact]
