@@ -69,6 +69,9 @@ internal sealed class RequestAuthenticator
     /// <summary>The route of the runtime identity's proof, whose request is signed as on loopback.</summary>
     internal const string ProofRoute = "GET " + RuntimeIdentityScheme.Path;
 
+    // A freshness refusal on the clock probe can be followed by a newly signed proof on this same TLS connection.
+    internal static readonly object RetryClockProofItem = new();
+
     /// <summary>The routes of the pairing exchange, which a device without a credential reaches; the code authenticates them.</summary>
     internal static readonly IReadOnlySet<string> PairingRoutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST /v1/pairing/hello", "POST /v1/pairing/confirm" };
 
@@ -258,9 +261,12 @@ internal sealed class RequestAuthenticator
             return refused;
         }
 
+        bool clockProof = operation == ProofRoute && request.Query["clock"] == "1"
+            && PairingProtocol.IsNonce(request.Query["nonce"]) && (request.ContentLength is null or 0)
+            && !request.Headers.ContainsKey(HeaderNames.TransferEncoding);
         if (Freshness(signedAt) is Problem freshness)
         {
-            return freshness;
+            return RefuseFreshness(freshness);
         }
 
         // Signed for this estate and this runtime's identity (version 2), so no other runtime accepts it, nor this one what was
@@ -286,7 +292,7 @@ internal sealed class RequestAuthenticator
         // withdrawn from the profile while its body arrived, it is refused as it would have been at its head.
         if (Freshness(signedAt) is Problem late)
         {
-            return late;
+            return RefuseFreshness(late);
         }
 
         DeviceStanding? standing = service.Standing(device);
@@ -307,7 +313,23 @@ internal sealed class RequestAuthenticator
         }
 
         context.Items[DeviceItem] = new AuthenticatedDevice(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true) { NetworkProfile = profile };
+        if (clockProof)
+        {
+            StampClock();
+        }
         return null;
+
+        Problem RefuseFreshness(Problem problem)
+        {
+            if (clockProof)
+            {
+                StampClock();
+                context.Items[RetryClockProofItem] = true;
+            }
+            return problem;
+        }
+
+        void StampClock() => context.Response.Headers.Date = time.GetUtcNow().ToString("R", CultureInfo.InvariantCulture);
     }
 
     /// <summary>The one refusal a local-network request gets until its connection's certificate shows the client holds a paired device's key.</summary>

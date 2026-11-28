@@ -27,7 +27,7 @@ internal static class LocalNetworkTransport
     public static X509ChainPolicy OfflineChainPolicy() => new() { DisableCertificateDownloads = true, RevocationMode = X509RevocationMode.NoCheck };
 
     public static async ValueTask<Stream> ConnectAsync(RuntimeConnection connection, IRequestSigner signer, LocalNetworkCredential credential, CancellationToken cancellationToken, bool classifyRefusal = false,
-        LocalNetworkTls.Platform? platform = null, RelayRoute? route = null, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect = null)
+        LocalNetworkTls.Platform? platform = null, RelayRoute? route = null, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect = null, PairedRuntimeClock? clock = null)
     {
         LocalNetworkTls.Platform tlsPlatform = platform ?? LocalNetworkTls.Current;
         Stream? transport = null;
@@ -50,7 +50,7 @@ internal static class LocalNetworkTransport
                 return certificate is not null;
             }, own);
             await LocalNetworkTls.AuthenticateAsync(tls, options, tlsPlatform, cancellationToken).ConfigureAwait(false);
-            await ProveAsync(tls, connection, signer, RuntimeIdentityScheme.CertificateFingerprint(presented ?? []), RuntimeIdentityScheme.CertificateFingerprint(own.RawData), cancellationToken).ConfigureAwait(false);
+            await ProveAsync(tls, connection, signer, RuntimeIdentityScheme.CertificateFingerprint(presented ?? []), RuntimeIdentityScheme.CertificateFingerprint(own.RawData), clock, cancellationToken).ConfigureAwait(false);
             return tls;
         }
         catch (Exception exception)
@@ -113,18 +113,17 @@ internal static class LocalNetworkTransport
     }
 
     /// <summary>Asks for the runtime identity's proof of this connection's certificates with a fresh nonce, and verifies it with the pinned identity.</summary>
-    private static async Task ProveAsync(SslStream tls, RuntimeConnection connection, IRequestSigner signer, string certificate, string client, CancellationToken cancellationToken)
+    internal static async Task ProveAsync(Stream tls, RuntimeConnection connection, IRequestSigner signer, string certificate, string client, PairedRuntimeClock? clock, CancellationToken cancellationToken)
     {
         string nonce = PairingProtocol.NewNonce();
-        string target = RuntimeIdentityScheme.Path + "?nonce=" + nonce;
-        string signedAt = RequestSigning.FormatTime(DateTimeOffset.UtcNow);
-        // Signed as on loopback (version 1): nothing has proven yet which runtime answers, and the proof it asks for is bound to this
-        // connection's own client certificate. Every request after the proof is signed for the identity it proved (version 2).
-        string signature = Base64Url.EncodeToString(signer.Sign(RequestSigning.Digest("GET", target, signedAt, [])));
-        string request = $"GET {target} HTTP/1.1\r\nHost: {connection.Address}\r\n{RequestSigning.DeviceHeader}: {signer.DeviceId}\r\n{RequestSigning.SignedAtHeader}: {signedAt}\r\n{RequestSigning.SignatureHeader}: {signature}\r\n\r\n";
-        await tls.WriteAsync(Encoding.ASCII.GetBytes(request), cancellationToken).ConfigureAwait(false);
-        await tls.FlushAsync(cancellationToken).ConfigureAwait(false);
-        (int status, byte[] body) = await RawHttp.ReadResponseAsync(tls, cancellationToken).ConfigureAwait(false);
+        var (status, body, date, closed) = await RequestProofAsync(nonce, clock?.Now ?? DateTimeOffset.UtcNow).ConfigureAwait(false);
+        // Use the provisional date only for a new read-only proof on this same TLS connection. Trust it for subsequent
+        // requests only once the pinned identity proves this connection's certificates and fresh nonce.
+        if (clock is not null && status == 401 && date is { } provisional && !closed)
+        {
+            nonce = PairingProtocol.NewNonce();
+            (status, body, date, _) = await RequestProofAsync(nonce, provisional).ConfigureAwait(false);
+        }
         if (status == 401)
         {
             throw new RuntimeConnectionException(ConnectionStates.Denied, RawHttp.ProblemOf(body)?.Message ?? $"The runtime at {connection.Address} refused device {signer.DeviceId}.");
@@ -148,6 +147,25 @@ internal static class LocalNetworkTransport
         if (!RuntimeIdentityScheme.Verify(proof, connection.Identity, connection.Estate, certificate, client, nonce))
         {
             throw new RuntimeConnectionException(ConnectionStates.Unavailable, $"What answered at {connection.Address} did not prove the runtime identity this device paired with ({RuntimeIdentityScheme.Fingerprint(connection.Identity)}) for the certificate it presented, so nothing else was sent to it. If the runtime replaced its identity, this device pairs again.");
+        }
+
+        if (clock is not null)
+        {
+            if (date is not { } observed)
+                throw new RuntimeConnectionException(ConnectionStates.Unavailable, "The paired runtime did not supply its current time.");
+            clock.Observe(observed);
+        }
+
+        async Task<(int Status, byte[] Body, DateTimeOffset? Date, bool Closed)> RequestProofAsync(string requestNonce, DateTimeOffset at)
+        {
+            string target = RuntimeIdentityScheme.Path + "?nonce=" + requestNonce + (clock is null ? "" : "&clock=1");
+            string signedAt = RequestSigning.FormatTime(at);
+            // The proof request is signed as on loopback. Once the runtime proves its identity, the other requests bind to it.
+            string signature = Base64Url.EncodeToString(signer.Sign(RequestSigning.Digest("GET", target, signedAt, [])));
+            string request = $"GET {target} HTTP/1.1\r\nHost: {connection.Address}\r\n{RequestSigning.DeviceHeader}: {signer.DeviceId}\r\n{RequestSigning.SignedAtHeader}: {signedAt}\r\n{RequestSigning.SignatureHeader}: {signature}\r\n\r\n";
+            await tls.WriteAsync(Encoding.ASCII.GetBytes(request), cancellationToken).ConfigureAwait(false);
+            await tls.FlushAsync(cancellationToken).ConfigureAwait(false);
+            return await RawHttp.ReadDatedResponseAsync(tls, cancellationToken).ConfigureAwait(false);
         }
     }
 

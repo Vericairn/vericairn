@@ -26,6 +26,7 @@ public sealed class RuntimeConnections
     private readonly string directory;
     private readonly IDeviceKeyStore? keys;
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal bool UseRuntimeTime { get; init; }
 
     /// <summary>The connections kept under a home (the Vericairn home by default), with device keys in a given store or in this machine's stores.</summary>
     public RuntimeConnections(string? home = null, IDeviceKeyStore? keys = null)
@@ -148,7 +149,7 @@ public sealed class RuntimeConnections
     {
         ArgumentNullException.ThrowIfNull(connection);
         DeviceRequestSigner signer = Signer(connection) ?? throw new InvalidOperationException($"This machine no longer holds the key of device {connection.Device}; pair again.");
-        return VericairnClient.LocalNetwork(connection, signer, timeout);
+        return VericairnClient.LocalNetwork(connection, signer, timeout, UseRuntimeTime ? Clock : TimeProvider.System, UseRuntimeTime);
     }
 
     /// <summary>
@@ -181,7 +182,7 @@ public sealed class RuntimeConnections
         {
             try
             {
-                using VericairnClient client = VericairnClient.LocalNetwork(connection, signer, timeout ?? DefaultTimeout, Clock);
+                using VericairnClient client = VericairnClient.LocalNetwork(connection, signer, timeout ?? DefaultTimeout, Clock, UseRuntimeTime);
                 HealthResponse health = preserveInterruption ? await client.HealthAsync(cancellationToken).ConfigureAwait(false) : client.Health();
                 answered = true;
                 message = $"Vericairn {health.Vericairn} serving {connection.EstateName ?? health.Estate} at {connection.Address}; the runtime proved its identity.";

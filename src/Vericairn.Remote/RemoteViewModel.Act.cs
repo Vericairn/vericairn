@@ -7,6 +7,7 @@ using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 
 namespace Vericairn.Remote;
@@ -172,8 +173,13 @@ public sealed partial class RemoteViewModel
                 return;
             }
 
-            string act = Records.Identity.Ulid.NewUlid(clock.GetUtcNow()).Value;
-            string decidedAt = RecordParser.FormatTimestamp(DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds()));
+            DateTimeOffset latestSubject = await LatestSubjectTimeAsync(api, acting.Select(c => (c.Item.SubjectType, c.Item.Subject))).ConfigureAwait(true);
+            (DateTimeOffset runtimeAt, string? timeProblem) = await ReadSigningTimeAsync(api, principal, latestSubject).ConfigureAwait(true);
+            if (Selected != estate) return;
+            if (timeProblem is not null) { ActMessage = timeProblem; return; }
+
+            string act = new MonotonicUlidGenerator().Next(runtimeAt).Value;
+            string decidedAt = RecordParser.FormatTimestamp(runtimeAt);
             int answers = acting.Count(c => c.Item.Kind == "answer");
             for (int i = 0; i < acting.Length; i++)
             {
@@ -190,9 +196,10 @@ public sealed partial class RemoteViewModel
                 };
                 // Checked again before the presence key asks and once more before its signature leaves: the exact prepared record and the item
                 // as shown. The runtime checks the record against the estate again when it writes.
-                bool StillCurrent(RecordPrepared prepared) => PreparedMatches(prepared, request) &&
+                bool StillCurrent(RecordPrepared prepared) => PreparedMatches(prepared, request) && PreparedAtOrAfter(prepared, runtimeAt) &&
                     Unchanged(api.OperatorActItemsAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item);
-                WriteOutcome outcome = await Task.Run(() => connections.WriteSignedAsync(estate.Connection, request, StillCurrent, StillCurrent)).ConfigureAwait(true);
+                WriteOutcome outcome = await Task.Run(() => connections.WriteSignedAsync(estate.Connection, request, StillCurrent,
+                    prepared => StillCurrent(prepared) && PreparedTimeIsCurrent(api, principal, prepared) && Selected == estate)).ConfigureAwait(true);
                 if (outcome.Written is { } written && outcome.Problem is null)
                 {
                     receipts.Add((choice.Choice == "dismiss" ? "Dismissed " : "Signed ") + item.Id + " as " + written.Id + " at " + written.Hash);

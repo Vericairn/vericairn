@@ -44,6 +44,12 @@ internal static class RawHttp
     /// <summary>Reads one HTTP/1.1 response exactly, so the connection is left clean for the requests that follow.</summary>
     public static async Task<(int Status, byte[] Body)> ReadResponseAsync(Stream stream, CancellationToken cancellationToken)
     {
+        var (status, body, _, _) = await ReadDatedResponseAsync(stream, cancellationToken).ConfigureAwait(false);
+        return (status, body);
+    }
+
+    internal static async Task<(int Status, byte[] Body, DateTimeOffset? Date, bool Closed)> ReadDatedResponseAsync(Stream stream, CancellationToken cancellationToken)
+    {
         string head = await ReadHeadAsync(stream, cancellationToken).ConfigureAwait(false);
         string[] lines = head.Split("\r\n");
         string[] statusLine = lines[0].Split(' ', 3);
@@ -54,6 +60,8 @@ internal static class RawHttp
 
         long? length = null;
         bool chunked = false;
+        bool closed = false;
+        DateTimeOffset? date = null;
         foreach (string line in lines.Skip(1))
         {
             int colon = line.IndexOf(':', StringComparison.Ordinal);
@@ -71,6 +79,16 @@ internal static class RawHttp
             else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) && value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
             {
                 chunked = true;
+            }
+            else if (name.Equals("Date", StringComparison.OrdinalIgnoreCase) &&
+                DateTimeOffset.TryParseExact(value, "r", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset responseDate))
+            {
+                date = responseDate;
+            }
+            else if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase) &&
+                value.Split(',').Any(token => token.Trim().Equals("close", StringComparison.OrdinalIgnoreCase)))
+            {
+                closed = true;
             }
         }
 
@@ -92,7 +110,7 @@ internal static class RawHttp
                         // Trailers are ignored.
                     }
 
-                    return (status, body.ToArray());
+                    return (status, body.ToArray(), date, closed);
                 }
 
                 body.Write(await ReadExactlyAsync(stream, chunk, cancellationToken).ConfigureAwait(false));
@@ -102,7 +120,7 @@ internal static class RawHttp
 
         if (length is null)
         {
-            return (status, []);
+            return (status, [], date, closed);
         }
 
         if (length > MaxBody)
@@ -110,7 +128,7 @@ internal static class RawHttp
             throw new RuntimeConnectionException(ConnectionStates.Unavailable, "The runtime's answer is too long for an identity proof.");
         }
 
-        return (status, await ReadExactlyAsync(stream, (int)length.Value, cancellationToken).ConfigureAwait(false));
+        return (status, await ReadExactlyAsync(stream, (int)length.Value, cancellationToken).ConfigureAwait(false), date, closed);
     }
 
     private static async Task<string> ReadHeadAsync(Stream stream, CancellationToken cancellationToken)

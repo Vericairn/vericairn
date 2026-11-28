@@ -825,7 +825,8 @@ public sealed class DaemonHost : IAsyncDisposable
                 Mcp.Sessions.Sweep(Service, named);
             }
 
-            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);
+            bool retryClockProof = context.Items.ContainsKey(RequestAuthenticator.RetryClockProofItem);
+            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: !retryClockProof).ConfigureAwait(false);
             return;
         }
 
