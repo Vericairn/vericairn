@@ -302,22 +302,8 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             && SignedWithHumanPresence(model, record, reportedPresence);
     }
 
-    internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence)
-    {
-        if (reportedPresence is null || model.CurrentPrincipal(record.By) is not { } principal
-            || EstateModel.BodyString(principal, "kind") != "human") return false;
-        return record.Signatures.Count > 0 && record.Signatures.All(signature =>
-        {
-            if (!model.ById.TryGetValue(signature.Device, out var device)) return false;
-            // A rename or rotation can leave several historical revisions. Judge the key that actually verified this signature.
-            byte[] digest = RecordSigning.Digest(record.ComputedHash);
-            RecordEnvelope[] verifying = model.Chain(model.Latest(device)).Select(id => model.ById[id])
-                .Where(revision => EstateModel.BodyString(revision, "publicKey") is string key
-                    && RecordSigning.Verify(key, digest, signature.Signature)).ToArray();
-            return verifying.Length != 0 && verifying.All(revision => reportedPresence(revision) == "required"
-                && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(revision, "custody") ?? ""));
-        });
-    }
+    internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence) =>
+        reportedPresence is not null && SignatureChecks.SignedWithHumanPresence(model, record, reportedPresence);
 
     public RecordEnvelope? Cut(RecordEnvelope input) =>
         model.IsCurrent(input) ? model.About(input.Id, "review").FirstOrDefault(review => model.IsCurrent(review)

@@ -165,7 +165,7 @@ internal sealed partial class RunAdmissionService
             else if (UsesDefaultInstructionCheck(workspace))
                 exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckPreparedInstructions));
             else
-                CheckInstructions(model, resource, history, exposure);
+                CheckInstructions(model, resource, history, exposure, origins.CanCut);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)

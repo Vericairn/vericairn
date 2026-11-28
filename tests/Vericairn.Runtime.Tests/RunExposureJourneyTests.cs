@@ -857,17 +857,17 @@ public sealed class RunExposureJourneyTests
         private readonly ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         private readonly string publicKey;
 
-        internal PresenceDevice(RunEstate run, string platform, string custody)
+        internal PresenceDevice(RunEstate run, string platform, string custody, string? principal = null)
         {
             DeviceId = Ulid.NewUlid().Value;
             publicKey = RecordSigning.EncodePublicKey(key.ExportSubjectPublicKeyInfo());
-            string principal = run.Estate.OperatorId;
+            principal ??= run.Estate.OperatorId;
             run.Estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-2));
             run.Estate.Add("device", principal, $$"""
                 {"principal":"{{principal}}","name":"Fixture {{platform}} device","platform":"{{platform}}","custody":"{{custody}}",
                  "algorithm":"ecdsa-p256-sha256","publicKey":"{{publicKey}}","profiles":["embedded"],"presence":"required","purpose":"signing"}
                 """, id: DeviceId, signer: this);
-            RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(DeviceId, principal, "The fixture presence device may sign.")));
+            RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(DeviceId, run.Estate.OperatorId, "The fixture presence device may sign.")));
         }
 
         public string DeviceId { get; }

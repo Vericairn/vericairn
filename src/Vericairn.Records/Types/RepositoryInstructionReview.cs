@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 
 namespace Vericairn.Records.Types;
 
@@ -29,7 +31,7 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         RecordEnvelope? before = null) => Passing(model, repository, before, null);
 
     internal static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
-        Func<RecordEnvelope, bool> canCut) => Passing(model, repository, null, canCut);
+        Func<RecordEnvelope, bool>? canCut) => Passing(model, repository, null, canCut);
 
     private static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
         RecordEnvelope? before, Func<RecordEnvelope, bool>? canCut)
@@ -43,12 +45,91 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
                 || Label(model, review, repository) is not string label || label != EstateModel.BodyString(review, "independence")
                 || label == "independent-person" && review.Body.TryGetProperty("range", out _)
                 || !SignatureChecks.IsAuthentic(model, review)) continue;
-                || label == "independent-person" && review.Body.TryGetProperty("range", out _)
-            if (!SignatureChecks.IsAuthentic(model, review)) continue;
+            if (!(canCut?.Invoke(review) ?? PortableCut(model, review))) continue;
 
             foreach (RepositoryInstructionReview pin in Of(review)) yield return (review, pin);
         }
     }
+
+    private sealed record Receipt(long Stamp, IReadOnlyList<RecordReference>? Settlements, IReadOnlyList<JsonElement>? Evidence);
+
+    private static bool PortableCut(EstateModel model, RecordEnvelope review)
+    {
+        if (!SignatureChecks.SignedWithHumanPresence(model, review, device => PortablePresence(model, device))) return false;
+
+        string home = VericairnHome.Path();
+        string? estate = model.Manifest?.Estate;
+        Receipt? receipt = Read(review);
+        if (receipt is { Evidence.Count: > 0 }) return false;
+        var signers = review.Signatures.Select(signature => SignatureChecks.IdentityOf(model, signature.Device) ?? signature.Device)
+            .ToHashSet(StringComparer.Ordinal);
+        return !model.OfType("operation").Any(intent => intent.Supersedes is null
+            && EstateModel.BodyString(intent, "action") == OperationType.AgentRun && CouldHaveRead(model, review, intent, signers)
+            && !ClearedLocally(intent));
+
+        Receipt? Read(RecordEnvelope record) => estate is null ? null :
+            ExposureReceiptFiles.Read<Receipt>(home, estate, record) is { Stamp: > 0, Settlements: not null, Evidence: not null } seen ? seen : null;
+
+        bool ClearedLocally(RecordEnvelope intent)
+        {
+            if (receipt is not { Evidence.Count: 0 }) return false;
+            if (receipt.Settlements!.Any(settlement => BoundsRun(settlement, intent))) return true;
+            if (Read(intent) is not { } start) return false;
+            if (start.Stamp > receipt.Stamp) return true;
+            // When the intent and a terminal revision were both observed locally, the write receipt also
+            // proves the runtime found no exposure from the run. Terminal status by itself cannot close it.
+            RecordEnvelope end = model.Latest(intent);
+            return EstateModel.BodyString(end, "status") is "observed-success" or "known-failure" or "canceled"
+                && Read(end) is { } stop && start.Stamp < stop.Stamp && stop.Stamp < receipt.Stamp;
+        }
+
+        bool BoundsRun(RecordReference pin, RecordEnvelope intent)
+        {
+            if (!model.ById.TryGetValue(pin.Id, out RecordEnvelope? closed) || pin != closed.Reference) return false;
+            if (closed.Type == "operation") return model.Chain(closed)[0] == intent.Id;
+            return closed.Type == "observation" && EstateModel.BodyString(closed, "kind") == ObservationType.RunReconciliation
+                && Child(Child(closed.Body, "facts"), "settlements") is { ValueKind: JsonValueKind.Array } settlements
+                && settlements.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.GetString() is string settlement
+                    && settlement.StartsWith("operation:", StringComparison.Ordinal) && settlement.IndexOf('@', StringComparison.Ordinal) is > 10 and int separator
+                    && model.ById.TryGetValue(settlement[10..separator], out RecordEnvelope? terminal)
+                    && terminal.Reference.ToString() == settlement && model.Chain(terminal)[0] == intent.Id);
+        }
+    }
+
+    private static string? PortablePresence(EstateModel model, RecordEnvelope device)
+    {
+        RecordEnvelope initial = model.ById[model.Chain(device)[0]];
+        // Paired presence needs the runtime's verification. A claim in a device record alone cannot establish it.
+        if (EstateModel.BodyString(device, "platform") is "android" or "ios"
+            || EstateModel.BodyString(initial, "platform") is "android" or "ios"
+            || EstateModel.BodyString(device, "custody") is DeviceKeyStores.AndroidKeystoreKind or DeviceKeyStores.IosSecureEnclaveKind
+            || EstateModel.BodyString(initial, "custody") is DeviceKeyStores.AndroidKeystoreKind or DeviceKeyStores.IosSecureEnclaveKind
+            || model.About(initial.Id, "admission").Any(admission =>
+                EstateModel.BodyString(admission, "note")?.StartsWith(DeviceRecords.PairingAdmissionNote, StringComparison.Ordinal) == true
+                && SignatureChecks.Counts(model, admission)))
+            return null;
+        return EstateModel.BodyString(device, "presence");
+    }
+
+    // A portable check has no runtime receipt to establish when a listed key signed. An exact handoff in
+    // the intent proves the review already existed. A claimed time or terminal run status does not prove that.
+    private static bool CouldHaveRead(EstateModel model, RecordEnvelope review, RecordEnvelope intent, HashSet<string> signers)
+    {
+        JsonElement exposure = Child(Child(intent.Body, "execution"), "exposure");
+        if (exposure.ValueKind != JsonValueKind.Object) return true;
+        if (Items(Child(exposure, "handoffs")).Any(pin => String(pin, "type") == review.Type
+            && String(pin, "id") == review.Id && String(pin, "hash") == review.ComputedHash)
+            && SignatureChecks.IsAuthentic(model, intent)) return false;
+
+        return Items(Child(exposure, "listedDevices")).Concat(Items(Child(exposure, "machineDevices")))
+            .Any(device => device.ValueKind == JsonValueKind.String && device.GetString() is string id
+                && signers.Contains(SignatureChecks.IdentityOf(model, id) ?? id));
+
+        static IEnumerable<JsonElement> Items(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : [];
+    }
+
+    private static JsonElement Child(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object
+        && value.TryGetProperty(key, out JsonElement child) ? child : default;
 
     private static bool CurrentAt(EstateModel model, RecordEnvelope record, RecordEnvelope? before) => model.Counts(record)
         && (before is null ? model.IsCurrent(record) : GoalRules.Before(record, before)
@@ -71,7 +152,7 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         return pins;
     }
 
-    private static string? String(JsonElement element, string key) => element.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String
+    private static string? String(JsonElement element, string key) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String
         ? value.GetString() : null;
 
     private static string? Label(EstateModel model, RecordEnvelope review, RecordEnvelope repository)

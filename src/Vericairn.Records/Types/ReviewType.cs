@@ -33,7 +33,7 @@ public sealed class ReviewType : IRecordType
         new("repositoryConfiguration", "object", false, "A human operator's signed review of the exact Git configuration of a repository resource, with the SHA-256 config and optional worktreeConfig hashes.", 3),
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
         new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
-        new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. Only reviews without a commit range may use independent-person.", 3),
+        new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. An instruction-file review needs a presence-backed signature and a clean origin to count. Only reviews without a commit range may use independent-person.", 3),
         new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges.", 3),
     ];
 
