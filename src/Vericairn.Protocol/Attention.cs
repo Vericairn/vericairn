@@ -21,10 +21,17 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
     /// <summary>The exact evaluated condition behind a policy notice; absent on other notices and older runtimes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PolicyAttention? Policy { get; init; }
+
+    /// <summary>The question and recommendation of the exact delivered ask. Absent on other notices and older runtimes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AskAttentionPreview? Ask { get; init; }
 }
 
 /// <summary>An exact condition with its basis digest, time and origin, plus operator preparation. The policy read carries the full basis inventory.</summary>
 public sealed record PolicyAttention(PolicyFindingDto Finding, string Origin, IReadOnlyList<OperatorDutyDto> Operator);
+
+/// <summary>The authored question and recommendation already available to the recipient of a delivered ask.</summary>
+public sealed record AskAttentionPreview(string Question, string Recommendation);
 
 /// <summary>One principal's complete current attention, including acknowledged items.</summary>
 public sealed record AttentionResponse(string Principal, string AsOf, IReadOnlyList<AttentionNotice> Items)
