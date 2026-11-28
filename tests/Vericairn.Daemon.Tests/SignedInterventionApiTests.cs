@@ -31,10 +31,10 @@ public sealed class SignedInterventionApiTests
         GoalResponse active = (await phone.GoalAsync(goal.Id, token))!;
         string pin = Assert.IsType<string>(active.ActiveStatusHash);
 
-        ClientRefusedException refused = await Assert.ThrowsAsync<ClientRefusedException>(() =>
-            phone.GoalPauseAsync(goal.Id, new(person) { ExpectedActiveStatusHash = pin }, token));
-        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
-        Assert.Contains("presence on the runtime's machine", refused.Message, StringComparison.Ordinal);
+        WriteOutcome refused = await phone.GoalPauseAsync(goal.Id, new(person) { ExpectedActiveStatusHash = pin }, token);
+        Assert.Null(refused.Written);
+        Assert.Equal("presence-required", refused.Problem?.Code);
+        Assert.Contains("over the local network", refused.Problem!.Message, StringComparison.Ordinal);
         Assert.Equal("active", (await phone.GoalAsync(goal.Id, token))!.Json.GetProperty("status").GetString());
 
         WriteOutcome outcome = await DeviceSignedRecords.WriteWithPresenceAsync(phone,

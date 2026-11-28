@@ -51,7 +51,7 @@ public sealed partial class EstateService
         // Phone keys and paired devices retain request access. A device-signed request cannot use that access to get a
         // judgment signed without presence. Local unattended custody keeps its existing policy unless the estate requires it.
         return EstateType.PresencePolicy(model) is "per-signature" or "per-action"
-            || requestDevice.Value is { Closed: false } || PairedOrDeclared(model, signer);
+            || requestDevice.Value is { Closed: false } or { RequireUnattendedSigner: true } || PairedOrDeclared(model, signer);
     }
 
     private static bool PairedOrDeclared(EstateModel model, string? identity)
@@ -84,6 +84,12 @@ public sealed partial class EstateService
     private Problem LocalPresenceRefusal(EstateModel model, RecordDraft draft, List<string> held)
     {
         if (RequiresPersonAuthor(model, draft)) return PersonAuthorRefusal(draft, held);
+        if (requestDevice.Value is { RequireUnattendedSigner: true } request)
+        {
+            string local = held.Count == 0 ? "" : $" Held devices: {string.Join(", ", held)}.";
+            return PresenceRefused($"Device {request.Device} requested a judgment over the local network, where the runtime cannot ask a local key for presence.{local}");
+        }
+
         return PresenceRefused(held.Count == 0 ? PresenceSignerDetail(null, draft.By)
             : $"None of the admitted devices held for principal {draft.By} has verified per-signature presence ({string.Join(", ", held)}).");
     }

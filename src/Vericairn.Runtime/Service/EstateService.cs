@@ -3046,6 +3046,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
         }
 
+        if (requestDevice.Value is { RequireUnattendedSigner: true } request
+            && signers.Any(signer => NeedsPresence(signer, draft, current)))
+        {
+            return Refused($"A request from device {request.Device} over the local network cannot ask the runtime's presence device to sign.");
+        }
+
         if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
             return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
@@ -3568,6 +3574,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         IReadOnlyList<IDeviceKeyStore> stores = HeldKeyStores();
         bool requiresGitPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
         List<string> held = [];
+        bool unattended = requestDevice.Value is { RequireUnattendedSigner: true };
         bool? requiresVerifiedPresence = null;
         List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
@@ -3579,7 +3586,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 var candidate = new StoreSigner(store, identity);
                 if (requiresGitPresence && !NeedsPresence(candidate, draft, model)) continue;
                 requiresVerifiedPresence ??= RequiresVerifiedPresence(model, draft, identity);
-                if (requiresVerifiedPresence.Value && (RequiresPersonAuthor(model, draft) || !IsVerifiedPresenceSigner(model, identity, draft.By)))
+                if (requiresVerifiedPresence.Value && (unattended || RequiresPersonAuthor(model, draft) || !IsVerifiedPresenceSigner(model, identity, draft.By)))
                 {
                     held.Add(identity);
                     continue;
