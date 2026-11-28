@@ -25,6 +25,8 @@
 
 ### In the worker's limits
 
+> The custody inventory reads only the active home, known default locations, the registered homes and native key stores. It can miss a non-default home that this release has never opened for writing, including one beneath a linked folder. Open such a home for writable runtime use once to register it. An unreadable known key directory is named in the refusal.
+
 > The worker uses confinement evidence for the exact launcher version, platform and installed probe digests. An unqualified shell counts as a sending channel. Live platform qualification remains with OPS-25. The inference destination stays under execution policy.
 
 ## docs/api-v1.md
