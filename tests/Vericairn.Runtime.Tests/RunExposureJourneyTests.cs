@@ -267,41 +267,141 @@ public sealed class RunExposureJourneyTests
     }
 
     [Fact]
-    public void TheWorkersUnlistedSigningDeviceClosesTheRunAfterAnObservedExit()
+    public void DispatchersObservedSettlementLeavesAnUnconfinedRunOpen()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
-        using var mac = new PresenceDevice(run, "macos", "macos-secure-enclave");
-        string root = RememberBaseline(run);
-        string head = Commit(run, "The change to review after exit");
-        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
-        // The signing source stands in for the supervisor's key; the custody source reports only the nearby Mac.
-        string signingHome = Path.Combine(run.Scratch, "supervisor-keys");
-        string keys = Directory.CreateDirectory(Path.Combine(signingHome, "keys")).FullName;
-        File.Move(Path.Combine(VericairnHome.Path(), "keys", run.OperatorDevice + ".p8"), Path.Combine(keys, run.OperatorDevice + ".p8"));
-        run.Service.KeyStores = [new FileKeyStore(signingHome), new FileKeyStore(VericairnHome.Path())];
+        (string dispatcher, string device) = Dispatcher(run);
+        RemoveOperatorKey(run);
+
+        RunResponse response = run.Start("generic", "generic", run.Report("ordinary"), by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        EstateModel model = run.Service.Session.Load();
+        AgentRuns.Run settled = AgentRuns.Find(model, response.Run)!;
+        Assert.Equal(dispatcher, settled.Intent.By);
+        Assert.Equal(device, Assert.Single(settled.Intent.Signatures).Device);
+        Assert.Equal(device, Assert.Single(settled.Latest.Signatures).Device);
+        Assert.Contains(Execution(run, response.Run).GetProperty("exposure").GetProperty("listedDevices").EnumerateArray(),
+            listed => listed.GetString() == device);
+        Assert.Equal(settled.Intent.Reference, ExitReceipt(run, settled));
+        Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(response.Run));
+    }
+
+    [Fact]
+    public void ConfinedReadingRunClosesOnTheWorkersObservedSettlement()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        (string dispatcher, string device) = Dispatcher(run);
+        var launcher = new JourneyLauncher();
+        run.Service.Providers.Register(launcher);
+        ConfigureBriefReach(run, launcher, "read-only");
+        CreateRunDevice(run);
+        launcher.Qualify(run);
+        RemoveOperatorKey(run);
+
+        RunResponse response = run.Start(launcher.Launcher, "claude", run.Report("confined"), by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        EstateModel model = run.Service.Session.Load();
+        AgentRuns.Run settled = AgentRuns.Find(model, response.Run)!;
+        JsonElement exposure = Execution(run, response.Run).GetProperty("exposure");
+        Assert.True(ExposureOrigins.Counted(exposure, "reads"));
+        Assert.Empty(exposure.GetProperty("listedDevices").EnumerateArray());
+        Assert.Contains(exposure.GetProperty("machineDevices").EnumerateArray(), held => held.GetString() == device);
+        Assert.Equal(device, Assert.Single(settled.Latest.Signatures).Device);
+        Assert.Equal(settled.Intent.Reference, ExitReceipt(run, settled));
+        Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(response.Run));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+    }
+
+    [Fact]
+    public void BatchReconciliationChecksPresenceOnceAndRefusesAListedDevice()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        (string dispatcher, _) = Dispatcher(run);
+        var listedStore = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
+        var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
+        string listed = AddReconciliationDevice(run, listedStore);
+        string external = AddReconciliationDevice(run, externalStore);
+        RemoveOperatorKey(run);
         var previousInventory = MachineDeviceInventory.NativeSource.Value;
-        MachineDeviceInventory.NativeSource.Value = () => new([new(mac.DeviceId, "macos-secure-enclave")], []);
+        MachineDeviceInventory.NativeSource.Value = () => new([new(listed, "macos-secure-enclave")], []);
         try
         {
-            RunResponse response = run.Start("generic", "generic", run.Report("supervised"));
-            Assert.True(response.Ok, response.Message);
-            run.Settled(response.Run);
-            EstateModel model = run.Service.Session.Load();
-            AgentRuns.Run settled = AgentRuns.Find(model, response.Run)!;
-            Assert.Contains(Execution(run, response.Run).GetProperty("exposure").GetProperty("listedDevices").EnumerateArray(),
-                device => device.GetString() == mac.DeviceId);
-            Assert.Equal(run.OperatorDevice, Assert.Single(settled.Latest.Signatures).Device);
-            var receipt = ExposureWriteReceipts.Read(run.Service.Session.Home, run.Service.Session.Manifest.Estate, settled.Latest);
-            Assert.Equal(settled.Intent.Reference, receipt?.SupervisedExit);
+            string[] ids = [.. Enumerable.Range(1, 3).Select(number =>
+            {
+                RunResponse response = run.Start("generic", "generic", run.Report("batch-" + number), wallMinutes: 1,
+                    by: dispatcher, branch: "batch/" + number);
+                Assert.True(response.Ok, response.Message);
+                Assert.Equal("observed-success", run.Settled(response.Run).Status);
+                return response.Run;
+            })];
 
-            string after = mac.Write(run, Review(run, resource, new RepositoryReviewRange(root, head, null, null)));
-            model = run.Service.Session.Load();
-            Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).CanCut(model.ById[after]));
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            Assert.True(preview.Ok, preview.Problem?.Message);
+            Assert.Equal(ids.Order(StringComparer.Ordinal), preview.Runs.Select(item => item.Run));
+            Assert.All(preview.Runs, item =>
+            {
+                Assert.NotNull(item.ObservedAt);
+                Assert.Contains("exited with code 0", item.Observation, StringComparison.Ordinal);
+            });
+            Assert.Null(preview.Written);
+            string[] pins = [.. preview.Runs.Select(item => item.Settlement)];
+            run.Service.KeyStores = [listedStore];
+            int listedChecks = listedStore.Reasons.Count;
+            Assert.Equal("run.reconcile-device", run.Service.RunReconcile(new(preview.By, pins)).Problem?.Code);
+            Assert.Equal(listedChecks, listedStore.Reasons.Count);
+            Assert.Equal(3, run.Service.RunReconcile(new()).Runs.Count);
+
+            run.Service.KeyStores = [listedStore, externalStore];
+            int externalChecks = externalStore.Reasons.Count;
+            Assert.Equal("conflict", run.Service.RunReconcile(new(preview.By, pins[..2])).Problem?.Code);
+            RunReconcileResponse reconciled = run.Service.RunReconcile(new(preview.By, pins));
+            Assert.True(reconciled.Ok, reconciled.Problem?.Message);
+            RecordWritten written = Assert.IsType<RecordWritten>(reconciled.Written);
+            Assert.Equal(externalChecks + 1, externalStore.Reasons.Count);
+            Assert.Equal(listedChecks, listedStore.Reasons.Count);
+            EstateModel model = run.Service.Session.Load();
+            Assert.Equal(external, Assert.Single(model.ById[written.Id].Signatures).Device);
+            ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
+            Assert.All(ids, id => Assert.False(origins.IsOpenReadingRun(id)));
+            Assert.Empty(run.Service.RunReconcile(new()).Runs);
         }
-        finally
-        {
-            MachineDeviceInventory.NativeSource.Value = previousInventory;
-        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    private static RecordReference? ExitReceipt(RunEstate run, AgentRuns.Run settled) =>
+        ExposureWriteReceipts.Read(run.Service.Session.Home, run.Service.Session.Manifest.Estate, settled.Latest)?.SupervisedExit;
+
+    private static string AddReconciliationDevice(RunEstate run, RecordingCustody store)
+    {
+        string id = Ulid.NewUlid().Value;
+        string publicKey = RecordSigning.EncodePublicKey(store.Create(id));
+        string principal = run.Estate.OperatorId;
+        run.Estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-2));
+        run.Estate.Add("device", principal, $$"""
+            {"principal":"{{principal}}","name":"Fixture presence device","platform":"macos","custody":"macos-secure-enclave",
+             "algorithm":"ecdsa-p256-sha256","publicKey":"{{publicKey}}","profiles":["embedded"],"presence":"required","purpose":"signing"}
+            """, id: id, signer: new StoreSigner(store, id));
+        RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(id, principal, "The fixture device can sign.")));
+        return id;
+    }
+
+    private static (string Principal, string Device) Dispatcher(RunEstate run)
+    {
+        string op = run.Estate.OperatorId;
+        string dispatcher = run.Estate.Add("principal", op,
+            """{"kind":"agent","name":"Dispatcher","roles":["contributor"],"agent":{"vendor":"Example","product":"Other"}}""").Id;
+        string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(dispatcher, "Dispatcher device", "file"))).Id;
+        RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, op, "The dispatcher signs intents and settlements.")));
+        string decision = RunEstate.Ok(run.Service.NewRecord(new("decision", op, RunEstate.Json($$"""
+            {"title":"A grant","statement":"Grant local-engineering.","summary":"A grant.","synthesis":"A grant of local-engineering.",
+             "effects":["local-engineering"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-15T12:00:00Z","stake":"medium","notAuthorized":[]}
+            """)))).Id;
+        RunEstate.Ok(run.Service.NewRecord(new("authority", op, RunEstate.Json($$"""
+            {"grantee":"{{dispatcher}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{decision}}"}
+            """))));
+        return (dispatcher, device);
     }
 
     [Trait("Journey", "J140")]

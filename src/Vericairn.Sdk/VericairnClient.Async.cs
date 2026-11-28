@@ -436,6 +436,12 @@ public sealed partial class VericairnClient
     public Task<RunStopResponse> RunStopAsync(string run, RunStopRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<RunStopResponse>(nameof(RunStop), async token => (await PostAsync<RunStopRequest, RunStopResponse>("/v1/runs/" + Uri.EscapeDataString(run) + "/stop", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(RunStop)), cancellationToken);
 
+    /// <inheritdoc />
+    public Task<RunReconcileResponse> RunReconcileAsync(RunReconcileRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<RunReconcileResponse>(nameof(RunReconcile), async token =>
+            (await PostAsync<RunReconcileRequest, RunReconcileResponse>("/v1/runs/reconcile", request, cancellationToken: token).ConfigureAwait(false))!,
+            request?.Settlements is not null, OperationTimeout?.Invoke(nameof(RunReconcile)), cancellationToken);
+
     /// <summary>The cancellable settlement recovery operation, with a deadline covering the complete response.</summary>
     public Task<RunSettleResponse> RunSettleAsync(string run, RunSettleRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<RunSettleResponse>(nameof(RunSettle), async token => (await PostAsync<RunSettleRequest, RunSettleResponse>("/v1/runs/" + Uri.EscapeDataString(run) + "/settle", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(RunSettle)), cancellationToken);

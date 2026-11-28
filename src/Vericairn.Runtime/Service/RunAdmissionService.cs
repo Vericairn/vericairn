@@ -137,6 +137,8 @@ internal sealed partial class RunAdmissionService(
 
             plan = planned;
             RunExposure exposure = Exposure(model, plan, launcher, request.Base, custody: custody?.Value);
+            if (!prepareOnly && exposure.WorkspaceContractProblem is Problem missingHistory)
+                return ExposureResponse(pending, missingHistory);
             if (exposure.CheckoutProblem is string checkoutProblem)
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
@@ -227,8 +229,9 @@ internal sealed partial class RunAdmissionService(
             configuredRoot = new WorkerConfigurationStore().ReadWorkspaceRoot();
             string root = configuredRoot ?? Path.Combine(VericairnHome.Path(), "estates", plan.Estate, "workspaces");
             string path = configuredRoot is null ? Path.Combine(root, Slug(plan.Branch)) : Path.Combine(root, plan.Estate, Slug(plan.Branch));
-            workspace = prepareOnly ? workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root)
-                : workspaces.PrepareClean(plan.ClonePath, plan.Branch, request.Base, path, root);
+            IReadOnlyList<RepositoryConfigurationReview> configurationReviews = ConfigurationReviews(session.Load(), plan);
+            workspace = prepareOnly ? workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews)
+                : workspaces.PrepareClean(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews);
             brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
             baseline = workspaces.Capture(workspace);
             IReadOnlyList<string> permitted = Strings(plan.Assignment.Body.GetProperty("brief"), "permittedChanges");
@@ -394,6 +397,8 @@ internal sealed partial class RunAdmissionService(
             intentCustody.Refresh();
             RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: intentCustody);
             RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, intentCustody);
+            if (currentExposure.WorkspaceContractProblem is Problem missingHistory)
+                return Refused(ExposureResponse(pending, missingHistory));
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
@@ -494,10 +499,11 @@ internal sealed partial class RunAdmissionService(
             else
             {
                 // Routing's assignment and the run's intent are stored together, or neither is.
-                (AuthoredRecord? authored, string? unsigned) = recordAccess.AuthorLocked(draft, model);
+                (AuthoredRecord? authored, Problem? refusal) = recordAccess.AuthorLocked(draft, model);
                 if (authored is null)
                 {
-                    return Refused(RunProblem(pending, "not-started", "refused", $"Not recorded: {unsigned} Nothing was recorded."));
+                    string message = $"Not recorded: {refusal!.Message} Nothing was recorded.";
+                    return Refused(new RunResponse(pending, "not-started", message, false, Problem: refusal with { Message = message }));
                 }
 
                 (IReadOnlyList<RecordWritten> stored, Problem? problem) = recordAccess.StoreTogetherLocked([routed, authored], $"routing's assignment of work order {plan.Key} to {plan.AgentName} and the intent of its run {run}", routed.Envelope.Subject?.Id);
@@ -523,6 +529,28 @@ internal sealed partial class RunAdmissionService(
     internal static Problem? WorkspaceContractProblem(IWorkspaceProvider provider) =>
         provider.Descriptor.Contract == IWorkspaceProvider.Contract ? null : new Problem("operation.workspace-contract",
             $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract}. Launch requires a clean checkout: upgrade the provider to {IWorkspaceProvider.Contract} or select the built-in Git workspace provider. Nothing was recorded.", []);
+
+    private static List<RepositoryConfigurationReview> ConfigurationReviews(EstateModel model, RunPlan plan)
+    {
+        if (!model.ById.TryGetValue(plan.Resource, out RecordEnvelope? resource)) return [];
+        resource = model.Latest(resource);
+        var reviews = new List<RepositoryConfigurationReview>();
+        foreach (RecordEnvelope review in model.Current("review"))
+        {
+            if (review.Subject is not { Type: "resource" } subject || subject.Id != resource.Id || subject.Hash != resource.ComputedHash
+                || EstateModel.BodyString(review, "outcome") != "pass" || review.Signatures.Count == 0 || !model.Counts(review)
+                || !model.HasRole(review.By, Roles.Operator) || model.CurrentPrincipal(review.By) is not { } person
+                || EstateModel.BodyString(person, "kind") != "human"
+                || !review.Body.TryGetProperty("repositoryConfiguration", out JsonElement body) || body.ValueKind != JsonValueKind.Object
+                || !body.TryGetProperty("config", out JsonElement config) || config.ValueKind != JsonValueKind.String
+                || !Vericairn.Records.Hashing.ContentHash.IsValid(config.GetString())) continue;
+
+            string? worktree = body.TryGetProperty("worktreeConfig", out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (body.TryGetProperty("worktreeConfig", out _) && !Vericairn.Records.Hashing.ContentHash.IsValid(worktree)) continue;
+            reviews.Add(new(config.GetString()!, worktree));
+        }
+        return reviews;
+    }
 
     /// <summary>
     /// Prepares and registers a run's workspace as a run would, with the same refusals, and stops there: no harness probe, no setup
@@ -641,7 +669,7 @@ internal sealed partial class RunAdmissionService(
             if (lapsed.Count != 0) return null;
             if (dispatchExposure is not null)
             {
-                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null);
+                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null, dispatchConfinement?.Keys == true);
                 if (!dispatchExposure.MachineDevices.SequenceEqual(plan.Exposure?.MachineDevices ?? [], StringComparer.Ordinal)
                     || !dispatchExposure.ListedDevices.SequenceEqual(plan.Exposure?.ListedDevices ?? [], StringComparer.Ordinal))
                     throw new ProviderRefusedException("The machine's device custody changed after intent; no harness was dispatched.");

@@ -30,6 +30,7 @@ internal static class CliApp
         root.Subcommands.Add(new OperatorCommand(context));
         root.Subcommands.Add(new GoalCommand(context));
         root.Subcommands.Add(new WorkerCommand(context));
+        root.Subcommands.Add(new RunCommand(context));
         root.Subcommands.Add(new DevicesCommand(context));
         root.Subcommands.Add(new ConnectionsCommand(context));
         root.Subcommands.Add(new ReleaseCommand(context));
