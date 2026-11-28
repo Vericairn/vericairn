@@ -105,20 +105,24 @@ public sealed class RuntimeConnections
         var connections = new List<RuntimeConnection>();
         foreach (string file in Directory.EnumerateFiles(directory, "*.json"))
         {
-            try
-            {
-                if (JsonSerializer.Deserialize<RuntimeConnection>(File.ReadAllBytes(file), ProtocolJson.Options) is RuntimeConnection connection && Ulid.IsValid(connection.Id))
-                {
-                    connections.Add(connection);
-                }
-            }
-            catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-            {
-                // A file this build cannot read is not a connection it can use.
-            }
+            if (ReadConnection(file) is { } connection) connections.Add(connection);
         }
 
         return connections.OrderBy(c => c.Id, StringComparer.Ordinal).ToList();
+    }
+
+    private static RuntimeConnection? ReadConnection(string file)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<RuntimeConnection>(File.ReadAllBytes(file), ProtocolJson.Options) is { } connection
+                && Ulid.IsValid(connection.Id) ? connection : null;
+        }
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        {
+            // A file this build cannot read is not a connection it can use.
+            return null;
+        }
     }
 
     /// <summary>A connection by its id, or null.</summary>
@@ -155,7 +159,9 @@ public sealed class RuntimeConnections
         if (!RuntimeConnection.TryParseAddress(connection.Address, out _, out _))
             throw new ArgumentException($"'{connection.Address}' is not an address and port.", nameof(connection));
 
-        var network = new PairedConnectionTransport(connection, Clock, timeout ?? DefaultTimeout);
+        var network = new PairedConnectionTransport(connection, Clock, timeout ?? DefaultTimeout,
+            () => Ulid.IsValid(connection.Id) && ReadConnection(PathOf(connection.Id)) is { } kept
+                && kept.Id == connection.Id && SameBinding(kept, connection) ? kept.Relay : null);
         return (VericairnClient.Paired(connection, signer, timeout, Clock, network, ConnectRelay), network);
     }
 
@@ -308,15 +314,11 @@ public sealed class RuntimeConnections
         using FileStream held = Acquire();
         RuntimeConnection? kept = Find(observed.Id);
         if (kept is null || !SameBinding(kept, observed)) return observed;
-        RelayRoute? route = NewerRoute(kept.Relay, observed.Relay);
+        RelayRoute? route = RuntimeConnection.NewerRelayRoute(kept.Relay, observed.Relay);
         ConnectionObservation? lastCurrent = NewerObservation(kept.LastCurrent, observed.LastCurrent);
         Save(kept with { Relay = route, Observed = NewerObservation(kept.Observed, observed.Observed), LastCurrent = lastCurrent });
         return observed with { Relay = route, LastCurrent = lastCurrent };
     }
-
-    private static RelayRoute? NewerRoute(RelayRoute? kept, RelayRoute? checkedRoute) =>
-        checkedRoute?.Ticket is { } recent && (kept?.Ticket is not { } prior || recent.Issued > prior.Issued
-            || (recent.Issued == prior.Issued && recent.Counter > prior.Counter)) ? checkedRoute : kept;
 
     private static ConnectionObservation? NewerObservation(ConnectionObservation? kept, ConnectionObservation? observed) =>
         observed is not null && (kept is null || string.CompareOrdinal(observed.At, kept.At) >= 0) ? observed : kept;

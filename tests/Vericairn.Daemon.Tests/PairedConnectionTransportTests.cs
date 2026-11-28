@@ -54,7 +54,7 @@ public sealed class PairedConnectionTransportTests
         var transport = new PairedConnectionTransport(connection, clock, TimeSpan.FromSeconds(5));
         Assert.False(transport.NeedsTicket);
 
-        clock.Advance(TimeSpan.FromHours(23) + TimeSpan.FromMinutes(15));
+        clock.Advance(TimeSpan.FromHours(10));
         Assert.True(transport.NeedsTicket);
         RelayRoute first = connection.Relay!;
         Assert.False(transport.Accept(first with { Ticket = first.Ticket with { Device = Ulid.NewUlid().Value } }));
@@ -72,6 +72,65 @@ public sealed class PairedConnectionTransportTests
             Assert.Null(route);
             throw new SocketException((int)SocketError.NetworkUnreachable);
         }, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task DailyAwayChecksKeepRenewingTheRelayTicket()
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        RuntimeConnection connection = Paired(clock.GetUtcNow());
+        var transport = new PairedConnectionTransport(connection, clock, TimeSpan.FromSeconds(5));
+        using ECDsa issuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        RelayRoute first = connection.Relay!;
+        int renewals = 0;
+
+        ValueTask<Stream> Dial(RelayRoute? route, CancellationToken _)
+        {
+            if (route is null) throw new SocketException((int)SocketError.NetworkUnreachable);
+            Assert.True(route.Ticket.Expires > clock.GetUtcNow().ToUnixTimeSeconds());
+            return ValueTask.FromResult(Stream.Null);
+        }
+
+        clock.Advance(TimeSpan.FromHours(10));
+        for (int day = 0; day < 4; day++)
+        {
+            await using Stream relayed = await transport.ConnectAsync(Dial, TestContext.Current.CancellationToken);
+            Assert.Equal(ConnectionPaths.Relayed, transport.Path);
+            if (transport.NeedsTicket)
+            {
+                RelayTicket ticket = RelayProtocol.Issue(issuer, first.Ticket.Address, connection.Device,
+                    clock.GetUtcNow().ToUnixTimeSeconds(), first.Ticket.Counter + ++renewals);
+                Assert.True(transport.Accept(first with { Ticket = ticket }));
+            }
+
+            // A ticket is valid for 24 hours, so keep each daily interval strictly within that window.
+            clock.Advance(TimeSpan.FromHours(23) + TimeSpan.FromMinutes(30));
+        }
+
+        Assert.Equal(4, renewals);
+    }
+
+    [Fact]
+    public async Task HeldTransportReadsTheNewTicketBeforeItRejoins()
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        RuntimeConnection connection = Paired(clock.GetUtcNow());
+        RelayRoute? kept = connection.Relay;
+        var transport = new PairedConnectionTransport(connection, clock, TimeSpan.FromSeconds(5), () => kept);
+        RelayRoute first = connection.Relay!;
+        using ECDsa issuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+        clock.Advance(TimeSpan.FromHours(10));
+        kept = first with { Ticket = RelayProtocol.Issue(issuer, first.Ticket.Address, connection.Device,
+            clock.GetUtcNow().ToUnixTimeSeconds(), first.Ticket.Counter + 1) };
+        clock.Advance(TimeSpan.FromHours(14));
+
+        await using Stream relayed = await transport.ConnectAsync((route, _) =>
+        {
+            if (route is null) throw new SocketException((int)SocketError.NetworkUnreachable);
+            Assert.Equal(kept, route);
+            return ValueTask.FromResult(Stream.Null);
+        }, TestContext.Current.CancellationToken);
     }
 
     private static RuntimeConnection Paired(DateTimeOffset now)

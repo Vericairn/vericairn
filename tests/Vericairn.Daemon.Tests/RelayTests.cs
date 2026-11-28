@@ -18,7 +18,7 @@ using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
 
-public class RelayTests
+public partial class RelayTests
 {
     private static CancellationToken TestStop => TestContext.Current.CancellationToken;
 
@@ -537,7 +537,7 @@ public class RelayTests
         Assert.Contains("relay", phone.Profiles);
         Assert.Equal(first, harness.Connections.Find(phone.Id)!.Relay);
         bool relayReachable = true;
-        var clock = new ManualTime(DateTimeOffset.FromUnixTimeSeconds(first.Ticket.Expires - 1800));
+        var clock = new ManualTime(DateTimeOffset.FromUnixTimeSeconds(first.Ticket.Issued).AddHours(10));
         var store = new RuntimeConnections(harness.DeviceHome, harness.DeviceKeys)
         {
             Clock = clock,
@@ -545,13 +545,17 @@ public class RelayTests
                 : Task.FromException<WebSocket>(new IOException("The relay is unavailable.")),
         };
 
+        RuntimeConnection away = phone with { Address = "127.0.0.1:1" };
+        using VericairnClient held = store.Connect(away);
+        // The runtime issues whole-second timestamps. Give the renewed ticket a later expiry on its real clock.
+        await Task.Delay(TimeSpan.FromSeconds(1), TestStop);
+
         ConnectionStatus direct = await store.ProbeAsync(phone, cancellationToken: TestStop);
         Assert.Equal(ConnectionStates.Current, direct.State);
         Assert.Equal(ConnectionPaths.Direct, direct.Path);
         RelayRoute directTicket = Assert.IsType<RelayRoute>(direct.Connection.Relay);
         Assert.True(directTicket.Ticket.Counter > first.Ticket.Counter);
 
-        RuntimeConnection away = phone with { Address = "127.0.0.1:1" };
         ConnectionStatus relayed = await store.ProbeAsync(away, cancellationToken: TestStop);
         Assert.Equal(ConnectionStates.Current, relayed.State);
         Assert.Equal(ConnectionPaths.Relayed, relayed.Path);
@@ -563,6 +567,9 @@ public class RelayTests
             Assert.Equal(phone.Estate, (await client.HealthAsync(TestStop)).Estate);
             Assert.ThrowsAny<HttpRequestException>(client.Shutdown);
         }
+
+        clock.Advance(DateTimeOffset.FromUnixTimeSeconds(first.Ticket.Expires) - clock.GetUtcNow());
+        Assert.Equal(phone.Estate, (await held.HealthAsync(TestStop)).Estate);
 
         relayReachable = false;
         ConnectionStatus unavailable = await store.ProbeAsync(away, cancellationToken: TestStop);

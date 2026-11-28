@@ -38,9 +38,15 @@ public sealed record RuntimeConnection(string Id, string Address, string Estate,
     /// <summary>The most recent ticket received from the paired runtime.</summary>
     public RelayRoute? Relay { get; init; }
 
-    /// <summary>Whether a kept relay ticket should be renewed as soon as an authenticated connection is available.</summary>
-    public bool RelayRefreshDue(DateTimeOffset now) =>
-        Relay?.Ticket is { } ticket && ticket.Expires <= now.AddHours(1).ToUnixTimeSeconds();
+    /// <summary>Whether a kept relay ticket has reached the first third of its lifetime (eight hours for a 24-hour ticket).</summary>
+    public bool RelayRefreshDue(DateTimeOffset now) => Relay?.Ticket is { } ticket && RelayRefreshDue(ticket, now);
+
+    internal static bool RelayRefreshDue(RelayTicket ticket, DateTimeOffset now) =>
+        now.ToUnixTimeSeconds() >= ticket.Issued + (ticket.Expires - ticket.Issued) / 3;
+
+    internal static RelayRoute? NewerRelayRoute(RelayRoute? kept, RelayRoute? candidate) =>
+        candidate?.Ticket is { } recent && (kept?.Ticket is not { } prior || recent.Issued > prior.Issued
+            || (recent.Issued == prior.Issued && recent.Counter > prior.Counter)) ? candidate : kept;
 
     /// <summary>The host part of the address.</summary>
     [JsonIgnore]
