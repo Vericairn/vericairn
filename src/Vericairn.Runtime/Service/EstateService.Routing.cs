@@ -265,6 +265,7 @@ public sealed partial class EstateService
 
             if (inspection?.Problem is { } admissionProblem)
             {
+                runDispatch.RememberExposureRefusal(admissionProblem, goalId, route.Assignment?.Id, key);
                 return new GoalStepResponse(goalId, "none", admissionProblem.Message, false, key, route.State, route.Principal, Problem: admissionProblem);
             }
 

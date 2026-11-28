@@ -35,11 +35,11 @@ internal sealed partial class RunDispatchService(
 
     private readonly ConcurrentDictionary<string, (Task Task, CancellationTokenSource Abandon)> supervisions = new(StringComparer.Ordinal);
 
-    internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null)
+    internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null, string? step = null)
     {
         RunResponse? refusal = runAdmission.Prepare(request, routed, out RunAdmissionService.AdmittedRun? admitted, out assigned, checkBasis: checkBasis, custody: custody);
         if (refusal is null) return Dispatch(admitted!);
-        RememberExposureRefusal(refusal.Problem, request.Goal, request.Assignment);
+        RememberExposureRefusal(refusal.Problem, request.Goal, request.Assignment, step);
         return refusal;
     }
 

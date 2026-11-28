@@ -87,12 +87,16 @@ public sealed class GoalStepCheckTests
         Assert.Equal(code, check.Problem?.Code);
         Assert.Equal(code, check.Exposure?.GetProperty("verdict").GetString());
         Assert.NotNull(check.Brief);
+        Assert.Empty(run.Service.Runs().ExposureRefusals);
 
         GoalStepResponse taken = run.Service.GoalStep(goal, request);
         Assert.False(taken.Ok);
         Assert.Equal(code, taken.Problem?.Code);
         Assert.Equal(before, run.Estate.Load().ById.Count);
-        Assert.Empty(run.Service.Runs().Runs);
+        RunsResponse runs = run.Service.Runs();
+        Assert.Empty(runs.Runs);
+        ExposureRefusalRow refusal = Assert.Single(runs.ExposureRefusals);
+        Assert.Equal((goal, "draft", code), (refusal.Goal, refusal.Step, refusal.Code));
     }
 
     [Fact]
