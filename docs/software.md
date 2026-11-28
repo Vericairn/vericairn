@@ -1142,6 +1142,14 @@ For a bound run, first create a device with `vericairn devices create --purpose 
 on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. Brief and triage
 runs require that binding. Estate-reach runs can still use ordinary agent signing, which carries unknown session exposure.
 
+A reading run stays open for exposure until a supervised settlement with an observed exit or a presence-signed
+reconciliation. The settlement must use the worker's signing device from the intent. A terminal revision from the
+run principal or signed by a listed device leaves the interval open. The same applies to ordinary terminal revisions
+from older builds without an exit witness. After confirming that the harness exited, a person can revise the current
+operation from an unlisted device with verified presence, such as a Mac Secure Enclave device. Keep the existing terminal status and subject, and add a `reconciliation`
+explaining how the end was confirmed. Use `records new operation --by <person> --body <file> --subject <subject>
+--supersedes <current-revision>` with the updated body and the operation's original subject reference.
+
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's
 `workspace-write` sandbox confines only its shell commands' writes and network, never their reads or the harness process

@@ -15,7 +15,8 @@ namespace Vericairn.Runtime.Workers;
 /// <summary>Local write evidence outlives the daemon's stream and repository cache rebuilds.</summary>
 internal static class ExposureWriteReceipts
 {
-    internal sealed record Receipt(long Stamp, IReadOnlyList<RecordReference> Settlements, IReadOnlyList<ExposureOrigins.Evidence> Evidence);
+    internal sealed record Receipt(long Stamp, IReadOnlyList<RecordReference> Settlements, IReadOnlyList<ExposureOrigins.Evidence> Evidence,
+        RecordReference? SupervisedExit = null);
 
     // A clock rollback or equal wall times must not mark a preexisting cut as concurrent with a later local run.
     internal static long? NextStamp(string home, string estate, long utcTicks)

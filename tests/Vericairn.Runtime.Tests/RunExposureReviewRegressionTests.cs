@@ -3,11 +3,14 @@
 
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
+using PresenceDevice = Vericairn.Runtime.Tests.RunExposureJourneyTests.PresenceDevice;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -39,55 +42,59 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
     public void AWriteAfterALegacySettlementHasNoReadingOrigin()
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
-        // A run recorded before the change: no execution.exposure, settled, and never journaled with a local write time.
-        (string intent, _) = ReadingRunListingTheOperator(run, null, legacy: true);
-        run.Service.EnableEvents(Path.Combine(run.Scratch, "live"));
-        run.Service.DeriveEvents();
-        output.WriteLine("legacy run in flight: " + AgentRuns.Find(run.Service.Session.Load(), intent)?.InFlight);
-        string after = WriteRepository(run, "after the legacy run settled, journal enabled");
-        run.Service.DeriveEvents();
+        ReadingRunListingTheOperator(run, null, legacy: true);
+        string after = WriteRepository(run, "after the reconciled legacy run");
         Assert.Empty(Of(run, after));
     }
 
-    private (string Intent, string Settled) ReadingRunListingTheOperator(RunEstate run, SteppedClock? clock, bool legacy = false)
+    private static AgentRuns.Run ExampleRun(RunEstate run)
     {
-        string keys = Path.Combine(Vericairn.Records.Signing.VericairnHome.Path(), "keys");
-        string key = Directory.EnumerateFiles(keys).Single(f => Path.GetFileName(f).StartsWith(run.OperatorDevice, StringComparison.Ordinal));
-        string aside = Path.Combine(run.Scratch, "operator-key-aside");
-        File.Move(key, aside);
-        RunResponse real = run.Start("generic", "generic", run.Report("real"));
-        Assert.True(real.Ok, real.Message);
-        run.Settled(real.Run);
-        File.Move(aside, key);
-        EstateModel model = run.Service.Session.Load();
-        AgentRuns.Run found = AgentRuns.Find(model, real.Run)!;
-        var intentBody = System.Text.Json.Nodes.JsonNode.Parse(found.Intent.Body.GetRawText())!.AsObject();
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        try
+        {
+            RunResponse real = run.Start("generic", "generic", run.Report("real"));
+            Assert.True(real.Ok, real.Message);
+            run.Settled(real.Run);
+            return AgentRuns.Find(run.Service.Session.Load(), real.Run)!;
+        }
+        finally { restore(); }
+    }
+
+    private static JsonObject IntentListingTheOperator(RunEstate run, AgentRuns.Run found)
+    {
+        var intentBody = JsonNode.Parse(found.Intent.Body.GetRawText())!.AsObject();
         intentBody["identity"] = "agent-run:probe";
         var exposure = intentBody["execution"]!["exposure"]!.AsObject();
-        output.WriteLine("real intent exposure: " + exposure.ToJsonString());
-        exposure["listedDevices"] = new System.Text.Json.Nodes.JsonArray(run.OperatorDevice);
-        exposure["machineDevices"] = new System.Text.Json.Nodes.JsonArray(run.OperatorDevice);
+        exposure["listedDevices"] = new JsonArray(run.OperatorDevice);
+        exposure["machineDevices"] = new JsonArray(run.OperatorDevice);
         intentBody["cap"]!["wallMinutes"] = 1;
-        if (legacy) intentBody["execution"]!.AsObject().Remove("exposure");
-        WriteOutcome intent = run.Service.NewRecord(new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(intentBody), $"assignment:{found.Intent.Subject!.Id}:{found.Intent.Subject.Hash}"));
-        output.WriteLine($"intent ok={intent.Ok} {intent.Problem?.Message} {string.Join(" | ", intent.Problem?.Findings.Select(f => f.Message) ?? [])}");
-        Assert.True(intent.Ok);
+        return intentBody;
+    }
+
+    private static void Cancel(JsonObject body)
+    {
+        body["status"] = "canceled";
+        body["observed"] = new JsonObject { ["summary"] = "Cancelled before dispatch.", ["at"] = "2026-11-27T00:00:00Z" };
+    }
+
+    private void ReadingRunListingTheOperator(RunEstate run, SteppedClock? clock, bool legacy = false)
+    {
+        using var unlisted = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        AgentRuns.Run example = ExampleRun(run);
+        JsonObject body = IntentListingTheOperator(run, example);
+        if (legacy) body["execution"]!.AsObject().Remove("exposure");
+        string subject = $"assignment:{example.Intent.Subject!.Id}:{example.Intent.Subject.Hash}";
+        RecordWritten intent = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), subject)));
         run.Service.DeriveEvents();
         clock?.Advance(TimeSpan.FromMinutes(1));
-        if (!legacy)
-        {
-            string during = WriteRepository(run, "during the reading run");
-            Assert.NotEmpty(Of(run, during));
-        }
+        string during = WriteRepository(run, "during the reading run");
+        Assert.NotEmpty(Of(run, during));
         clock?.Advance(TimeSpan.FromMinutes(1));
-        intentBody["status"] = "canceled";
-        intentBody["observed"] = new System.Text.Json.Nodes.JsonObject { ["summary"] = "Cancelled before dispatch.", ["at"] = "2026-11-27T00:00:00Z" };
-        WriteOutcome settled = run.Service.NewRecord(new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(intentBody), $"assignment:{found.Intent.Subject!.Id}:{found.Intent.Subject.Hash}", intent.Written!.Id));
-        output.WriteLine($"settled ok={settled.Ok} {settled.Problem?.Message} {string.Join(" | ", settled.Problem?.Findings.Select(f => f.Message) ?? [])}");
-        Assert.True(settled.Ok);
+        Cancel(body);
+        body["reconciliation"] = "I confirmed this run was never dispatched.";
+        unlisted.Write(run, new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), subject, intent.Id));
         run.Service.DeriveEvents();
         clock?.Advance(TimeSpan.FromMinutes(1));
-        return (intent.Written.Id, settled.Written!.Id);
     }
 
     [Fact]

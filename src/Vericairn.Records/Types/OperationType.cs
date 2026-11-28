@@ -606,6 +606,9 @@ public sealed class OperationType : IRecordType
                 context.Error("operation.identity", "A revision keeps the operation's identity and provider; a different effect is a different operation.");
             }
             else if (!(accountAction && previousStatus == "not-started" && status == "observed-success")
+                && !(EstateModel.BodyString(previous, "action") == AgentRun && status == previousStatus
+                    && status is "observed-success" or "known-failure" or "canceled" && !string.IsNullOrWhiteSpace(reconciliation)
+                    && context.Principal(context.Record.By) is { } reconciler && EstateModel.BodyString(reconciler, "kind") == "human")
                 && (!Transitions.TryGetValue(previousStatus, out string[]? allowed) || Array.IndexOf(allowed, status) < 0))
             {
                 context.Error("operation.transition", $"An operation does not go from {previousStatus} to {status}.");

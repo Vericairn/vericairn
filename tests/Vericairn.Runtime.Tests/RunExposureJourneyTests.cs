@@ -131,7 +131,7 @@ public sealed class RunExposureJourneyTests
         CreateRunDevice(run);
         launcher.Qualify(run);
         NameWriteCredential(run);
-        using var phone = new PresenceDevice(run, "ios", "ios-secure-enclave");
+        using var reviewer = new PresenceDevice(run, "macos", "macos-secure-enclave");
         string root = RememberBaseline(run);
         string outside = Commit(run, "The outside change");
         RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
@@ -141,9 +141,9 @@ public sealed class RunExposureJourneyTests
         RemoveOperatorKey(run);
 
         AssertRefusal("before-baseline");
-        string baselineId = phone.Write(run, Review(run, resource, baseline));
+        string baselineId = reviewer.Write(run, Review(run, resource, baseline));
         AssertRefusal("after-baseline");
-        string rangeId = phone.Write(run, Review(run, resource, range));
+        string rangeId = reviewer.Write(run, Review(run, resource, range));
         run.Reopen();
 
         EstateModel model = run.Estate.Load();
@@ -174,11 +174,12 @@ public sealed class RunExposureJourneyTests
 
     [Trait("Journey", "J140")]
     [Fact]
-    public void AListedPresenceDeviceCannotCutButAPhoneOutsideTheRunCan()
+    public void OnlyVerifiedPresenceOnAnUnlistedDeviceCanCutBesideAnOpenRun()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         using var mac = new PresenceDevice(run, "macos", "macos-secure-enclave");
-        using var phone = new PresenceDevice(run, "ios", "ios-secure-enclave");
+        using var unlisted = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        using var legacyPhone = new PresenceDevice(run, "ios", "ios-secure-enclave");
         string root = RememberBaseline(run);
         string outside = Commit(run, "The change to review beside the reading run");
         RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
@@ -194,19 +195,108 @@ public sealed class RunExposureJourneyTests
             var admitted = RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object()));
             JsonElement[] listed = Execution(run, admitted.Run).GetProperty("exposure").GetProperty("listedDevices").EnumerateArray().ToArray();
             Assert.Contains(listed, device => device.GetString() == mac.DeviceId);
-            Assert.DoesNotContain(listed, device => device.GetString() == phone.DeviceId);
+            Assert.DoesNotContain(listed, device => device.GetString() == unlisted.DeviceId);
 
             string macReview = mac.Write(run, Review(run, resource, range));
-            string phoneReview = phone.Write(run, Review(run, resource, range));
+            string outsideReview = unlisted.Write(run, Review(run, resource, range));
+            string legacyReview = legacyPhone.Write(run, Review(run, resource, range));
             EstateModel model = run.Estate.Load();
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.Contains(origins.Of(model.ById[macReview]), origin => origin.Run?.Id == admitted.Run && origin.Reads);
             Assert.False(origins.CanCut(model.ById[macReview]));
-            Assert.True(origins.CanCut(model.ById[phoneReview]));
+            Assert.True(origins.CanCut(model.ById[outsideReview]));
+            Assert.False(origins.CanCut(model.ById[legacyReview]));
             Assert.True(origins.CanCut(model.ById[baselineId]));
             var coverage = RepositoryCommitCoverage.Check(model, resource, History(run, outside), origins.CanCut);
             Assert.Empty(coverage.Uncovered);
-            Assert.Equal([baselineId, phoneReview], coverage.Reviews.Select(review => review.Id));
+            Assert.Equal([baselineId, outsideReview], coverage.Reviews.Select(review => review.Id));
+        }
+        finally
+        {
+            MachineDeviceInventory.NativeSource.Value = previousInventory;
+        }
+    }
+
+    [Trait("Journey", "J140")]
+    [Fact]
+    public void AnAgentsOwnTerminalRevisionCannotReleaseItsListedPresenceDevice()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var mac = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        string root = RememberBaseline(run);
+        string outside = Commit(run, "The change to review beside the reading run");
+        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
+        var range = new RepositoryReviewRange(root, outside, null, null);
+        string op = run.Estate.OperatorId;
+        string decision = RunEstate.Ok(run.Service.NewRecord(new("decision", op, RunEstate.Json($$"""
+            {"title":"A grant","statement":"Grant local-engineering.","summary":"A grant.","synthesis":"A grant of local-engineering.",
+             "effects":["local-engineering"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-15T12:00:00Z","stake":"medium","notAuthorized":[]}
+            """)))).Id;
+        RunEstate.Ok(run.Service.NewRecord(new("authority", op, RunEstate.Json($$"""
+            {"grantee":"{{run.Estate.BuilderId}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{decision}}"}
+            """))));
+        RemoveOperatorKey(run);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(mac.DeviceId, "macos-secure-enclave")], []);
+        try
+        {
+            var admitted = RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object()));
+            string during = mac.Write(run, Review(run, resource, range));
+            EstateModel model = run.Estate.Load();
+            Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).CanCut(model.ById[during]));
+
+            // No supervisor settled the intent. An ordinary terminal revision cannot release the devices of this run.
+            RecordEnvelope intent = model.ById[admitted.Intent.Id];
+            JsonObject body = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+            body["status"] = "canceled";
+            body["observed"] = new JsonObject { ["summary"] = "Cancelled.", ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow) };
+            RecordWritten canceled = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.BuilderId, JsonSerializer.SerializeToElement(body),
+                $"assignment:{intent.Subject!.Id}:{intent.Subject.Hash}", intent.Id)));
+
+            string after = mac.Write(run, Review(run, resource, range));
+            model = run.Estate.Load();
+            ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
+            Assert.Equal(run.Estate.BuilderId, model.ById[canceled.Id].By);
+            Assert.Contains(origins.Of(model.ById[after]), origin => origin.Run?.Id == intent.Id && origin.Reads);
+            Assert.False(origins.CanCut(model.ById[after]));
+        }
+        finally
+        {
+            MachineDeviceInventory.NativeSource.Value = previousInventory;
+        }
+    }
+
+    [Fact]
+    public void TheWorkersUnlistedSigningDeviceClosesTheRunAfterAnObservedExit()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var mac = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        string root = RememberBaseline(run);
+        string head = Commit(run, "The change to review after exit");
+        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
+        // The signing source stands in for the supervisor's key; the custody source reports only the nearby Mac.
+        string signingHome = Path.Combine(run.Scratch, "supervisor-keys");
+        string keys = Directory.CreateDirectory(Path.Combine(signingHome, "keys")).FullName;
+        File.Move(Path.Combine(VericairnHome.Path(), "keys", run.OperatorDevice + ".p8"), Path.Combine(keys, run.OperatorDevice + ".p8"));
+        run.Service.KeyStores = [new FileKeyStore(signingHome), new FileKeyStore(VericairnHome.Path())];
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(mac.DeviceId, "macos-secure-enclave")], []);
+        try
+        {
+            RunResponse response = run.Start("generic", "generic", run.Report("supervised"));
+            Assert.True(response.Ok, response.Message);
+            run.Settled(response.Run);
+            EstateModel model = run.Service.Session.Load();
+            AgentRuns.Run settled = AgentRuns.Find(model, response.Run)!;
+            Assert.Contains(Execution(run, response.Run).GetProperty("exposure").GetProperty("listedDevices").EnumerateArray(),
+                device => device.GetString() == mac.DeviceId);
+            Assert.Equal(run.OperatorDevice, Assert.Single(settled.Latest.Signatures).Device);
+            var receipt = ExposureWriteReceipts.Read(run.Service.Session.Home, run.Service.Session.Manifest.Estate, settled.Latest);
+            Assert.Equal(settled.Intent.Reference, receipt?.SupervisedExit);
+
+            string after = mac.Write(run, Review(run, resource, new RepositoryReviewRange(root, head, null, null)));
+            model = run.Service.Session.Load();
+            Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).CanCut(model.ById[after]));
         }
         finally
         {
@@ -343,7 +433,7 @@ public sealed class RunExposureJourneyTests
         return new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(review), $"resource:{resource.Id}:{resource.ComputedHash}");
     }
 
-    private sealed class PresenceDevice : IRecordSigner, IDisposable
+    internal sealed class PresenceDevice : IRecordSigner, IDisposable
     {
         private readonly ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         private readonly string publicKey;

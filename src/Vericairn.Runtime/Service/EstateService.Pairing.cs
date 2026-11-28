@@ -56,7 +56,7 @@ public sealed partial class EstateService
         return body;
     }
 
-    private string? ReportedPresence(EstateModel model, RecordEnvelope device)
+    internal string? ReportedPresence(EstateModel model, RecordEnvelope device)
     {
         string? presence = EstateModel.BodyString(device, "presence");
         if (presence != "required") return presence;

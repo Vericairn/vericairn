@@ -636,7 +636,8 @@ internal sealed partial class RunDispatchService(
             lock (gate)
             {
                 string? status = null;
-                WriteOutcome settled = Revise(run, by, previous => status = Settle(previous, outcome, scope, result: seen, commits: commits)["status"]?.GetValue<string>());
+                WriteOutcome settled = Revise(run, by, previous => status = Settle(previous, outcome, scope, result: seen, commits: commits)["status"]?.GetValue<string>(),
+                    observedExit: true);
                 if (!settled.Ok)
                 {
                     supervisor.Settled(null, settled.Problem?.Message);
@@ -801,7 +802,7 @@ internal sealed partial class RunDispatchService(
     }
 
     /// <summary>Writes the next revision of a run's operation from its latest, as the change makes it.</summary>
-    private WriteOutcome Revise(string run, string by, Action<JsonObject> change)
+    private WriteOutcome Revise(string run, string by, Action<JsonObject> change, bool observedExit = false)
     {
         lock (gate)
         {
@@ -822,7 +823,13 @@ internal sealed partial class RunDispatchService(
                 return recordAccess.WriteLocked(draft, model);
             }
 
-            return SettleAttentionLocked(model, found, draft);
+            if (!observedExit) return SettleAttentionLocked(model, found, draft);
+
+            string settlement = Ulid.NewUlid().Value;
+            var prior = recordAccess.SupervisedExit;
+            recordAccess.SupervisedExit = (settlement, found.Intent.Reference);
+            try { return SettleAttentionLocked(model, found, draft with { Id = settlement }); }
+            finally { recordAccess.SupervisedExit = prior; }
         }
     }
 

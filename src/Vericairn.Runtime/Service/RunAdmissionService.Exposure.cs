@@ -181,7 +181,8 @@ internal sealed partial class RunAdmissionService
             return receipt;
         }
 
-        return new(model, record => ReceiptFor(record)?.Stamp)
+        return new(model, record => ReceiptFor(record)?.Stamp, record => ReceiptFor(record)?.SupervisedExit,
+            device => recordAccess.ReportedPresence(model, device))
         {
             SettlementsSeenAtWrite = record => ReceiptFor(record)?.Settlements ?? [],
             WrittenEvidence = record =>

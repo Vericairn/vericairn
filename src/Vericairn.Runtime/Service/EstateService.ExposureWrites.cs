@@ -27,8 +27,9 @@ public sealed partial class EstateService
             if (envelope is { Type: "result", Subject.Id: string attempt } && ProgressExposure.Retained(envelope) is { ValueKind: JsonValueKind.Object } progress
                 && ProgressExposure.LiveEvidence(session.Live, attempt, progress) is { Count: > 0 } inherited)
                 evidence = evidence.Concat(inherited).Distinct().ToArray();
+            RecordReference? exit = recordAccess.SupervisedExit is { } observed && observed.Settlement == envelope.Id ? observed.Intent : null;
             ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
-                new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence));
+                new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Vericairn.Records.Canonical.CanonicalJsonException)
         {
