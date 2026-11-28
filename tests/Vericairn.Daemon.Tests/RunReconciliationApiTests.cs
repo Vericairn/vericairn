@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -10,6 +11,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
 
@@ -34,6 +36,8 @@ public sealed class RunReconciliationApiTests
         RunReconcileItem item = Assert.Single(local.Runs);
         Assert.Equal(run, item.Run);
         Assert.Equal(by, item.ObservedBy);
+        Assert.Equal("gone", item.Liveness);
+        Assert.Equal(1, local.OpenRuns);
         Assert.Equal("run.reconcile-device", (await harness.Socket.RunReconcileAsync(new(by, [item.Settlement]), token)).Problem?.Code);
 
         RunReconcileResponse preview = await client.RunReconcileAsync(new(), token);
@@ -67,23 +71,37 @@ public sealed class RunReconciliationApiTests
         Assert.Equal((phone.Device, "POST /v1/records/signed"), (kept.Device, kept.Operation));
     }
 
+    [Fact]
+    public async Task APairedIosDevicesDeclaredPresenceCannotPrepareTheBatch()
+    {
+        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var presence = new PresenceKeyStandIn(harness.DeviceHome, DeviceKeyStores.IosSecureEnclaveKind);
+        RuntimeConnection phone = harness.Connections.Add(harness.Address, harness.Issue(harness.Estate.OperatorId).Code,
+            new PairingOptions("Phone") { PresenceKeyStore = presence });
+        Assert.NotNull(phone.PresenceDevice);
+        using VericairnClient client = harness.Connections.Connect(phone);
+        string run = AddSettledReadingRun(harness);
+
+        RunReconcileResponse preview = await client.RunReconcileAsync(new(), token);
+        RunReconcileItem item = Assert.Single(preview.Runs);
+        Assert.Equal(run, item.Run);
+        Assert.Equal("gone", item.Liveness);
+        int before = presence.Signatures;
+        RunReconcileResponse refused = await client.RunReconcileAsync(
+            new RunReconcileRequest(preview.By, [item.Settlement]) { PresenceDevice = phone.PresenceDevice }, token);
+        Assert.Equal("run.reconcile-device", refused.Problem?.Code);
+        Assert.Null(refused.Prepared);
+        Assert.Equal(before, presence.Signatures);
+        Assert.Equal(item, Assert.Single((await client.RunReconcileAsync(new(), token)).Runs));
+    }
+
     private static string AddSettledReadingRun(LocalNetworkHarness harness)
     {
         var estate = harness.Estate;
-        var keys = new FileKeyStore(Path.Combine(harness.DeviceHome, "fixture-supervisor"));
-        string worker = Ulid.NewUlid().Value;
-        var signer = new StoreSigner(keys, worker);
-        string publicKey = RecordSigning.EncodePublicKey(keys.Create(worker));
         string by = estate.OperatorId;
         string local = harness.OperatorDevice;
-        estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-2));
-        estate.Add("device", by, $$"""
-            {"principal":"{{by}}","name":"Fixture supervisor","platform":"macos","custody":"file-owner-only",
-             "algorithm":"ecdsa-p256-sha256","publicKey":"{{publicKey}}","profiles":["embedded"],"presence":"none","purpose":"signing"}
-            """, id: worker, signer: signer);
-        WriteOutcome admitted = harness.Socket.DeviceAdmit(new(worker, by, "The fixture supervisor."));
-        Assert.True(admitted.Ok, admitted.Problem?.Message);
-
+        var signer = new StoreSigner(new FileKeyStore(harness.Host.Service.Session.Home), local);
         estate.SetClock(DateTimeOffset.UtcNow);
         string run = Ulid.NewUlid().Value;
         string hash = ContentHash.Sha256([1]);
@@ -115,10 +133,26 @@ public sealed class RunReconciliationApiTests
             ["summary"] = "The supervising worker observed the stand-in exit.",
             ["at"] = RecordParser.FormatTimestamp(estate.Clock.AddSeconds(1)),
         };
-        RecordEnvelope settlement = estate.Add("operation", by, body.ToJsonString(), supersedes: intent.Id, signer: signer);
-        string home = harness.Host.Service.Session.Home;
-        long stamp = ExposureWriteReceipts.NextStamp(home, estate.Estate.Id, DateTimeOffset.UtcNow.UtcTicks)!.Value;
-        ExposureWriteReceipts.Remember(home, estate.Estate.Id, settlement, new(stamp, [], [], intent.Reference));
+        var directory = new RunDirectory(estate.Estate.Id, run);
+        directory.Create();
+        var start = new ProcessStartInfo("git", "--version") { UseShellExecute = false, RedirectStandardOutput = true };
+        string launched = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
+        using Process process = Process.Start(start)!;
+        if (!process.WaitForExit(TestTiming.HangTimeoutMilliseconds))
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+            Assert.Fail("The stand-in harness did not exit.");
+        }
+
+        directory.Write(new RunObservedState
+        {
+            Run = run,
+            ProcessId = process.Id,
+            LaunchedAt = launched,
+            ExitedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+        });
+        estate.Add("operation", by, body.ToJsonString(), supersedes: intent.Id, signer: signer);
         return run;
     }
 }
