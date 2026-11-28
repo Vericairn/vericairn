@@ -1156,8 +1156,20 @@ operation from an unlisted device with verified presence, such as a Mac Secure E
 explaining how the end was confirmed. Use `records new operation --by <person> --body <file> --subject <subject>
 --supersedes <current-revision>` with the updated body and the operation's original subject reference.
 
-If a record write reports an unavailable exposure receipt, it gives the record identity. Restore writable, undamaged
-exposure-write state in the runtime home before retrying.
+A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
+including writes by a person. The refusal names the attempted record. Stop the estate's daemon with
+`vericairn runtime stop` and close other writers before repairing the clock at
+`<runtime-home>/estates/<estate-id>/exposure-writes/clock`.
+
+- On macOS or Linux, if the clock is intact and only its mode changed, put its path in `clock` and run
+  `chmod 600 "$clock"`.
+- If its contents are damaged, restore a trusted backup of the clock whose stamp is at least as high as every
+  retained write or progress stamp. On macOS or Linux, put the backup path in `good_clock` and run
+  `install -m 600 "$good_clock" "$clock"`. On Windows, set `$goodClock` and `$clock` to those paths and run
+  `Copy-Item -LiteralPath $goodClock -Destination $clock`.
+
+Keep the receipts and their clock together to preserve write order. Restart the daemon if you use one, then retry
+the refused write.
 
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's

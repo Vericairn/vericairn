@@ -13,9 +13,13 @@
 > A pre-upgrade signed record can have unknown outside-derived provenance when its order relative to a legacy run cannot be verified. A step reading such a record cannot route to a live session. Assign it to a person or use a launched run admitted with those reads. Repository baselines and range reviews cover commits. Individual record cuts await GOAL-15.
 >
 > A new run starts from its work branch's committed head in an isolated checkout. Save anything you need from the previous checkout before starting it again. The machine's configured setup command runs again before dispatch.
-> Agent launch requires workspace contract `vericairn.workspace/2`. If the runtime reports `operation.workspace-contract`, upgrade the workspace provider or select the built-in Git provider. A version 1 provider can still prepare a workspace without starting a harness.
+> Agent launch requires workspace contract `vericairn.workspace/2`, including read-only history inspection for the exact head the provider prepares. If the runtime reports `operation.workspace-contract`, upgrade the workspace provider or select the built-in Git provider. A version 1 provider can still prepare a workspace without starting a harness.
 >
 > `goal step --check` previews routing, the assignment brief, and exposure with a basis. A check identifies the sources and risks it could not probe. Supply its basis to the dispatching command to refuse an outdated check before the step acts.
+
+### In "18. Routing, asks and the worker", where exposure receipt recovery is described
+
+> A damaged or incorrectly permissioned exposure receipt clock blocks every record write for that estate. Stop the daemon with `vericairn runtime stop` and close other writers before repairing `<runtime-home>/estates/<estate-id>/exposure-writes/clock`. See "Coding agents: the worker and its launchers" in [Software](software.md) for the commands to correct the mode or restore a trusted backup of the clock without losing write order.
 
 ## docs/limitations-and-platforms.md
 
