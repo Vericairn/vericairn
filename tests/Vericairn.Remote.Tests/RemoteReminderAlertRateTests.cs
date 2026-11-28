@@ -30,7 +30,7 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
         };
 
         int limit = EventVocabulary.RemoteNoticesPerWindow;
-        AttentionNotice[] due = Enumerable.Range(1, limit + 1).Select(Due).ToArray();
+        AttentionNotice[] due = Enumerable.Range(1, limit + 1).Select(id => Due(id)).ToArray();
         connections.NotificationAttention = Attention(due);
 
         await fixture.UiAsync(async () =>
@@ -80,6 +80,53 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task CatchUpClaimsMissedAndNewestRemindersBeforeOlderInformation()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        var clock = new TestClock();
+        var opened = Channel.CreateUnbounded<ChannelWriter<EventStreamItem>>();
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            var stream = Channel.CreateUnbounded<EventStreamItem>();
+            opened.Writer.TryWrite(stream.Writer);
+            return stream.Reader.ReadAllAsync(token);
+        };
+
+        int limit = EventVocabulary.RemoteNoticesPerWindow;
+        AttentionNotice[] information = Enumerable.Range(1, limit)
+            .Select(id => Due(id, due: $"2026-11-23T18:{id:00}:00Z")).ToArray();
+        AttentionNotice missed = Due(99, "reminder-missed", "2026-11-23T18:30:00Z");
+        connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [.. information, missed]) { EventsCursor = "current" };
+
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            try
+            {
+                ChannelWriter<EventStreamItem> stream = await opened.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(Key(99), await presenter.NextAsync());
+                for (int id = limit; id > 1; id--)
+                    Assert.Equal(Key(id), await presenter.NextAsync());
+                Assert.Equal(0, presenter.Posted.Reader.Count);
+                Assert.Contains(model.Attention, row => row.Notice?.Reminder?.EventKey == Key(1));
+
+                clock.Now += TimeSpan.FromMinutes(10);
+                await stream.WriteAsync(new("expired", Reset: true));
+                _ = await opened.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(Key(1), await presenter.NextAsync());
+                Assert.Equal(0, presenter.Posted.Reader.Count);
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
+    [Fact]
     public async Task ReminderCatchUpIsBoundedWhenAllCategoriesBreakThrough()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -103,7 +150,7 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
         };
 
         int limit = EventVocabulary.RemoteBreakthroughNoticesPerWindow;
-        AttentionNotice[] due = Enumerable.Range(1, limit + 1).Select(Due).ToArray();
+        AttentionNotice[] due = Enumerable.Range(1, limit + 1).Select(id => Due(id)).ToArray();
         connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", due) { EventsCursor = "current" };
 
         await fixture.UiAsync(async () =>
@@ -151,12 +198,15 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
 
     private static string Key(int id) => $"sha256:{id:x64}";
 
-    private static AttentionNotice Due(int id) => new("information", "Supervised step", "Exact UTC window",
-        "reminder", "2026-11-23T18:00:00Z", "Inspect", "reminder", Key(id), Key(id))
+    private static AttentionNotice Due(int id, string kind = "reminder-start", string due = "2026-11-23T18:00:00Z")
     {
-        Reminder = new("occurrence", "reminder-start", "2026-11-23T18:00:00Z", "2026-11-23T19:00:00Z", "UTC", "2026-11-23T18:00:00Z",
-            Key(id), true, ["2026-11-23T18:00:00Z"]),
-    };
+        bool missed = kind == "reminder-missed";
+        return new(missed ? "blocker" : "information", "Supervised step", "Exact UTC window",
+            missed ? "missed" : "reminder", due, "Inspect", "reminder", Key(id), Key(id))
+        {
+            Reminder = new($"occurrence-{id}", kind, "2026-11-23T18:00:00Z", "2026-11-23T18:30:00Z", "UTC", due, Key(id), true, [due]),
+        };
+    }
 
     private sealed class TestPresenter : IRemoteNotificationPresenter
     {
