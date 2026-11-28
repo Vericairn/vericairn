@@ -39,13 +39,53 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void AWriteAfterALegacySettlementHasNoReadingOrigin()
+    public void AnUpgradePreservesUnknownOriginsAndLaterWritesUseReconciliation()
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
-        ReadingRunListingTheOperator(run, null, legacy: true);
+        using var unlisted = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        using var legacyPhone = new PresenceDevice(run, "ios", "ios-secure-enclave");
+        AgentRuns.Run example = ExampleRun(run);
+        JsonObject body = IntentListingTheOperator(run, example);
+        body["execution"]!.AsObject().Remove("exposure");
+        run.Estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-1));
+        var operatorFile = new StoreSigner(new FileKeyStore(VericairnHome.Path()), run.OperatorDevice);
+        // These writes bypass the new service boundary so the legacy operation has no machine receipt.
+        RecordEnvelope intent = run.Estate.Add("operation", run.Estate.OperatorId, body.ToJsonString(), example.Intent.Subject, signer: operatorFile);
+        Cancel(body);
+        RecordEnvelope terminal = run.Estate.Add("operation", run.Estate.OperatorId, body.ToJsonString(), intent.Subject, intent.Id, signer: operatorFile);
+        Directory.Delete(Receipts(run), recursive: true);
+
+        EstateModel model = run.Service.Session.Load();
+        RecordEnvelope order = WorkView.FindOrder(model, "W-1")!;
+        RecordEnvelope goal = model.Latest(model.ById[run.Goal]);
+        ExposureOrigins origins = Admission(run).Origins(model);
+        Assert.Contains(origins.Of(order), origin => origin.Run?.Id == intent.Id && origin.Reads && origin.Unknown);
+        Assert.Contains(origins.Of(goal), origin => origin.Run?.Id == intent.Id && origin.Reads && origin.Unknown);
+        Assert.Null(origins.Cut(order));
+        Assert.NotEmpty(Of(run, WriteRepository(run, "after only the legacy terminal signed by a file key")));
+
+        // A presence-signed reconciliation without a local receipt stands on its exact signed revision.
+        body["reconciliation"] = "I inspected this run and confirmed that its boundary has stopped.";
+        string subject = $"assignment:{intent.Subject!.Id}:{intent.Subject.Hash}";
+        string claimedId = legacyPhone.Write(run, new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), subject, terminal.Id));
+        Assert.NotEmpty(Of(run, WriteRepository(run, "after a legacy phone's unverified presence claim")));
+        string reconciledId = unlisted.Write(run, new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), subject, claimedId));
+        RecordEnvelope reconciled = run.Service.Session.Load().ById[reconciledId];
+        Directory.Delete(Path.Combine(Receipts(run), reconciledId[..2], reconciledId), recursive: true);
         string after = WriteRepository(run, "after the reconciled legacy run");
         Assert.Empty(Of(run, after));
+        RecordEnvelope written = run.Service.Session.Load().ById[after];
+        var receipt = Assert.IsType<ExposureWriteReceipts.Receipt>(ExposureWriteReceipts.Read(run.Service.Session.Home, run.Service.Session.Manifest.Estate, written));
+        Assert.Contains(reconciled.Reference, receipt.Settlements);
+        Assert.NotEmpty(Of(run, order.Id));
+
+        const string review = """{"independence":"self","outcome":"pass","summary":"The run's reconciliation was read.","findings":[]}""";
+        RecordEnvelope pinned = run.Estate.Add("review", run.Estate.OperatorId, review, reconciled.Reference, signer: operatorFile);
+        Assert.Empty(Of(run, pinned.Id));
     }
+
+    private static string Receipts(RunEstate run) =>
+        Path.Combine(run.Service.Session.Home, "estates", run.Service.Session.Manifest.Estate, "exposure-writes");
 
     private static AgentRuns.Run ExampleRun(RunEstate run)
     {
@@ -77,12 +117,11 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
         body["observed"] = new JsonObject { ["summary"] = "Cancelled before dispatch.", ["at"] = "2026-11-27T00:00:00Z" };
     }
 
-    private void ReadingRunListingTheOperator(RunEstate run, SteppedClock? clock, bool legacy = false)
+    private void ReadingRunListingTheOperator(RunEstate run, SteppedClock? clock)
     {
         using var unlisted = new PresenceDevice(run, "macos", "macos-secure-enclave");
         AgentRuns.Run example = ExampleRun(run);
         JsonObject body = IntentListingTheOperator(run, example);
-        if (legacy) body["execution"]!.AsObject().Remove("exposure");
         string subject = $"assignment:{example.Intent.Subject!.Id}:{example.Intent.Subject.Hash}";
         RecordWritten intent = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), subject)));
         run.Service.DeriveEvents();

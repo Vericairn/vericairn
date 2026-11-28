@@ -10,6 +10,8 @@
 >
 > A repository's first baseline uses the history head observed on this machine at registration or release adoption. Later commits need a cutting range review or exact observation of a commit the worker created at settlement for a qualified clean edit run. An eligible review or baseline keeps its local write evidence after the event journal expires. Cutting individual records awaits GOAL-15.
 >
+> A pre-upgrade signed record can have unknown outside-derived provenance when its order relative to a legacy run cannot be verified. A step reading such a record cannot route to a live session. Assign it to a person or use a launched run admitted with those reads. Repository baselines and range reviews cover commits. Individual record cuts await GOAL-15.
+>
 > A new run starts from its work branch's committed head in an isolated checkout. Save anything you need from the previous checkout before starting it again. The machine's configured setup command runs again before dispatch.
 > Agent launch requires workspace contract `vericairn.workspace/2`. If the runtime reports `operation.workspace-contract`, upgrade the workspace provider or select the built-in Git provider. A version 1 provider can still prepare a workspace without starting a harness.
 >

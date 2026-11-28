@@ -1142,6 +1142,12 @@ For a bound run, first create a device with `vericairn devices create --purpose 
 on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. Brief and triage
 runs require that binding. Estate-reach runs can still use ordinary agent signing, which carries unknown session exposure.
 
+Records from before the exposure upgrade can have unknown outside-derived provenance. When a signed record lacks
+an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
+worker counts it as a read. A step that reads it cannot route to a live session. Assign the step to a person, or use
+a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
+repository commits. Cutting the earlier records themselves awaits GOAL-15.
+
 A reading run stays open for exposure until a supervised settlement with an observed exit or a presence-signed
 reconciliation. The settlement must use the worker's signing device from the intent. A terminal revision from the
 run principal or signed by a listed device leaves the interval open. The same applies to ordinary terminal revisions
