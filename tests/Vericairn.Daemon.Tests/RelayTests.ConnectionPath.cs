@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Text;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Signing;
 using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
@@ -11,7 +14,13 @@ public partial class RelayTests
     [Fact]
     public async Task ReusedStreamsReportTheirOwnPathAndObserversCannotInterfereWithWrites()
     {
-        using var client = new VericairnClient(new HttpClient());
+        using var home = new Scratch(Directory.CreateTempSubdirectory("vericairn-client-path-"));
+        var keys = new FileKeyStore(home.Path);
+        string device = Ulid.NewUlid().Value;
+        string publicKey = Base64Url.EncodeToString(keys.Create(device));
+        var connection = new RuntimeConnection(Ulid.NewUlid().Value, "runtime.invalid:7443", Ulid.NewUlid().Value, null,
+            publicKey, device, publicKey, Ulid.NewUlid().Value, null, ["local-network", "relay"], "");
+        using var client = VericairnClient.LocalNetwork(connection, new DeviceRequestSigner(keys, device));
         using var directBytes = new MemoryStream();
         using var relayedBytes = new MemoryStream();
         using Stream direct = client.TrackConnectionPath(directBytes, ConnectionPaths.Direct);
@@ -20,12 +29,17 @@ public partial class RelayTests
         client.ConnectionPathChanged += (_, _) => throw new InvalidOperationException("A failing path observer.");
         client.ConnectionPathChanged += (_, _) => changes.Add(client.ConnectionPath);
 
+        Assert.Equal("local-network", client.Transport);
+        Assert.Null(client.ConnectionPath);
         await direct.WriteAsync("first"u8.ToArray(), TestStop);
-        Assert.Equal(ConnectionPaths.Direct, client.Transport);
+        Assert.Equal("local-network", client.Transport);
+        Assert.Equal(ConnectionPaths.Direct, client.ConnectionPath);
         await relayed.WriteAsync("second"u8.ToArray(), TestStop);
-        Assert.Equal(ConnectionPaths.Relayed, client.Transport);
+        Assert.Equal("local-network", client.Transport);
+        Assert.Equal(ConnectionPaths.Relayed, client.ConnectionPath);
         direct.Write("third"u8);
-        Assert.Equal(ConnectionPaths.Direct, client.Transport);
+        Assert.Equal("local-network", client.Transport);
+        Assert.Equal(ConnectionPaths.Direct, client.ConnectionPath);
 
         Assert.Equal([ConnectionPaths.Direct, ConnectionPaths.Relayed, ConnectionPaths.Direct], changes);
         Assert.Equal("firstthird"u8.ToArray(), directBytes.ToArray());
@@ -54,8 +68,10 @@ public partial class RelayTests
 
         Assert.Equal(phone.Estate, (await direct.HealthAsync(TestStop)).Estate);
         Assert.Equal(phone.Estate, (await relayed.HealthAsync(TestStop)).Estate);
-        Assert.Equal(ConnectionPaths.Direct, direct.Transport);
-        Assert.Equal(ConnectionPaths.Relayed, relayed.Transport);
+        Assert.Equal("local-network", direct.Transport);
+        Assert.Equal("local-network", relayed.Transport);
+        Assert.Equal(ConnectionPaths.Direct, direct.ConnectionPath);
+        Assert.Equal(ConnectionPaths.Relayed, relayed.ConnectionPath);
         _ = await relayed.StatusAsync(TestStop);
         Assert.Equal([ConnectionPaths.Relayed], changes);
 

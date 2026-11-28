@@ -147,8 +147,8 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     /// <summary>The endpoint this client talks to.</summary>
     public DaemonEndpoint Endpoint { get; }
 
-    /// <summary>The socket, pipe, loopback or HTTP transport, or the paired connection's direct or relayed path once used.</summary>
-    public string Transport => ConnectionPath ?? transport;
+    /// <summary>The transport selected when this client is created. See <see cref="ConnectionPath"/> for the path used by a paired client.</summary>
+    public string Transport => transport;
 
     /// <summary>Connects over loopback TLS pinned to the runtime certificate; every request is signed by the device, and an unsigned client is denied.</summary>
     public static VericairnClient Loopback(DaemonEndpoint endpoint, IRequestSigner? signer)

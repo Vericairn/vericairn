@@ -34,7 +34,8 @@
 > key. It limits identity proofs per device and peer address.
 > An unproven 401 on the direct path appears as `unavailable`, or `cached` when a prior check was current. The message says
 > the device may be revoked or the runtime may need an upgrade to 0.9.5 or later. The local-network authorization rules apply
-> to relayed requests. A paired SDK client's `Transport` reports `direct` or `relayed` once it has selected a path.
+> to relayed requests. An SDK client opened for a local-network connection keeps `Transport` as `local-network` throughout
+> its lifetime. Its `ConnectionPath` reports `direct` or `relayed` once it has used a path.
 > When opening a relay stream, an existing SDK client can use a newer ticket kept by a connection check.
 > If the check times out waiting for the kept connections lock, its observation says that it could not save the result
 > or any renewed ticket.

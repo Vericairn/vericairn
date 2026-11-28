@@ -181,8 +181,10 @@ public class LocalNetworkConformanceTests
         RuntimeConnection connection = harness.Pair(harness.Estate.BuilderId, "Build laptop");
         using VericairnClient client = harness.Connections.Connect(connection);
         Assert.Null(client.ConnectionPath);
+        Assert.Equal("local-network", client.Transport);
         Assert.Equal(harness.Estate.Estate.Id, client.Health().Estate);
-        Assert.Equal(ConnectionPaths.Direct, client.Transport);
+        Assert.Equal("local-network", client.Transport);
+        Assert.Equal(ConnectionPaths.Direct, client.ConnectionPath);
         Assert.Equal(CanonicalJson.SerializePretty(harness.Socket.Status().Json), CanonicalJson.SerializePretty(client.Status().Json));
 
         // It writes as its own principal, whose authority the runtime evaluates as for any request...
