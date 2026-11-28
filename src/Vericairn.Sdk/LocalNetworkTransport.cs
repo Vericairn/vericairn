@@ -159,6 +159,9 @@ internal static class LocalNetworkTransport
 
         if (!RuntimeIdentityScheme.Verify(proof, connection.Identity, connection.Estate, certificate, client, nonce))
         {
+            if (status == 401)
+                throw new RuntimeConnectionException(ConnectionStates.Unavailable, $"The runtime at {connection.Address} refused this device without proving its identity. The device may be revoked, or the runtime may be older than 0.9.5 and should be upgraded.");
+
             throw new RuntimeConnectionException(ConnectionStates.Unavailable, $"What answered at {connection.Address} did not prove the runtime identity this device paired with ({RuntimeIdentityScheme.Fingerprint(connection.Identity)}) for the certificate it presented, so nothing else was sent to it. If the runtime replaced its identity, this device pairs again.");
         }
 

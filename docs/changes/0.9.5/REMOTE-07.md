@@ -28,8 +28,9 @@
 > From 0.9.5 (REMOTE-07), paired connection checks try the direct path first and may fall back to the relay. `connections list`
 > shows the path beside the state, and its JSON output gives `path` as `direct` or `relayed` when known. A relay check is
 > `unavailable` when it cannot authenticate the paired runtime. Only an authenticated refusal from that runtime is `denied`.
-> A refusal sent by an older runtime before it proves its identity appears as `unavailable`. The local-network authorization
-> rules apply to relayed requests. A paired SDK client's `Transport` reports `direct` or `relayed` once it has selected a path.
+> An unproven 401 on the direct path appears as `unavailable`, or `cached` when a prior check was current. The message says
+> the device may be revoked or the runtime may need an upgrade to 0.9.5 or later. The local-network authorization rules apply
+> to relayed requests. A paired SDK client's `Transport` reports `direct` or `relayed` once it has selected a path.
 > When opening a relay stream, an existing SDK client can use a newer ticket kept by a connection check.
 > If the check times out waiting for the kept connections lock, its observation says that it could not save the result
 > or any renewed ticket.
