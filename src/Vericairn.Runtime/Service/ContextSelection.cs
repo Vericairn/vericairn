@@ -16,7 +16,7 @@ namespace Vericairn.Runtime.Service;
 /// <summary>The working instructions and effects of one step, their pinned inputs, and only the optional documents they name.</summary>
 internal static partial class ContextSelection
 {
-    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null, Func<RecordEnvelope, bool>? canExpand = null)
+    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null, Func<RecordEnvelope, bool>? canServe = null)
     {
         var working = new HashSet<string>(model.Chain(order), StringComparer.Ordinal);
         var required = new HashSet<string>(StringComparer.Ordinal);
@@ -38,9 +38,9 @@ internal static partial class ContextSelection
             {
                 if (working.Contains(record.Id))
                 {
-                    bool includeBody = canExpand?.Invoke(record) != false;
-                    if (!includeBody && canExpand is not null)
-                        required.UnionWith(WithheldRunDevices(model, record, canExpand));
+                    bool includeBody = canServe?.Invoke(record) != false;
+                    if (!includeBody && canServe is not null)
+                        required.UnionWith(WithheldRunDevices(model, record, canServe));
                     foreach (string id in References(record, includeBody).Where(model.ById.ContainsKey))
                     {
                         RecordEnvelope input = model.ById[id];
@@ -92,7 +92,7 @@ internal static partial class ContextSelection
         // inferred merely from catalogue membership. An exact revision reference stays exact.
         List<RecordEnvelope> naming = model.Records.Where(r => required.Contains(r.Id) &&
             r.Type is not ("estate" or "principal" or "device" or "admission" or "authority" or "roster" or "document-revision") &&
-            canExpand?.Invoke(r) != false).ToList();
+            canServe?.Invoke(r) != false).ToList();
         var documents = new HashSet<string>(requiredDocuments, StringComparer.Ordinal);
         documents.UnionWith(naming.SelectMany(record => References(record)).Where(id => model.ById.TryGetValue(id, out RecordEnvelope? r) && r.Type == "document-revision"));
         // Prompt comments cannot select additional documents, records or disclosure scope.
@@ -106,11 +106,27 @@ internal static partial class ContextSelection
         }
 
         Dictionary<string, RecordFile> byPath = files.ToDictionary(f => f.Path, StringComparer.Ordinal);
-        var sources = model.Records.Where(r => required.Contains(r.Id) || documents.Contains(r.Id))
-            .Select(r => ContextAssembly.Record(r, byPath[r.ExpectedPath], required.Contains(r.Id),
-                required.Contains(r.Id) ? "Read before continuing " + EstateModel.BodyString(order, "key") : "optional for this step; named by the work, its inputs or governing decisions")).ToList();
+        var sources = new List<ContextAssembly.Source>();
+        var withheld = new HashSet<string>(StringComparer.Ordinal);
+        foreach (RecordEnvelope record in model.Records.Where(r => required.Contains(r.Id) || documents.Contains(r.Id)))
+        {
+            bool mandatory = required.Contains(record.Id);
+            ContextAssembly.Source source = ContextAssembly.Record(record, byPath[record.ExpectedPath], mandatory,
+                mandatory ? "Read before continuing " + EstateModel.BodyString(order, "key") : "optional for this step; named by the work, its inputs or governing decisions");
+            if (canServe?.Invoke(record) == false)
+            {
+                withheld.Add(record.Id);
+                source = source with { Original = null, Inline = false, AccessWithheld = true };
+            }
+            sources.Add(source);
+        }
+
         foreach (RecordEnvelope revision in model.OfType("document-revision").Where(r => documents.Contains(r.Id)))
         {
+            // The withheld revision's record pin already names this source. The document's own
+            // path and pin would disclose author-chosen text, so skip materializing them.
+            if (withheld.Contains(revision.Id)) continue;
+
             string path = EstateModel.BodyString(revision, "path")!;
             string hash = EstateModel.BodyString(revision, "hash")!;
             bool mandatory = requiredDocuments.Contains(revision.Id);

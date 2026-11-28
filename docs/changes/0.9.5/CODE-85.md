@@ -9,8 +9,9 @@
 > and assignment overlap checks and previews omit or mark withheld records. Goal lists derive statuses from the visible
 > records. The goal and saved-prompt lists account for bound runs' private reads. Work briefs and context packages identify
 > every withheld source in the selection by exact reference and context pin, including prepared run intents, their signing
-> devices and named optional documents. Any withheld original leaves the selection incomplete. Template rendering omits
-> withheld reachable originals and names them as withheld. A release basis
+> devices and named optional documents. Withheld documents use the exact record reference and pin of their revision.
+> Any withheld original leaves the selection incomplete. Template rendering omits withheld reachable originals and names
+> them as withheld. A release basis
 > with withheld evidence marks the response with `withheld: true`.
 >
 > An exact withheld record or view subject returns `mcp.exposure`. An admitted bound run can supply the original's exact
