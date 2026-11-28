@@ -38,6 +38,31 @@ public sealed class RemoteClockSuspendTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AClockSampleExpiresAfterOneMinuteOnEitherClock(bool monotonicOnly)
+    {
+        var runtime = new ManualTime(new DateTimeOffset(2026, 11, 28, 21, 10, 46, TimeSpan.Zero));
+        var phone = new PhoneClock(runtime, TimeSpan.Zero);
+        var clock = new PairedRuntimeClock(phone);
+        clock.Observe(runtime.GetUtcNow());
+
+        Advance(TimeSpan.FromSeconds(59));
+        Assert.True(clock.Current);
+
+        Advance(TimeSpan.FromSeconds(1));
+        Assert.False(clock.Current);
+
+        void Advance(TimeSpan elapsed)
+        {
+            if (monotonicOnly)
+                phone.AwakeTime += elapsed;
+            else
+                runtime.Advance(elapsed);
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(Suspensions))]
     public async Task TheFirstSignedRequestAfterSleepSucceeds(int sleepMinutes, int skewMinutes)
     {
