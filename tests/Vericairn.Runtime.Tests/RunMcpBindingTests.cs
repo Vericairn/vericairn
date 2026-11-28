@@ -10,6 +10,30 @@ namespace Vericairn.Runtime.Tests;
 public sealed class RunMcpBindingTests
 {
     [Fact]
+    public void SettlementRemovesTheTicketAndEndsItsAuthority()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string agent = estate.Estate.BuilderId;
+        string person = estate.Estate.OperatorId;
+        string device = RunEstate.Ok(estate.Service.DeviceCreate(new(agent, "Run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(estate.Service.DeviceAdmit(new(device, person, "Admit the fixture run device.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(estate.OperatorDevice);
+        string? ticket = null;
+        estate.Service.WorkerOptions = estate.Service.WorkerOptions with
+        {
+            BeforeReadersStart = directory => ticket = File.ReadAllText(RunMcpBinding.TicketFile(directory)),
+        };
+
+        RunResponse started = estate.Start("generic", "generic", estate.Report("bound-settlement"));
+        Assert.True(started.Ok, started.Message);
+        Assert.Equal("observed-success", estate.Settled(started.Run).Status);
+        Assert.NotNull(ticket);
+        var directory = new RunDirectory(estate.Service.Session.Manifest.Estate, started.Run);
+        Assert.False(File.Exists(RunMcpBinding.TicketFile(directory)));
+        Assert.Null(estate.Service.ForRunMcp(ticket));
+    }
+
+    [Fact]
     public void TheDaemonFilterLetsEstateReachDispatchItsWritesToTheService()
     {
         using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);

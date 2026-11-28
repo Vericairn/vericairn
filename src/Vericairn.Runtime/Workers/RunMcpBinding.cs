@@ -27,6 +27,15 @@ public sealed record RunMcpBinding(string Run, string Principal, string Device)
     private static string BindingFile(RunDirectory directory) => Path.Combine(directory.Path, "mcp-binding.json");
     internal static string TicketFile(RunDirectory directory) => Path.Combine(directory.Path, "mcp-ticket");
 
+    internal static void RemoveTicket(string estate, string run)
+    {
+        try { File.Delete(TicketFile(new RunDirectory(estate, run))); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Filesystem failure cannot undo a written settlement. Authentication also checks the settled run.
+        }
+    }
+
     internal static string? SelectDevice(EstateModel model, string principal)
     {
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
