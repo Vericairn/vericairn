@@ -32,9 +32,10 @@
 > owner-only live store. On waking after a window closes, the daemon raises the missed alert with
 > the original timing and applies current quiet hours. A clock that counts sleep confirms closing
 > on waking. After a forward clock step, a miss stays provisional until elapsed time from the last
-> agreement reaches closing. A correction back across closing before then withdraws it. A reboot
-> or restart without a usable stored sample starts a fresh comparison. If the system denies the
-> boot identity read, the elapsed clock works within one daemon process, and
+> agreement reaches closing. A correction back across closing before then withdraws it. If elapsed
+> time reaches closing on the same pass as a backward wall-clock step, the daemon confirms the
+> existing miss. A reboot or restart without a usable stored sample starts a fresh comparison. If
+> the system denies the boot identity read, the elapsed clock works within one daemon process, and
 > a restart starts a fresh comparison. The daemon logs the clock it uses at startup. Windows uses `GetTickCount64`
 > when `QueryInterruptTime` is unavailable. On platforms without a clock that counts sleep,
 > closing is confirmed once wall time and monotonic time advance together again.

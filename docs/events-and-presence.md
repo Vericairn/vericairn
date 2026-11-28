@@ -154,6 +154,8 @@ The daemon compares its UTC clock with elapsed time that includes sleep when the
 supplies it. A sleep through closing confirms the miss on waking. A forward clock step across
 closing can raise a provisional miss. It stays provisional until elapsed time measured from the
 last agreement reaches closing. A correction back across closing before then withdraws it.
+If elapsed time reaches closing in the same pass as a backward wall-clock step, the daemon
+confirms the existing miss.
 On restart during a forward step, the daemon can reuse its saved comparison only when it can
 read the boot identity and it matches the saved identity. If the operating system denies the boot
 identity read, the daemon compares the clocks within that process and starts a fresh comparison

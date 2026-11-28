@@ -378,6 +378,31 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void ElapsedClosingConfirmsTheMissDuringTheSamePassAsABackwardStep()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        DateTimeOffset closing = Utc("17:00:00");
+        var clock = new ReminderClock(closing.AddSeconds(-2), Guid.NewGuid());
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Now = closing.AddSeconds(1);
+        EventEnvelope provisional = Assert.Single(MissedEvents(service, before));
+        Assert.Equal("raised", provisional.Change);
+        Assert.False(MissedClosingConfirmed(service));
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        clock.Now = closing.AddMilliseconds(-100);
+        Assert.Empty(MissedEvents(service, provisional.Cursor));
+        Assert.True(MissedClosingConfirmed(service));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Empty(MissedEvents(service, provisional.Cursor));
+        Assert.Equal(provisional.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
+    }
+
+    [Fact]
     public void StartingTheJournalLogsTheElapsedClockPathOnce()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
