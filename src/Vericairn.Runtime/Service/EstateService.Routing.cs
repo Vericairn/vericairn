@@ -94,7 +94,10 @@ public sealed partial class EstateService
     }
 
     /// <inheritdoc />
-    public GoalStepResponse GoalStep(string goal, GoalStepRequest request)
+    public GoalStepResponse GoalStep(string goal, GoalStepRequest request) =>
+        GoalStep(goal, request, new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home)));
+
+    private GoalStepResponse GoalStep(string goal, GoalStepRequest request, Lazy<MachineDeviceInventory> custody)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
         ArgumentNullException.ThrowIfNull(request);
@@ -150,18 +153,18 @@ public sealed partial class EstateService
             if (StandingAgents.IsStanding(current))
             {
                 // From 0.9.4 (GOAL-07): a standing agent carries one occurrence per call, evaluated again from the records now.
-                (Taken? occurrence, GoalStepResponse? response) = StandingTaken(model, current, request.Basis is null ? request : request with { Check = true });
+                (Taken? occurrence, GoalStepResponse? response) = StandingTaken(model, current, request.Basis is null ? request : request with { Check = true }, custody);
                 if (response is not null)
                 {
                     GoalStepResponse observed = WithoutWork(response);
-                    return request.Check || request.Basis is null || !observed.Ok ? observed : StandingTaken(model, current, request).Response!;
+                    return request.Check || request.Basis is null || !observed.Ok ? observed : StandingTaken(model, current, request, custody).Response!;
                 }
 
                 taken = occurrence!;
             }
             else if (FlowRuns.IsRun(current))
             {
-                NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model));
+                NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model, custody));
                 if (flow.Position.Flow is null || flow.Position.Work is null)
                 {
                     return WithoutWork(StepProblem(goalId, "refused", $"Goal {goalId} is a run whose {flow.Position.Unavailable ?? "work order is missing"}: it is shown, and none of its steps is taken on this machine. Nothing was recorded."));
@@ -184,7 +187,7 @@ public sealed partial class EstateService
             }
             else
             {
-                NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model));
+                NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model, custody));
                 if (routes.Next is not NextEligible.GoalStep next)
                 {
                     List<string> held = routes.Eligible.Select(s => $"{EstateModel.BodyString(s.Order, "key")} is {s.Route!.State}: {s.Route.Reason}").ToList();
@@ -228,7 +231,7 @@ public sealed partial class EstateService
 
             bool carriesBasis = request.Check || request.Basis is not null;
             StepInspection? inspection = carriesBasis || route.State == "agent"
-                ? InspectStep(model, current, request, taken, includeBasis: carriesBasis)
+                ? InspectStep(model, current, request, taken, includeBasis: carriesBasis, custody: custody)
                 : null;
             if (inspection is not null && ChangedStepBasis(request.Basis, inspection, goalId, key, route) is { } changed)
             {
@@ -331,7 +334,7 @@ public sealed partial class EstateService
             GoalStepResponse WithoutWork(GoalStepResponse response)
             {
                 if (!request.Check && request.Basis is null) return response;
-                StepInspection observed = InspectStep(model, current, request);
+                StepInspection observed = InspectStep(model, current, request, custody: custody);
                 return WithAuthority(ChangedStepBasis(request.Basis, observed, goalId, response.Step, null) ?? observed.Report(response));
             }
 
@@ -343,7 +346,7 @@ public sealed partial class EstateService
 
         // The run starts through the worker, whose preflight comes before anything is recorded and which judges the custody precondition
         // and the budget again when it records the intent, routing's assignment with it.
-        RunResponse started = runDispatch.Start(run, routed, out RecordWritten? assignment, request.Basis is null ? null : CheckBasis);
+        RunResponse started = runDispatch.Start(run, routed, out RecordWritten? assignment, request.Basis is null ? null : CheckBasis, custody);
         string assigned = assignment is null || started.Operation is null ? string.Empty : $"Routing assigned {key} to its agent (assignment {assignment.Id}), recorded with the run's intent. ";
         // The run's admission reports the overlaps of the assignment it carries (CODE-73); a step that did not start reports routing's.
         return new GoalStepResponse(goalId, started.Ok ? "run" : "none", $"{assigned}{key} is routed to the agent {agentName} [principal {route.Principal}] through {route.Launcher}: {route.Reason}. {started.Message}", started.Ok, key, route.State, route.Principal, assignment, null, started, started.Ok ? null : started.Problem)
@@ -354,7 +357,7 @@ public sealed partial class EstateService
 
         Problem? CheckBasis()
         {
-            GoalStepResponse current = GoalStep(goalId, request with { Check = true });
+            GoalStepResponse current = GoalStep(goalId, request with { Check = true }, custody);
             return current.Problem?.Code == StepBasisChangedCode ? current.Problem : null;
         }
     }
@@ -784,11 +787,11 @@ public sealed partial class EstateService
     /// What this machine offers routing now: the launchers its registry holds with the harness each starts, the device keys its stores
     /// hold, and the custody guard for an unattended run of a goal by an agent as the operating-system user this runtime runs as.
     /// </summary>
-    private Routing.Machine Machine(EstateModel model)
+    private Routing.Machine Machine(EstateModel model, Lazy<MachineDeviceInventory>? custody = null)
     {
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
         var held = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var custody = new Lazy<MachineDeviceInventory>(MachineDeviceInventory.Read);
+        custody ??= new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home));
         IReadOnlyList<Routing.LiveSession> live = LiveSessions(model);
         ExposureOrigins? origins = live.Count == 0 ? null : runAdmission.Origins(model);
         return new Routing.Machine(

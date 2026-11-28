@@ -34,7 +34,7 @@ public sealed partial class EstateService
         }
     }
 
-    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true)
+    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, Lazy<MachineDeviceInventory>? custody = null)
     {
         NextEligible.Route? route = step?.Route;
         bool launches = route is { State: "agent", Session: null };
@@ -117,7 +117,7 @@ public sealed partial class EstateService
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Select(input => input.Carrier?.Reference), ProtocolJson.Options),
                 },
             }));
-            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries);
+            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null);
             if (launches)
                 facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
             targetHead = facts.WorkspaceBase;
@@ -138,9 +138,9 @@ public sealed partial class EstateService
             }
             else if (launches)
             {
-                Problem? custody = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!);
-                verdict = workspaceContract ?? localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custody;
-                exposureProblem = request.Check ? verdict : workspaceContract ?? runEffects ?? custody;
+                Problem? custodyProblem = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!, facts.Custody);
+                verdict = workspaceContract ?? localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custodyProblem;
+                exposureProblem = request.Check ? verdict : workspaceContract ?? runEffects ?? custodyProblem;
             }
 
             if (!includeBasis) return new(null, null, null, null, exposureProblem);

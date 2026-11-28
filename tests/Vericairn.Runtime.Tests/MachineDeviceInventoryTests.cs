@@ -118,6 +118,26 @@ public sealed class MachineDeviceInventoryTests
         finally { MachineDeviceInventory.Profile.Value = previous; }
     }
 
+    [Fact]
+    public void ALaunchUsesOneNativeSnapshotUntilItsFinalCustodyCheck()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var previous = MachineDeviceInventory.NativeSource.Value;
+        int reads = 0;
+        MachineDeviceInventory.NativeSource.Value = () => { reads++; return new([], []); };
+        int readsAtDispatch = 0;
+        HookedLauncher.Install(run, command: () => readsAtDispatch = reads);
+        try
+        {
+            RunResponse response = run.Start("claude-code", "claude", run.Report("one-custody-snapshot"));
+            Assert.True(response.Ok, response.Message);
+            run.Settled(response.Run);
+            Assert.Equal(1, readsAtDispatch);
+            Assert.Equal(2, reads);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previous; }
+    }
+
     [Theory]
     [InlineData("windows-cng")]
     [InlineData("macos-keychain")]

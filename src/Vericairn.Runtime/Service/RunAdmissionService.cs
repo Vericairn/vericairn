@@ -41,7 +41,7 @@ internal sealed partial class RunAdmissionService(
     /// assignment held, signed and not yet stored, the run carries it, and it is stored with the run's intent, so that neither is left
     /// alone: every refusal before the intent records nothing, that assignment included.
     /// </summary>
-    internal RunResponse? Prepare(RunStartRequest request, AuthoredRecord? routed, out AdmittedRun? admitted, out RecordWritten? assigned, bool prepareOnly = false, Func<Problem?>? checkBasis = null)
+    internal RunResponse? Prepare(RunStartRequest request, AuthoredRecord? routed, out AdmittedRun? admitted, out RecordWritten? assigned, bool prepareOnly = false, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         assigned = null;
@@ -136,7 +136,7 @@ internal sealed partial class RunAdmissionService(
             }
 
             plan = planned;
-            RunExposure exposure = Exposure(model, plan, launcher, request.Base);
+            RunExposure exposure = Exposure(model, plan, launcher, request.Base, custody: custody?.Value);
             if (exposure.CheckoutProblem is string checkoutProblem)
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
@@ -384,9 +384,10 @@ internal sealed partial class RunAdmissionService(
             }
 
             HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
-            MachineDeviceInventory custody = MachineDeviceInventory.Read();
-            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: custody);
-            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, custody);
+            MachineDeviceInventory intentCustody = plan.Exposure!.Custody!;
+            intentCustody.Refresh();
+            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: intentCustody);
+            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, intentCustody);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
@@ -634,7 +635,8 @@ internal sealed partial class RunAdmissionService(
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
             admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
 
-            MachineDeviceInventory custody = MachineDeviceInventory.Read();
+            MachineDeviceInventory custody = plan.Exposure!.Custody!;
+            custody.Refresh(platform: true);
             lapsed = custody.Refusals(dispatchModel, plan.Agent);
             if (lapsed.Count != 0) return null;
             if (dispatchExposure is not null)
