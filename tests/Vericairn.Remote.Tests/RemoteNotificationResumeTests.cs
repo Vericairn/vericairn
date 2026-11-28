@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net;
 using System.Text.Json;
 using System.Threading.Channels;
 using Vericairn.Protocol;
@@ -269,6 +270,94 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                 Assert.Equal(["old", "current"], checkedOccurrences);
                 Assert.DoesNotContain(model.Notifications, notice => notice.Occurrence == outdated.Occurrence);
                 Assert.False(presenter.Posted.Reader.TryRead(out _));
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
+    [Theory]
+    [InlineData("network", null)]
+    [InlineData("revoked", "This phone was revoked.")]
+    [InlineData("unauthorized", "Notification delivery is unavailable. Refresh to check current access.")]
+    [InlineData("not-found", "Notification delivery is unavailable. Refresh to check current access.")]
+    public async Task AQueuedJournalRecheckRecoversUnlessTheRuntimeRefuses(string failure, string? refusalMessage)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        string phoneHome = Path.Combine(estate.Root, "test-phone");
+        connections.PhoneNotifications = new LocalNetworkConnections(phoneHome, new FileKeyStore(phoneHome));
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+        var clock = new ClientClock(new DateTimeOffset(2026, 11, 23, 19, 0, 0, TimeSpan.Zero));
+        connections.SavePhoneAlertTimes(account, Enumerable.Repeat(clock.GetUtcNow(), EventVocabulary.RemoteNoticesPerWindow).ToArray());
+        var stream = Channel.CreateUnbounded<EventStreamItem>();
+        CancellationToken watchToken = default;
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            watchToken = token;
+            return stream.Reader.ReadAllAsync(token);
+        };
+        EventEnvelope queued = Notice("sha256:" + new string('a', 64), account) with { Occurrence = "queued" };
+        var rechecked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        connections.CurrentPhoneNotification = (_, key, occurrence) =>
+        {
+            Assert.Equal((queued.Key, queued.Occurrence), (key, occurrence));
+            if (++attempts != 1) return true;
+            rechecked.TrySetResult();
+            throw failure switch
+            {
+                "revoked" => new ClientRefusedException(refusalMessage!),
+                "unauthorized" => new HttpRequestException("Unauthorized.", null, HttpStatusCode.Unauthorized),
+                "not-found" => new HttpRequestException("Runtime not found.", null, HttpStatusCode.NotFound),
+                _ => new HttpRequestException("The runtime could not be reached."),
+            };
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
+            try
+            {
+                await model.RefreshCommand.ExecuteAsync();
+                var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                model.PropertyChanged += (_, change) =>
+                {
+                    if (change.PropertyName == nameof(model.NotificationMessage) &&
+                        model.NotificationMessage == "1 more notification was held at the delivery limit.")
+                        processed.TrySetResult();
+                };
+                await stream.Writer.WriteAsync(new("queued-checkpoint", queued));
+                await stream.Writer.WriteAsync(new("advanced") { NotificationBacklog = new(1, 0) });
+                await processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(queued.Key, Assert.Single(connections.LoadPendingPhoneAlerts(account)).Key);
+
+                clock.Elapse(EventVocabulary.RemoteNoticeWindow);
+                await rechecked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(presenter.Posted.Reader.TryRead(out _));
+                Assert.Equal(1, attempts);
+                if (refusalMessage is not null)
+                {
+                    Assert.True(watchToken.IsCancellationRequested);
+                    Assert.Equal(refusalMessage, model.NotificationMessage);
+                    Assert.Empty(model.Notifications);
+                    return true;
+                }
+
+                Assert.False(watchToken.IsCancellationRequested);
+                Assert.Equal(queued.Key, Assert.Single(connections.LoadPendingPhoneAlerts(account)).Key);
+                Assert.Equal(queued.Key, Assert.Single(model.Notifications).Key);
+                clock.Elapse(TimeSpan.FromSeconds(5));
+                Assert.Equal(queued.Key, (await PostedAsync(presenter)).Key);
+                Assert.Equal(2, attempts);
+
+                EventEnvelope later = Notice("sha256:" + new string('b', 64), account) with { Occurrence = "later" };
+                await stream.Writer.WriteAsync(new("later-checkpoint", later));
+                Assert.Equal(later.Key, (await PostedAsync(presenter)).Key);
+                Assert.False(presenter.Posted.Reader.TryRead(out _));
+                Assert.Empty(connections.LoadPendingPhoneAlerts(account));
                 return true;
             }
             finally { model.Selected = null; }

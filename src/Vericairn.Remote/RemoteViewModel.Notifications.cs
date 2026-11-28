@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
@@ -11,6 +12,7 @@ public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
+    private static readonly TimeSpan QueuedRecheckDelay = TimeSpan.FromSeconds(2);
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
@@ -532,11 +534,7 @@ public sealed partial class RemoteViewModel
                             .Min(breakthrough => TimeUntilPhoneAlertSlot(now, breakthrough));
                         if (delay > TimeSpan.Zero)
                         {
-                            using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                            allowanceDelay = wake;
-                            try { await Task.Delay(delay, clock, wake.Token).ConfigureAwait(true); }
-                            catch (OperationCanceledException) when (wake.IsCancellationRequested) { }
-                            finally { allowanceDelay = null; }
+                            await WaitForPhoneAllowanceAsync(delay).ConfigureAwait(true);
                             continue;
                         }
 
@@ -545,7 +543,16 @@ public sealed partial class RemoteViewModel
                         if (readyReminders.Count > 0)
                         {
                             // A reminder may be settled, acknowledged or withdrawn while waiting for a slot.
-                            AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
+                            AttentionResponse attention;
+                            try
+                            {
+                                attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
+                            }
+                            catch (Exception exception) when (IsTransientQueuedRecheck(exception))
+                            {
+                                await WaitForPhoneAllowanceAsync(QueuedRecheckDelay).ConfigureAwait(true);
+                                continue;
+                            }
                             if (!IsCurrentWatch()) return;
                             if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
                                 throw new InvalidOperationException("No checked reminder state was returned.");
@@ -567,8 +574,17 @@ public sealed partial class RemoteViewModel
                             if (TimeUntilPhoneAlertSlot(now, breakthrough) > TimeSpan.Zero) continue;
                             if (alert.Reminder is null)
                             {
-                                bool current = await connections.PhoneNotificationIsCurrentAsync(estate.Connection, alert.Key,
-                                    alert.Occurrence, cancellationToken).ConfigureAwait(true);
+                                bool current;
+                                try
+                                {
+                                    current = await connections.PhoneNotificationIsCurrentAsync(estate.Connection, alert.Key,
+                                        alert.Occurrence, cancellationToken).ConfigureAwait(true);
+                                }
+                                catch (Exception exception) when (IsTransientQueuedRecheck(exception))
+                                {
+                                    await WaitForPhoneAllowanceAsync(QueuedRecheckDelay).ConfigureAwait(true);
+                                    break;
+                                }
                                 if (!IsCurrentWatch()) return;
                                 if (!pending.Contains(alert)) continue;
                                 if (!current)
@@ -588,7 +604,7 @@ public sealed partial class RemoteViewModel
                             pending.Remove(alert);
                         }
 
-                        if (pendingSaved) SavePending();
+                        if (IsCurrentWatch() && pendingSaved) SavePending();
                     }
                 }
                 catch (Exception exception)
@@ -599,6 +615,15 @@ public sealed partial class RemoteViewModel
                         watch.Cancel();
                     }
                 }
+            }
+
+            async Task WaitForPhoneAllowanceAsync(TimeSpan delay)
+            {
+                using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                allowanceDelay = wake;
+                try { await Task.Delay(delay, clock, wake.Token).ConfigureAwait(true); }
+                catch (OperationCanceledException) when (wake.IsCancellationRequested) { }
+                finally { allowanceDelay = null; }
             }
 
             bool IsBreakthrough(string category)
@@ -638,14 +663,25 @@ public sealed partial class RemoteViewModel
         void ReportFailure(Exception exception)
         {
             ClearNotifications();
-            ReportDelivery(exception is NotSupportedException
-                ? "This runtime does not serve Remote notifications."
-                : "Notification delivery is unavailable. Refresh to check current access.");
+            ReportDelivery(exception switch
+            {
+                NotSupportedException => "This runtime does not serve Remote notifications.",
+                ClientRefusedException refusal => refusal.Message,
+                _ => "Notification delivery is unavailable. Refresh to check current access.",
+            });
         }
 
         void ReportDelivery(string message) => NotificationMessage = historyReset
             ? ReplayHistoryResetMessage + " " + message : message;
     }
+
+    private static bool IsTransientQueuedRecheck(Exception exception) => exception switch
+    {
+        ClientRefusedException or HttpRequestException { StatusCode: HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized
+            or HttpStatusCode.Forbidden or HttpStatusCode.NotFound } => false,
+        HttpRequestException or IOException or ClientTimeoutException => true,
+        _ => false,
+    };
 
     private void SuspendNotifications()
     {

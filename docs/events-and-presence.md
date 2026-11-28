@@ -149,8 +149,10 @@ waits. The runtime gives pending reminders priority over routine information. On
 phone gives missed and blocked reminders priority over information and keeps the newest
 within each priority. The phone saves queued alerts before advancing its stream checkpoint. When a
 slot opens it checks that the notice occurrence is still current and readable. It checks a queued
-reminder through Attention. The phone clamps future allowance timestamps to the current time on
-startup, on resume and on system clock changes the platform reports.
+reminder through Attention. A transient read failure leaves the alert queued and the phone retries
+the check on its next wake. A runtime refusal ends the watch and shows a message. The phone
+clamps future allowance timestamps to the current time on startup, on resume and on system
+clock changes the platform reports.
 
 The daemon compares its UTC clock with elapsed time that includes sleep when the platform
 supplies it. A sleep through closing confirms the miss on waking. A forward clock step across

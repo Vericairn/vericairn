@@ -14,8 +14,10 @@
 > ordinary and breakthrough allowances. The phone gives missed and blocked reminders priority
 > over information when catching up and keeps the newest within each priority. When its allowance
 > is full, the phone saves queued alerts before advancing its checkpoint. It rechecks each queued
-> notice or reminder before posting it. A source record with an error
-> suppresses the reminders that depend on it. A missing charter suppresses all reminders.
+> notice or reminder before posting it. If the runtime is briefly unreachable, the phone keeps
+> the alert queued and retries the check. A runtime refusal ends the watch and shows its message.
+> A source record with an error suppresses the reminders that depend on it. A missing charter
+> suppresses all reminders.
 > [Events and presence](events-and-presence.md#persistent-reminders) explains the schedule and
 > walks through reconciliation after an uncertain delivery and a missed window.
 
