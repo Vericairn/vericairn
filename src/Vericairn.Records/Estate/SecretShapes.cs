@@ -68,7 +68,7 @@ internal static partial class SecretShapes
         // A path separator can look like an escape. Withhold the whole text only if decoding uncovers a credential
         // the raw replacements did not fully cover, such as a token whose escaped suffix extends the raw match.
         if ((normalized != text && credentials.IsMatch(normalized)
-            && (count == 0 || NormalizeOutput(safe) != credentials.Replace(normalized, _ => replacement)))
+            && (NormalizeOutput(safe) != credentials.Replace(normalized, _ => replacement)))
             || HasProvision(safe, normalized != text ? normalized : null, containsProvision))
         {
             secrets = 1;
