@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -14,6 +15,8 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    private static readonly string[] ReconciliationLimits = ["A process that escaped the worker's tracking was not observed."];
+
     /// <inheritdoc />
     public RunReconcileResponse RunReconcile(RunReconcileRequest request)
     {
@@ -27,61 +30,66 @@ public sealed partial class EstateService
 
             ExposureOrigins origins = runAdmission.Origins(model);
             RunReconcileItem[] items = ReconcileItems(origins);
+            var reply = new RunReconcileResponse(by, items) { OpenRuns = origins.OpenRuns };
             if (request.Settlements is null)
-                return request.PresenceDevice is null ? new(by, items)
-                    : new(by, items, Problem: new("refused", "Review and pin the complete preview before preparing the reconciliation.", []));
-            if (CheckReconciliationPins(model, request.Settlements, items) is Problem refused) return new(by, items, Problem: refused);
-            if (items.Length == 0) return new(by, items);
+                return request.PresenceDevice is null ? reply
+                    : reply with { Problem = new("refused", "Review and pin the complete preview before preparing the reconciliation.", []) };
+            if (CheckReconciliationPins(model, request.Settlements, items) is Problem refused) return reply with { Problem = refused };
+            if (items.Length == 0) return reply;
 
             DateTimeOffset now = request.PresenceDevice is null ? SessionNow() : PreparedClock.GetUtcNow();
             var draft = Fixed(new RecordDraft("observation", by!, JsonSerializer.SerializeToElement(new
             {
                 kind = ObservationType.RunReconciliation,
                 asOf = RecordParser.FormatTimestamp(DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds())),
-                summary = "Reconcile the listed reading runs after reviewing their terminal observations.",
-                facts = new { settlements = items.Select(item => item.Settlement).ToArray() },
-                limitations = Array.Empty<string>(),
+                summary = "Reconcile the listed runs after observing their process boundaries gone.",
+                facts = new { settlements = items.Select(item => item.Settlement).ToArray(), processesGone = true, priorClosures = origins.PriorClosures() },
+                limitations = ReconciliationLimits,
             }), model.CurrentEstate!.Reference), now);
 
             if (request.PresenceDevice is string presenceDevice)
             {
                 if (requester is null)
-                    return new(by, items, Problem: new("refused", "Only the authenticated request device can prepare a reconciliation for its presence device.", []));
+                    return reply with { Problem = new("refused", "Only the authenticated request device can prepare a reconciliation for its presence device.", []) };
                 string? identity = ReconciliationDevice(model, origins, by!, presenceDevice);
-                if (identity is null) return new(by, items, Problem: ReconciliationDeviceProblem());
+                if (identity is null) return reply with { Problem = ReconciliationDeviceProblem() };
                 (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, requester.Device, draft, now, identity);
-                return new(by, items, Problem: problem) { Prepared = prepared };
+                return reply with { Problem = problem, Prepared = prepared };
             }
 
             if (requester is not null)
-                return new(by, items, Problem: new("refused", "Prepare reconciliation for your verified presence device, or sign through the runtime's local socket.", []));
+                return reply with { Problem = new("refused", "Prepare reconciliation for your verified presence device, or sign through the runtime's local socket.", []) };
 
             StoreSigner? signer = ReconciliationSigner(model, draft, origins);
-            if (signer is null) return new(by, items, Problem: ReconciliationDeviceProblem());
+            if (signer is null) return reply with { Problem = ReconciliationDeviceProblem() };
 
             const string action = "run reconcile --settled";
             using IDisposable counted = SessionAction(action, [DescribeRecord(draft, model)],
                 ExactSession(action, action + ":" + draft.Id, [draft], redatable: false));
-            WriteOutcome stored = StoreReconciliationLocked(SessionDraft(draft), model, signer, origins);
-            return new(by, items, stored.Written, stored.Problem);
+            WriteOutcome stored = StoreReconciliationLocked(SessionDraft(draft), signer);
+            return reply with { Written = stored.Written, Problem = stored.Problem };
         }
     }
 
-    private WriteOutcome StoreReconciliationLocked(RecordDraft draft, EstateModel model, IRecordSigner signer, ExposureOrigins? initial = null)
+    private WriteOutcome StoreReconciliationLocked(RecordDraft draft, IRecordSigner signer) =>
+        UnderWriteLock(() => StoreReconciliationUnderLock(draft, signer), WriteOutcome.Fail);
+
+    private WriteOutcome StoreReconciliationUnderLock(RecordDraft draft, IRecordSigner signer)
     {
-        initial ??= runAdmission.Origins(model);
+        EstateModel model = session.Load();
+        ExposureOrigins initial = runAdmission.Origins(model);
         string[] expected = [.. RunExposure.Items(RunExposure.Child(RunExposure.Child(draft.Body, "facts"), "settlements"))
             .Select(pin => pin.GetString()!)];
         if (Check(model, initial) is Problem refused) return WriteOutcome.Fail(refused);
 
-        (AuthoredRecord? authored, Problem? authoringRefusal) = AuthorLocked(draft, model, [signer]);
+        (AuthoredRecord? authored, Problem? authoringRefusal) = AuthorCheckedLocked(draft, model, [signer], batchReconciliation: true);
         if (authored is null) return WriteOutcome.Fail(authoringRefusal!);
-        var stored = StoreTogetherLocked([authored], "Reconcile settled reading runs.", null, current =>
+        var stored = StoreTogetherUnderLock([authored], "Reconcile settled unconfined runs.", null, current =>
             Check(current, runAdmission.Origins(current))
                 ?? (ExposureOrigins.SignedWithHumanPresence(current, authored.Envelope, device => ReportedPresence(current, device))
-                    ? null : ReconciliationDeviceProblem()));
+                    ? null : ReconciliationDeviceProblem()), null);
         if (stored.Written.Count != 0)
-            foreach (AgentRuns.Run run in initial.SettledReadingRuns())
+            foreach (AgentRuns.Run run in initial.TerminalUnconfinedRuns().Where(run => expected.Contains(run.Latest.Reference.ToString(), StringComparer.Ordinal)))
                 RunMcpBinding.RemoveTicket(session.Manifest.Estate, run.Id);
         return new(stored.Written.SingleOrDefault(), stored.Problem);
 
@@ -99,7 +107,7 @@ public sealed partial class EstateService
     {
         if (RequestDeviceRefusal(model) is Problem denied) return denied;
         if (by is null || model.CurrentPrincipal(by) is not { } person || EstateModel.BodyString(person, "kind") != "human")
-            return new("denied", "Only a person can reconcile settled reading runs.", []);
+            return new("denied", "Only a person can reconcile settled unconfined runs.", []);
         if (requestDevice.Value is { Closed: false } requester && Standing(model, requester.Device)?.Principal != by)
             return new("denied", "The requesting device can reconcile only for its own principal.", []);
         return null;
@@ -107,7 +115,7 @@ public sealed partial class EstateService
 
     private Problem? CheckReconciliationPins(EstateModel model, IReadOnlyList<string> expected, RunReconcileItem[] listed)
     {
-        if (ActingRefusal.BeforeActing(model, "reconciling settled reading runs") is Problem invalid) return invalid;
+        if (ActingRefusal.BeforeActing(model, "reconciling settled unconfined runs") is Problem invalid) return invalid;
         if (model.CurrentEstate is null || session.Manifest.RecordFormat < 3)
             return new("refused", "Batch run reconciliation requires an estate at record format 3.", []);
         if (expected.Count != listed.Length || !expected.ToHashSet(StringComparer.Ordinal).SetEquals(listed.Select(item => item.Settlement)))
@@ -118,14 +126,14 @@ public sealed partial class EstateService
     private string? ReconciliationDevice(EstateModel model, ExposureOrigins origins, string by, string id)
     {
         if (Standing(model, id) is not { Admission: "admitted" } standing || standing.Principal != by
-            || origins.ListedByOpenReadingRun(standing.Identity)) return null;
+            || origins.ListedByOpenUnconfinedRun(standing.Identity)) return null;
         RecordEnvelope device = model.Latest(model.ById[standing.Identity]);
         return EstateModel.BodyString(device, "purpose") != "run" && ReportedPresence(model, device) == "required"
             && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(device, "custody") ?? "") ? standing.Identity : null;
     }
 
     private static Problem ReconciliationDeviceProblem() => new("run.reconcile-device",
-        "Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined reading run. Nothing was written.", []);
+        "Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. Nothing was written.", []);
 
     private StoreSigner? ReconciliationSigner(EstateModel model, RecordDraft draft, ExposureOrigins origins)
     {
@@ -142,12 +150,38 @@ public sealed partial class EstateService
         return null;
     }
 
-    private static RunReconcileItem[] ReconcileItems(ExposureOrigins origins) => [.. origins.SettledReadingRuns()
+    private static bool IsBatchLivenessObservation(string type, JsonElement body) =>
+        type == "observation" && RunExposure.Text(body, "kind") == ObservationType.RunReconciliation
+        && RunExposure.Child(RunExposure.Child(body, "facts"), "processesGone").ValueKind == JsonValueKind.True;
+
+    private static bool IsPerRunReconciliation(EstateModel model, string type, string by, JsonElement body, string? supersedes) =>
+        model.Manifest?.RecordFormat >= 3 && supersedes is not null && type == "operation"
+        && model.CurrentPrincipal(by) is { } person && EstateModel.BodyString(person, "kind") == "human"
+        && RunExposure.Text(body, "action") == OperationType.AgentRun
+        && RunExposure.Text(body, "status") is "observed-success" or "known-failure" or "canceled"
+        && !string.IsNullOrWhiteSpace(RunExposure.Text(body, "reconciliation"));
+
+    private RecordDraft WithPerRunReconciliationBasis(EstateModel model, RecordDraft draft)
+    {
+        if (!IsPerRunReconciliation(model, draft.Type, draft.By, draft.Body, draft.Supersedes)) return draft;
+        string[] prior = runAdmission.Origins(model).PriorClosures();
+        var body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
+        body.Remove("reconciliationBasis");
+        if (prior.Length > 0) body["reconciliationBasis"] = JsonSerializer.SerializeToNode(prior);
+        return draft with { Body = JsonSerializer.SerializeToElement(body) };
+    }
+
+    private Problem? PerRunReconciliationSignerProblem(EstateModel model, RecordEnvelope record, IEnumerable<string> signers) =>
+        IsPerRunReconciliation(model, record.Type, record.By, record.Body, record.Supersedes)
+        && signers.Any(runAdmission.Origins(model).ListedByOpenUnconfinedRun) ? ReconciliationDeviceProblem() : null;
+
+    private RunReconcileItem[] ReconcileItems(ExposureOrigins origins) => [.. origins.TerminalUnconfinedRuns()
+        .Where(run => RunProcesses.ObservedGone(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id), run))
         .OrderBy(run => run.Id, StringComparer.Ordinal)
         .Select(run =>
         {
             JsonElement observed = RunExposure.Child(run.Latest.Body, "observed");
             return new RunReconcileItem(run.Id, run.Status, run.Latest.Reference.ToString(),
-                RunExposure.Text(observed, "at"), RunExposure.Text(observed, "summary")) { ObservedBy = run.Latest.By };
+                RunExposure.Text(observed, "at"), RunExposure.Text(observed, "summary")) { ObservedBy = run.Latest.By, Liveness = "gone" };
         })];
 }
