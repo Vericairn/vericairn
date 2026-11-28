@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
 
@@ -25,7 +26,14 @@ public class HarnessQualificationTests
     [Theory]
     [InlineData("codex")]
     [InlineData("claude-code")]
-    public async Task QualifyRunsTheNewerStandInThroughTheCliSdkAndDaemon(string launcher)
+    public Task QualifyRunsTheNewerStandInThroughTheCliSdkAndDaemon(string launcher) => Qualify(launcher, throughDaemon: true);
+
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("claude-code")]
+    public Task EmbeddedQualificationUsesStandIns(string launcher) => Qualify(launcher, throughDaemon: false);
+
+    private static async Task Qualify(string launcher, bool throughDaemon)
     {
         string root = CliHarness.TempDirectory("qualification-estate");
         string scratch = CliHarness.TempDirectory("qualification-scratch");
@@ -47,19 +55,30 @@ public class HarnessQualificationTests
             environment["HOME"] = user;
             environment["USERPROFILE"] = user;
             environment[launcher == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] = login;
-            CliHarness.RequireDaemonTransport(tls: false);
-            await using DaemonHost host = await DaemonHost.StartAsync(root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
-            host.Service.Providers.Register(native);
-            host.Service.WorkerOptions = new WorkerOptions { Environment = environment, Vericairn = FakeHarness.Command("native-server", Path.Combine(scratch, "server.jsonl")) };
-            CliHarness.Outcome qualified = CliHarness.Ok("--estate", root, "--json", "worker", "qualify", "--launcher", launcher, "--by", op,
-                "--setting", "command=" + FakeHarness.Setting(launcher == "codex" ? "native-codex" : "native-claude", report));
-            RecordResponse record = host.Service.Record(qualified.Id)!;
+            if (throughDaemon) CliHarness.RequireDaemonTransport(tls: false);
+            await using DaemonHost? host = throughDaemon
+                ? await DaemonHost.StartAsync(root, loopback: false, cancellationToken: TestContext.Current.CancellationToken)
+                : null;
+            using EstateService? embedded = host is null ? EstateService.Open(root) : null;
+            EstateService service = host?.Service ?? embedded!;
+            service.Providers.Register(native);
+            service.WorkerOptions = new WorkerOptions
+            {
+                Environment = environment,
+                Vericairn = FakeHarness.ScopeCommand(),
+                UseStandInCustodies = true,
+            };
+            string[] args = ["--estate", root, "--json", "worker", "qualify", "--launcher", launcher, "--by", op,
+                "--setting", "command=" + FakeHarness.Setting(launcher == "codex" ? "native-codex" : "native-claude", report)];
+            CliHarness.Outcome qualified = host is null ? CliHarness.RunWithApi(service, null, args) : CliHarness.Ok(args);
+            Assert.True(qualified.Code == 0, qualified.Err);
+            RecordResponse record = service.Record(qualified.Id)!;
             Assert.Equal("harness-qualification", record.Type);
             Assert.Contains(launcher == "codex" ? "0.160.0" : "2.1.297", record.Envelope.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain(scratch, record.Envelope.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain("synthetic-login", record.Envelope.GetRawText(), StringComparison.Ordinal);
             Assert.False(File.Exists(report));
-            Assert.Equal(0, host.Service.Check().Errors);
+            Assert.Equal(0, service.Check().Errors);
         }
         finally
         {

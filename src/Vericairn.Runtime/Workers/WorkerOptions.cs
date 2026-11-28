@@ -9,6 +9,9 @@ public sealed record WorkerOptions
     internal Func<System.Text.Json.Nodes.JsonObject>? AdapterMeasurement { get; init; }
     internal Action? StopAdapter { get; init; }
 
+    // In-process daemon tests supply their stand-in fixtures across request execution contexts.
+    internal bool UseStandInCustodies { get; init; }
+
     internal Action? AfterEvent { get; init; }
 
     internal Action<RunDirectory>? BeforeReadersStart { get; init; }

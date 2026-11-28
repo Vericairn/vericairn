@@ -69,7 +69,9 @@ public sealed partial class EstateService
             if (session.Manifest.RecordFormat >= 3)
             {
                 JsonObject? confinement = confinementProblem is null
-                    ? HarnessConfinementProbe.Measure(launcher, prepared, observed, body, scratch, WorkerOptions.VericairnCommand()) : null;
+                    ? HarnessConfinementProbe.Measure(launcher, prepared, observed, body, scratch, WorkerOptions.VericairnCommand(),
+                        WorkerOptions.UseStandInCustodies)
+                    : null;
                 if (request.RequireConfinement)
                 {
                     if (confinement is null)

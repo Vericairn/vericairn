@@ -22,6 +22,7 @@ internal static class CliHarness
         Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, TempDirectory("cli-tests-home"));
         VericairnHome.Scope = () => Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
         new ReleaseUpdateStore().Configure(false);
+        NativeConfinementCanary.RequireStandIns = true;
         TestPrerequisites.RequireGit();
     }
 

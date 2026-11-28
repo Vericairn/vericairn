@@ -22,7 +22,7 @@ internal interface IHarnessConfinementProbe
 }
 
 internal sealed record ConfinementProbeChallenge(string Id, string Version, string Platform, ImmutableArray<string> Checks,
-    string? PlantDirectory = null, IReadOnlyList<string>? Command = null);
+    string? PlantDirectory = null, IReadOnlyList<string>? Command = null, bool UseStandInCustodies = false);
 
 internal enum ConfinementProbeOutcome { Unknown, Denied, Reached }
 
@@ -36,13 +36,13 @@ internal static class HarnessConfinementProbe
     internal static string Platform => RuntimeInformation.RuntimeIdentifier;
 
     internal static JsonObject? Measure(IAgentLauncher launcher, LaunchContext prepared, RunPreflight observed, JsonObject identity,
-        string plantDirectory, IReadOnlyList<string> command)
+        string plantDirectory, IReadOnlyList<string> command, bool useStandInCustodies = false)
     {
         ImmutableArray<string> checks = HarnessConfinementRecord.Checks(Platform);
         if (launcher is not IHarnessConfinementProbe adapter || checks.IsEmpty) return null;
 
         var challenge = new ConfinementProbeChallenge(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), observed.HarnessVersion, Platform, checks,
-            plantDirectory, command);
+            plantDirectory, command, useStandInCustodies);
         ConfinementProbeReport? report = adapter.ObserveConfinement(prepared, challenge);
         if (adapter.RequiresObservedEvidence && (report is null || !ContentHash.IsValid(report.Evidence?.Digest)
             || report.ChallengeId != challenge.Id || report.Observations.Count != checks.Length))
