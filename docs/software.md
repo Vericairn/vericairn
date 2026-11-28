@@ -1125,7 +1125,11 @@ described below.
 operating-system user. Before launch the worker inventories Vericairn device keys accessible to that user. It refuses
 when custody lets the agent sign for a person without presence, including on keys held here for another estate. An
 unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
-this check. A key that still exists can sign records with earlier dates. The refusal names the devices and their custody.
+this check. A key that still exists can sign records with earlier dates. The refusal names the devices, their custody
+and the discovered file paths. The worker checks the active and default homes, homes registered on first writable
+runtime use and homes within or linked into the user profile. For an external home first used on an older release,
+open an estate once for writable runtime use there to register it. If the worker names an unreadable store, restore
+read access to it or use an operating-system account whose custody stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
 

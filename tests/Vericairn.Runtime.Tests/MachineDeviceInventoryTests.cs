@@ -6,6 +6,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
@@ -56,6 +57,65 @@ public sealed class MachineDeviceInventoryTests
         {
             MachineDeviceInventory.Profile.Value = null;
         }
+    }
+
+    [Fact]
+    public void CustodyDiscoveryFindsLinkedHomesAndRegistersExternalHomesAtFirstUse()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string profile = Path.Combine(run.Scratch, "profile");
+        string registry = Path.Combine(run.Scratch, "registry");
+        string outside = Path.Combine(run.Scratch, "other-volume", "vericairn-home");
+        string linked = Path.Combine(run.Scratch, "elsewhere", "linked-home");
+        string inside = Path.Combine(profile, "work", "old-home");
+        Directory.CreateDirectory(profile);
+        string external = Ulid.NewUlid().Value, link = Ulid.NewUlid().Value, visible = Ulid.NewUlid().Value;
+        new FileKeyStore(outside).Create(external);
+        new FileKeyStore(linked).Create(link);
+        new FileKeyStore(inside).Create(visible);
+        WorkspaceCleanupTests.DirectoryLink(Path.Combine(profile, "vericairn"), linked);
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(profile, registry, null, () => new([], []));
+        try
+        {
+            var inventory = MachineDeviceInventory.Read();
+            Assert.DoesNotContain(external, inventory.Held);
+            Assert.Contains(link, inventory.Held);
+            Assert.Contains(visible, inventory.Held);
+
+            // The external home already has a key. Merely opening an estate for use there remembers
+            // the home on this machine without creating or rotating a device.
+            using (EstateSession.Open(run.Estate.Root, readOnly: false, outside)) { }
+            inventory.Refresh();
+            Assert.Contains(external, inventory.Held);
+
+            var refusals = inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId);
+            Assert.Contains(refusals, refusal => refusal.Device == external && refusal.Reason.Contains(outside, StringComparison.Ordinal));
+            Assert.Contains(refusals, refusal => refusal.Device == link && refusal.Reason.Contains(linked, StringComparison.Ordinal));
+            Assert.DoesNotContain(refusals, refusal => refusal.Device == "unknown");
+        }
+        finally { MachineDeviceInventory.SourceOverride.Value = previous; }
+    }
+
+    [Fact]
+    public void AProfileWalkStopsAtItsBoundAndExplainsTheRefusal()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string profile = Path.Combine(run.Scratch, "big-profile");
+        for (int i = 0; i < 200; i++)
+            for (int j = 0; j < 100; j++)
+                Directory.CreateDirectory(Path.Combine(profile, "directory-" + i, "child-" + j));
+
+        var previous = MachineDeviceInventory.Profile.Value;
+        MachineDeviceInventory.Profile.Value = profile;
+        try
+        {
+            MachineDeviceInventory inventory = MachineDeviceInventory.Read();
+            Assert.Contains(inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId),
+                refusal => refusal.Device == "unknown" && refusal.Reason.Contains(profile, StringComparison.Ordinal)
+                    && refusal.Reason.Contains("discovery exceeded", StringComparison.Ordinal));
+        }
+        finally { MachineDeviceInventory.Profile.Value = previous; }
     }
 
     [Theory]
