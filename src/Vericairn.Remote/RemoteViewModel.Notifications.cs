@@ -10,6 +10,7 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
+    private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
     // The journal retains no more than this many events. A replay interval larger than the journal needs a fresh observation.
     private const int ReplayKeyLimit = 100_000;
     private readonly IRemoteNotificationPresenter? presenter;
@@ -189,10 +190,13 @@ public sealed partial class RemoteViewModel
         CancellationToken cancellationToken = watch.Token;
         var seen = new Dictionary<(string Key, string Occurrence), DateTimeOffset>();
         bool deliveryUnavailable = false;
+        bool historyReset = false;
         string backlogMessage = string.Empty;
         try
         {
-            List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection).ToList();
+            if (!IsCurrentWatch()) return;
+            List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection, out historyReset).ToList();
+            if (historyReset) NotificationMessage = ReplayHistoryResetMessage;
             List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection).ToList();
             List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection, breakthrough: true).ToList();
             string? cursor = savedCursor;
@@ -216,16 +220,20 @@ public sealed partial class RemoteViewModel
                     if (item.NotificationBacklog is { } backlog)
                     {
                         long count = (long)backlog.Ordinary + backlog.Breakthrough;
-                        backlogMessage = count == 1 ? "1 more notification was held at the delivery limit."
-                            : $"{count} more notifications were held at the delivery limit.";
+                        backlogMessage = count switch
+                        {
+                            0 => string.Empty,
+                            1 => "1 more notification was held at the delivery limit.",
+                            _ => $"{count} more notifications were held at the delivery limit.",
+                        };
                     }
 
-                    NotificationMessage = deliveryUnavailable
+                    ReportDelivery(deliveryUnavailable
                         ? ("The runtime cannot judge notification delivery. Breakthrough notices can still arrive. " + backlogMessage).TrimEnd()
-                        : string.IsNullOrEmpty(backlogMessage) ? "Following local-network notifications." : backlogMessage;
+                        : string.IsNullOrEmpty(backlogMessage) ? "Following local-network notifications." : backlogMessage);
                     if (item.Reset)
                     {
-                        NotificationMessage = "Notification history could not be resumed. Reading current attention.";
+                        ReportDelivery("Notification history could not be resumed. Reading current attention.");
                         ClearNotifications();
                         AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
                         if (!IsCurrentWatch()) return;
@@ -269,7 +277,7 @@ public sealed partial class RemoteViewModel
             }
 
             if (notificationWatch == watch)
-                NotificationMessage = "Notification delivery ended. Refresh this estate to reconnect.";
+                ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
 
             void ShowReminders(AttentionResponse attention, string? key = null)
             {
@@ -332,9 +340,9 @@ public sealed partial class RemoteViewModel
             if (notificationWatch == watch && !cancellationToken.IsCancellationRequested)
             {
                 ClearNotifications();
-                NotificationMessage = exception is NotSupportedException
+                ReportDelivery(exception is NotSupportedException
                     ? "This runtime does not serve Remote notifications."
-                    : "Notification delivery is unavailable. Refresh to check current access.";
+                    : "Notification delivery is unavailable. Refresh to check current access.");
             }
         }
         finally
@@ -344,6 +352,9 @@ public sealed partial class RemoteViewModel
         }
 
         bool IsCurrentWatch() => notificationWatch == watch && Selected == estate && !cancellationToken.IsCancellationRequested;
+
+        void ReportDelivery(string message) => NotificationMessage = historyReset
+            ? ReplayHistoryResetMessage + " " + message : message;
     }
 
     private void SuspendNotifications()

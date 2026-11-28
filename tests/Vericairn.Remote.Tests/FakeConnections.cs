@@ -35,6 +35,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
 
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
     public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
+    public LocalNetworkConnections? PhoneNotifications { get; set; }
     public EventEnvelope? EventToRetrieve { get; set; }
     public AttentionResponse? NotificationAttention { get; set; }
     public List<string> NotificationReads { get; } = [];
@@ -62,10 +63,17 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         notificationCheckpoints[connection.Id] = cursor;
 
     public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
-        recentNotifications.GetValueOrDefault(connection.Id, []);
+        PhoneNotifications?.LoadRecentPhoneNotifications(connection) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection, out bool reset)
+    {
+        reset = false;
+        return PhoneNotifications?.LoadRecentPhoneNotifications(connection, out reset) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
+    }
 
     public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent)
     {
+        PhoneNotifications?.RememberPhoneNotification(connection, tap, recent);
         postedNotification = (connection.Id, tap);
         recentNotifications[connection.Id] = recent.ToArray();
     }

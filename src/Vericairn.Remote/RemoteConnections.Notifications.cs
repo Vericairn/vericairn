@@ -54,16 +54,57 @@ public sealed partial class LocalNetworkConnections
         SaveNotificationFile(NotificationCheckpointPath(connection), cursor);
 
     /// <inheritdoc />
-    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection)
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
+        LoadRecentPhoneNotifications(connection, out _);
+
+    /// <inheritdoc />
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection, out bool reset)
     {
         string path = NotificationHistoryPath(connection);
+        reset = false;
         if (!File.Exists(path)) return [];
-        using StreamReader history = File.OpenText(path);
-        // A key-only history cannot distinguish a replay from a recurrence.
-        if (history.Peek() != '[') return [];
-        return JsonSerializer.Deserialize<RemoteNotificationReceipt[]>(history.ReadToEnd(), ProtocolJson.Options) is
-            { Length: <= RemoteNotificationReceipt.Limit } recent
-            ? recent : throw new InvalidDataException("The phone's notification history could not be read.");
+
+        ReadOnlySpan<byte> bytes = File.ReadAllBytes(path);
+        ReadOnlySpan<byte> bom = "\uFEFF"u8;
+        if (bytes.StartsWith(bom)) bytes = bytes[bom.Length..];
+        var reader = new Utf8JsonReader(bytes);
+        var recent = new Queue<RemoteNotificationReceipt>();
+        try
+        {
+            if (reader.Read() && reader.TokenType == JsonTokenType.StartArray)
+            {
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                {
+                    // Parse one value at a time so bad entries or a truncated tail cannot discard earlier receipts.
+                    using JsonDocument entry = JsonDocument.ParseValue(ref reader);
+                    try
+                    {
+                        if (entry.RootElement.Deserialize<RemoteNotificationReceipt>(ProtocolJson.Options) is not { } receipt ||
+                            string.IsNullOrWhiteSpace(receipt.Key) || string.IsNullOrWhiteSpace(receipt.Occurrence) || receipt.ExpiresAt == default)
+                        {
+                            reset = true;
+                            continue;
+                        }
+
+                        if (recent.Count == RemoteNotificationReceipt.Limit)
+                        {
+                            recent.Dequeue();
+                            reset = true;
+                        }
+                        recent.Enqueue(receipt);
+                    }
+                    catch (JsonException) { reset = true; }
+                }
+
+                reset |= reader.TokenType != JsonTokenType.EndArray || reader.Read();
+            }
+            else reset = true;
+        }
+        catch (JsonException) { reset = true; }
+
+        RemoteNotificationReceipt[] receipts = recent.ToArray();
+        if (reset) SaveNotificationFile(path, JsonSerializer.Serialize(receipts, ProtocolJson.Options));
+        return receipts;
     }
 
     /// <inheritdoc />
