@@ -24,6 +24,7 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
     public CliHarness.Outcome Run(ExampleCommand command, Func<ExampleCommand, CliHarness.Outcome> invoke) => command.Arguments switch
     {
         ["repository", "start"] => Repository(command, "0.1.0", create: true),
+        ["repository", "explain"] => Repository(command, "0.1.0", create: false),
         ["repository", "correct"] => Repository(command, "0.2.0", create: false),
         ["repository", "revise", var version] => Repository(command, version, create: false),
         ["body-hash", var path] => BodyHash(path),
@@ -52,7 +53,9 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
             Git(root, "remote", "add", "origin", "https://github.com/Example/tally.git");
             File.WriteAllText(Path.Combine(releases, "documents.json"), "[\"install.md\"]\n");
         }
-        File.WriteAllText(Path.Combine(guides, "install.md"), $"# Installing tally {version}\n\nTally adds the supplied integers.\n");
+        string example = create ? "" : " For example, two plus three is five.";
+        string guide = Path.Combine(guides, "install.md");
+        File.WriteAllText(guide, $"# Installing tally {version}\n\nTally adds the supplied integers.{example}\n");
         File.WriteAllText(Path.Combine(releases, "notes.md"), $"# Tally {version}\n\nThe guide explains how tally adds inputs.\n");
         File.WriteAllText(Path.Combine(releases, "index.json"), "[\"install.md\",\"notes.md\"]\n");
         Git(root, "add", "--all");
@@ -60,7 +63,7 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         string commit = Git(root, "rev-parse", "HEAD").Trim();
         Git(root, "update-ref", "refs/remotes/origin/main", commit);
         Git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-        return Json(new { commit });
+        return Json(new { commit, guideHash = ContentHash.Sha256(File.ReadAllBytes(guide)) });
     }
 
     private static CliHarness.Outcome BodyHash(string path)

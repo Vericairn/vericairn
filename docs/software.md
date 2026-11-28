@@ -602,7 +602,9 @@ repository and its earlier release, the roster and the placed work. Replace the 
 hashes and relative input locations from your own estate. The walkthrough exercises a release provider stand-in for the
 workflow and its draft. In your estate, wait for the provider's real observations.
 
-Create the carrier with prose scope. An earlier proposed goal with only that scope and an agent eligible for the release
+Create the carrier and place a prose-scoped work order in it. The maintainer records an attempt, adds an example to the
+installation guide and records the revised guide by hash. Review that exact result and accept it before starting the release.
+An earlier proposed goal with only that scope and an agent eligible for the release
 work is refused at activation with `flow.permitted-paths`. Propose the goal with `--flow-path docs/**` and activate it.
 The documentation pass finds the earlier version in a version-tracking guide and holds `docs-before-freeze`. Correct and
 commit the guide, then repeat the same pass. The `docs-set` preview and its recorded assignment both carry exactly
@@ -626,6 +628,13 @@ have the evaluator record the verdicts. The sponsor then accepts the goal.
 vericairn templates show vericairn.software/release --version 1.0.0
 vericairn records new work-order --by '${operator}' --body '${scratch}/release-carrier.json' --expected '${carrierBodyHash}'
 vericairn records show '${carrier}'
+vericairn records new work-order --by '${operator}' --body '${scratch}/placed-work.json' --expected '${placedHash}'
+vericairn work assign '${work}' --contributor '${maintainer}' --by '${operator}' --repository '${resource}' --brief '${scratch}/placed-brief.json'
+vericairn work attempt '${placedAssignment}' --by '${maintainer}' --workspace 'The tally product repository' --note 'Explain the tally formula in the guide.'
+vericairn work result '${placedAttempt}' --by '${maintainer}' --body '${scratch}/placed-result.json'
+vericairn records new review --by '${operator}' --body '${scratch}/review-placed-work.json' --subject 'result:${placedResult}:${placedResultHash}'
+vericairn records new acceptance --by '${operator}' --body '${scratch}/accept-placed-work.json' --subject 'result:${placedResult}:${placedResultHash}'
+vericairn records show '${placedAcceptance}'
 vericairn goal activate '${untypedGoal}' --by '${operator}'
 vericairn goal propose --by '${operator}' --title 'Release tally 0.2.0' --objective 'Release tally from reviewed work and guides.' --done '{"type":"acceptance","subject":"${carrier}"}' --done '{"type":"release","subject":"${product}","fields":{"version":"0.2.0","status":"published"}}' --done '{"evidence":"The notes describe what changed in tally.","check":"Read the notes against TALLY-1."}' --work-order '${carrier}' --budget wallMinutes=60 --budget attemptsPerStep=3 --flow 'vericairn.software/release@1.0.0' --subject 'carrier=${carrier}' --subject 'product=${product}' --subject version=0.2.0 --subject repository=Example/tally --flow-path 'docs/**' --sponsor '${sponsor}'
 vericairn goal activate '${goal}' --by '${sponsor}'
@@ -666,11 +675,13 @@ shows the measured basis. After submission, **Observe the run, the draft and the
 the draft is complete. Open that candidate in the review workspace to see its exact hash.
 [Workbench release workspace](workbench.md#what-exists)
 
-The example's publication run is planned. It adds the `RUN-06` presence-backed agent launches, the `GOAL-15` admission
-checks for reads and sends, the person's signed workspace baseline and exact range review before merge, and the reviewer
-launch in a read-only workspace. The archive test's mid-run switch from the previous published command line to the
-candidate's own command line is planned with the previous archive fixture. Phone review is exercised in the Remote
-example, and the web client follows `DESIGN-73`.
+Three cases in the release example are pending RUN-06 and GOAL-15 in 0.9.5.
+
+- A shell launcher builds in a covered workspace, and a read-only reviewer run is admitted with reads.
+- A person signs the fixture repository's baseline and range reviews as cuts before merging, in tier 1.
+- The release starts under the previous published command line and upgrades the estate mid-run, in tier 2.
+
+Phone review is exercised in the Remote example, and the web client follows `DESIGN-73`.
 
 ## The first standing roles (0.9.4)
 

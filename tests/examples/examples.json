@@ -6,6 +6,23 @@
       "name": "The software release flow on tally",
       "journeys": ["J73", "J49", "J158", "J162"],
       "journey": "e1-release.json",
+      "pending": [
+        {
+          "journey": "J158",
+          "after": ["RUN-06", "GOAL-15"],
+          "case": "Build with a shell in a covered workspace, then review in a read-only run admitted with reads."
+        },
+        {
+          "journey": "J158",
+          "after": ["RUN-06", "GOAL-15"],
+          "case": "Record the fixture repository's baseline and range reviews as real cuts in tier 1."
+        },
+        {
+          "journey": "J158",
+          "after": ["RUN-06", "GOAL-15"],
+          "case": "Start under the previous published release and upgrade the estate mid-run in tier 2."
+        }
+      ],
       "guideRegion": "docs/software.md",
       "repositories": [
         {

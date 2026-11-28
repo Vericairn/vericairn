@@ -494,8 +494,15 @@
       "id": "placed-work",
       "role": "operator",
       "arguments": [
-        "records", "new", "work-order", "--by", "${operator}", "--body", "${scratch}/placed-work.json",
-        "--expected", "${placedHash}"
+        "records",
+        "new",
+        "work-order",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/placed-work.json",
+        "--expected",
+        "${placedHash}"
       ],
       "expect": {
         "exitCode": 0
@@ -503,25 +510,273 @@
       "capture": {
         "work": "/id",
         "workHash": "/hash"
+      }
+    },
+    {
+      "id": "create-maintainer",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "principal",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/create-maintainer.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "maintainer": "/id"
+      },
+      "files": {
+        "create-maintainer.json": {
+          "kind": "human",
+          "name": "Tally maintainer",
+          "roles": [
+            "builder"
+          ]
+        }
       },
       "setup": true
+    },
+    {
+      "id": "create-maintainer-device",
+      "role": "maintainer",
+      "arguments": [
+        "devices",
+        "create",
+        "--principal",
+        "${maintainer}",
+        "--name",
+        "Tally maintainer fixture signer",
+        "--custody",
+        "file"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "maintainerDevice": "/id"
+      },
+      "setup": true
+    },
+    {
+      "id": "admit-maintainer-device",
+      "role": "operator",
+      "arguments": [
+        "devices",
+        "admit",
+        "${maintainerDevice}",
+        "--by",
+        "${operator}",
+        "--note",
+        "Admit the maintainer fixture signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true
+    },
+    {
+      "id": "assign-placed-work",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "assign",
+        "${work}",
+        "--contributor",
+        "${maintainer}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--brief",
+        "${scratch}/placed-brief.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedAssignment": "/id"
+      },
+      "files": {
+        "placed-brief.json": {
+          "outcome": "The installation guide explains the tally formula.",
+          "sources": [],
+          "permittedChanges": [
+            "path:docs/install.md"
+          ],
+          "prohibitedEffects": [
+            "No publication."
+          ],
+          "workspace": [
+            "The tally product repository"
+          ],
+          "limits": [],
+          "expectedOutputs": [
+            "The revised installation guide."
+          ],
+          "reviewCriteria": [
+            "The guide explains the tally formula."
+          ],
+          "recovery": "Review the guide and accept its result."
+        }
+      }
+    },
+    {
+      "id": "attempt-placed-work",
+      "role": "maintainer",
+      "arguments": [
+        "work",
+        "attempt",
+        "${placedAssignment}",
+        "--by",
+        "${maintainer}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Explain the tally formula in the guide."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedAttempt": "/id"
+      }
+    },
+    {
+      "id": "build-placed-work",
+      "role": "maintainer",
+      "arguments": [
+        "repository",
+        "explain"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedGuideHash": "/guideHash"
+      },
+      "surface": "tally-release",
+      "setup": true
+    },
+    {
+      "id": "result-placed-work",
+      "role": "maintainer",
+      "arguments": [
+        "work",
+        "result",
+        "${placedAttempt}",
+        "--by",
+        "${maintainer}",
+        "--body",
+        "${scratch}/placed-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedResult": "/id",
+        "placedResultHash": "/hash"
+      },
+      "files": {
+        "placed-result.json": {
+          "outcome": "completed",
+          "summary": "Explained the tally formula and added an example.",
+          "outputs": [
+            {
+              "name": "installation-guide",
+              "hash": "${placedGuideHash}",
+              "mediaType": "text/markdown"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Review the example and accept the exact result."
+        }
+      }
+    },
+    {
+      "id": "review-placed-work",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "review",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/review-placed-work.json",
+        "--subject",
+        "result:${placedResult}:${placedResultHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedReview": "/id"
+      },
+      "files": {
+        "review-placed-work.json": {
+          "independence": "operator",
+          "outcome": "pass",
+          "summary": "The installation guide explains the tally formula.",
+          "findings": []
+        }
+      }
     },
     {
       "id": "accept-placed-work",
       "role": "operator",
       "arguments": [
-        "records", "new", "acceptance", "--by", "${operator}", "--body", "${scratch}/accept-placed-work.json",
-        "--subject", "work-order:${work}:${workHash}"
+        "records",
+        "new",
+        "acceptance",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/accept-placed-work.json",
+        "--subject",
+        "result:${placedResult}:${placedResultHash}"
       ],
       "expect": {
         "exitCode": 0
       },
-      "setup": true,
+      "capture": {
+        "placedAcceptance": "/id"
+      },
       "files": {
         "accept-placed-work.json": {
-          "statement": "The tally formula is explained.",
-          "basis": [],
-          "self": true
+          "statement": "The tally guide explains the formula.",
+          "basis": [
+            "${placedReview}"
+          ],
+          "self": false
+        }
+      }
+    },
+    {
+      "id": "inspect-placed-acceptance",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${placedAcceptance}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/by": "${operator}",
+          "/body/self": false,
+          "/body/basis": [
+            "${placedReview}"
+          ],
+          "/subject/id": "${placedResult}",
+          "/subject/hash": "${placedResultHash}"
         }
       }
     },
