@@ -58,6 +58,7 @@ public sealed class EventSubscription
     private readonly string? devicePublicKey;
     private readonly string? profile;
     private readonly EventMatcher matcher;
+    private readonly long openingHead;
     private long position;
 
     internal EventSubscription(EstateService service, EventJournal journal, string principal, string? device, string? devicePublicKey, string? profile,
@@ -70,6 +71,7 @@ public sealed class EventSubscription
         this.profile = profile;
         this.matcher = matcher;
         this.position = position;
+        openingHead = journal.Head;
         Principal = principal;
         Reset = reset;
     }
@@ -82,6 +84,9 @@ public sealed class EventSubscription
 
     /// <summary>The position after everything read so far, sealed for the reader, with a fresh nonce each time.</summary>
     public string Cursor => journal.Seal(Interlocked.Read(ref position), Principal);
+
+    /// <summary>Whether Remote has scanned all the entries that might have been delivered before this connection.</summary>
+    internal bool CaughtUpOnOpen => Interlocked.Read(ref position) >= openingHead;
 
     /// <summary>Whether its filter admits a kind at all: what the pump derives for listening readers.</summary>
     internal bool Admits(string kind) => matcher.Admits(kind);

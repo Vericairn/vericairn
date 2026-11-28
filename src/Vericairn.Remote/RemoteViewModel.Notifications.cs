@@ -11,8 +11,6 @@ public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
-    // The journal retains no more than this many events. A replay interval larger than the journal needs a fresh observation.
-    private const int ReplayKeyLimit = 100_000;
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
@@ -196,6 +194,15 @@ public sealed partial class RemoteViewModel
         {
             if (notificationWatch != watch || Selected != estate || cancellationToken.IsCancellationRequested) return;
             List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection, out historyReset).ToList();
+            string? replayCheckpoint = savedCursor;
+            var replay = new HashSet<(string Key, string Occurrence)>();
+            if (replayCheckpoint is not null)
+            {
+                IReadOnlyList<RemoteNotificationReceipt> restored = connections.LoadPhoneNotificationReplay(estate.Connection, replayCheckpoint, out bool repaired);
+                foreach (RemoteNotificationReceipt receipt in restored)
+                    replay.Add((receipt.Key, receipt.Occurrence));
+                historyReset |= repaired;
+            }
             if (historyReset) NotificationMessage = ReplayHistoryResetMessage;
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -230,14 +237,22 @@ public sealed partial class RemoteViewModel
                         cursor = savedCursor = attention.EventsCursor;
                         connections.SaveNotificationCheckpoint(estate.Connection, cursor);
                         seen.Clear();
+                        replay.Clear();
+                        replayCheckpoint = cursor;
                         backlogMessage = string.Empty;
                         reset = true;
                         break;
                     }
 
+                    if (replayCheckpoint != item.Cursor)
+                    {
+                        replay.Clear();
+                        replayCheckpoint = item.Cursor;
+                    }
+
                     if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
                         notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal))
-                        ShowNotification(notice.Key, notice.Occurrence ?? notice.At, category);
+                        ShowNotification(notice.Key, notice.Occurrence ?? notice.At, category, notice.Occurrence is not null);
 
                     if (savedCursor != item.Cursor)
                     {
@@ -254,19 +269,20 @@ public sealed partial class RemoteViewModel
             if (notificationWatch == watch)
                 ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
 
-            void ShowNotification(string key, string occurrence, string category)
+            void ShowNotification(string key, string occurrence, string category, bool journalOccurrence)
             {
                 DateTimeOffset now = clock.GetUtcNow();
-                if ((seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now) ||
+                if ((journalOccurrence && replay.Contains((key, occurrence))) ||
+                    (seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now) ||
                     recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
                     return;
 
                 DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
                 seen[(key, occurrence)] = expiresAt;
-                if (seen.Count > ReplayKeyLimit)
+                if (seen.Count > EventVocabulary.JournalCapacity)
                 {
                     foreach (var expired in seen.Where(entry => entry.Value <= now).ToArray()) seen.Remove(expired.Key);
-                    if (seen.Count > ReplayKeyLimit)
+                    if (seen.Count > EventVocabulary.JournalCapacity)
                         throw new InvalidDataException("The notification stream did not advance its checkpoint.");
                 }
 
@@ -275,9 +291,18 @@ public sealed partial class RemoteViewModel
                 if (presenter is null) return;
                 recent.RemoveAll(receipt => receipt.ExpiresAt <= now);
                 if (recent.Count == RemoteNotificationReceipt.Limit) recent.RemoveAt(0);
-                recent.Add(new(key, occurrence, expiresAt));
+                var receipt = new RemoteNotificationReceipt(key, occurrence, expiresAt);
+                recent.Add(receipt);
                 var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
                 connections.RememberPhoneNotification(estate.Connection, tap, recent);
+                if (journalOccurrence && replayCheckpoint is not null)
+                {
+                    if (replay.Count == EventVocabulary.JournalCapacity)
+                        throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                    // The runtime can replay this occurrence while its checkpoint holds, even after the recent receipt ages out.
+                    connections.RememberPhoneNotificationReplay(estate.Connection, replayCheckpoint, receipt, replay.Count == 0);
+                    replay.Add((key, occurrence));
+                }
                 presenter.Show(tap);
             }
         }

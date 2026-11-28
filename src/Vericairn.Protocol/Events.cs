@@ -124,6 +124,9 @@ public static class EventVocabulary
     /// <summary>The most sources one envelope carries.</summary>
     public const int MaxSources = 16;
 
+    /// <summary>The maximum number of event occurrences within a resumable journal interval.</summary>
+    public const int JournalCapacity = 100_000;
+
     /// <summary>The longest a long poll waits, in seconds.</summary>
     public const int MaxWaitSeconds = 25;
 

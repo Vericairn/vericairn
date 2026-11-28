@@ -7,7 +7,7 @@ using Vericairn.Runtime.Events;
 namespace Vericairn.Daemon;
 
 /// <summary>The runtime's bounded notification projection of one authenticated Remote event subscription.</summary>
-internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
+internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, string device = "")
 {
     private const int MaxPendingNotices = 512;
     private const int MaxPendingAsks = 512;
@@ -101,7 +101,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
                 continue;
             }
 
-            if (rate.Admit(profile.Recipient!, pending.Key, (item.Key, item.Occurrence ?? item.At), breakthrough, ask, now, out bool rateLimited) is DateTimeOffset retryAt)
+            if (rate.Admit(profile.Recipient!, device, pending.Key, (item.Key, item.Occurrence ?? item.At), breakthrough, ask, now, out bool rateLimited) is DateTimeOffset retryAt)
             {
                 if (rateLimited) (breakthrough ? limitedBreakthroughs : limitedOrdinary).Add(pending.Key);
                 WakeAt(retryAt);
@@ -123,6 +123,8 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 
         return due;
     }
+
+    internal void ConfirmDelivered(IReadOnlyList<EventEnvelope> notices) => rate.ConfirmDelivered(device, notices);
 
     private void TrimWaiting(CommunicationProfile profile)
     {
@@ -193,7 +195,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 }
 
 
-// A recipient's streams share two rolling allowances. Replaying one journal occurrence to another device shares its slot.
+// A recipient's devices share two rolling allowances. A replay to the same device can reuse its admission.
 internal sealed class RemoteNoticeRate
 {
     internal const int NoticesPerWindow = 12;
@@ -201,10 +203,10 @@ internal sealed class RemoteNoticeRate
     internal const int BreakthroughsPerWindow = 60;
     internal static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
     private readonly Dictionary<string, List<DeliveredNotice>> people = new(StringComparer.Ordinal);
-    // An occurrence identifies one journal position across all device streams. Keep a journal's worth of admissions
-    // independently of the rolling windows so resuming a held checkpoint does not consume fresh slots.
-    private readonly HashSet<(string Person, string Key, string Id)> admittedOccurrences = [];
-    private readonly Queue<(string Person, string Key, string Id)> admittedOrder = new();
+    // An occurrence identifies one journal position across all streams. Keep a journal's worth of device admissions
+    // independently of the rolling windows so resuming the same device does not consume fresh slots.
+    private readonly HashSet<(string Person, string Device, string Key, string Id)> admittedOccurrences = [];
+    private readonly Queue<(string Person, string Device, string Key, string Id)> admittedOrder = new();
 
     internal bool HasDeliveredState(string person, (string Type, string Id, string Category) subject, DateTimeOffset now)
     {
@@ -215,13 +217,13 @@ internal sealed class RemoteNoticeRate
         }
     }
 
-    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, (string Key, string Id) occurrence,
+    internal DateTimeOffset? Admit(string person, string device, (string Type, string Id, string Category) subject, (string Key, string Id) occurrence,
         bool breakthrough, bool ask, DateTimeOffset now, out bool rateLimited)
     {
         rateLimited = false;
         lock (people)
         {
-            var replay = (person, occurrence.Key, occurrence.Id);
+            var replay = (person, device, occurrence.Key, occurrence.Id);
             if (admittedOccurrences.Contains(replay))
                 return null;
 
@@ -264,11 +266,23 @@ internal sealed class RemoteNoticeRate
             }
 
             deliveries.Add(new(subject, breakthrough, ask, now + Window));
-            admittedOccurrences.Add(replay);
-            admittedOrder.Enqueue(replay);
-            if (admittedOrder.Count > EventJournal.DefaultCapacity)
-                admittedOccurrences.Remove(admittedOrder.Dequeue());
             return null;
+        }
+    }
+
+    internal void ConfirmDelivered(string device, IReadOnlyList<EventEnvelope> notices)
+    {
+        lock (people)
+        {
+            foreach (EventEnvelope notice in notices)
+            {
+                if (notice.To is null || notice.Change is not ("raised" or "changed")) continue;
+                var replay = (notice.To, device, notice.Key, notice.Occurrence ?? notice.At);
+                if (!admittedOccurrences.Add(replay)) continue;
+                admittedOrder.Enqueue(replay);
+                if (admittedOrder.Count > EventJournal.DefaultCapacity)
+                    admittedOccurrences.Remove(admittedOrder.Dequeue());
+            }
         }
     }
 
