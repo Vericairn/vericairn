@@ -167,7 +167,11 @@ internal static class LocalNetworkTransport
 
         if (status == 401)
         {
-            throw new RuntimeConnectionException(ConnectionStates.Denied, RawHttp.ProblemOf(body)?.Message ?? $"The runtime at {connection.Address} refused device {signer.DeviceId}.");
+            Problem? refusal = RawHttp.ProblemOf(body);
+            throw new RuntimeConnectionException(ConnectionStates.Denied, refusal?.Message ?? $"The runtime at {connection.Address} refused device {signer.DeviceId}.")
+            {
+                LocalNetworkProfileRefused = refusal?.Code == RuntimeIdentityScheme.LocalNetworkProfileRefusal,
+            };
         }
     }
 

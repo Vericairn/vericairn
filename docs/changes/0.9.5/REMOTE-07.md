@@ -6,7 +6,8 @@
 
 > From 0.9.5 (REMOTE-07), pairing takes place on the local network. A runtime with an active relay registration gives a
 > device permitted the relay profile its first ticket, relay address and URL. A paired client tries the runtime's local-network
-> address first, then the relay if that address does not reach the paired runtime. A successful check over either authenticated
+> address first, then the relay if that address does not reach the paired runtime or the runtime confirms that the device lacks
+> the local-network profile. A successful check over either authenticated
 > path renews a 24-hour ticket once eight hours have passed since issue. The runtime issues up to three tickets per device in an
 > hour, including the first ticket. A device paired without the relay profile must pair again
 > on the local network to use the relay. When revocation closes a device's relay path, the device sees `unavailable` away from

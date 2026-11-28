@@ -267,7 +267,8 @@ internal sealed class RequestAuthenticator
             return Denied(NotPaired);
         }
 
-        if (Admits(service.Standing(device), certificate, profile, ticketDevice) is Problem refused)
+        bool proofRequest = operation == ProofRoute;
+        if (Admits(service.Standing(device), certificate, profile, ticketDevice, proofRequest) is Problem refused)
         {
             return refused;
         }
@@ -285,7 +286,7 @@ internal sealed class RequestAuthenticator
             return Denied("This runtime has no identity to verify local-network requests for.");
         }
 
-        (string, string)? binding = operation == ProofRoute ? null : (service.Session.Manifest.Estate, own);
+        (string, string)? binding = proofRequest ? null : (service.Session.Manifest.Estate, own);
         if (await DigestAsync(context, signedAt, binding).ConfigureAwait(false) is not (byte[] digest, byte[] body))
         {
             return Denied(Late);
@@ -304,7 +305,7 @@ internal sealed class RequestAuthenticator
         }
 
         DeviceStanding? standing = service.Standing(device);
-        Problem? changed = Admits(standing, certificate, profile, ticketDevice);
+        Problem? changed = Admits(standing, certificate, profile, ticketDevice, proofRequest);
         if (changed is not null || standing is null)
         {
             return changed ?? Denied(NotPaired);
@@ -334,7 +335,7 @@ internal sealed class RequestAuthenticator
     /// a device exists, is revoked, or is permitted the profile; then revocation counts from the next request on, on an open
     /// connection too.
     /// </summary>
-    private Problem? Admits(DeviceStanding? standing, X509Certificate2? certificate, string profile, string? ticketDevice)
+    private Problem? Admits(DeviceStanding? standing, X509Certificate2? certificate, string profile, string? ticketDevice, bool proofRequest)
     {
         if (standing is null || profile == RelayProfile && standing.Identity != ticketDevice || certificate is null || !IssuedBy(certificate, standing.PublicKey, time.GetUtcNow()))
         {
@@ -351,9 +352,12 @@ internal sealed class RequestAuthenticator
             return Denied($"Device {standing.Identity} is not admitted now; an administrator admits devices.");
         }
 
-        return standing.Profiles.Contains(profile, StringComparer.Ordinal)
-            ? null
-            : Denied($"Device {standing.Identity} is not permitted the {profile} profile; its permitted profiles are {(standing.Profiles.Count == 0 ? "none" : string.Join(", ", standing.Profiles))}.");
+        if (standing.Profiles.Contains(profile, StringComparer.Ordinal)) return null;
+
+        string message = $"Device {standing.Identity} is not permitted the {profile} profile; its permitted profiles are {(standing.Profiles.Count == 0 ? "none" : string.Join(", ", standing.Profiles))}.";
+        return proofRequest && profile == LocalNetworkProfile
+            ? new Problem(RuntimeIdentityScheme.LocalNetworkProfileRefusal, message, [])
+            : Denied(message);
     }
 
     /// <summary>

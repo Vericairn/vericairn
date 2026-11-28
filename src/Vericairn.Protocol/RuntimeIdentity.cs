@@ -55,6 +55,9 @@ public static class RuntimeIdentityScheme
     // An authenticated refusal of the proof request carries the same signature in this header and keeps its Problem body.
     internal const string RefusalProofHeader = "Vericairn-Runtime-Identity-Proof";
 
+    // Only an authenticated refusal of the local-network profile permits trying a different profile.
+    internal const string LocalNetworkProfileRefusal = "local-network-profile";
+
     private const string EcPublicKeyOid = "1.2.840.10045.2.1";
 
     private const string NamedP256Oid = "1.2.840.10045.3.1.7";

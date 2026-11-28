@@ -191,4 +191,6 @@ public sealed class RuntimeConnectionException : Exception
 
     /// <summary>denied when the runtime refused the device; unavailable when it did not prove its identity or answer.</summary>
     public string State { get; }
+
+    internal bool LocalNetworkProfileRefused { get; init; }
 }

@@ -59,6 +59,39 @@ public sealed class PairedConnectionTransportTests
         Assert.Equal(ConnectionPaths.Relayed, transport.Path);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectProfileRefusalFallsThroughOnlyWithAUsableRelayTicket(bool classified)
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        RuntimeConnection connection = Paired(clock.GetUtcNow()) with { Profiles = ["relay"] };
+        var transport = new PairedConnectionTransport(connection, clock, TimeSpan.FromSeconds(5));
+        var refusal = new RuntimeConnectionException(ConnectionStates.Denied, "The device is refused on the local network.")
+        {
+            LocalNetworkProfileRefused = true,
+        };
+        Exception failure = classified ? new ClientRefusedException(refusal.Message, refusal) : refusal;
+        var routes = new List<RelayRoute?>();
+
+        await using Stream relayed = await transport.ConnectAsync(Dial, TestContext.Current.CancellationToken);
+        Assert.Equal([null, connection.Relay], routes);
+        Assert.Equal(ConnectionPaths.Relayed, transport.Path);
+
+        routes.Clear();
+        clock.Advance(TimeSpan.FromHours(24));
+        Exception? expired = await Record.ExceptionAsync(async () => await transport.ConnectAsync(Dial, TestContext.Current.CancellationToken));
+        Assert.Same(failure, expired);
+        Assert.Equal([null], routes);
+        Assert.Equal(ConnectionPaths.Direct, transport.Path);
+
+        ValueTask<Stream> Dial(RelayRoute? route, CancellationToken _)
+        {
+            routes.Add(route);
+            return route is null ? ValueTask.FromException<Stream>(failure) : ValueTask.FromResult(Stream.Null);
+        }
+    }
+
     [Fact]
     public async Task RenewalIsDueBeforeExpiryAndAcceptsOnlyAValidRouteForThePairedDevice()
     {

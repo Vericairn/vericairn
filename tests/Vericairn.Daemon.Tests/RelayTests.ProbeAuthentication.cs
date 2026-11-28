@@ -18,9 +18,11 @@ namespace Vericairn.Daemon.Tests;
 public partial class RelayTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OnlyThePinnedIdentityCanAuthenticateARefusal(bool pinned)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task OnlyThePinnedIdentityCanAuthenticateARefusal(bool pinned, bool profile)
     {
         using var home = new Scratch(Directory.CreateTempSubdirectory("vericairn-proof-check-"));
         var keys = new FileKeyStore(home.Path);
@@ -45,6 +47,7 @@ public partial class RelayTests
         await answer;
 
         Assert.Equal(pinned ? ConnectionStates.Denied : ConnectionStates.Unavailable, failure.State);
+        Assert.Equal(pinned && profile, failure.LocalNetworkProfileRefused);
         if (pinned)
             Assert.Equal(refusal, failure.Message);
         else
@@ -62,7 +65,8 @@ public partial class RelayTests
 
             byte[] digest = RuntimeIdentityScheme.Digest(connection.Estate, certificate, client, nonce);
             string signature = Base64Url.EncodeToString((pinned ? runtime : stranger).SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-            byte[] body = JsonSerializer.SerializeToUtf8Bytes(new Problem("denied", refusal, []), ProtocolJson.Options);
+            string code = profile ? RuntimeIdentityScheme.LocalNetworkProfileRefusal : "denied";
+            byte[] body = JsonSerializer.SerializeToUtf8Bytes(new Problem(code, refusal, []), ProtocolJson.Options);
             byte[] head = Encoding.ASCII.GetBytes($"HTTP/1.1 401 Unauthorized\r\n{RuntimeIdentityScheme.RefusalProofHeader}: {signature}\r\nContent-Length: {body.Length}\r\n\r\n");
             await peer.WriteAsync(head, TestStop);
             await peer.WriteAsync(body, TestStop);

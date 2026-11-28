@@ -6,7 +6,7 @@ using Vericairn.Protocol;
 
 namespace Vericairn.Sdk;
 
-/// <summary>Chooses a path before an API request can be sent. A refusal by the paired runtime is final for this attempt.</summary>
+/// <summary>Chooses a path before an API request can be sent. A refusal limited to the local-network profile can fall through to the relay.</summary>
 internal sealed class PairedConnectionTransport(RuntimeConnection connection, TimeProvider clock, TimeSpan timeout, Func<RelayRoute?>? readKeptRoute = null)
 {
     private readonly TimeSpan directBudget = timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(2)
@@ -54,6 +54,7 @@ internal sealed class PairedConnectionTransport(RuntimeConnection connection, Ti
             return await connect(null, cancellationToken).ConfigureAwait(false);
         }
 
+        RelayRoute? candidate;
         using (var limit = new CancellationTokenSource(directBudget, clock))
         using (var direct = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token))
         {
@@ -62,20 +63,31 @@ internal sealed class PairedConnectionTransport(RuntimeConnection connection, Ti
                 return await connect(null, direct.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
-                (exception is SocketException or IOException or RuntimeConnectionException { State: ConnectionStates.Unavailable }
+                (IsLocalNetworkProfileRefusal(exception)
+                    || exception is SocketException or IOException or RuntimeConnectionException { State: ConnectionStates.Unavailable }
                     || exception is OperationCanceledException && limit.IsCancellationRequested))
             {
-                // The local address did not reach the pinned runtime. No API request has been dispatched.
+                // No API request has been dispatched. Only a usable relay route can replace a proven profile refusal.
+                cancellationToken.ThrowIfCancellationRequested();
+                candidate = Route;
+                if (!Usable(candidate, clock.GetUtcNow().ToUnixTimeSeconds()))
+                {
+                    if (IsLocalNetworkProfileRefusal(exception)) throw;
+
+                    Volatile.Write(ref path, ConnectionPaths.Relayed);
+                    throw new IOException("The kept relay ticket is unavailable or expired. Connect directly to renew it.");
+                }
             }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         Volatile.Write(ref path, ConnectionPaths.Relayed);
-        RelayRoute? candidate = Route;
-        if (!Usable(candidate, clock.GetUtcNow().ToUnixTimeSeconds()))
-            throw new IOException("The kept relay ticket is unavailable or expired. Connect directly to renew it.");
         return await connect(candidate, cancellationToken).ConfigureAwait(false);
     }
+
+    private static bool IsLocalNetworkProfileRefusal(Exception exception) =>
+        exception is RuntimeConnectionException { LocalNetworkProfileRefused: true }
+            or ClientRefusedException { InnerException: RuntimeConnectionException { LocalNetworkProfileRefused: true } };
 
     private bool Usable(RelayRoute? candidate, long validThrough) =>
         candidate is { Ticket: { } ticket } && ticket.Device == connection.Device && ticket.Expires > validThrough
