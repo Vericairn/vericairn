@@ -190,6 +190,42 @@ public sealed class RemoteEventDeliveryTests
         }
     }
 
+    [Theory]
+    [InlineData(30)]
+    [InlineData(600)]
+    public void DecisionsAndFailuresOvertakeInformationWhenTheOrdinaryAllowanceRenews(int count)
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, count).Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope ask = Event("ask", "decision-needed", kind: "ask");
+        EventEnvelope failure = Event("failure", "failed-check");
+        EventEnvelope hidden = Event("unreadable", "decision-needed", kind: "ask");
+
+        Assert.Equal(flood.Take(12), delivery.Advance(flood, profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([failure, hidden, ask], profile, Midnight.AddSeconds(5), e => e != hidden));
+
+        IReadOnlyList<EventEnvelope> next = delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true);
+        Assert.Equal([ask, failure], next.Take(2));
+        Assert.Equal(flood.Skip(12).Take(10), next.Skip(2));
+    }
+
+    [Fact]
+    public void OrdinaryBacklogSummarizesOnceAndCountsOnlyReadableWaitingNotices()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, 30).Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope hidden = Event("unreadable", "decision-needed", kind: "ask");
+
+        Assert.Equal(flood.Take(12), delivery.Advance([.. flood, hidden], profile, Midnight, e => e != hidden));
+        Assert.Equal(new RemoteNotificationBacklog(18, 0), delivery.Summary);
+        Assert.Empty(delivery.Advance([], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Null(delivery.Summary);
+        Assert.Equal(flood.Skip(12).Take(12), delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Equal(new RemoteNotificationBacklog(6, 0), delivery.Summary);
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

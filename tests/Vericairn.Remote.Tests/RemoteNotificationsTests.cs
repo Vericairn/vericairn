@@ -71,6 +71,38 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task DeliverySummaryShowsTheWaitingCountWithoutPostingASystemAlert()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["incident", "information"]));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.NotificationMessage) &&
+                    (model.NotificationMessage.Contains("more notification", StringComparison.Ordinal) ||
+                    model.NotificationMessage.StartsWith("Notification delivery ended", StringComparison.Ordinal)))
+                    report.TrySetResult(model.NotificationMessage);
+            };
+            await model.RefreshCommand.ExecuteAsync();
+            await arrivals.Writer.WriteAsync(new("held-checkpoint") { NotificationBacklog = new(600, 31) });
+            arrivals.Writer.Complete();
+            Assert.Contains("631 more notifications", await report.Task.WaitAsync(TimeSpan.FromSeconds(5)), StringComparison.Ordinal);
+            Assert.Empty(model.Notifications);
+            Assert.Null(presenter.Latest);
+            model.Selected = null;
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task SignOutReviewsOutstandingWorkAndRequiresFreshPairing()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

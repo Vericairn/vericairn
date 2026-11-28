@@ -16,6 +16,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 
     private DateTimeOffset nextAskDelivery;
     private DateTimeOffset nextBreakthroughSummary;
+    private DateTimeOffset nextOrdinarySummary;
     private long sequence;
 
     internal bool Holding => waiting.Count > 0;
@@ -46,16 +47,14 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 
             // Two projections of the same ask concern the same subject. The ask and request projections preserve the cap even
             // when an attention item for that subject arrives in the same pass.
-            bool breakthrough = IsBreakthrough(profile, category);
             bool hasDeliveredState = rate.HasDeliveredState(profile.Recipient!, subject, now);
             if (waiting.TryGetValue(subject, out PendingNotice? earlier))
             {
                 if (!IsAsk(earlier.Envelope) || IsAsk(envelope))
                     waiting[subject] = new(envelope, earlier.HasDeliveredState || hasDeliveredState, earlier.Sequence);
             }
-            else if (waiting.Count < MaxSubjects || breakthrough || hasDeliveredState)
+            else
             {
-                // Breakthrough and coalesced updates have room even when new subjects fill the queue.
                 waiting.Add(subject, new(envelope, hasDeliveredState, sequence++));
             }
         }
@@ -64,8 +63,12 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
         NextDelivery = null;
         Summary = null;
         var limitedBreakthroughs = new List<(string Type, string Id, string Category)>();
+        var limitedOrdinary = new List<(string Type, string Id, string Category)>();
         int asks = 0;
-        var pendingNotices = waiting.OrderByDescending(p => Priority(profile, p.Value)).ThenBy(p => p.Value.Sequence).ToArray();
+        var pendingNotices = waiting.OrderByDescending(p => IsBreakthrough(profile, p.Key.Category))
+            .ThenBy(p => IsBreakthrough(profile, p.Key.Category) ? 0 : CategoryPriority(p.Value.Envelope))
+            .ThenByDescending(p => p.Value.HasDeliveredState)
+            .ThenBy(p => p.Value.Sequence).ToArray();
         foreach (var pending in pendingNotices)
         {
             EventEnvelope item = pending.Value.Envelope;
@@ -96,7 +99,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 
             if (rate.Admit(profile.Recipient!, pending.Key, item.Key, breakthrough, now, out bool rateLimited) is DateTimeOffset retryAt)
             {
-                if (rateLimited && breakthrough) limitedBreakthroughs.Add(pending.Key);
+                if (rateLimited) (breakthrough ? limitedBreakthroughs : limitedOrdinary).Add(pending.Key);
                 WakeAt(retryAt);
                 continue;
             }
@@ -106,24 +109,31 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
             due.Add(item);
         }
 
-        // An ask burst or a coalesced update can briefly exceed the queue bound during this pass.
+        // Keep asks even when the pending queue fills. Trim lower priority notices first, newest first within the same rank.
         if (waiting.Count > MaxSubjects)
         {
-            foreach (var excess in pendingNotices.Where(p => waiting.ContainsKey(p.Key)).Skip(MaxSubjects))
-                waiting.Remove(excess.Key);
-        }
-
-        if (now >= nextBreakthroughSummary)
-        {
-            int count = limitedBreakthroughs.Count(waiting.ContainsKey);
-            if (count > 0)
+            foreach (var excess in waiting.Where(p => !IsAsk(p.Value.Envelope))
+                .OrderByDescending(p => CategoryPriority(p.Value.Envelope)).ThenBy(p => p.Value.HasDeliveredState)
+                .ThenByDescending(p => p.Value.Sequence).Take(waiting.Count - MaxSubjects).ToArray())
             {
-                Summary = new(0, count);
-                nextBreakthroughSummary = now + RemoteNoticeRate.Window;
+                waiting.Remove(excess.Key);
             }
         }
 
+        int ordinary = Summarize(limitedOrdinary, now, ref nextOrdinarySummary);
+        int breakthroughCount = Summarize(limitedBreakthroughs, now, ref nextBreakthroughSummary);
+        if (ordinary > 0 || breakthroughCount > 0)
+            Summary = new(ordinary, breakthroughCount);
+
         return due;
+    }
+
+    private int Summarize(List<(string Type, string Id, string Category)> limited, DateTimeOffset now, ref DateTimeOffset nextSummary)
+    {
+        if (now < nextSummary) return 0;
+        int count = limited.Count(waiting.ContainsKey);
+        if (count > 0) nextSummary = now + RemoteNoticeRate.Window;
+        return count;
     }
 
     private void WakeAt(DateTimeOffset at)
@@ -134,8 +144,15 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
     private static bool IsBreakthrough(CommunicationProfile profile, string category) =>
         (profile.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough).Contains(category, StringComparer.Ordinal);
 
-    private static int Priority(CommunicationProfile profile, PendingNotice notice) =>
-        IsBreakthrough(profile, notice.Envelope.Category!) ? 2 : notice.HasDeliveredState ? 1 : 0;
+    private static int CategoryPriority(EventEnvelope item) => item.Category switch
+    {
+        "decision-needed" => 0,
+        "incident" => 1,
+        "uncertain-effect" => 2,
+        "failed-check" => 3,
+        "blocked" => 4,
+        _ => item.Kind == "due" ? 5 : 6,
+    };
 
     private sealed record PendingNotice(EventEnvelope Envelope, bool HasDeliveredState, long Sequence);
 
