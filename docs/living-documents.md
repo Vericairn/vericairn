@@ -437,8 +437,11 @@ and `DocumentPassAssign`, or their cancellable asynchronous counterparts. See
 In the release's living-document pass, compare the [operator procedure](holds-reads-sends.md),
 the [format-3 additions](record-format-v3.md#holds-reads-and-sends-095), and the CLI, MCP and Workbench
 claims against the release's build and qualification results. Follow a refused check to its source and
-remedy. Check that the instructions describe a supported cut by exact rendering and presence, and that
-effect-wide approvals, phone cuts and clean-run commit attribution remain labeled planned until their
+remedy. Verify custody discovery, exact instruction reviews, the difference between settlement and interval
+closure, and the scope of paired-phone reconciliation. Compare run-card summaries with an exact step check
+and verify the distinction between portable records and this runtime's observations. Check that the guidance
+covers one exact repository baseline, later range reviews and observation of a qualified clean edit's commit.
+Keep general outward-effect approvals and phone rendering of exposure cuts labeled planned until their
 journeys have run. Read-only triage tokens are planned for 0.9.6 (ID-18).
 
 After publication, use `vericairn docs pass 0.9.5` to see the declared documents still due for that

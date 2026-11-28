@@ -645,27 +645,44 @@ These additions keep the existing record types and format number. The operating 
 
 | Record | Additive contract |
 | --- | --- |
-| `operation` (agent-run intent) | `execution.exposure` holds each fact's kind, name, source, state (`present`, `unknown` or `absent`) and `unprobed` flag. It pins the hand-offs used, workspace base and device identities, gives labels, and records a `pass` verdict. A refused preview writes no intent. `listedDevices` names keys in reach for an unconfined reading run. `machineDevices` lets the runtime assess a later invalidated qualification. `runDevice` names the bound agent's device when there is one. |
-| `operation` (agent-run scope and settlement) | Intent may record `execution.toolSet`, `recordReach`, `triage` and an exact `confinement` qualification reference. The settled run may give `commits: {base, head}` for an audited workspace, and `writtenObserved: {count, records}` for bound MCP writes, with at most 1,000 distinct exact references. Commits in the interval do not automatically gain a review. |
-| `observation` (run reconciliation) | Kind `run-reconciliation` pins the estate charter. `facts.settlements` lists the distinct exact terminal revisions of the runs in the batch, in `operation:<id>@<hash>` form. One human signature covers the batch. |
+| `operation` (agent-run intent) | `target.machine` identifies the worker installation as a signed field. Older intents may omit it. `execution.exposure` holds each fact's kind, name, source, state (`present`, `unknown` or `absent`) and `unprobed` flag. It pins the hand-offs used, workspace base and device identities, gives labels, and records a `pass` verdict. A refused preview writes no intent. `listedDevices` names keys in reach for an unconfined reading run. `machineDevices` lets the runtime assess a later invalidated qualification. `runDevice` names the bound agent's device when there is one. |
+| `operation` (agent-run scope and settlement) | Intent may record `execution.toolSet`, `recordReach`, `triage` and an exact `confinement` qualification reference. The settled run may give `commits: {base, head}` for an audited workspace. A terminal revision, including `canceled`, may report `writtenObserved: {count, records, complete?}` for bound MCP writes, with at most 1,000 distinct exact references. `complete: false` reports an unavailable or incomplete write log. The settlement can also carry `outside-read` and `private-read` signals from reads served by the runtime. Commits in the interval do not automatically gain a review. |
+| `observation` (run reconciliation) | Kind `run-reconciliation` pins the estate charter. `facts.settlements` lists the distinct exact terminal revisions of the runs in the batch, in `operation:<id>@<hash>` form. One person's admitted signature with verified presence covers the batch. Its device must be unlisted by every open unconfined reading run at reconciliation. |
 | `review` of a repository `resource` | `range` names the reviewed `base` and `head`. The one baseline omits `base`, supplies `root` and names `remote` where applicable. `renderedHash` pins the runtime's canonical range or baseline rendering. Coverage separately requires a qualifying signature and observation. |
-| `review` of repository instruction files | `files` holds each relative `path`, content `hash` and exact `commit`. `independent-person` applies only to this review, for a human who is neither the resource author nor an operator. It contributes no flow, path-review or release-gate independence. |
-| `assignment` | `brief.credentials` pins exact credential references. A flow step input can name a typed `projection` in place of the original record reference. Values are derived and served for that step. |
+| `review` of repository instruction files | `files` holds each relative `path`, content `hash` and exact `commit`. The review pins the current resource revision. Admission needs a verified presence signature, clean provenance and a reviewed commit in the workspace branch's ancestry. `independent-person` applies only to instruction files, for a human who is neither the resource author nor an operator. It cannot accompany a `range` and supplies no flow, path-review or release-gate independence. |
+| `assignment` | `brief.credentials` pins exact credential references. A flow step input can name a typed `projection` in place of an original-record input. The template input declares its `projection` as `path`, `outcome`, `disposition` or `measure`. The last form declares `measures`, one to eight named integer ranges. Values are derived for the receiving step and carry no original-read pin. |
 | `credential-reference` and `device` | `access` is `read` or `write`. Missing access counts as write with unknown provenance at admission. A device's `purpose: "run"` is for an agent's MCP run binding. The device's own admission and the active binding are separate requirements. |
 | Execution policy and `harness-qualification` | `restrictions.toolSet` and `restrictions.recordReach` can narrow the launcher's scope. `confinement` records platform, reads, writes, sockets, CLI, network, each platform key-custody check and a `probeDigest` bound to the qualification's launcher, exact version and probe evidence. Channel outcomes are `blocked`, `reachable` or `unknown`. |
-| `operator-request` | An instruction-review request pins the migration and exact instruction bytes. |
+| `operator-request` | An instruction-review request pins the migration and exact instruction bytes or identifies unavailable repository inventories. The migration author signs requests containing inventory, resumed requests and revisions that replace the inventory. The addressed operator can close it when the exact pins are reviewed and no inventory is unavailable. |
 
 Old records that omit the additions still read. A legacy run supplies no proved clean exposure or
 commit attribution. A legacy review supplies no range coverage. Earlier format-3 readers may refuse
-a record carrying a new field or value, so update participating readers before writing them.
+a record carrying a new field or value. Readers before 0.9.5 refuse the `outside-read` and
+`private-read` signal codes. Update participating readers before writing the additions.
 `records describe <type>` reports the installed registry.
 
-For exposure, worker settlement closes a reading interval when the intent pins verified key confinement,
-the runtime has a local receipt of the supervised exit, and the same unlisted worker device signs both
-intent and settlement. An unconfined run remains open until a person reconciles it. The runtime verifies
-the person's signature and presence and checks the device against the run's listed devices. A valid
-reconciliation observation can close intervals across synced copies. Older terminal records remain valid
-history. Unknown ordering relative to an open legacy interval can keep earlier records outside-derived.
+For exposure, worker settlement closes a reading interval when the intent's qualification demonstrates blocked
+key custody and local signing, and local evidence identifies the supervised exit for that intent. The terminal
+revision must bear the intent's authentic supervising signature set, excluding listed devices and the run
+device. Revocation of the qualification can reopen the interval from intent and restore its machine inventory.
+
+An unconfined interval stays open after terminal settlement until a person reconciles it. Batch reconciliation
+requires the worker's authentic terminal revisions and local exit receipts, and rejects a signer listed by
+another open unconfined reading run. If the worker key was listed or the local receipt is unavailable, an
+unlisted verified-presence device can sign an individual terminal revision with `reconciliation` explaining how
+the person confirmed the exit. Both forms can use a paired phone's presence device through the signed record
+API. A batch has a portable signed observation, while verification can depend on the serving runtime's own
+exit receipts and verified presence evidence. Unknown ordering relative to an open legacy interval can keep
+earlier records outside-derived.
+
+New `each` list values authored through a bound MCP run with an admitted or observed outside read are named
+by ordinal before the goal is signed. Prior recorded values retain their exact names and step bindings.
+
+A session's local MCP write attribution lives in the live store and its write receipt. The signed record carries
+no session marker. Run-bound writes are matched by exact record reference and signing device. A settlement with
+`sourcesObserved` carries outside-original evidence. Retained-source pins identify locally held text under the
+runtime's exposure rules. The signed source metadata and receipt of a later read are distinct from the original
+bytes in run custody.
 
 Generalized `renderedHash` is **planned in GOAL-15** for cutting reviews of ordinary records,
 acceptances, decisions, adopting possibilities and operator-request closures. The format accepts `renderedHash`
