@@ -126,6 +126,48 @@ public sealed class RunExposureJourneyTests
         Assert.Empty(tools.Intersect(["Bash", "Write", "Edit", "WebFetch", "WebSearch"]));
     }
 
+    [Theory]
+    [InlineData("private", true, "Triage requires a public workspace")]
+    [InlineData("public", false, "needs an admitted run device")]
+    public void TriageAdmissionRefusesAnOverbroadOrUnboundRun(string visibility, bool bound, string reason)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: visibility);
+        string issue = OutsideIssue(run);
+        string goal = Triager(run, run.Estate.BuilderId, issue);
+        if (bound) CreateRunDevice(run);
+        run.Service.Providers.Register(new JourneyLauncher());
+        RemoveOperatorKey(run);
+
+        GoalStepResponse refused = FlowStepRoutingTests.Step(run, goal, "triage-refused");
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.triage-scope", refused.Problem?.Code);
+        Assert.Contains(reason, refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(run.Report("triage-refused")));
+    }
+
+    [Fact]
+    public void AConfiguredRetrievalToolSetRequiresTheExactBriefsPermission()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        var launcher = new JourneyLauncher();
+        run.Service.Providers.Register(launcher);
+        ConfigureBriefReach(run, launcher, toolSet: "retrieval");
+        CreateRunDevice(run);
+        launcher.Qualify(run);
+        RemoveOperatorKey(run);
+        string report = run.Report("retrieval-refused");
+
+        RunResponse refused = run.Start(launcher.Launcher, "claude", report);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.exposure-unknown", refused.Problem?.Code);
+        Assert.Contains("retrieval tool set requires retrieval permission in the exact assignment brief", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+    }
+
     [Trait("Journey", "J138")]
     [Fact]
     public void AnUnattendedAdoptionPreservesTheIssueResolversOutsideRead()
