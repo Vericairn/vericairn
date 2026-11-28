@@ -208,8 +208,12 @@ public sealed partial class RemoteViewModel
                     if (item.NotificationBacklog is { } backlog)
                     {
                         long count = (long)backlog.Ordinary + backlog.Breakthrough;
-                        backlogMessage = count == 1 ? "1 more notification was held at the delivery limit."
-                            : $"{count} more notifications were held at the delivery limit.";
+                        backlogMessage = count switch
+                        {
+                            0 => string.Empty,
+                            1 => "1 more notification was held at the delivery limit.",
+                            _ => $"{count} more notifications were held at the delivery limit.",
+                        };
                     }
 
                     ReportDelivery(deliveryUnavailable

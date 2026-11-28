@@ -299,6 +299,8 @@ internal static class EventRoutes
             RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate);
             QuietHoursSetting? lastQuietHours = null;
             bool? deliveryUnavailable = null;
+            // A resumed client can still show a summary from its previous stream.
+            bool backlogAnnounced = delivery is not null;
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
@@ -319,11 +321,14 @@ internal static class EventRoutes
                 {
                     checkpoint = subscription.Cursor;
                     if (remote is not null) delivery = new(host.RemoteNoticeRate);
+                    backlogAnnounced = false;
                     await WriteAsync(response, Reset(checkpoint), end.Token).ConfigureAwait(false);
                     continue;
                 }
 
                 IReadOnlyList<EventEnvelope> events = batch.Events;
+                bool wasHolding = delivery?.Holding == true;
+                RemoteNotificationBacklog? backlog = null;
                 if (delivery is not null)
                 {
                     CommunicationProfile profile = host.Service.RemoteCommunication(subscription.Principal);
@@ -337,10 +342,13 @@ internal static class EventRoutes
                     if (unavailable) profile = profile with { QuietHours = lastQuietHours };
                     else lastQuietHours = profile.QuietHours;
 
-                    if (events.Count > 0 || delivery.Holding)
+                    if (events.Count > 0 || wasHolding)
+                    {
                         events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
                             host.Service.RemoteNotificationReadable(envelope, subscription.Principal, remote!.Identity, remote.PublicKey,
                                 RequestAuthenticator.LocalNetworkProfile));
+                        backlog = delivery.Summary;
+                    }
                 }
 
                 if (events.Count > 0)
@@ -358,17 +366,24 @@ internal static class EventRoutes
                     await WriteAsync(response, text.ToString(), end.Token).ConfigureAwait(false);
                 }
 
-                if (delivery?.Summary is { } summary)
+                if (backlog is not null)
                 {
-                    await WriteAsync(response, "id: " + checkpoint + "\nevent: remote-backlog\ndata: " +
-                        JsonSerializer.Serialize(summary, ProtocolJson.Options) + "\n\n", end.Token).ConfigureAwait(false);
+                    await WriteAsync(response, Backlog(checkpoint, backlog), end.Token).ConfigureAwait(false);
+                    backlogAnnounced = true;
                 }
 
                 if (delivery is not null && !delivery.Holding)
                 {
                     checkpoint = subscription.Cursor;
-                    if (events.Count > 0)
+                    if (backlogAnnounced && backlog is null)
+                    {
+                        await WriteAsync(response, Backlog(checkpoint, new(0, 0)), end.Token).ConfigureAwait(false);
+                        backlogAnnounced = false;
+                    }
+                    else if (events.Count > 0 || wasHolding)
+                    {
                         await WriteAsync(response, "id: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
+                    }
                 }
 
                 TimeSpan untilKeepAlive = nextKeepAlive - DateTimeOffset.UtcNow;
@@ -452,6 +467,9 @@ internal static class EventRoutes
 
     private static string Reset(string cursor) =>
         "retry: 5000\nid: " + cursor + "\nevent: reset\ndata: " + JsonSerializer.Serialize(new { reset = true, cursor }, ProtocolJson.Options) + "\n\n";
+
+    private static string Backlog(string cursor, RemoteNotificationBacklog backlog) =>
+        "id: " + cursor + "\nevent: remote-backlog\ndata: " + JsonSerializer.Serialize(backlog, ProtocolJson.Options) + "\n\n";
 
     private static async Task WriteAsync(HttpResponse response, string text, CancellationToken cancellationToken)
     {

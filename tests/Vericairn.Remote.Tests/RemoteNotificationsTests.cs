@@ -103,6 +103,43 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task DeliverySummaryClearsWhenTheBacklogDrains()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            await arrivals.Writer.WriteAsync(new("held") { NotificationBacklog = new(5, 0) });
+            for (int index = 0; index < 6; index++)
+            {
+                if (index == 5)
+                {
+                    Assert.Equal("5 more notifications were held at the delivery limit.", model.NotificationMessage);
+                    await arrivals.Writer.WriteAsync(new("drained") { NotificationBacklog = new(0, 0) });
+                }
+
+                string key = $"sha256:{index:x64}";
+                string cursor = index < 5 ? "held" : "drained";
+                var notice = new EventEnvelope(EventVocabulary.Format, key, cursor, "attention", "raised",
+                    "2026-11-23T00:00:00Z", new("subject", "subject"), [], account.Principal, "information");
+                await arrivals.Writer.WriteAsync(new(cursor, notice));
+                Assert.Equal(key, await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+
+            Assert.Equal("Following local-network notifications.", model.NotificationMessage);
+            model.Selected = null;
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task SignOutReviewsOutstandingWorkAndRequiresFreshPairing()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

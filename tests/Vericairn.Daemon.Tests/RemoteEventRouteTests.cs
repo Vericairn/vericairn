@@ -169,6 +169,37 @@ public sealed class RemoteEventRouteTests
         Assert.Equal(incident.Key, (await follower.NextEventAsync()).Key);
     }
 
+    [Fact]
+    public async Task ARemoteBacklogFrameUsesTheHeldCursorAndClearsAfterTheLastDelivery()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["information"], token));
+        Assert.Null((await follower.NextAsync()).Event);
+
+        PendingEvent[] notices = "0123456789abc".Select(key => fixture.Notice("information", key) with
+        {
+            Subject = new("notice", key.ToString()),
+        }).ToArray();
+        fixture.Append(notices);
+        EventEnvelope first = await follower.NextEventAsync();
+        Assert.Equal(notices[0].Key, first.Key);
+        foreach (PendingEvent notice in notices.Skip(1).Take(11))
+            Assert.Equal(notice.Key, (await follower.NextEventAsync()).Key);
+
+        EventStreamItem held = await follower.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(1, 0), held.NotificationBacklog);
+        Assert.Equal(first.Cursor, held.Cursor);
+        fixture.Time.Advance(RemoteNoticeRate.Window);
+        fixture.Append(fixture.Notice("information", 'd') with { Change = "cleared" });
+        Assert.Equal(notices[^1].Key, (await follower.NextEventAsync()).Key);
+        EventStreamItem drained = await follower.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), drained.NotificationBacklog);
+        EventsResponse replay = fixture.Service.Events(after: drained.Cursor,
+            filter: new EventFilter(Categories: ["information"]), principal: fixture.Estate.OperatorId);
+        Assert.False(replay.Reset);
+        Assert.Empty(replay.Events);
+    }
+
     /// <summary>Exercises the mapped route and a real journal without a socket, beginning after device authentication.</summary>
     private sealed class DeliveryRoute : IAsyncDisposable
     {
@@ -280,6 +311,7 @@ public sealed class RemoteEventRouteTests
                 string? kindName = null;
                 EventEnvelope? envelope = null;
                 bool? unavailable = null;
+                RemoteNotificationBacklog? backlog = null;
                 while (await reader.ReadLineAsync(cancellationToken) is string line)
                 {
                     Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
@@ -288,11 +320,13 @@ public sealed class RemoteEventRouteTests
                     else if (line.StartsWith("data: ", StringComparison.Ordinal))
                     {
                         if (kindName == "remote-delivery") unavailable = bool.Parse(line[6..]);
+                        else if (kindName == "remote-backlog") backlog = JsonSerializer.Deserialize<RemoteNotificationBacklog>(line[6..], ProtocolJson.Options);
                         else if (kindName != "reset") envelope = JsonSerializer.Deserialize<EventEnvelope>(line[6..], ProtocolJson.Options);
                     }
                     else if (line.Length == 0 && cursor is not null)
                     {
-                        yield return new EventStreamItem(cursor, envelope, kindName == "reset") { DeliveryUnavailable = unavailable };
+                        yield return new EventStreamItem(cursor, envelope, kindName == "reset") { DeliveryUnavailable = unavailable, NotificationBacklog = backlog };
+                        backlog = null;
                         cursor = null;
                         kindName = null;
                         envelope = null;
