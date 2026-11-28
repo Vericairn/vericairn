@@ -29,7 +29,9 @@ internal static class DaemonRoutes
         app.MapPost($"{v}/pairings", (PairingIssueRequest request) => Issue(host, request));
         app.MapPost($"{v}/pairing/hello", (HttpContext context, PairingHello hello) => Hello(host, context, hello));
         app.MapPost($"{v}/pairing/confirm", (HttpContext context, PairingConfirm confirm) => Confirm(host, context, confirm));
-        app.MapGet(RuntimeIdentityScheme.Path, (HttpContext context, string? nonce) => Prove(host, context, nonce));
+        Func<HttpContext, string, RuntimeIdentityProof?> proveIdentity = host.ProveIdentity;
+        app.MapGet(RuntimeIdentityScheme.Path, (HttpContext context, string? nonce) =>
+            Prove(context, nonce, host.Identity is not null, host.Authenticator, proveIdentity));
         app.MapPost($"{v}/runtime/certificate", (HttpContext context, CertificateRotateRequest request) => Rotate(host, context, request));
     }
 
@@ -188,9 +190,10 @@ internal static class DaemonRoutes
     /// presented: over the local network only, to a paired device whose request was authenticated, and only while the connection's
     /// certificate is the current one. Written with its length, for a client that reads it before any other request.
     /// </summary>
-    private static IResult Prove(DaemonHost host, HttpContext context, string? nonce)
+    internal static IResult Prove(HttpContext context, string? nonce, bool hasIdentity, RequestAuthenticator authenticator,
+        Func<HttpContext, string, RuntimeIdentityProof?> proveIdentity)
     {
-        if (host.Identity is null || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is null)
+        if (!hasIdentity || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is null)
         {
             return Problem(StatusCodes.Status404NotFound, "not-found", "The runtime identity proves itself to paired devices over the local network only.");
         }
@@ -200,12 +203,12 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "A proof answers a nonce of 32 random bytes in base64url.");
         }
 
-        if (!host.Authenticator.TakeIdentityProof(context))
+        if (!authenticator.TakeIdentityProof(context))
         {
             return Problem(StatusCodes.Status429TooManyRequests, "unavailable", "The runtime's identity proof limit has been reached. Try again shortly.");
         }
 
-        if (host.ProveIdentity(context, nonce!) is not { } proof)
+        if (proveIdentity(context, nonce!) is not { } proof)
         {
             return Problem(StatusCodes.Status409Conflict, "refused", "This connection began under a runtime certificate that has since been replaced; connect again.");
         }

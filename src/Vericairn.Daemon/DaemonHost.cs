@@ -95,8 +95,8 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private static readonly object LoopbackMarker = new();
     private static readonly object LocalSocketMarker = new();
-    private static readonly object LocalNetworkMarker = new();
-    private static readonly object RelayMarker = new();
+    internal static readonly object LocalNetworkMarker = new();
+    internal static readonly object RelayMarker = new();
     private static readonly object CertificateMarker = new();
     private static readonly object TlsEstablishedMarker = new();
     private static readonly TimeSpan ScheduleCheck = TimeSpan.FromHours(1);
