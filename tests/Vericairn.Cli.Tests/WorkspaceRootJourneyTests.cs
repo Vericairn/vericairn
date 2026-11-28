@@ -190,10 +190,7 @@ public class WorkspaceRootJourneyTests
             };
             foreach (string argument in new[] { "--estate", Root }.Concat(arguments)) info.ArgumentList.Add(argument);
             info.Environment[VericairnHome.EnvironmentVariable] = Home;
-            info.Environment["HOME"] = User;
-            info.Environment["USERPROFILE"] = User;
-            info.Environment["CODEX_HOME"] = Path.Combine(User, ".codex");
-            info.Environment["CLAUDE_CONFIG_DIR"] = Path.Combine(User, ".claude");
+            CliChildCustody.Isolate(info, profile: User);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

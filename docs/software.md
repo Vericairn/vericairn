@@ -1129,10 +1129,12 @@ operating-system user. Before launch the worker inventories Vericairn device key
 when custody lets the agent sign for a person without presence, including on keys held here for another estate. An
 unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
 this check. A key that still exists can sign records with earlier dates. The refusal names the devices, their custody
-and the discovered file paths. The worker checks the active and default homes, homes registered on first writable
-runtime use and homes within or linked into the user profile. For an external home first used on an older release,
-open an estate once for writable runtime use there to register it. If the worker names an unreadable store, restore
-read access to it or use an operating-system account whose custody stores it can inventory.
+and the discovered file paths. The worker reads the active home, the platform and XDG defaults, registered homes,
+and the platform key stores. It inventories the key directory of each known home. It can miss a non-default home
+that this release has never opened for writing, including a home underneath a linked folder. Open an estate for
+writable runtime use in each such home once to register it. Use device-identity filenames with the supported key
+extensions for file keys. If the worker names an unreadable key directory or store, restore read access to that path
+or use an operating-system account whose custody stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
 
@@ -1151,16 +1153,35 @@ worker counts it as a read. A step that reads it cannot route to a live session.
 a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
 repository commits. Cutting the earlier records themselves awaits GOAL-15.
 
-A reading run stays open for exposure until a supervised settlement with an observed exit or a presence-signed
-reconciliation. The settlement must use the worker's signing device from the intent. A terminal revision from the
-run principal or signed by a listed device leaves the interval open. The same applies to ordinary terminal revisions
-from older builds without an exit witness. After confirming that the harness exited, a person can revise the current
-operation from an unlisted device with verified presence, such as a Mac Secure Enclave device. Keep the existing terminal status and subject, and add a `reconciliation`
-explaining how the end was confirmed. Use `records new operation --by <person> --body <file> --subject <subject>
---supersedes <current-revision>` with the updated body and the operation's original subject reference.
+A confined reading run closes automatically when the worker records its observed exit using the supervising
+device from intent. The exact confinement qualification pinned at intent must show that the harness cannot reach
+the machine's keys. The worker excludes that supervising device from the run's listed devices.
 
-If a record write reports an unavailable exposure receipt, it gives the record identity. Restore writable, undamaged
-exposure-write state in the runtime home before retrying.
+An unconfined reading run stays open after settlement. Signatures from its listed devices count as outside-derived
+during that interval. On a device that none of the runs listed, run `vericairn run reconcile --settled` to review
+each run's recorded exit observation and close them together with one verified presence check. The command defaults
+to the estate's root operator. Use `--by <person>` to select another person or `--check` to see the list without
+signing. The signed observation pins each settlement at its exact hash.
+
+For a run with no recorded exit, confirm that the harness ended and use a presence-verified, unlisted device to
+revise the operation and explain how its end was confirmed in `reconciliation`. Use
+`records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
+Keep the original subject and any facts already recorded.
+
+A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
+including writes by a person. The refusal names the attempted record. Stop the estate's daemon with
+`vericairn runtime stop` and close other writers before repairing the clock at
+`<runtime-home>/estates/<estate-id>/exposure-writes/clock`.
+
+- On macOS or Linux, if the clock is intact and only its mode changed, put its path in `clock` and run
+  `chmod 600 "$clock"`.
+- If its contents are damaged, restore a trusted backup of the clock whose stamp is at least as high as every
+  retained write or progress stamp. On macOS or Linux, put the backup path in `good_clock` and run
+  `install -m 600 "$good_clock" "$clock"`. On Windows, set `$goodClock` and `$clock` to those paths and run
+  `Copy-Item -LiteralPath $goodClock -Destination $clock`.
+
+Keep the receipts and their clock together to preserve write order. Restart the daemon if you use one, then retry
+the refused write.
 
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's

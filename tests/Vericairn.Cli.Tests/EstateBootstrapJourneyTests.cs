@@ -113,6 +113,7 @@ public sealed class EstateBootstrapJourneyTests
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target);
         }
+        CliChildCustody.IsolateBootstrapPayload(bin);
         return payload;
     }
 
@@ -178,6 +179,7 @@ public sealed class EstateBootstrapJourneyTests
         // Windows PowerShell computes its own module path when started fresh, as a person starts it. A path inherited from
         // the PowerShell 7 that runs CI's test step points it at modules it cannot load, so even Get-FileHash goes missing.
         if (shell == "powershell") start.Environment.Remove("PSModulePath");
+        CliChildCustody.Isolate(start, startupHook: false);
         using Process process = Process.Start(start)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

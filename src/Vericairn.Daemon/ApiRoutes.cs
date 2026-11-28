@@ -183,6 +183,7 @@ public static class ApiRoutes
         // From 0.9.4 (OPS-21): the timed stop drill, run by the runtime's own worker on its machine.
         app.MapPost($"{v}/runs/drill", (StopDrillRequest request) => Results.Json(service.StopDrill(request), ProtocolJson.Options));
         app.MapPost($"{v}/runs/{{id}}/stop", (string id, RunStopRequest request) => Results.Json(service.RunStop(id, request), ProtocolJson.Options));
+        app.MapPost($"{v}/runs/reconcile", (RunReconcileRequest request) => Results.Json(service.RunReconcile(request), ProtocolJson.Options));
         app.MapPost($"{v}/runs/{{id}}/settle", (string id, RunSettleRequest request) => Results.Json(service.RunSettle(id, request), ProtocolJson.Options));
         app.MapPost($"{v}/work/{{key}}/move-plan", (string key, WorkMovePlanRequest request) => Results.Json(service.WorkMovePlan(key, request), ProtocolJson.Options));
         app.MapPost($"{v}/releases/withdraw", (ReleaseWithdrawRequest request) => Results.Json(service.ReleaseWithdraw(request), ProtocolJson.Options));

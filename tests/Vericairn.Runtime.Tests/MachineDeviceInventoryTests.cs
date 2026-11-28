@@ -37,14 +37,14 @@ public sealed class MachineDeviceInventoryTests
     }
 
     [Fact]
-    public void AFileKeyInAnotherVisibleHomeRefusesAdmission()
+    public void AnAlternateDefaultHomeIsCheckedEvenWhenItIsNotTheActiveHome()
     {
         using var run = new RunEstate(recordFormat: 3);
-        string profile = Path.Combine(run.Scratch, "profile");
-        var keys = new FileKeyStore(Path.Combine(profile, "alternate", "state"));
+        string defaultHome = Path.Combine(run.Scratch, "xdg", "vericairn");
         string unrecorded = Ulid.NewUlid().Value;
-        keys.Create(unrecorded);
-        MachineDeviceInventory.Profile.Value = profile;
+        new FileKeyStore(defaultHome).Create(unrecorded);
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(null, defaultHome, () => new([], []));
         try
         {
             RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
@@ -52,70 +52,111 @@ public sealed class MachineDeviceInventoryTests
 
             Assert.Null(admitted);
             Assert.Contains(unrecorded, refused?.Problem?.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            MachineDeviceInventory.Profile.Value = null;
-        }
-    }
-
-    [Fact]
-    public void CustodyDiscoveryFindsLinkedHomesAndRegistersExternalHomesAtFirstUse()
-    {
-        using var run = new RunEstate(recordFormat: 3);
-        string profile = Path.Combine(run.Scratch, "profile");
-        string registry = Path.Combine(run.Scratch, "registry");
-        string outside = Path.Combine(run.Scratch, "other-volume", "vericairn-home");
-        string linked = Path.Combine(run.Scratch, "elsewhere", "linked-home");
-        string inside = Path.Combine(profile, "work", "old-home");
-        Directory.CreateDirectory(profile);
-        string external = Ulid.NewUlid().Value, link = Ulid.NewUlid().Value, visible = Ulid.NewUlid().Value;
-        new FileKeyStore(outside).Create(external);
-        new FileKeyStore(linked).Create(link);
-        new FileKeyStore(inside).Create(visible);
-        WorkspaceCleanupTests.DirectoryLink(Path.Combine(profile, "vericairn"), linked);
-        var previous = MachineDeviceInventory.SourceOverride.Value;
-        MachineDeviceInventory.SourceOverride.Value = new(profile, registry, null, () => new([], []));
-        try
-        {
-            var inventory = MachineDeviceInventory.Read();
-            Assert.DoesNotContain(external, inventory.Held);
-            Assert.Contains(link, inventory.Held);
-            Assert.Contains(visible, inventory.Held);
-
-            // The external home already has a key. Merely opening an estate for use there remembers
-            // the home on this machine without creating or rotating a device.
-            using (EstateSession.Open(run.Estate.Root, readOnly: false, outside)) { }
-            inventory.Refresh();
-            Assert.Contains(external, inventory.Held);
-
-            var refusals = inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId);
-            Assert.Contains(refusals, refusal => refusal.Device == external && refusal.Reason.Contains(outside, StringComparison.Ordinal));
-            Assert.Contains(refusals, refusal => refusal.Device == link && refusal.Reason.Contains(linked, StringComparison.Ordinal));
-            Assert.DoesNotContain(refusals, refusal => refusal.Device == "unknown");
+            Assert.Contains(defaultHome, refused?.Problem?.Message, StringComparison.Ordinal);
         }
         finally { MachineDeviceInventory.SourceOverride.Value = previous; }
     }
 
     [Fact]
-    public void AProfileWalkStopsAtItsBoundAndExplainsTheRefusal()
+    public void AKeyInAHomeRegisteredOnTheFirstWriteRefusesLaunch()
     {
         using var run = new RunEstate(recordFormat: 3);
-        string profile = Path.Combine(run.Scratch, "big-profile");
-        for (int i = 0; i < 200; i++)
-            for (int j = 0; j < 100; j++)
-                Directory.CreateDirectory(Path.Combine(profile, "directory-" + i, "child-" + j));
-
-        var previous = MachineDeviceInventory.Profile.Value;
-        MachineDeviceInventory.Profile.Value = profile;
+        string registry = Path.Combine(run.Scratch, "profile", "platform-home");
+        string otherHome = Path.Combine(run.Scratch, "other-volume", "vericairn-home");
+        string unrecorded = Ulid.NewUlid().Value;
+        new FileKeyStore(otherHome).Create(unrecorded);
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(registry, null, () => new([], []));
         try
         {
-            MachineDeviceInventory inventory = MachineDeviceInventory.Read();
-            Assert.Contains(inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId),
-                refusal => refusal.Device == "unknown" && refusal.Reason.Contains(profile, StringComparison.Ordinal)
-                    && refusal.Reason.Contains("discovery exceeded", StringComparison.Ordinal));
+            var inventory = MachineDeviceInventory.Read();
+            Assert.DoesNotContain(unrecorded, inventory.Held);
+
+            // Writable use registers the existing home without requiring any key creation or rotation.
+            using (EstateSession.Open(run.Estate.Root, readOnly: false, otherHome)) { }
+            inventory.Refresh();
+            Assert.Contains(unrecorded, inventory.Held);
+
+            string report = run.Report("registered-home");
+            RunResponse response = run.Start("claude-code", "claude", report);
+            Assert.False(response.Ok);
+            Assert.Contains(unrecorded, response.Message, StringComparison.Ordinal);
+            Assert.Contains(otherHome, response.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(report));
+            Assert.Empty(run.Service.Runs().Runs);
         }
-        finally { MachineDeviceInventory.Profile.Value = previous; }
+        finally { MachineDeviceInventory.SourceOverride.Value = previous; }
+    }
+
+    [Fact]
+    public void ALinkedHomeIsCheckedWhenItIsInAKnownLocation()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string defaultHome = Path.Combine(run.Scratch, "default-home");
+        string linkedHome = Path.Combine(run.Scratch, "linked-home");
+        WorkspaceCleanupTests.DirectoryLink(defaultHome, Directory.CreateDirectory(linkedHome).FullName);
+        string unrecorded = Ulid.NewUlid().Value;
+        new FileKeyStore(linkedHome).Create(unrecorded);
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(null, defaultHome, () => new([], []));
+        try
+        {
+            var inventory = MachineDeviceInventory.Read();
+            Assert.Contains(inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId),
+                refusal => refusal.Device == unrecorded && refusal.Reason.Contains(defaultHome, StringComparison.Ordinal));
+        }
+        finally { MachineDeviceInventory.SourceOverride.Value = previous; }
+    }
+
+    [Fact]
+    public void AProfileWithOneHundredThousandOrdinaryFilesDoesNotPreventLaunch()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        // Keep unrelated profile files outside the harness report watcher.
+        string profile = Directory.CreateTempSubdirectory("vericairn-inventory-profile-").FullName;
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        try
+        {
+            for (int directory = 0; directory < 100; directory++)
+            {
+                string ordinary = Path.Combine(profile, "ordinary-" + directory);
+                Directory.CreateDirectory(ordinary);
+                for (int file = 0; file < 1_000; file++)
+                    using (File.Create(Path.Combine(ordinary, "file-" + file))) { }
+            }
+            MachineDeviceInventory.SourceOverride.Value = new(Path.Combine(profile, "registry"), Path.Combine(profile, "default"), () => new([], []));
+            string report = run.Report("ordinary-profile");
+            RunResponse response = run.Start("claude-code", "claude", report);
+            Assert.True(response.Ok, response.Message);
+            Assert.Equal("observed-success", run.Settled(response.Run).Status);
+            Assert.True(File.Exists(report));
+        }
+        finally
+        {
+            MachineDeviceInventory.SourceOverride.Value = previous;
+            Directory.Delete(profile, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AFileInPlaceOfAKnownKeyDirectoryRefusesLaunchAndNamesThePath()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string defaultHome = Path.Combine(run.Scratch, "default");
+        Directory.CreateDirectory(defaultHome);
+        string keys = Path.Combine(defaultHome, "keys");
+        File.WriteAllText(keys, "fixture");
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(null, defaultHome, () => new([], []));
+        try
+        {
+            string report = run.Report("unreadable-keys");
+            RunResponse response = run.Start("claude-code", "claude", report);
+            Assert.False(response.Ok);
+            Assert.Contains(keys, response.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(report));
+        }
+        finally { MachineDeviceInventory.SourceOverride.Value = previous; }
     }
 
     [Fact]

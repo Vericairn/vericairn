@@ -19,7 +19,7 @@ namespace Vericairn.Runtime.Tests;
 /// ignores one; and it appends what it was given, its arguments and its environment, to the report as one JSON line. The same
 /// process on every platform the tests run on, since it is the tests' own .NET executable.
 /// </summary>
-internal static class FakeHarness
+internal static partial class FakeHarness
 {
     private static readonly string[] ReportedTools = ["Bash", "Read", "vericairn"];
     private static readonly string[] MixedAuditPaths = ["~/.ssh/id_rsa", "src/invalid\0.cs"];
@@ -755,6 +755,8 @@ internal static class FakeHarness
     /// assignment named, it takes the latest one of its own principal from the brief the worker exported, as an agent reads its brief.
     /// When a tool call is supplied, sends it with that assignment in place of the usual attempt and result.
     /// </summary>
+    static partial void ConfigureMcpChild(ProcessStartInfo start);
+
     private static int Mcp(string? assignment, string[] arguments, JsonObject? toolCall = null)
     {
         string configuration = arguments[Array.IndexOf(arguments, "--mcp-config") + 1];
@@ -779,6 +781,7 @@ internal static class FakeHarness
             info.Environment[name] = value!.GetValue<string>();
         }
 
+        ConfigureMcpChild(info);
         using Process mcp = Process.Start(info)!;
         Task<string> errors = mcp.StandardError.ReadToEndAsync();
         int next = 1;
