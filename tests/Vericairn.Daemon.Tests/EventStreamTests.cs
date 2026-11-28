@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -24,6 +25,23 @@ public sealed class EventStreamTests
     private const string Resource = """{"kind":"repository","name":"Widget","role":"source","location":{"github":"Example/widget"},"visibility":"private"}""";
 
     public EventStreamTests() => DaemonTestHome.Ensure();
+
+    [Fact]
+    public async Task KeepAlivesDoNotExtendTheNextEventDeadline()
+    {
+        await using var follower = new EventFollower(KeepAlives);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            follower.NextEventAsync(timeout: TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        static async IAsyncEnumerable<EventStreamItem> KeepAlives([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                yield return new EventStreamItem("keep-alive", null, false);
+                await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
+            }
+        }
+    }
 
     [Fact]
     public async Task ARecordWrittenThroughTheRuntimeReachesAStreamWithinSeconds()
@@ -618,11 +636,13 @@ internal sealed class EventFollower : IAsyncDisposable
         return await items.Reader.ReadAsync(guard.Token);
     }
 
-    public async Task<EventEnvelope> NextEventAsync(Func<EventEnvelope, bool>? match = null)
+    public async Task<EventEnvelope> NextEventAsync(Func<EventEnvelope, bool>? match = null, TimeSpan? timeout = null)
     {
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        guard.CancelAfter(timeout ?? TestTiming.HangTimeout);
         while (true)
         {
-            EventStreamItem item = await NextAsync();
+            EventStreamItem item = await items.Reader.ReadAsync(guard.Token);
             if (item.Event is EventEnvelope envelope && (match is null || match(envelope)))
             {
                 return envelope;

@@ -7,7 +7,7 @@ using Vericairn.Runtime.Events;
 namespace Vericairn.Daemon;
 
 /// <summary>The runtime's bounded notification projection of one authenticated Remote event subscription.</summary>
-internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, string device = "") : IDisposable
+internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, string device = "")
 {
     private const int MaxPendingNotices = 512;
     private const int MaxPendingAsks = 512;
@@ -19,7 +19,6 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     private readonly Queue<EventEnvelope> catchUp = new();
     private readonly RemoteNoticeRate rate = sharedRate ?? new();
 
-    private string? livePerson;
     private DateTimeOffset nextAskDelivery;
     private DateTimeOffset nextCatchUpAskDelivery;
     private DateTimeOffset nextBreakthroughSummary;
@@ -33,20 +32,6 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     internal DateTimeOffset? NextDelivery { get; private set; }
 
     internal RemoteNotificationBacklog? Summary { get; private set; }
-
-    internal void FollowLive(string person)
-    {
-        if (livePerson is not null) return;
-        rate.FollowLive(person, device);
-        livePerson = person;
-    }
-
-    public void Dispose()
-    {
-        if (livePerson is not string person) return;
-        rate.StopFollowingLive(person, device);
-        livePerson = null;
-    }
 
     internal IReadOnlyList<EventEnvelope> Advance(
         IReadOnlyList<EventEnvelope> arrivals, CommunicationProfile profile, DateTimeOffset now, Func<EventEnvelope, bool> readable, int catchUpCount = 0)
@@ -70,9 +55,8 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             if (envelope.Change is not ("raised" or "changed"))
                 continue;
 
-            if (rate.IsAdmitted(envelope, historical ? null : now - CatchUpGap))
+            if (historical || rate.IsAdmitted(envelope, now - CatchUpGap))
             {
-                // Keep each admitted occurrence, even when several refer to the same subject.
                 // The journal bounds this queue, including when the stream continues while catching up.
                 if (catchUp.Count == EventJournal.DefaultCapacity) catchUp.Dequeue();
                 catchUp.Enqueue(envelope);
@@ -85,11 +69,11 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             if (waiting.TryGetValue(subject, out PendingNotice? earlier))
             {
                 if (!IsAsk(earlier.Envelope) || IsAsk(envelope))
-                    waiting[subject] = new(envelope, earlier.HasDeliveredState || hasDeliveredState, earlier.Sequence, historical);
+                    waiting[subject] = new(envelope, earlier.HasDeliveredState || hasDeliveredState, earlier.Sequence);
             }
             else
             {
-                waiting.Add(subject, new(envelope, hasDeliveredState, sequence++, historical));
+                waiting.Add(subject, new(envelope, hasDeliveredState, sequence++));
             }
         }
 
@@ -103,7 +87,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             .ThenBy(p => IsBreakthrough(profile, p.Key.Category) ? 0 : CategoryPriority(p.Value.Envelope))
             .ThenByDescending(p => p.Value.HasDeliveredState)
             .ThenBy(p => p.Value.Sequence).ToArray();
-        foreach (var pending in pendingNotices.Where(p => !p.Value.Historical))
+        foreach (var pending in pendingNotices)
             DeliverPending(pending);
 
         for (int remaining = catchUp.Count; remaining > 0; remaining--)
@@ -131,7 +115,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
                 continue;
             }
 
-            if (rate.TakeCatchUp(profile.Recipient!, device, now) is DateTimeOffset retryAt)
+            if (rate.AdmitCatchUp(profile.Recipient!, device, replay, now) is DateTimeOffset retryAt)
             {
                 WakeAt(retryAt);
                 break;
@@ -139,9 +123,6 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             catchUp.Dequeue();
             Delivered(replay, ask, historical: true);
         }
-
-        foreach (var pending in pendingNotices.Where(p => p.Value.Historical))
-            DeliverPending(pending);
 
         TrimWaiting(profile);
         int ordinary = Summarize(limitedOrdinary, now, ref nextOrdinarySummary, ref overflowedOrdinaryAsks,
@@ -185,7 +166,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             }
 
             bool ask = IsAsk(item);
-            DateTimeOffset at = DeliveryTime(item, ask, pending.Value.Historical);
+            DateTimeOffset at = DeliveryTime(item, ask, historical: false);
             if (at > now)
             {
                 WakeAt(at);
@@ -198,7 +179,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
                 return;
             }
 
-            if (rate.Admit(profile.Recipient!, device, pending.Key, item, breakthrough, ask, pending.Value.Historical, now,
+            if (rate.Admit(profile.Recipient!, pending.Key, item, breakthrough, ask, now,
                 out bool rateLimited) is DateTimeOffset retryAt)
             {
                 if (rateLimited) (breakthrough ? limitedBreakthroughs : limitedOrdinary).Add(pending.Key);
@@ -207,7 +188,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             }
 
             waiting.Remove(pending.Key);
-            Delivered(item, ask, pending.Value.Historical);
+            Delivered(item, ask, historical: false);
         }
     }
 
@@ -264,7 +245,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         _ => item.Kind == "due" ? 5 : 6,
     };
 
-    private sealed record PendingNotice(EventEnvelope Envelope, bool HasDeliveredState, long Sequence, bool Historical);
+    private sealed record PendingNotice(EventEnvelope Envelope, bool HasDeliveredState, long Sequence);
 
     private static bool IsAsk(EventEnvelope item) =>
         item.Kind is "ask" or "request" || item.Subject.Type is "ask" or "operator-request";
@@ -292,27 +273,6 @@ internal sealed class RemoteNoticeRate
     private readonly Queue<(string Person, string Key, string Id)> admittedOrder = new();
     private readonly Dictionary<(string Person, string Device), (DateTimeOffset Until, int Count)> catchUpPasses = [];
 
-    private readonly Dictionary<(string Person, string Device), int> liveDevices = [];
-
-    internal void FollowLive(string person, string device)
-    {
-        lock (people)
-        {
-            var key = (person, device);
-            liveDevices[key] = liveDevices.GetValueOrDefault(key) + 1;
-        }
-    }
-
-    internal void StopFollowingLive(string person, string device)
-    {
-        lock (people)
-        {
-            var key = (person, device);
-            if (liveDevices[key] == 1) liveDevices.Remove(key);
-            else liveDevices[key]--;
-        }
-    }
-
     internal bool IsAdmitted(EventEnvelope occurrence, DateTimeOffset? admittedBy = null)
     {
         lock (people)
@@ -324,13 +284,17 @@ internal sealed class RemoteNoticeRate
     private static (string Person, string Key, string Id) Identity(EventEnvelope occurrence)
         => (occurrence.To!, occurrence.Key, occurrence.Occurrence ?? occurrence.At);
 
-    internal DateTimeOffset? TakeCatchUp(string person, string device, DateTimeOffset now)
+    internal DateTimeOffset? AdmitCatchUp(string person, string device, EventEnvelope occurrence, DateTimeOffset now)
     {
         lock (people)
         {
             var key = (person, device);
             DateTimeOffset? retryAt = CatchUpRetryAt(key, now);
-            if (retryAt is null) CountCatchUp(key, now);
+            if (retryAt is null)
+            {
+                CountCatchUp(key, now);
+                RememberAdmission(Identity(occurrence), now);
+            }
             return retryAt;
         }
     }
@@ -369,27 +333,14 @@ internal sealed class RemoteNoticeRate
         }
     }
 
-    internal DateTimeOffset? Admit(string person, string device, (string Type, string Id, string Category) subject, EventEnvelope occurrence,
-        bool breakthrough, bool ask, bool historical, DateTimeOffset now, out bool rateLimited)
+    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, EventEnvelope occurrence,
+        bool breakthrough, bool ask, DateTimeOffset now, out bool rateLimited)
     {
         rateLimited = false;
         lock (people)
         {
-            var deviceKey = (person, device);
-            if (historical && CatchUpRetryAt(deviceKey, now) is DateTimeOffset catchUpAt)
-                return catchUpAt;
-
             var replay = Identity(occurrence);
-            if (admittedOccurrences.ContainsKey(replay))
-            {
-                if (historical) CountCatchUp(deviceKey, now);
-                return null;
-            }
-
-            // An occurrence still awaiting its first admission must leave the live device's allowance available.
-            // It can receive the shared admission as soon as the live device admits it.
-            if (historical && liveDevices.Keys.Any(key => key.Person == person && key.Device != device))
-                return now + RemoteEventDelivery.CatchUpGap;
+            if (admittedOccurrences.ContainsKey(replay)) return null;
 
             if (!people.TryGetValue(person, out List<DeliveredNotice>? deliveries))
             {
@@ -430,13 +381,17 @@ internal sealed class RemoteNoticeRate
             }
 
             deliveries.Add(new(subject, breakthrough, ask, now + Window));
-            admittedOccurrences.Add(replay, now);
-            admittedOrder.Enqueue(replay);
-            if (historical) CountCatchUp(deviceKey, now);
-            if (admittedOrder.Count > EventJournal.DefaultCapacity)
-                admittedOccurrences.Remove(admittedOrder.Dequeue());
+            RememberAdmission(replay, now);
             return null;
         }
+    }
+
+    private void RememberAdmission((string Person, string Key, string Id) occurrence, DateTimeOffset now)
+    {
+        if (!admittedOccurrences.TryAdd(occurrence, now)) return;
+        admittedOrder.Enqueue(occurrence);
+        if (admittedOrder.Count > EventJournal.DefaultCapacity)
+            admittedOccurrences.Remove(admittedOrder.Dequeue());
     }
 
     private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, bool Breakthrough, bool Ask, DateTimeOffset Until);

@@ -412,8 +412,8 @@ public sealed class RemoteEventDeliveryTests
     public void AdmittedCatchUpStillHonorsQuietHoursAndAccess()
     {
         var rate = new RemoteNoticeRate();
-        using var live = new RemoteEventDelivery(rate, "live");
-        using var resumed = new RemoteEventDelivery(rate, "resumed");
+        var live = new RemoteEventDelivery(rate, "live");
+        var resumed = new RemoteEventDelivery(rate, "resumed");
         CommunicationProfile quiet = Profile() with { QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")]) };
         EventEnvelope information = Event("information", "information");
         EventEnvelope incident = Event("incident", "incident");
@@ -430,8 +430,8 @@ public sealed class RemoteEventDeliveryTests
     public void AConnectedDevicePagesThroughAnOlderAdmittedBurst()
     {
         var rate = new RemoteNoticeRate();
-        using var first = new RemoteEventDelivery(rate, "first");
-        using var delayed = new RemoteEventDelivery(rate, "delayed");
+        var first = new RemoteEventDelivery(rate, "first");
+        var delayed = new RemoteEventDelivery(rate, "delayed");
         CommunicationProfile profile = Profile();
         int page = RemoteEventDelivery.CatchUpPerPass;
         EventEnvelope[] history = Enumerable.Range(0, page + 1).Select(n => Event("old-" + n, "incident")).ToArray();
@@ -465,15 +465,52 @@ public sealed class RemoteEventDeliveryTests
         var resumed = new RemoteEventDelivery(rate, device);
         DateTimeOffset reconnect = Midnight.AddMinutes(190);
         int page = RemoteEventDelivery.CatchUpPerPass;
-        for (int offset = 0; offset < admitted.Count; offset += page)
+        var replayed = new List<EventEnvelope>();
+        for (int offset = 0; offset < journal.Count; offset += page)
         {
             DateTimeOffset now = reconnect.AddSeconds(offset / page);
-            var replay = resumed.Advance(offset == 0 ? journal : [], profile, now, _ => true,
+            IReadOnlyList<EventEnvelope> replay = resumed.Advance(offset == 0 ? journal : [], profile, now, _ => true,
                 offset == 0 ? journal.Count : 0);
-            Assert.Equal(admitted.Skip(offset).Take(page), replay.Take(Math.Min(page, admitted.Count - offset)));
             Assert.InRange(replay.Count, 1, page);
-            Assert.Empty(resumed.Advance([], profile, now.AddMilliseconds(999), _ => true));
+            replayed.AddRange(replay);
+            if (resumed.Holding)
+                Assert.Empty(resumed.Advance([], profile, now.AddMilliseconds(999), _ => true));
         }
+        Assert.Equal(journal, replayed);
+        Assert.All(admitted, notice => Assert.Contains(notice, replayed));
+        Assert.False(resumed.Holding);
+    }
+
+    [Theory]
+    [InlineData("incident", 1)]
+    [InlineData("incident", 2)]
+    [InlineData("information", 2)]
+    public void ConnectedDevicesDrainTheSameHistoricalBurstAtTheirOwnPace(string category, int devices)
+    {
+        var rate = new RemoteNoticeRate();
+        RemoteEventDelivery[] streams = Enumerable.Range(0, devices)
+            .Select(n => new RemoteEventDelivery(rate, "device-" + n)).ToArray();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] burst = Enumerable.Range(0, 300).Select(n => Event("burst-" + n, category)).ToArray();
+        EventEnvelope before = Event("before", category);
+        foreach (RemoteEventDelivery stream in streams)
+            Assert.Equal([before], stream.Advance([before], profile, Midnight.AddSeconds(-1), _ => true));
+
+        int page = RemoteEventDelivery.CatchUpPerPass;
+        for (int offset = 0; offset < burst.Length; offset += page)
+        {
+            int seconds = offset / page;
+            DateTimeOffset now = Midnight.AddSeconds(seconds);
+            foreach (RemoteEventDelivery stream in streams)
+            {
+                EventEnvelope live = Event("live-" + seconds, category);
+                EventEnvelope[] arrivals = offset == 0 ? [..burst, live] : [live];
+                var delivered = stream.Advance(arrivals, profile, now, _ => true, offset == 0 ? burst.Length : 0);
+                Assert.Equal([live, ..burst.Skip(offset).Take(page)], delivered);
+                Assert.Equal(offset + page < burst.Length, stream.Holding);
+            }
+        }
+        Assert.All(burst, item => Assert.True(rate.IsAdmitted(item)));
     }
 
     [Fact]
