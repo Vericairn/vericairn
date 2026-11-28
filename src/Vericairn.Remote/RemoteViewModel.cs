@@ -235,6 +235,18 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>True while a run in the last observation has a stop to show.</summary>
     public bool HasStops => Stops.Count > 0;
 
+    private IReadOnlyList<string> readingRuns = [];
+
+    /// <summary>Current observation's open reading intervals, grouped by installation.</summary>
+    public IReadOnlyList<string> ReadingRuns
+    {
+        get => readingRuns;
+        private set { if (Set(ref readingRuns, value)) Raise(nameof(HasReadingRuns)); }
+    }
+
+    /// <summary>Whether the runtime reported any open reading intervals.</summary>
+    public bool HasReadingRuns => ReadingRuns.Count > 0;
+
     private IReadOnlyList<ExposureStopView> exposureStops = [];
 
     /// <summary>The last observed outward effects stopped for exposure.</summary>
@@ -479,6 +491,7 @@ public sealed partial class RemoteViewModel : Observable
         Products = observation?.Products ?? [];
         Stops = view?.Stops ?? [];
         ExposureStops = view?.ExposureStops ?? [];
+        ReadingRuns = view?.ReadingRuns ?? [];
         Standing = view?.Standing ?? [];
         PossibleTodos = view?.PossibleTodos ?? [];
         Due = view?.Due ?? [];

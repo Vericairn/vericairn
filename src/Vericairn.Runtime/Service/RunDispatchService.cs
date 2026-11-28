@@ -262,8 +262,7 @@ internal sealed partial class RunDispatchService(
         ExposureOrigins origins = runAdmission.Origins(model);
         return new RunsResponse(rows, ledgers)
         {
-            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(origins, includeLocalObservations
-                ? run => ObservedMcpWrites.HasRead(WorkerOptions.OpenRunDirectory(estate, run.Id)) : null),
+            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(origins),
             ExposureStops = RunExposureStatus.Stops(model, origins),
             ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],
         };

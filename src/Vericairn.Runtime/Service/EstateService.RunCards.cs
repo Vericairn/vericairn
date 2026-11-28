@@ -20,6 +20,7 @@ public sealed partial class EstateService
         if (overlaps is { Count: > 0 }) json["overlaps"] = overlaps;
         if (McpActive) return new NextResponse(text, Element(json));
 
+        HashSet<string>? activeReading = null;
         var cards = new JsonArray();
         var check = new GoalStepRequest(EstateModel.BodyString(goal, "sponsor") ?? goal.By) { Check = true };
         if (exposureStep is null)
@@ -76,10 +77,11 @@ public sealed partial class EstateService
 
         JsonNode? Recorded(AgentRuns.Run run, string? key, int? offset)
         {
+            activeReading ??= runAdmission.Origins(model).OpenReadingRuns(_ => false).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             RunExposureRow recorded = RunExposureStatus.Of(run);
             return JsonSerializer.SerializeToNode(new
             {
-                step = key, run = run.Id, state = run.Status,
+                step = key, run = run.Id, state = run.Status, recorded.Machine, openReading = activeReading.Contains(run.Id),
                 exposure = RunExposureCard.Recorded(recorded.Exposure, offset), recorded.Signals,
             }, ProtocolJson.Options);
         }

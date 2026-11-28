@@ -61,6 +61,8 @@ public sealed record RunCardRow(string Heading, string Detail)
             string heading = run is null ? $"{step}{(title is null || title == step ? "" : " · " + title)} ({state})" : $"{step} · Run {run} ({state})";
             string detail = ExposurePresentation.Describe(ExposurePresentation.Property(card, "exposure"));
             if (ExposurePresentation.Text(card, "reason") is { Length: > 0 } reason) detail += "\n" + reason;
+            if (ExposurePresentation.Property(card, "openReading").ValueKind == JsonValueKind.True)
+                detail += "\nExposure interval open · " + (ExposurePresentation.Text(card, "machine") ?? "Machine unknown");
             if (run is not null && state is "observed-success" or "known-failure" or "canceled")
             {
                 string[] signals = ExposurePresentation.Items(card, "signals").Select(signal =>

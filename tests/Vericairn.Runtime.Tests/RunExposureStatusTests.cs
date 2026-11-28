@@ -59,6 +59,10 @@ public sealed class RunExposureStatusTests
         JsonElement status = Assert.Single(run.Service.Status().Json.GetProperty("readingRunsByMachine").EnumerateArray());
         Assert.Equal(admitted.Run, Assert.Single(status.GetProperty("runs").EnumerateArray()).GetString());
 
+        JsonElement card = Assert.Single(run.Service.GoalNext(run.Goal)!.Json.GetProperty("runCards").EnumerateArray(),
+            row => row.TryGetProperty("run", out JsonElement id) && id.GetString() == admitted.Run);
+        Assert.Equal("canceled", card.GetProperty("state").GetString());
+        Assert.True(card.GetProperty("openReading").GetBoolean());
     }
 
     [Theory]
