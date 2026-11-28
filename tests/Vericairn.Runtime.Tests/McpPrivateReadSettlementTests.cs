@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text.Json;
 using Vericairn.Protocol;
-using Vericairn.Records.Estate;
-using Vericairn.Records.Model;
-using Vericairn.Records.Signing;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -21,7 +17,11 @@ public sealed class McpPrivateReadSettlementTests
 
         RunResponse started = estate.Start("generic", "generic", estate.Report("private-read"));
         Assert.True(started.Ok, started.Message);
-        RunRow settled = estate.Settled(started.Run);
+        var directory = new RunDirectory(estate.Service.Session.Manifest.Estate, started.Run);
+        estate.WaitUntil(() => directory.Read() is { Settled: not null } or { ExitedAt: not null, Problem: not null },
+            "the worker to record its private-read settlement or a settlement refusal");
+        Assert.Null(directory.Read()!.Problem);
+        RunRow settled = estate.Row(started.Run);
 
         Assert.Equal("observed-success", settled.Status);
         Assert.Contains(settled.Signals!, signal => signal.Code == "private-read");
