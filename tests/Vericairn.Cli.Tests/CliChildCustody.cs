@@ -15,7 +15,9 @@ internal static class CliChildCustody
         string home = start.Environment[VericairnHome.EnvironmentVariable]
             ?? throw new InvalidOperationException("The CLI journey needs a scratch Vericairn home.");
         profile ??= Path.Combine(home, "test-user");
+        Directory.CreateDirectory(profile);
         start.Environment["HOME"] = profile;
+        start.Environment["DOTNET_CLI_HOME"] = profile;
         start.Environment["USERPROFILE"] = profile;
         if (OperatingSystem.IsWindows() && Path.GetPathRoot(profile) is string drive)
         {
