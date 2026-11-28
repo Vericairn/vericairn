@@ -21,3 +21,5 @@
 ### In the record format additions
 
 > A format-3 review of a repository resource can carry `files`, an array of exact `path`, SHA-256 `hash` and Git `commit` pins. The `independent-person` review label is available for instruction-file reviews. A review that also carries a commit `range` must use a label valid for that range. An instruction review request can pin the migration that introduced the requirement. Older readers refuse these additions.
+>
+> The generic record reader advances to `vericairn.records/readers/14`. It describes the `independent-person` label in review renditions and renders the instruction-file pins when recorded. Earlier golden renditions are retained.
