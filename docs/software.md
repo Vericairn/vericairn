@@ -1127,11 +1127,14 @@ when custody lets the agent sign for a person without presence, including on key
 unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
 this check. A key that still exists can sign records with earlier dates. The refusal names the devices, their custody
 and the discovered file paths. The worker reads the active home, the platform and XDG defaults, registered homes,
-and the platform key stores. It inventories the key directory of each known home. It can miss a non-default home
-that this release has never opened for writing, including a home underneath a linked folder. Open an estate for
-writable runtime use in each such home once to register it. Use device-identity filenames with the supported key
-extensions for file keys. If the worker names an unreadable key directory or store, restore read access to that path
-or use an operating-system account whose custody stores it can inventory.
+and the platform key stores. It inventories the key directory of each known home. A key outside the known
+locations is neither refused by the custody guard nor listed by a reading run. Open an estate for writable
+runtime use in each non-default home once to register it, including one underneath a linked folder. A deleted
+registry entry fails open when that entry was the only way the inventory knew the home. Use device-identity
+filenames with the supported key extensions for file keys. A key or registry directory with more than 4,096
+entries, or an unreadable directory, refuses launch and names the path. If the worker names an unreadable
+key directory or store, restore read access to that path or use an operating-system account whose custody
+stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
 

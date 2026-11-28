@@ -29,7 +29,7 @@
 
 ### In the worker's limits
 
-> The custody inventory reads only the active home, known default locations, the registered homes and native key stores. It can miss a non-default home that this release has never opened for writing, including one beneath a linked folder. Open such a home for writable runtime use once to register it. An unreadable known key directory is named in the refusal.
+> The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path.
 
 > The worker uses confinement evidence for the exact launcher version, platform and installed probe digests. An unqualified shell counts as a sending channel. Live platform qualification remains with OPS-25. The inference destination stays under execution policy.
 
