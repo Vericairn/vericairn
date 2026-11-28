@@ -420,16 +420,17 @@ public class LocalNetworkConformanceTests
             RuntimeConnectionException refused = Refusal(Assert.Throws<HttpRequestException>(() => misled.Health()));
             Assert.Equal(ConnectionStates.Unavailable, refused.State);
             Assert.Contains("did not prove the runtime identity", refused.Message, StringComparison.Ordinal);
-            ClientRefusedException asynchronous = await Assert.ThrowsAsync<ClientRefusedException>(() => misled.NewRecordAsync(null!, TestContext.Current.CancellationToken));
-            Assert.Equal("refused", ClientFailure.FromException(asynchronous)!.Code);
+            ClientUnavailableException asynchronous = await Assert.ThrowsAsync<ClientUnavailableException>(() => misled.NewRecordAsync(null!, TestContext.Current.CancellationToken));
+            Assert.Equal("unavailable", ClientFailure.FromException(asynchronous)!.Code);
             Assert.False(asynchronous.OutcomeUnknown);
-            Assert.Equal(refused.Message, asynchronous.Message);
+            Assert.Equal(refused.Message, Refusal(asynchronous).Message);
         }
 
         ConnectionStatus check = harness.Connections.Probe(redirected, TestTiming.HangTimeout);
         Assert.Equal(ConnectionStates.Unavailable, check.State);
         ConnectionStatus asynchronousCheck = await harness.Connections.ProbeAsync(redirected, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(ConnectionStates.Denied, asynchronousCheck.State);
+        Assert.Equal(check.State, asynchronousCheck.State);
+        Assert.Equal(check.Message, asynchronousCheck.Message);
         await impostor.DisposeAsync();
         Assert.All(impostor.Requests, r => Assert.StartsWith("GET /v1/runtime/identity?nonce=", r, StringComparison.Ordinal));
         Assert.NotEmpty(impostor.Requests);

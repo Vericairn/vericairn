@@ -52,6 +52,9 @@ public static class RuntimeIdentityScheme
     /// <summary>The route a client asks for a proof on, with the query parameter nonce.</summary>
     public const string Path = "/v1/runtime/identity";
 
+    // An authenticated refusal of the proof request carries the same signature in this header and keeps its Problem body.
+    internal const string RefusalProofHeader = "Vericairn-Runtime-Identity-Proof";
+
     private const string EcPublicKeyOid = "1.2.840.10045.2.1";
 
     private const string NamedP256Oid = "1.2.840.10045.3.1.7";

@@ -190,7 +190,7 @@ internal static class DaemonRoutes
     /// </summary>
     private static IResult Prove(DaemonHost host, HttpContext context, string? nonce)
     {
-        if (host.Identity is null || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is not { } client)
+        if (host.Identity is null || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is null)
         {
             return Problem(StatusCodes.Status404NotFound, "not-found", "The runtime identity proves itself to paired devices over the local network only.");
         }
@@ -200,13 +200,11 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "A proof answers a nonce of 32 random bytes in base64url.");
         }
 
-        string certificate = host.CertificateOf(context);
-        if (certificate != host.Certificates?.Fingerprint)
+        if (host.ProveIdentity(context, nonce!) is not { } proof)
         {
             return Problem(StatusCodes.Status409Conflict, "refused", "This connection began under a runtime certificate that has since been replaced; connect again.");
         }
 
-        RuntimeIdentityProof proof = host.Identity.Prove(host.Service.Session.Manifest.Estate, certificate, RuntimeIdentityScheme.CertificateFingerprint(client.RawData), nonce!);
         return Results.Content(JsonSerializer.Serialize(proof, ProtocolJson.Options), "application/json", Encoding.UTF8, StatusCodes.Status200OK);
     }
 

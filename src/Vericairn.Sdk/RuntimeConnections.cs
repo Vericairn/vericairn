@@ -212,33 +212,11 @@ public sealed class RuntimeConnections
             {
                 (VericairnClient opened, network) = Open(connection, signer, timeout ?? DefaultTimeout);
                 using VericairnClient client = opened;
-                HealthResponse health = preserveInterruption ? await client.HealthAsync(cancellationToken).ConfigureAwait(false) : client.Health();
+                HealthResponse health = await client.HealthAsync(cancellationToken).ConfigureAwait(false);
                 answered = true;
                 message = $"Vericairn {health.Vericairn} serving {connection.EstateName ?? health.Estate} at {connection.Address}; the runtime proved its identity.";
-                try
-                {
-                    _ = preserveInterruption ? await client.StatusAsync(cancellationToken).ConfigureAwait(false) : client.Status();
-                    complete = true;
-                }
-                catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Unauthorized)
-                {
-                    denied = true;
-                    message = $"The runtime refused device {connection.Device} while it was being read.";
-                }
-                catch (Exception exception) when (preserveInterruption && ClientFailure.FromException(exception) is { Code: "refused" } refusal)
-                {
-                    denied = true;
-                    message = refusal.Message;
-                }
-                catch (ClientUnavailableException exception) when (network.Path == ConnectionPaths.Relayed)
-                {
-                    answered = false;
-                    message = exception.Message;
-                }
-                catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException || (!preserveInterruption && exception is TaskCanceledException))
-                {
-                    message = $"The runtime proved its identity and accepted device {connection.Device}, but did not answer every read: {exception.Message}";
-                }
+                _ = await client.StatusAsync(cancellationToken).ConfigureAwait(false);
+                complete = true;
                 readPath = network.Path;
                 if (answered && !denied && network.NeedsTicket)
                 {
@@ -257,34 +235,36 @@ public sealed class RuntimeConnections
                 }
                 if (client.DaemonVersionWarning is { } warning) message += " " + warning;
             }
-            catch (Exception exception) when (network?.Path == ConnectionPaths.Relayed && Refusal(exception) is RuntimeConnectionException { State: ConnectionStates.Unavailable } refusal)
+            catch (Exception exception) when (ConnectionFailure(exception) is { } failure)
             {
-                message = refusal.Message;
+                denied = failure.State == ConnectionStates.Denied;
+                if (!denied && network?.Path == ConnectionPaths.Relayed) answered = false;
+                message = failure.Message;
             }
-            catch (Exception exception) when (preserveInterruption && ClientFailure.FromException(exception) is { Code: "refused" } refusal)
+            catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
+                // An HTTP response at this point came over a stream that has already proven the pinned identity.
                 denied = true;
-                message = refusal.Message;
+                message = exception is ClientRefusedException ? exception.Message : $"The runtime refused device {connection.Device}.";
             }
-            catch (Exception exception) when (Refusal(exception) is RuntimeConnectionException refusal)
+            catch (ClientTimeoutException exception) when (!preserveInterruption || network?.Path == ConnectionPaths.Relayed)
             {
-                denied = refusal.State == ConnectionStates.Denied;
-                message = refusal.Message;
-            }
-            catch (ClientTimeoutException exception) when (network?.Path == ConnectionPaths.Relayed)
-            {
-                // The relay path timed out before a fresh runtime observation.
-                answered = false;
+                if (network?.Path == ConnectionPaths.Relayed) answered = false;
                 message = exception.Message;
             }
-            catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Unauthorized)
+            catch (Exception exception) when (exception is HttpRequestException or IOException or SocketException or AuthenticationException or JsonException)
             {
-                denied = true;
-                message = $"The runtime refused device {connection.Device}.";
-            }
-            catch (Exception exception) when (exception is HttpRequestException or IOException or SocketException or AuthenticationException or JsonException || (!preserveInterruption && exception is TaskCanceledException))
-            {
-                message = $"No answer from the runtime at {connection.Address}: {exception.Message}";
+                if (network?.Path == ConnectionPaths.Relayed && exception is not HttpRequestException { StatusCode: not null })
+                {
+                    answered = false;
+                    message = LocalNetworkTransport.RelayedUnavailable;
+                }
+                else
+                {
+                    message = answered
+                        ? $"The runtime proved its identity and accepted device {connection.Device}, but did not answer every read: {exception.Message}"
+                        : $"No answer from the runtime at {connection.Address}: {exception.Message}";
+                }
             }
         }
 
@@ -323,13 +303,13 @@ public sealed class RuntimeConnections
     private static ConnectionObservation? NewerObservation(ConnectionObservation? kept, ConnectionObservation? observed) =>
         observed is not null && (kept is null || string.CompareOrdinal(observed.At, kept.At) >= 0) ? observed : kept;
 
-    private static RuntimeConnectionException? Refusal(Exception exception)
+    private static RuntimeConnectionException? ConnectionFailure(Exception exception)
     {
         for (Exception? inner = exception; inner is not null; inner = inner.InnerException)
         {
-            if (inner is RuntimeConnectionException refusal)
+            if (inner is RuntimeConnectionException failure)
             {
-                return refusal;
+                return failure;
             }
         }
 
