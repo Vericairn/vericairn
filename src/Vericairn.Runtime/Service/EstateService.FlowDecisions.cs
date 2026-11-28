@@ -55,10 +55,13 @@ public sealed partial class EstateService
             // signed by the decider's own device and announced before the first presence prompt. Under a rule then the role, a round whose
             // kind is not on record yet is recorded first, in the same batch: no rule held when it began, so its role decides.
             RecordEnvelope assignment = plan.Assignment!;
+            var deciding = new RecordDraft("result", request.By, JsonSerializer.SerializeToElement(plan.ResultBody()));
             if (plan.Attempt is RecordEnvelope open && plan.Kind is null)
             {
-                return WriteLocked(new RecordDraft("result", request.By, JsonSerializer.SerializeToElement(plan.ResultBody()), new RecordReference(open.Type, open.Id, open.ComputedHash)), model);
+                return WriteLocked(deciding with { Subject = open.Reference }, model);
             }
+
+            if (LocalRecordPresenceRefusal(model, deciding) is Problem presenceRequired) return WriteOutcome.Fail(presenceRequired);
 
             RecordDraft? kinding = plan.Kind is null ? null : new RecordDraft("observation", request.By, JsonSerializer.SerializeToElement(plan.Kind), new RecordReference(current.Type, current.Id, current.ComputedHash));
             RecordDraft? attempting = plan.Attempt is null
@@ -90,8 +93,7 @@ public sealed partial class EstateService
             }
 
             RecordEnvelope answered = attempting is null ? plan.Attempt! : authored[^1].Envelope;
-            var deciding = new RecordDraft("result", request.By, JsonSerializer.SerializeToElement(plan.ResultBody()), new RecordReference("attempt", answered.Id, answered.ComputedHash));
-            (AuthoredRecord? result, Problem? refusal) = AuthorLocked(deciding, model);
+            (AuthoredRecord? result, Problem? refusal) = AuthorLocked(deciding with { Subject = answered.Reference }, model);
             if (result is null)
             {
                 return WriteOutcome.Fail(refusal!);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -13,7 +14,9 @@ public sealed partial class EstateService
 {
     private static bool IsPresenceJudgment(RecordDraft draft) =>
         draft.Type is "decision" or "acceptance" or "review" or "document-review" or "operator-request-close" or RunStopRecord
-        || ReviewedPause(draft);
+        || ReviewedPause(draft)
+        || draft.Type == "result" && draft.Body.ValueKind == JsonValueKind.Object
+            && draft.Body.TryGetProperty("decision", out JsonElement decision) && decision.ValueKind == JsonValueKind.Object;
 
     private Problem? RecordPresenceRefusal(EstateModel model, RecordDraft draft, string? signer)
     {
