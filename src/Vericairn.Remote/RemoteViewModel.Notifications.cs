@@ -13,6 +13,8 @@ public sealed partial class RemoteViewModel
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
     // The journal retains no more than this many events. A replay interval larger than the journal needs a fresh observation.
     private const int ReplayKeyLimit = 100_000;
+    // Receipt-time jitter can make the runtime's next batch reach the phone a little early.
+    private static readonly TimeSpan PhoneAlertWindow = EventVocabulary.RemoteNoticeWindow - TimeSpan.FromMilliseconds(100);
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
@@ -337,7 +339,7 @@ public sealed partial class RemoteViewModel
                 bool breakthrough = categories.Contains(category, StringComparer.Ordinal);
                 List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
                 int limit = breakthrough ? EventVocabulary.RemoteBreakthroughNoticesPerWindow : EventVocabulary.RemoteNoticesPerWindow;
-                alerts.RemoveAll(at => now - at >= EventVocabulary.RemoteNoticeWindow);
+                alerts.RemoveAll(at => now - at >= PhoneAlertWindow);
                 return alerts.Count < limit ? (alerts, breakthrough) : null;
             }
         }
