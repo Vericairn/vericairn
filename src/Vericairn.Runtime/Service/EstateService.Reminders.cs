@@ -170,18 +170,49 @@ public sealed partial class EstateService
         var withdrawn = new List<string>();
         var changed = false;
 
-        foreach (KeptWindow old in kept.Values.Where(state => !windows.ContainsKey(state.Window.Occurrence)).ToArray())
+        foreach (KeptWindow original in kept.Values.ToArray())
         {
-            // Keep an open window's delivery attempts through a temporary absence. Once a readable window
-            // has closed and left the derivation, the journal still carries its history and the outbox can drop it.
-            if (old.Notices.Count == 0 && old.MissedGeneration == 0 || now >= old.Window.Closing && ReminderSourcesUsable(model, old.Window, errors))
+            KeptWindow state = original;
+            ReminderWindow window = state.Window;
+            // A correction can put the window's records in the future. Withdraw a premature miss from the
+            // saved window even when the current derivation cannot see it yet.
+            if (now < window.Closing)
             {
-                kept.Remove(old.Window.Occurrence);
+                var premature = new ReminderNotice(ReminderMissed, window.Closing, [], Generation: state.MissedGeneration);
+                if (state.Notices.Remove(premature.Name, out ReminderNotice? prior))
+                {
+                    state = state with
+                    {
+                        MissedGeneration = state.MissedGeneration + 1,
+                        Withdrawal = state.Withdrawal ?? (prior.Attempts.Count == 0 ? null : prior.Name),
+                    };
+                    kept[window.Occurrence] = state;
+                    changed = true;
+                }
+            }
+
+            if (state.Withdrawal is { } withdrawal)
+            {
+                EventItem item = ReminderItem(window, new(ReminderMissed, window.Closing, []));
+                string key = item.Key(withdrawal);
+                if (!events.WithKey(key, 64).Any(entry => entry.Change == "cleared"))
+                    pending.Add(new(key, item.Kind, "cleared", item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related));
+                withdrawn.Add(window.Occurrence);
+            }
+
+            if (windows.ContainsKey(window.Occurrence)) continue;
+
+            // Keep open windows through a temporary absence. A pending withdrawal keeps its row until the
+            // journal commits it. Once a readable window has closed and left the derivation, prune its row.
+            if (state.Withdrawal is null && (state.Notices.Count == 0 && state.MissedGeneration == 0 ||
+                now >= window.Closing && ReminderSourcesUsable(model, window, errors)))
+            {
+                kept.Remove(window.Occurrence);
                 changed = true;
             }
-            else if (old.Active)
+            else if (state.Active)
             {
-                kept[old.Window.Occurrence] = old with { Active = false };
+                kept[window.Occurrence] = state with { Active = false };
                 changed = true;
             }
         }
@@ -205,32 +236,6 @@ public sealed partial class EstateService
                 state = state with { Window = window, Active = true };
                 kept[window.Occurrence] = state;
                 changed = true;
-            }
-
-            // A correction before closing invalidates a missed notice from the clock that was ahead. The real
-            // miss has the same window identity and timing, with a fresh notice key for the phone and acknowledgments.
-            if (now < window.Closing)
-            {
-                var premature = new ReminderNotice(ReminderMissed, window.Closing, [], Generation: state.MissedGeneration);
-                if (state.Notices.Remove(premature.Name, out ReminderNotice? prior))
-                {
-                    state = state with
-                    {
-                        MissedGeneration = state.MissedGeneration + 1,
-                        Withdrawal = state.Withdrawal ?? (prior.Attempts.Count == 0 ? null : prior.Name),
-                    };
-                    kept[window.Occurrence] = state;
-                    changed = true;
-                }
-            }
-
-            if (state.Withdrawal is { } withdrawal)
-            {
-                EventItem item = ReminderItem(window, new(ReminderMissed, window.Closing, []));
-                string key = item.Key(withdrawal);
-                if (!events.WithKey(key, 64).Any(entry => entry.Change == "cleared"))
-                    pending.Add(new(key, item.Kind, "cleared", item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related));
-                withdrawn.Add(window.Occurrence);
             }
 
             foreach (ReminderNotice previous in state.Notices.Values.Where(notice => !notice.NetworkRead).ToArray())

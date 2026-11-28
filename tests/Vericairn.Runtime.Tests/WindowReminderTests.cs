@@ -230,6 +230,48 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void ClockCorrectionBeforeTheGoalRevisionStillWithdrawsTheMissedAlert()
+    {
+        using var fixture = new FlowFixture(FlowFixture.Timed(When("17:00", "PT1H"), reserved: true));
+        fixture.Marked("PREPARED");
+        fixture.Estate.SetClock(Utc("15:30:00"));
+        var options = new JsonObject { ["when.timed"] = When("18:00", "PT1H").ToJsonString() };
+        RecordEnvelope revision = fixture.Add("goal", fixture.GoalBody(options), supersedes: fixture.Goal.Id);
+        fixture.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activate the revised window." }, subject: revision.Reference);
+
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        var clock = new ReminderClock(Utc("15:20:00"));
+        EventEnvelope premature;
+        EventEnvelope cleared;
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            string before = service.AttentionGet(principal).EventsCursor!;
+            clock.Now = Utc("18:00:01");
+            AttentionNotice missed = Assert.Single(Reminders(service, principal));
+            Assert.Equal(revision.ComputedHash, missed.Target?.Hash);
+            premature = Assert.Single(service.Events(after: before, filter: Due).Events);
+            Assert.Equal("reminder-missed", premature.Subject.Type);
+            Assert.True(service.RemoteNotificationReadable(premature, principal));
+
+            clock.Now = Utc("15:20:00");
+            Assert.True(clock.Now < revision.AtTime);
+            Assert.Empty(Reminders(service, principal));
+            Assert.False(service.RemoteNotificationReadable(premature, principal));
+            cleared = Assert.Single(service.Events(after: premature.Cursor, filter: Due).Events);
+            Assert.Equal(("cleared", premature.Key), (cleared.Change, cleared.Key));
+            Assert.True(service.RemoteNotificationReadable(cleared, principal));
+        }
+
+        using EstateService reopened = Open(fixture, journalPath, clock);
+        Assert.Empty(reopened.Events(after: cleared.Cursor, filter: Due).Events);
+        clock.Now = Utc("18:00:00");
+        EventEnvelope actual = Assert.Single(reopened.Events(after: cleared.Cursor, filter: Due).Events);
+        Assert.Equal(("raised", premature.Subject, "2026-10-16T18:00:00Z"), (actual.Change, actual.Subject, actual.At));
+        Assert.NotEqual(premature.Key, actual.Key);
+    }
+
+    [Fact]
     public void AnAcknowledgedFalseMissHeldByQuietHoursCannotSuppressTheActualMiss()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
