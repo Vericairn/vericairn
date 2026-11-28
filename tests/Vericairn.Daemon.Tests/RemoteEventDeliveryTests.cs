@@ -143,6 +143,53 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal([latest], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
     }
 
+    [Fact]
+    public void TwentyBreakthroughChangesDeliverTheFirstAndThenTheLatest()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] updates = Enumerable.Range(0, 20)
+            .Select(n => Event("incident-" + n, "incident", "same-incident")).ToArray();
+
+        Assert.Equal([updates[0]], delivery.Advance([updates[0]], profile, Midnight, _ => true));
+        for (int i = 1; i < updates.Length; i++)
+            Assert.Empty(delivery.Advance([updates[i]], profile, Midnight.AddSeconds(i), _ => true));
+
+        Assert.Equal(Midnight.AddMinutes(2), delivery.NextDelivery);
+        Assert.Equal([updates[^1]], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Empty(delivery.Advance([], profile, Midnight.AddMinutes(2).AddSeconds(1), _ => true));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SixHundredBreakthroughSubjectsShareABoundAcrossDevices(bool allCategories)
+    {
+        var rate = new RemoteNoticeRate();
+        var phone = new RemoteEventDelivery(rate);
+        var tablet = new RemoteEventDelivery(rate);
+        CommunicationProfile profile = allCategories
+            ? Profile() with { QuietHours = new("UTC", [], EventVocabulary.Categories) }
+            : Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, 600)
+            .Select(n => Event("subject-" + n, allCategories ? EventVocabulary.Categories[n % EventVocabulary.Categories.Length] : "incident"))
+            .ToArray();
+
+        const int breakthroughAllowance = 60;
+        Assert.Equal(flood.Take(breakthroughAllowance), phone.Advance(flood, profile, Midnight, _ => true));
+        Assert.True(phone.Holding);
+        Assert.Equal(Midnight.AddMinutes(2), phone.NextDelivery);
+        Assert.Equal(new RemoteNotificationBacklog(0, 512), phone.Summary);
+        Assert.Empty(phone.Advance([], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Null(phone.Summary);
+        Assert.Equal([flood[0]], tablet.Advance([flood[0], flood[^1]], profile, Midnight.AddSeconds(1), _ => true));
+        if (!allCategories)
+        {
+            EventEnvelope ordinary = Event("ordinary", "information");
+            Assert.Equal([ordinary], tablet.Advance([ordinary], profile, Midnight.AddSeconds(2), _ => true));
+        }
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

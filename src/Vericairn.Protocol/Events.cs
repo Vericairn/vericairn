@@ -96,7 +96,15 @@ public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null,
 {
     /// <summary>On a Remote delivery status frame, whether the runtime can currently apply delivery preferences.</summary>
     public bool? DeliveryUnavailable { get; init; }
+
+    /// <summary>On a Remote backlog frame, the number of notices waiting at each rate limit.</summary>
+    public RemoteNotificationBacklog? NotificationBacklog { get; init; }
 }
+
+/// <summary>Counts of readable notifications waiting at the Remote delivery rate limits.</summary>
+/// <param name="Ordinary">Ordinary notifications waiting.</param>
+/// <param name="Breakthrough">Breakthrough notifications waiting.</param>
+public sealed record RemoteNotificationBacklog(int Ordinary, int Breakthrough);
 
 /// <summary>The vocabulary of the event envelope and its filters.</summary>
 public static class EventVocabulary

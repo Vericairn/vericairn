@@ -183,6 +183,14 @@ public sealed partial class VericairnClient
                 : null;
         }
 
+        if (remote && name == "remote-backlog")
+        {
+            RemoteNotificationBacklog? backlog = JsonSerializer.Deserialize<RemoteNotificationBacklog>(data.ToString(), ProtocolJson.Options);
+            return id is not null && backlog is { Ordinary: >= 0, Breakthrough: >= 0 }
+                ? new EventStreamItem(id) { NotificationBacklog = backlog }
+                : null;
+        }
+
         if (name == "reset")
         {
             return id is null ? null : new EventStreamItem(id, Reset: true);

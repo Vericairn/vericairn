@@ -15,11 +15,14 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
     private readonly RemoteNoticeRate rate = sharedRate ?? new();
 
     private DateTimeOffset nextAskDelivery;
+    private DateTimeOffset nextBreakthroughSummary;
     private long sequence;
 
     internal bool Holding => waiting.Count > 0;
 
     internal DateTimeOffset? NextDelivery { get; private set; }
+
+    internal RemoteNotificationBacklog? Summary { get; private set; }
 
     internal IReadOnlyList<EventEnvelope> Advance(
         IReadOnlyList<EventEnvelope> arrivals, CommunicationProfile profile, DateTimeOffset now, Func<EventEnvelope, bool> readable)
@@ -44,7 +47,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
             // Two projections of the same ask concern the same subject. The ask and request projections preserve the cap even
             // when an attention item for that subject arrives in the same pass.
             bool breakthrough = IsBreakthrough(profile, category);
-            bool hasDeliveredState = !breakthrough && rate.HasDeliveredState(profile.Recipient!, subject, now);
+            bool hasDeliveredState = rate.HasDeliveredState(profile.Recipient!, subject, now);
             if (waiting.TryGetValue(subject, out PendingNotice? earlier))
             {
                 if (!IsAsk(earlier.Envelope) || IsAsk(envelope))
@@ -59,6 +62,8 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 
         var due = new List<EventEnvelope>();
         NextDelivery = null;
+        Summary = null;
+        var limitedBreakthroughs = new List<(string Type, string Id, string Category)>();
         int asks = 0;
         var pendingNotices = waiting.OrderByDescending(p => Priority(profile, p.Value)).ThenBy(p => p.Value.Sequence).ToArray();
         foreach (var pending in pendingNotices)
@@ -89,8 +94,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
                 continue;
             }
 
-            if (!breakthrough && rate.Admit(profile.Recipient!, pending.Key, item.Key, now) is DateTimeOffset retryAt)
+            if (rate.Admit(profile.Recipient!, pending.Key, item.Key, breakthrough, now, out bool rateLimited) is DateTimeOffset retryAt)
             {
+                if (rateLimited && breakthrough) limitedBreakthroughs.Add(pending.Key);
                 WakeAt(retryAt);
                 continue;
             }
@@ -105,6 +111,16 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
         {
             foreach (var excess in pendingNotices.Where(p => waiting.ContainsKey(p.Key)).Skip(MaxSubjects))
                 waiting.Remove(excess.Key);
+        }
+
+        if (now >= nextBreakthroughSummary)
+        {
+            int count = limitedBreakthroughs.Count(waiting.ContainsKey);
+            if (count > 0)
+            {
+                Summary = new(0, count);
+                nextBreakthroughSummary = now + RemoteNoticeRate.Window;
+            }
         }
 
         return due;
@@ -143,7 +159,8 @@ internal sealed class RemoteNoticeRate
 {
     internal const int NoticesPerWindow = 12;
     private const int MaxPeople = 512;
-    private static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
+    internal const int BreakthroughsPerWindow = 60;
+    internal static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
     private readonly Dictionary<string, List<DeliveredNotice>> people = new(StringComparer.Ordinal);
 
     internal bool HasDeliveredState(string person, (string Type, string Id, string Category) subject, DateTimeOffset now)
@@ -155,8 +172,10 @@ internal sealed class RemoteNoticeRate
         }
     }
 
-    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, string eventKey, DateTimeOffset now)
+    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, string eventKey,
+        bool breakthrough, DateTimeOffset now, out bool rateLimited)
     {
+        rateLimited = false;
         lock (people)
         {
             if (!people.TryGetValue(person, out List<DeliveredNotice>? deliveries))
@@ -166,7 +185,10 @@ internal sealed class RemoteNoticeRate
                     foreach (string expired in people.Where(p => p.Value.All(notice => notice.Until <= now)).Select(p => p.Key).ToArray())
                         people.Remove(expired);
                     if (people.Count == MaxPeople)
+                    {
+                        rateLimited = true;
                         return people.Values.Min(p => p.Max(notice => notice.Until));
+                    }
                 }
 
                 people.Add(person, deliveries = []);
@@ -181,13 +203,18 @@ internal sealed class RemoteNoticeRate
                     return delivered.Until;
             }
 
-            if (deliveries.Count == NoticesPerWindow)
-                return deliveries.Min(notice => notice.Until);
+            int allowance = breakthrough ? BreakthroughsPerWindow : NoticesPerWindow;
+            var inAllowance = deliveries.Where(notice => notice.Breakthrough == breakthrough);
+            if (inAllowance.Count() >= allowance)
+            {
+                rateLimited = true;
+                return inAllowance.Min(notice => notice.Until);
+            }
 
-            deliveries.Add(new(subject, eventKey, now + Window));
+            deliveries.Add(new(subject, eventKey, breakthrough, now + Window));
             return null;
         }
     }
 
-    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, string EventKey, DateTimeOffset Until);
+    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, string EventKey, bool Breakthrough, DateTimeOffset Until);
 }

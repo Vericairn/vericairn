@@ -189,6 +189,7 @@ public sealed partial class RemoteViewModel
         CancellationToken cancellationToken = watch.Token;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         bool deliveryUnavailable = false;
+        string backlogMessage = string.Empty;
         try
         {
             IReadOnlyList<string> recentKeys = connections.LoadRecentPhoneNotificationKeys(estate.Connection);
@@ -202,9 +203,16 @@ public sealed partial class RemoteViewModel
                 {
                     if (notificationWatch != watch || Selected != estate || cancellationToken.IsCancellationRequested) return;
                     if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
+                    if (item.NotificationBacklog is { } backlog)
+                    {
+                        long count = (long)backlog.Ordinary + backlog.Breakthrough;
+                        backlogMessage = count == 1 ? "1 more notification was held at the delivery limit."
+                            : $"{count} more notifications were held at the delivery limit.";
+                    }
+
                     NotificationMessage = deliveryUnavailable
-                        ? "The runtime cannot judge notification delivery. Breakthrough notices can still arrive."
-                        : "Following local-network notifications.";
+                        ? ("The runtime cannot judge notification delivery. Breakthrough notices can still arrive. " + backlogMessage).TrimEnd()
+                        : string.IsNullOrEmpty(backlogMessage) ? "Following local-network notifications." : backlogMessage;
                     if (item.Reset)
                     {
                         NotificationMessage = "Notification history could not be resumed. Reading current attention.";
@@ -216,6 +224,7 @@ public sealed partial class RemoteViewModel
                         cursor = savedCursor = attention.EventsCursor;
                         connections.SaveNotificationCheckpoint(estate.Connection, cursor);
                         seen.Clear();
+                        backlogMessage = string.Empty;
                         reset = true;
                         break;
                     }
