@@ -87,6 +87,17 @@ public interface IRemoteConnections
     /// <summary>Durably remembers the stream's replay-safe checkpoint for this exact pairing.</summary>
     void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) { }
 
+    /// <summary>Restores alerts waiting for the phone's allowance for this exact pairing.</summary>
+    IReadOnlyList<RemotePendingPhoneAlert> LoadPendingPhoneAlerts(RuntimeConnection connection) => [];
+
+    /// <summary>Durably keeps the alerts represented by the next checkpoint before that checkpoint advances.</summary>
+    void SavePendingPhoneAlerts(RuntimeConnection connection, IReadOnlyList<RemotePendingPhoneAlert> alerts) =>
+        throw new NotSupportedException("This connection cannot keep queued phone alerts.");
+
+    /// <summary>Rechecks the current journal occurrence through the signed account connection before posting a queued alert.</summary>
+    Task<bool> PhoneNotificationIsCurrentAsync(RuntimeConnection connection, string key, string occurrence, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
+
     /// <summary>Restores a bounded history of recently posted alerts for this exact pairing.</summary>
     IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) => [];
 

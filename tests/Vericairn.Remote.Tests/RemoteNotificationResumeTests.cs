@@ -215,10 +215,70 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
         finally { home.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task AQueuedJournalNoticeRechecksItsExactOccurrenceBeforePosting()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+        var stream = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => stream.Reader.ReadAllAsync(token);
+        var clock = new ClientClock(new DateTimeOffset(2026, 11, 23, 19, 0, 0, TimeSpan.Zero));
+        const string checkpoint = "checkpoint";
+        EventEnvelope outdated = Notice("sha256:" + new string('a', 64), account) with { Occurrence = "old" };
+        EventEnvelope current = outdated with { Occurrence = "current" };
+        var checkedOccurrences = new List<string>();
+        connections.CurrentPhoneNotification = (checkedAccount, key, occurrence) =>
+        {
+            Assert.Equal(account.Id, checkedAccount.Id);
+            Assert.Equal(account.Principal, checkedAccount.Principal);
+            Assert.Equal(current.Key, key);
+            checkedOccurrences.Add(occurrence);
+            return occurrence == current.Occurrence;
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
+            try
+            {
+                await model.RefreshCommand.ExecuteAsync();
+                for (int index = 0; index < EventVocabulary.RemoteNoticesPerWindow; index++)
+                {
+                    EventEnvelope fill = Notice($"sha256:{index:x64}", account);
+                    await stream.Writer.WriteAsync(new(checkpoint, fill));
+                    Assert.Equal(fill.Key, (await PostedAsync(presenter)).Key);
+                }
+
+                var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                model.PropertyChanged += (_, change) =>
+                {
+                    if (change.PropertyName == nameof(model.NotificationMessage) &&
+                        model.NotificationMessage == "1 more notification was held at the delivery limit.")
+                        processed.TrySetResult();
+                };
+                await stream.Writer.WriteAsync(new(checkpoint, outdated));
+                await stream.Writer.WriteAsync(new(checkpoint, current));
+                await stream.Writer.WriteAsync(new("advanced") { NotificationBacklog = new(1, 0) });
+                await processed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                clock.Elapse(EventVocabulary.RemoteNoticeWindow);
+                Assert.Equal(current.Key, (await PostedAsync(presenter)).Key);
+                Assert.Equal(["old", "current"], checkedOccurrences);
+                Assert.DoesNotContain(model.Notifications, notice => notice.Occurrence == outdated.Occurrence);
+                Assert.False(presenter.Posted.Reader.TryRead(out _));
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
     [Theory]
     [InlineData(20)]
     [InlineData(1100)]
-    public async Task AlertsWaitingAtAHeldCheckpointResumeWithoutRepostingAfterRestart(int count)
+    public async Task QueuedAlertsSurviveRestartAfterTheCheckpointAdvances(int count)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
@@ -263,7 +323,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                         Assert.Equal(notices[index].Key, (await PostedAsync(firstPresenter)).Key);
                     }
                     Assert.False(firstPresenter.Posted.Reader.TryRead(out _));
-                    Assert.Equal(held, connections.LoadNotificationCheckpoint(account));
+                    Assert.Equal(advanced, connections.LoadNotificationCheckpoint(account));
                 }
                 finally { first.Selected = null; }
 
@@ -274,10 +334,9 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                 {
                     await restarted.RefreshCommand.ExecuteAsync();
                     OpenedWatch watch = await OpenedAsync(opened);
-                    Assert.Equal(held, watch.After);
-                    await QueueNoticesAsync(watch, restarted);
+                    Assert.Equal(advanced, watch.After);
                     Assert.False(restartedPresenter.Posted.Reader.TryRead(out _));
-                    Assert.Equal(held, connections.LoadNotificationCheckpoint(account));
+                    Assert.Equal(advanced, connections.LoadNotificationCheckpoint(account));
 
                     clock.Elapse(EventVocabulary.RemoteNoticeWindow);
                     foreach (EventEnvelope notice in notices.Skip(beforeRestart))

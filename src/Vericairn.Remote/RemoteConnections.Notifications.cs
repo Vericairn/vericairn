@@ -27,6 +27,15 @@ public sealed partial class LocalNetworkConnections
     }
 
     /// <inheritdoc />
+    public async Task<bool> PhoneNotificationIsCurrentAsync(RuntimeConnection connection, string key, string occurrence,
+        CancellationToken cancellationToken)
+    {
+        using VericairnClient client = store.Connect(connection);
+        EventEnvelope? current = await client.CurrentRemoteNoticeAsync(key, occurrence, connection.Principal, cancellationToken).ConfigureAwait(false);
+        return current is not null && current.To == connection.Principal && current.Key == key && current.Occurrence == occurrence;
+    }
+
+    /// <inheritdoc />
     public RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection)
     {
         string path = NotificationPath(connection);
@@ -54,6 +63,23 @@ public sealed partial class LocalNetworkConnections
     /// <inheritdoc />
     public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) =>
         SaveNotificationFile(NotificationCheckpointPath(connection), cursor);
+
+    /// <inheritdoc />
+    public IReadOnlyList<RemotePendingPhoneAlert> LoadPendingPhoneAlerts(RuntimeConnection connection)
+    {
+        string path = NotificationPendingPath(connection);
+        if (!File.Exists(path)) return [];
+        RemotePendingPhoneAlert[]? saved = JsonSerializer.Deserialize<RemotePendingPhoneAlert[]>(File.ReadAllText(path), ProtocolJson.Options);
+        if (saved is null || saved.Length > EventVocabulary.JournalCapacity || saved.Any(alert =>
+                alert is null || string.IsNullOrWhiteSpace(alert.Key) || string.IsNullOrWhiteSpace(alert.Occurrence) ||
+                !EventVocabulary.Categories.Contains(alert.Category)))
+            throw new InvalidDataException("Pending phone notifications could not be read.");
+        return saved;
+    }
+
+    /// <inheritdoc />
+    public void SavePendingPhoneAlerts(RuntimeConnection connection, IReadOnlyList<RemotePendingPhoneAlert> alerts) =>
+        SaveNotificationFile(NotificationPendingPath(connection), JsonSerializer.Serialize(alerts, ProtocolJson.Options));
 
     /// <inheritdoc />
     public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
@@ -340,6 +366,7 @@ public sealed partial class LocalNetworkConnections
     private string NotificationHistoryPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".history");
     private string NotificationReplayPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".replay");
     private string NotificationCheckpointPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".cursor");
+    private string NotificationPendingPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".pending");
     private sealed record PhoneNotification(string Binding, RemoteNotificationTap Tap);
 
     private string NotificationPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".json");

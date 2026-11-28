@@ -13,7 +13,8 @@
 > after closing, unless its category is set to break through. The runtime and phone apply
 > ordinary and breakthrough allowances. The phone gives missed and blocked reminders priority
 > over information when catching up and keeps the newest within each priority. When its allowance
-> is full, the phone queues live alerts for the next available slots. A source record with an error
+> is full, the phone saves queued alerts before advancing its checkpoint. It rechecks each queued
+> notice or reminder before posting it. A source record with an error
 > suppresses the reminders that depend on it. A missing charter suppresses all reminders.
 > [Events and presence](events-and-presence.md#persistent-reminders) explains the schedule and
 > walks through reconciliation after an uncertain delivery and a missed window.
@@ -46,8 +47,8 @@
 > window is unreadable.
 > Remote needs an admitted connection and local notification permission to announce an alert.
 > A journal append and a signed network read each describe a runtime observation. Remote queues
-> live alerts that reach a full phone allowance and posts them as slots become available while the
-> app can deliver alerts. It also applies the allowance when it recovers current reminders
+> live alerts that reach a full phone allowance and rechecks them when slots become available.
+> The retained queue can resume after the phone restarts. Remote also applies the allowance when it recovers current reminders
 > after a stream reset.
 
 ## docs/api-v1.md
@@ -56,6 +57,11 @@
 
 > From 0.9.5 (WATCH-04), the daemon raises private `due` events for opted-in supervised windows
 > and dated duties, including missed-window alerts.
+
+### In "The event stream (0.9.2)", after the paragraph beginning "The SDK adds"
+
+> A paired local-network device can check a queued notice with `GET /v1/events/{key}?occurrence=<token>`.
+> The reply returns that occurrence only while it is current and accessible to that device.
 
 ### In "Required attention (0.7.3 addition)", after the first paragraph
 
@@ -79,4 +85,5 @@
 > `AttentionNotice.reminder` is optional and appears only for persistent live-clock reminders.
 > `AttentionResponse.retainedMissedReminderKeys` is optional and supports pruning local missed-alert claims.
 > `due` events use the existing event envelope and audience check. The canonical status JSON
-> retains its record-derived time basis.
+> retains its record-derived time basis. A paired local-network device can recheck the optional
+> `occurrence` from the Remote event envelope on the existing event-by-key read.

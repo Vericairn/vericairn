@@ -367,12 +367,17 @@ public sealed partial class EstateService
     public (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device = null, string? devicePublicKey = null, string? profile = null) =>
         EventByKeyFor(key, principal, device, devicePublicKey, profile, remoteNotification: null);
 
+    /// <summary>Rechecks the exact journal occurrence before a queued phone alert posts.</summary>
+    internal (EventEnvelope? Event, Problem? Problem) CurrentRemoteNotice(string key, string occurrence,
+        string principal, string device, string publicKey, string profile) =>
+        EventByKeyFor(key, principal, device, publicKey, profile, remoteNotification: null, currentOccurrence: occurrence);
+
     /// <summary>Rechecks a Remote notice at delivery, including whether an ask still awaits a decision.</summary>
     internal bool RemoteNotificationReadable(EventEnvelope envelope, string principal, string? device = null, string? devicePublicKey = null, string? profile = null) =>
         EventByKeyFor(envelope.Key, principal, device, devicePublicKey, profile, remoteNotification: envelope).Event is not null;
 
     private (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device, string? devicePublicKey, string? profile,
-        EventEnvelope? remoteNotification)
+        EventEnvelope? remoteNotification, string? currentOccurrence = null)
     {
         EventJournal? events = journal;
         if (events is null)
@@ -400,12 +405,23 @@ public sealed partial class EstateService
             if (remoteNotification is not null && entry.Kind == "due" && entry.Subject.Type == ReminderMissed &&
                 (entry.Change != remoteNotification.Change || entry.Change != "cleared" && !MissedReminderReadable(model, entry)))
                 continue;
-            if (EventReadable(principal!, entry) && (remoteNotification is null || entry is not { Subject.Type: "ask", Category: "decision-needed" } ||
+            if (EventReadable(principal!, entry) && ((remoteNotification is null && currentOccurrence is null) || entry is not { Subject.Type: "ask", Category: "decision-needed" } ||
                 model.ById.TryGetValue(entry.Subject.Id, out RecordEnvelope? ask) && model.IsCurrent(ask) &&
                 global::Vericairn.Records.Estate.Asks.IsWaiting(global::Vericairn.Records.Estate.Asks.State(model, ask).State)))
             {
-                if (remoteNotification is null && entry.Change != "cleared") ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
-                return (Envelope(events, entry, principal!), null);
+                if (remoteNotification is null && currentOccurrence is null && entry.Change != "cleared") ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
+                EventEnvelope envelope = Envelope(events, entry, principal!);
+                if (currentOccurrence is not null)
+                {
+                    if (entry.To != principal || entry.Kind == "due" || entry.Category is null || entry.Change is not ("raised" or "changed"))
+                        continue;
+                    string occurrence = events.Name("remote-occurrence",
+                        events.Epoch + ":" + entry.Position.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if ((occurrence != currentOccurrence && entry.At != currentOccurrence) || events.HasNewerNotice(entry))
+                        continue;
+                    envelope = envelope with { Occurrence = currentOccurrence };
+                }
+                return (envelope, null);
             }
         }
 

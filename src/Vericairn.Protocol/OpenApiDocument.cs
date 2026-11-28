@@ -307,7 +307,8 @@ public static class OpenApiDocument
             if (method == "GET" && path == "/v1/events/{key}")
                 operation["parameters"] = new JsonArray(
                     new JsonObject { ["name"] = "key", ["in"] = "path", ["required"] = true, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "An event's key, sha256:<64 hex digits>." },
-                    new JsonObject { ["name"] = "principal", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = EventPrincipalDescription });
+                    new JsonObject { ["name"] = "principal", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = EventPrincipalDescription },
+                    new JsonObject { ["name"] = "occurrence", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "An opaque Remote notification occurrence to recheck from the paired local-network device." });
 
             if (path is "/v1/presence/{lease}/heartbeat" or "/v1/presence/{lease}")
                 operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "lease", ["in"] = "path", ["required"] = true, ["schema"] = new JsonObject { ["type"] = "string" },
@@ -510,10 +511,11 @@ public static class OpenApiDocument
         {
             responses["200"] = new JsonObject
             {
-                ["description"] = "EventEnvelope: the newest event with that key that the reader may read, sealed for it.",
+                ["description"] = "EventEnvelope: the newest readable event with that key, or the exact Remote notification occurrence when it is still current and readable.",
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("EventEnvelope") } },
             };
-            responses["404"] = new JsonObject { ["description"] = "No event with that key is kept that the reader may read: unknown, dropped and unreadable keys are answered alike." };
+            responses["400"] = new JsonObject { ["description"] = "An occurrence check without a paired local-network device." };
+            responses["404"] = new JsonObject { ["description"] = "No matching readable event is kept. A superseded occurrence also returns 404." };
         }
         else if (path is "/v1/status" or "/v1/progress" or "/v1/asks" or "/v1/goals/{id}")
         {
@@ -1509,7 +1511,7 @@ public static class OpenApiDocument
         ("POST", "/v1/documents/pass/{version}/assignments") => "Assign the exact displayed selection to a reviewer through an ordinary work order and assignment, validated together. Rechecks current publication and due declarations; clears no document and applies no patch.",
         ("POST", "/v1/documents/{id}/reviews") => "Review a living document by its declaration: the runtime reads the content, records the covered paths' identity and the triggers the review answers, runs the declared checks, and refuses a clearance a failed check or the declaration's clearedBy forbids.",
         ("GET", "/v1/events") => "Follow the estate's events after a cursor, as server-sent events or a long poll, narrowed by kind, record type, subject, recipient and category. Delivery is at least once within retention; each event passes the audience check at delivery. Writes nothing.",
-        ("GET", "/v1/events/{key}") => "The newest event with a key that the reader may read; unknown and unreadable keys are answered alike. Writes nothing.",
+        ("GET", "/v1/events/{key}") => "Read an event by key or recheck a paired device's Remote notification occurrence. Writes nothing.",
         ("POST", "/v1/events/select") => "From 0.9.2: a long poll of the events after a cursor, as GET /v1/events answers one, that also says for each event which of up to 32 selections it passes, so one read serves a follower with many interests, such as an MCP session's subscriptions. A device's read holds one of its own slots; on the local socket a read that waits holds one of the MCP servers' own four, taken in turns. Never streams; writes nothing.",
         ("GET", "/v1/asks") => "What waits on a principal (to), or on every principal: the asks still open or notified, oldest first, at most three delivered to each with the recommendation first and the consequence of leaving it unanswered, the rest waiting in order (vericairn.asks/1). Reading it answers nothing: an ask is answered by a decision of the principal it is put to that names it, never by waiting.",
         ("GET", "/v1/goals") => "The estate's current goals: each one's current revision, title, status and sponsor.",
@@ -1712,7 +1714,7 @@ public static class OpenApiDocument
     private static JsonObject EventEnvelopeSchema()
     {
         JsonObject envelope = Object(("format", "string"), ("key", "string"), ("cursor", "string"), ("kind", "string"), ("change", "string"), ("at", "string"),
-            ("subject", "object"), ("sources", "array"), ("to", "string"), ("category", "string"));
+            ("subject", "object"), ("sources", "array"), ("to", "string"), ("category", "string"), ("occurrence", "string"));
         envelope["required"] = new JsonArray("format", "key", "cursor", "kind", "change", "at", "subject", "sources");
         envelope["description"] = "vericairn.event/1: a hint, never authority, carrying no body, title, summary, path, secret or command.";
         envelope["properties"]!["format"]!["enum"] = new JsonArray(EventVocabulary.Format);

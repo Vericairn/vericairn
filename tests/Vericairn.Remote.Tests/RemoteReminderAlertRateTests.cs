@@ -251,7 +251,7 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                 await stream.Writer.WriteAsync(new("second", LiveEvent(phone, 200, "incident")));
                 Assert.Equal(Key(200), await presenter.NextAsync());
                 Assert.DoesNotContain(connections.LoadPhoneAlertTimes(phone), at => at == clock.Now);
-                Assert.Equal("first", connections.LoadNotificationCheckpoint(phone));
+                Assert.Equal("second", connections.LoadNotificationCheckpoint(phone));
 
                 clock.Elapse(early);
                 for (int id = 101; id < 101 + limit; id++)
@@ -303,7 +303,7 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                 await stream.Writer.WriteAsync(new("sentinel", LiveEvent(phone, 200, "incident")));
                 Assert.Equal(Key(200), await presenter.NextAsync());
                 Assert.Contains(model.Notifications, item => item.Key == Key(99));
-                Assert.Equal("first", connections.LoadNotificationCheckpoint(phone));
+                Assert.Equal("sentinel", connections.LoadNotificationCheckpoint(phone));
 
                 if (acknowledged)
                     connections.NotificationAttention = connections.NotificationAttention with
@@ -412,18 +412,23 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
             DateTimeOffset sent = new TestClock().Now;
             original.SavePhoneAlertTimes(connection, [sent]);
             original.SavePhoneAlertTimes(connection, [sent.AddSeconds(1)], breakthrough: true);
+            var queued = new RemotePendingPhoneAlert(Key(1), "queued-occurrence", "information", null, JournalOccurrence: true);
+            original.SavePendingPhoneAlerts(connection, [queued]);
 
             var restarted = new LocalNetworkConnections(home.FullName, keys);
             Assert.Equal([sent], restarted.LoadPhoneAlertTimes(connection));
             RuntimeConnection replaced = connection with { Id = Ulid.NewUlid().Value, Device = Ulid.NewUlid().Value };
             Assert.Equal([sent], restarted.LoadPhoneAlertTimes(replaced));
             Assert.Equal([sent.AddSeconds(1)], restarted.LoadPhoneAlertTimes(replaced, breakthrough: true));
+            Assert.Equal([queued], restarted.LoadPendingPhoneAlerts(connection));
+            Assert.Empty(restarted.LoadPendingPhoneAlerts(replaced));
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection with { Principal = estate.BuilderId }, breakthrough: true));
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection with { Principal = estate.BuilderId }));
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection with { Estate = Ulid.NewUlid().Value }));
             restarted.SignOut();
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection));
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection, breakthrough: true));
+            Assert.Empty(restarted.LoadPendingPhoneAlerts(connection));
         }
         finally { home.Delete(recursive: true); }
     }

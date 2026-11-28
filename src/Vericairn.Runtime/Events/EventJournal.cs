@@ -290,6 +290,45 @@ internal sealed class EventJournal : IDisposable
         }
     }
 
+    /// <summary>Whether a newer occurrence replaces this Remote journal notice.</summary>
+    internal bool HasNewerNotice(JournalEntry entry)
+    {
+        lock (sync)
+        {
+            if (disposed) return false;
+
+            var notice = RemoteNoticeIdentity.Of(entry.Kind, entry.Subject, entry.Category!, entry.Key, entry.ProjectionItem);
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT 1 FROM events
+                WHERE position > $after AND json_extract(entry, '$.to') = $to
+                    AND json_extract(entry, '$.kind') = $kind
+                    AND json_extract(entry, '$.subject.type') = $type
+                    AND COALESCE(json_extract(entry, '$.projectionItem'), json_extract(entry, '$.subject.id')) = $id
+                    AND json_extract(entry, '$.category') = $category
+                    AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                UNION ALL
+                SELECT 1 FROM events
+                WHERE $legacy = 1 AND position > $after AND json_extract(entry, '$.predecessorKey') = $key
+                    AND json_extract(entry, '$.to') = $to
+                    AND json_extract(entry, '$.kind') = $kind
+                    AND json_extract(entry, '$.subject.type') = $type
+                    AND json_extract(entry, '$.category') = $category
+                    AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                LIMIT 1;
+                """;
+            command.Parameters.AddWithValue("$after", entry.Position);
+            command.Parameters.AddWithValue("$legacy", entry.ProjectionItem is null ? 1 : 0);
+            command.Parameters.AddWithValue("$key", entry.Key);
+            command.Parameters.AddWithValue("$to", entry.To!);
+            command.Parameters.AddWithValue("$kind", notice.Kind);
+            command.Parameters.AddWithValue("$type", notice.Type);
+            command.Parameters.AddWithValue("$id", notice.Id);
+            command.Parameters.AddWithValue("$category", notice.Category);
+            return command.ExecuteScalar() is not null;
+        }
+    }
+
     /// <summary>Reads retained admission events from the serving runtime's open journal.</summary>
     internal IReadOnlyList<JournalEntry> ReadAdmissionObservations(IReadOnlyList<string> admissionIds)
     {
@@ -605,13 +644,14 @@ internal sealed class EventJournal : IDisposable
                     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                     CREATE TABLE events (position INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, key TEXT NOT NULL, entry TEXT NOT NULL);
                     CREATE INDEX events_key ON events (key);
-                    CREATE INDEX events_stamp ON events (stamp);
                     CREATE TABLE observed (id TEXT PRIMARY KEY);
                     CREATE TABLE baselines (projection TEXT NOT NULL, item TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (projection, item));
                     CREATE TABLE projections (projection TEXT PRIMARY KEY, used INTEGER NOT NULL);
                     """;
                 create.ExecuteNonQuery();
             }
+
+            Index(connection);
 
             byte[] epoch = RandomNumberGenerator.GetBytes(EpochBytes);
             byte[] secret = RandomNumberGenerator.GetBytes(32);
@@ -824,7 +864,16 @@ internal sealed class EventJournal : IDisposable
     private static void Index(SqliteConnection connection)
     {
         using SqliteCommand index = connection.CreateCommand();
-        index.CommandText = "CREATE INDEX IF NOT EXISTS events_stamp ON events (stamp);";
+        index.CommandText = """
+            CREATE INDEX IF NOT EXISTS events_stamp ON events (stamp);
+            CREATE INDEX IF NOT EXISTS events_notice ON events (
+                json_extract(entry, '$.to'), json_extract(entry, '$.kind'),
+                json_extract(entry, '$.subject.type'), COALESCE(json_extract(entry, '$.projectionItem'), json_extract(entry, '$.subject.id')),
+                json_extract(entry, '$.category'), position)
+            WHERE json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged');
+            CREATE INDEX IF NOT EXISTS events_notice_predecessor ON events (json_extract(entry, '$.predecessorKey'), position)
+                WHERE json_extract(entry, '$.predecessorKey') IS NOT NULL;
+            """;
         index.ExecuteNonQuery();
     }
 

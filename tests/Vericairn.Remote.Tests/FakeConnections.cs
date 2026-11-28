@@ -34,6 +34,11 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public Exception? PairFailure { get; set; }
 
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
+    public Func<RuntimeConnection, string, string, bool>? CurrentPhoneNotification { get; set; }
+
+    public Task<bool> PhoneNotificationIsCurrentAsync(RuntimeConnection connection, string key, string occurrence, CancellationToken cancellationToken) =>
+        Task.FromResult(CurrentPhoneNotification?.Invoke(connection, key, occurrence) ?? true);
+
     public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
     public LocalNetworkConnections? PhoneNotifications { get; set; }
     public EventEnvelope? EventToRetrieve { get; set; }
@@ -74,6 +79,12 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         PhoneNotifications?.SaveNotificationCheckpoint(connection, cursor);
         notificationCheckpoints[connection.Id] = cursor;
     }
+
+    public IReadOnlyList<RemotePendingPhoneAlert> LoadPendingPhoneAlerts(RuntimeConnection connection) =>
+        PhoneNotifications?.LoadPendingPhoneAlerts(connection) ?? [];
+
+    public void SavePendingPhoneAlerts(RuntimeConnection connection, IReadOnlyList<RemotePendingPhoneAlert> alerts) =>
+        PhoneNotifications?.SavePendingPhoneAlerts(connection, alerts);
 
     public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
         PhoneNotifications?.LoadRecentPhoneNotifications(connection) ?? recentNotifications.GetValueOrDefault(connection.Id, []);

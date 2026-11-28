@@ -46,3 +46,6 @@ public sealed class RemoteNotificationCategory(string category, bool enabled) : 
     /// <summary>Whether Remote follows this category.</summary>
     public bool Selected { get => selected; set => Set(ref selected, value); }
 }
+
+/// <summary>An alert this pairing received but is still waiting to post under the phone's allowance.</summary>
+public sealed record RemotePendingPhoneAlert(string Key, string Occurrence, string Category, WindowReminder? Reminder, bool JournalOccurrence);

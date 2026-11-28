@@ -11,7 +11,6 @@ public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
-    private sealed record PendingPhoneAlert(string Key, string Occurrence, string Category, WindowReminder? Reminder, bool JournalOccurrence);
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
@@ -256,7 +255,8 @@ public sealed partial class RemoteViewModel
         await Task.Yield();
         CancellationToken cancellationToken = watch.Token;
         var seen = new Dictionary<(string Key, string Occurrence), DateTimeOffset>();
-        var pending = new List<PendingPhoneAlert>();
+        var pending = new List<RemotePendingPhoneAlert>();
+        bool pendingSaved = false;
         Task? followAllowance = null;
         CancellationTokenSource? allowanceDelay = null;
         string? streamCursor = savedCursor;
@@ -279,6 +279,16 @@ public sealed partial class RemoteViewModel
             DateTimeOffset loadedAt = clock.GetUtcNow();
             List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : LoadPhoneAlerts(estate.Connection, loadedAt, breakthrough: false);
             List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : LoadPhoneAlerts(estate.Connection, loadedAt, breakthrough: true);
+            if (presenter is not null)
+            {
+                IReadOnlyList<RemotePendingPhoneAlert> restored = connections.LoadPendingPhoneAlerts(estate.Connection);
+                pendingSaved = restored.Count > 0;
+                pending.AddRange(restored.Where(alert => preferences.Categories.Contains(alert.Category, StringComparer.Ordinal) &&
+                    !replay.Contains((alert.Key, alert.Occurrence)) &&
+                    !recent.Any(receipt => receipt.Key == alert.Key && receipt.Occurrence == alert.Occurrence && receipt.ExpiresAt > loadedAt)));
+                if (pending.Count != restored.Count) SavePending();
+                if (pending.Count > 0) followAllowance = FollowPhoneAllowanceAsync();
+            }
             observeActiveAllowance = now =>
             {
                 ClampFutureAlerts(estate.Connection, ordinaryAlerts, now, breakthrough: false);
@@ -339,7 +349,10 @@ public sealed partial class RemoteViewModel
                         if (notice is { Kind: "due", Change: "cleared", Subject.Type: "reminder-missed" })
                         {
                             if (pending.RemoveAll(alert => alert.Key == notice.Key && alert.Reminder is not null) > 0)
+                            {
+                                if (pendingSaved) SavePending();
                                 allowanceDelay?.Cancel();
+                            }
                             RemoveReminderRow(notice.Key);
                         }
                         else if (notice.Kind == "due")
@@ -369,11 +382,19 @@ public sealed partial class RemoteViewModel
 
             void SaveCheckpoint()
             {
-                // After a restart the runtime can replay a notice that had to wait for the phone's allowance.
-                if (pending.Count != 0 || streamCursor is null || streamCursor == savedCursor) return;
+                if (streamCursor is null || streamCursor == savedCursor) return;
+                // Retain alerts before advancing past them. A crash between the writes can replay an already queued occurrence.
+                SavePending();
                 connections.SaveNotificationCheckpoint(estate.Connection, streamCursor);
                 savedCursor = streamCursor;
                 replay.Clear();
+            }
+
+            void SavePending()
+            {
+                if (!pendingSaved && pending.Count == 0) return;
+                connections.SavePendingPhoneAlerts(estate.Connection, pending);
+                pendingSaved = pending.Count > 0;
             }
 
             void ReconcileReminders(AttentionResponse attention)
@@ -388,7 +409,10 @@ public sealed partial class RemoteViewModel
                     var deliverable = attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
                         .Select(item => item.Reminder!.EventKey).ToHashSet(StringComparer.Ordinal);
                     if (pending.RemoveAll(alert => alert.Reminder is not null && !deliverable.Contains(alert.Key)) > 0)
+                    {
+                        if (pendingSaved) SavePending();
                         allowanceDelay?.Cancel();
+                    }
                 }
                 var current = reminders.Select(reminder => reminder.EventKey).ToHashSet(StringComparer.Ordinal);
                 RemoteNotification[] remaining = Notifications.Where(item => !item.Reminder || current.Contains(item.Key)).ToArray();
@@ -430,7 +454,7 @@ public sealed partial class RemoteViewModel
                     recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
                     return;
 
-                var alert = new PendingPhoneAlert(key, occurrence, category, reminder, journalOccurrence);
+                var alert = new RemotePendingPhoneAlert(key, occurrence, category, reminder, journalOccurrence);
                 bool breakthrough = IsBreakthrough(category);
                 bool post = presenter is not null && !pending.Any(item => IsBreakthrough(item.Category) == breakthrough) &&
                     TimeUntilPhoneAlertSlot(now, breakthrough) <= TimeSpan.Zero;
@@ -471,10 +495,10 @@ public sealed partial class RemoteViewModel
                 }
             }
 
-            bool ClaimReminder(PendingPhoneAlert alert) =>
+            bool ClaimReminder(RemotePendingPhoneAlert alert) =>
                 alert.Reminder is null || connections.RememberReminder(estate.Connection, alert.Reminder);
 
-            void PostPhoneAlert(PendingPhoneAlert alert, DateTimeOffset now, bool breakthrough)
+            void PostPhoneAlert(RemotePendingPhoneAlert alert, DateTimeOffset now, bool breakthrough)
             {
                 List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
                 alerts.Add(now);
@@ -489,7 +513,7 @@ public sealed partial class RemoteViewModel
                 {
                     if (replay.Count == EventVocabulary.JournalCapacity)
                         throw new InvalidDataException("The notification stream did not advance its checkpoint.");
-                    // Keep receipts under the saved checkpoint while waiting for the phone allowance.
+                    // Keep receipts for journal occurrences that may replay from the saved checkpoint.
                     connections.RememberPhoneNotificationReplay(estate.Connection, savedCursor, receipt, replay.Count == 0);
                     replay.Add((alert.Key, alert.Occurrence));
                 }
@@ -527,7 +551,7 @@ public sealed partial class RemoteViewModel
                                 throw new InvalidOperationException("No checked reminder state was returned.");
                             var current = attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
                                 .Select(item => (item.Reminder!.EventKey, item.Reminder.Occurrence)).ToHashSet();
-                            foreach (PendingPhoneAlert alert in readyReminders)
+                            foreach (RemotePendingPhoneAlert alert in readyReminders)
                             {
                                 if (current.Contains((alert.Key, alert.Occurrence))) continue;
                                 if (pending.Remove(alert)) RemoveReminderRow(alert.Key);
@@ -535,17 +559,36 @@ public sealed partial class RemoteViewModel
                             now = clock.GetUtcNow();
                         }
 
-                        foreach (PendingPhoneAlert alert in pending.OrderByDescending(item => item.Reminder?.Kind == "reminder-missed").ToArray())
+                        foreach (RemotePendingPhoneAlert alert in pending.OrderByDescending(item => item.Reminder?.Kind == "reminder-missed").ToArray())
                         {
                             if (!IsCurrentWatch()) return;
                             if (alert.Reminder is not null && !readyReminders.Contains(alert)) continue;
                             bool breakthrough = IsBreakthrough(alert.Category);
                             if (TimeUntilPhoneAlertSlot(now, breakthrough) > TimeSpan.Zero) continue;
+                            if (alert.Reminder is null)
+                            {
+                                bool current = await connections.PhoneNotificationIsCurrentAsync(estate.Connection, alert.Key,
+                                    alert.Occurrence, cancellationToken).ConfigureAwait(true);
+                                if (!IsCurrentWatch()) return;
+                                if (!pending.Contains(alert)) continue;
+                                if (!current)
+                                {
+                                    pending.Remove(alert);
+                                    Notifications = Notifications.Where(item => item.Key != alert.Key || item.Occurrence != alert.Occurrence).ToArray();
+                                    if (SelectedNotification is { } selected && selected.Key == alert.Key && selected.Occurrence == alert.Occurrence)
+                                        SelectedNotification = null;
+                                    continue;
+                                }
+
+                                now = clock.GetUtcNow();
+                                breakthrough = IsBreakthrough(alert.Category);
+                                if (TimeUntilPhoneAlertSlot(now, breakthrough) > TimeSpan.Zero) continue;
+                            }
                             if (ClaimReminder(alert)) PostPhoneAlert(alert, now, breakthrough);
                             pending.Remove(alert);
                         }
 
-                        SaveCheckpoint();
+                        if (pendingSaved) SavePending();
                     }
                 }
                 catch (Exception exception)
