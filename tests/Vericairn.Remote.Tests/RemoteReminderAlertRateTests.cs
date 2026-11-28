@@ -353,6 +353,9 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                     case "load":
                         model.Selected = null;
                         model = new RemoteViewModel(connections, clock, presenter);
+                        // A launch without runtime access must already have clamped the saved allowances.
+                        Assert.All(connections.LoadPhoneAlertTimes(phone), at => Assert.Equal(clock.Now, at));
+                        Assert.Equal(clock.Now, Assert.Single(connections.LoadPhoneAlertTimes(phone, breakthrough: true)));
                         await model.RefreshCommand.ExecuteAsync();
                         stream = await OpenedAsync();
                         break;

@@ -103,6 +103,7 @@ public sealed partial class RemoteViewModel : Observable
         selected = Estates.FirstOrDefault();
         RestoreDecisions();
         ChangeNotificationAccount();
+        ObserveNotificationClockChange();
         Show(selected);
     }
 
