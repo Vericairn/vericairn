@@ -66,7 +66,7 @@ public sealed partial class EstateService
             HashSet<string> existing = previous is null ? [] : FlowRuns.Items(model, previous, field).ToHashSet(StringComparer.Ordinal);
             // Leave malformed fields to the ordinary validator.
             if (names.Length != list.Count || names.Any(name => !Patterns.Slug.IsMatch(name)
-                    || name.Length > FlowRuns.MaxInstanceNameLength && !(previous is { Signatures.Count: > 0 } && existing.Contains(name)))
+                    || name.Length > FlowRuns.MaxInstanceNameLength && !existing.Contains(name))
                 || names.Distinct(StringComparer.Ordinal).Count() != list.Count)
                 continue;
             int ordinal = 0;

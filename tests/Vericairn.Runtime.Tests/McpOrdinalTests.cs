@@ -119,6 +119,23 @@ public sealed class McpOrdinalTests
         Assert.True(model.IsCurrent(model.ById[original]));
     }
 
+    [Fact]
+    public void AnOutsideDerivedRevisionRetainsAnUnsignedGoalsLongNameAndAllocatesNewOrdinals()
+    {
+        using var fixture = new FlowFixture(run: false);
+        string legacy = new('a', 100);
+        JsonObject body = fixture.GoalBody(tracks: new JsonArray(legacy));
+        RecordEnvelope original = fixture.Policies.Add("goal", body, sign: false);
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        using IDisposable mcp = service.ForMcpRequest();
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray(legacy, "caller-selected-track");
+
+        RecordWritten written = RunEstate.Ok(service.GoalPropose(new(original.By, PolicyFixture.Element(body), original.Id)));
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.Equal([legacy, "item-1"], FlowRuns.Items(model, model.ById[written.Id], "tracks"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

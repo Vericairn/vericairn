@@ -25,22 +25,28 @@ public class FlowItemTests
     {
         using var fixture = new FlowFixture(run: false);
         JsonObject body = fixture.GoalBody(tracks: new JsonArray(new string('a', length)));
-        RecordEnvelope goal = fixture.Estate.Add("goal", fixture.Estate.OperatorId, body.ToJsonString());
-        EstateModel model = fixture.Estate.Load();
+        var draft = new RecordDraft("goal", fixture.Estate.OperatorId, PolicyFixture.Element(body), Format: fixture.Estate.RecordFormat);
+        FindingList findings = EstateLoader.CheckRecordBody(fixture.Estate.Load(), RecordAuthor.Create(draft).Envelope);
 
-        Assert.Equal(rejected, model.Findings.Any(finding => finding.Code == "body.length"
-            && finding.Location.StartsWith(goal.ExpectedPath + "#body.plan.flow.subject.tracks", StringComparison.Ordinal)));
+        Assert.Equal(rejected, findings.HasErrors);
+        Assert.Equal(rejected, findings.Any(finding => finding.Code == "body.length"
+            && finding.Location.EndsWith("#body.plan.flow.subject.tracks[0]", StringComparison.Ordinal)));
     }
 
-    [Fact]
-    public void AStoredSignedLongNameCanBeReadAndRetainedButCannotBeAddedToADraft()
+    [Theory]
+    [InlineData(25, false)]
+    [InlineData(100, false)]
+    [InlineData(25, true)]
+    [InlineData(100, true)]
+    public void AStoredLongNameCanBeReadAndRetainedButCannotBeAddedToADraft(int length, bool withSignature)
     {
         using var fixture = new FlowFixture(run: false);
-        string legacy = new('a', 25);
+        string legacy = new('a', length);
         JsonObject body = fixture.GoalBody(tracks: new JsonArray(legacy));
-        RecordEnvelope goal = fixture.Estate.Add("goal", fixture.Estate.OperatorId, body.ToJsonString(), signer: fixture.Policies.OperatorSigner);
+        RecordEnvelope goal = fixture.Policies.Add("goal", body, sign: withSignature);
         EstateModel model = fixture.Estate.Load();
-        Assert.DoesNotContain(model.Findings, finding => finding.Severity == Severity.Error && finding.Location.StartsWith(goal.ExpectedPath, StringComparison.Ordinal));
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.True(model.Counts(goal));
         Assert.Equal([legacy], FlowRuns.Items(model, model.ById[goal.Id], "tracks"));
 
         var draft = new RecordDraft("goal", goal.By, PolicyFixture.Element(body), Supersedes: goal.Id, Format: goal.Format);
