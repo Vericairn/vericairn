@@ -11,8 +11,7 @@ public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
-    // Receipt-time jitter can make the runtime's next batch reach the phone a little early.
-    private static readonly TimeSpan PhoneAlertWindow = EventVocabulary.RemoteNoticeWindow - TimeSpan.FromMilliseconds(100);
+    private sealed record PendingPhoneAlert(string Key, string Occurrence, string Category, WindowReminder? Reminder, bool JournalOccurrence);
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
@@ -189,6 +188,11 @@ public sealed partial class RemoteViewModel
         await Task.Yield();
         CancellationToken cancellationToken = watch.Token;
         var seen = new Dictionary<(string Key, string Occurrence), DateTimeOffset>();
+        var pending = new List<PendingPhoneAlert>();
+        Task? followAllowance = null;
+        CancellationTokenSource? allowanceDelay = null;
+        string? streamCursor = savedCursor;
+        var replay = new HashSet<(string Key, string Occurrence)>();
         bool deliveryUnavailable = false;
         bool historyReset = false;
         string backlogMessage = string.Empty;
@@ -196,11 +200,9 @@ public sealed partial class RemoteViewModel
         {
             if (!IsCurrentWatch()) return;
             List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection, out historyReset).ToList();
-            string? replayCheckpoint = savedCursor;
-            var replay = new HashSet<(string Key, string Occurrence)>();
-            if (replayCheckpoint is not null)
+            if (savedCursor is not null)
             {
-                IReadOnlyList<RemoteNotificationReceipt> restored = connections.LoadPhoneNotificationReplay(estate.Connection, replayCheckpoint, out bool repaired);
+                IReadOnlyList<RemoteNotificationReceipt> restored = connections.LoadPhoneNotificationReplay(estate.Connection, savedCursor, out bool repaired);
                 foreach (RemoteNotificationReceipt receipt in restored)
                     replay.Add((receipt.Key, receipt.Occurrence));
                 historyReset |= repaired;
@@ -216,7 +218,8 @@ public sealed partial class RemoteViewModel
                 if (!IsCurrentWatch()) return;
                 if (attention.Principal != estate.Connection.Principal) throw new InvalidOperationException("Notification attention belongs to another principal.");
                 ShowReminders(attention);
-                cursor = attention.EventsCursor;
+                cursor = streamCursor = attention.EventsCursor;
+                SaveCheckpoint();
             }
             else if (observed?.Principal == estate.Connection.Principal)
             {
@@ -254,20 +257,12 @@ public sealed partial class RemoteViewModel
                         if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
                             throw new InvalidOperationException("No current notification cursor was returned.");
                         seen.Clear();
-                        replay.Clear();
-                        replayCheckpoint = attention.EventsCursor;
                         ShowReminders(attention);
-                        cursor = savedCursor = attention.EventsCursor;
-                        connections.SaveNotificationCheckpoint(estate.Connection, cursor);
+                        cursor = streamCursor = attention.EventsCursor;
+                        SaveCheckpoint();
                         backlogMessage = string.Empty;
                         reset = true;
                         break;
-                    }
-
-                    if (replayCheckpoint != item.Cursor)
-                    {
-                        replay.Clear();
-                        replayCheckpoint = item.Cursor;
                     }
 
                     if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
@@ -275,8 +270,9 @@ public sealed partial class RemoteViewModel
                     {
                         if (notice is { Kind: "due", Change: "cleared", Subject.Type: "reminder-missed" })
                         {
-                            Notifications = Notifications.Where(item => item.Key != notice.Key).ToArray();
-                            if (SelectedNotification?.Key == notice.Key) SelectedNotification = null;
+                            if (pending.RemoveAll(alert => alert.Key == notice.Key && alert.Reminder is not null) > 0)
+                                allowanceDelay?.Cancel();
+                            RemoveReminderRow(notice.Key);
                         }
                         else if (notice.Kind == "due")
                         {
@@ -291,20 +287,26 @@ public sealed partial class RemoteViewModel
                         }
                     }
 
-                    if (savedCursor != item.Cursor)
-                    {
-                        // An id-only checkpoint closes the replay interval. Until then events can repeat on reconnect.
-                        if (item.Event is null) seen.Clear();
-                        connections.SaveNotificationCheckpoint(estate.Connection, item.Cursor);
-                        savedCursor = item.Cursor;
-                    }
+                    // An id-only checkpoint closes the replay interval. Until then events can repeat on reconnect.
+                    if (streamCursor != item.Cursor && item.Event is null) seen.Clear();
+                    streamCursor = item.Cursor;
+                    SaveCheckpoint();
                 }
 
                 if (!reset) break;
             }
 
-            if (notificationWatch == watch)
-                ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
+            if (followAllowance is not null) await followAllowance.ConfigureAwait(true);
+            if (IsCurrentWatch()) ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
+
+            void SaveCheckpoint()
+            {
+                // After a restart the runtime can replay a notice that had to wait for the phone's allowance.
+                if (pending.Count != 0 || streamCursor is null || streamCursor == savedCursor) return;
+                connections.SaveNotificationCheckpoint(estate.Connection, streamCursor);
+                savedCursor = streamCursor;
+                replay.Clear();
+            }
 
             void ReconcileReminders(AttentionResponse attention)
             {
@@ -312,11 +314,24 @@ public sealed partial class RemoteViewModel
                 if (string.IsNullOrEmpty(attention.EventsCursor)) return;
                 WindowReminder[] reminders = attention.Items.Select(item => item.Reminder).OfType<WindowReminder>().ToArray();
                 connections.PruneReminderClaims(estate.Connection, reminders, clock.GetUtcNow());
+                if (pending.Any(alert => alert.Reminder is not null))
+                {
+                    var deliverable = attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
+                        .Select(item => item.Reminder!.EventKey).ToHashSet(StringComparer.Ordinal);
+                    if (pending.RemoveAll(alert => alert.Reminder is not null && !deliverable.Contains(alert.Key)) > 0)
+                        allowanceDelay?.Cancel();
+                }
                 var current = reminders.Select(reminder => reminder.EventKey).ToHashSet(StringComparer.Ordinal);
                 RemoteNotification[] remaining = Notifications.Where(item => !item.Reminder || current.Contains(item.Key)).ToArray();
                 if (remaining.Length == Notifications.Count) return;
                 Notifications = remaining;
                 if (SelectedNotification is { } selected && !remaining.Contains(selected)) SelectedNotification = null;
+            }
+
+            void RemoveReminderRow(string key)
+            {
+                Notifications = Notifications.Where(item => item.Key != key).ToArray();
+                if (SelectedNotification?.Key == key) SelectedNotification = null;
             }
 
             void ShowReminders(AttentionResponse attention, string? key = null)
@@ -342,11 +357,15 @@ public sealed partial class RemoteViewModel
             {
                 DateTimeOffset now = clock.GetUtcNow();
                 bool shown = seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now;
-                if ((journalOccurrence && replay.Contains((key, occurrence))) || (shown && reminder is null) || recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
+                if ((journalOccurrence && replay.Contains((key, occurrence))) || (shown && reminder is null) ||
+                    recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
                     return;
 
-                var slot = presenter is null ? null : AvailablePhoneAlertSlot(category, now);
-                if (slot is not null && reminder is not null && !connections.RememberReminder(estate.Connection, reminder)) return;
+                var alert = new PendingPhoneAlert(key, occurrence, category, reminder, journalOccurrence);
+                bool breakthrough = IsBreakthrough(category);
+                bool post = presenter is not null && !pending.Any(item => IsBreakthrough(item.Category) == breakthrough) &&
+                    TimeUntilPhoneAlertSlot(now, breakthrough) <= TimeSpan.Zero;
+                if (post && !ClaimReminder(alert)) return;
 
                 DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
                 if (!shown)
@@ -369,35 +388,120 @@ public sealed partial class RemoteViewModel
                             catchUp.Add(item);
                     }
                 }
-                if (presenter is null || slot is not { } available) return;
-                available.Alerts.Add(now);
-                connections.SavePhoneAlertTimes(estate.Connection, available.Alerts, available.Breakthrough);
+                if (post)
+                    PostPhoneAlert(alert, now, breakthrough);
+                else if (presenter is not null && catchUp is null && !pending.Any(item => item.Key == key && item.Occurrence == occurrence))
+                {
+                    if (pending.Count >= EventVocabulary.JournalCapacity)
+                        throw new InvalidDataException("Too many notifications are waiting for a phone alert.");
+                    pending.Add(alert);
+                    if (followAllowance is null || followAllowance.IsCompleted)
+                        followAllowance = FollowPhoneAllowanceAsync();
+                    else
+                        allowanceDelay?.Cancel();
+                }
+            }
+
+            bool ClaimReminder(PendingPhoneAlert alert) =>
+                alert.Reminder is null || connections.RememberReminder(estate.Connection, alert.Reminder);
+
+            void PostPhoneAlert(PendingPhoneAlert alert, DateTimeOffset now, bool breakthrough)
+            {
+                List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
+                alerts.Add(now);
+                connections.SavePhoneAlertTimes(estate.Connection, alerts, breakthrough);
                 recent.RemoveAll(receipt => receipt.ExpiresAt <= now);
                 if (recent.Count == RemoteNotificationReceipt.Limit) recent.RemoveAt(0);
-                var receipt = new RemoteNotificationReceipt(key, occurrence, expiresAt);
+                var receipt = new RemoteNotificationReceipt(alert.Key, alert.Occurrence, now + RemoteNotificationReceipt.Retention);
                 recent.Add(receipt);
-                var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
+                var tap = new RemoteNotificationTap(alert.Key, Guid.NewGuid().ToString("N"));
                 connections.RememberPhoneNotification(estate.Connection, tap, recent);
-                if (journalOccurrence && replayCheckpoint is not null)
+                if (alert.JournalOccurrence && savedCursor is not null)
                 {
                     if (replay.Count == EventVocabulary.JournalCapacity)
                         throw new InvalidDataException("The notification stream did not advance its checkpoint.");
-                    // The runtime can replay this occurrence while its checkpoint holds, even after the recent receipt ages out.
-                    connections.RememberPhoneNotificationReplay(estate.Connection, replayCheckpoint, receipt, replay.Count == 0);
-                    replay.Add((key, occurrence));
+                    // Keep receipts under the saved checkpoint while waiting for the phone allowance.
+                    connections.RememberPhoneNotificationReplay(estate.Connection, savedCursor, receipt, replay.Count == 0);
+                    replay.Add((alert.Key, alert.Occurrence));
                 }
-                presenter.Show(tap);
+                presenter!.Show(tap);
             }
 
-            (List<DateTimeOffset> Alerts, bool Breakthrough)? AvailablePhoneAlertSlot(string category, DateTimeOffset now)
+            async Task FollowPhoneAllowanceAsync()
+            {
+                await Task.Yield();
+                try
+                {
+                    while (IsCurrentWatch() && pending.Count > 0)
+                    {
+                        DateTimeOffset now = clock.GetUtcNow();
+                        TimeSpan delay = pending.Select(alert => IsBreakthrough(alert.Category)).Distinct()
+                            .Min(breakthrough => TimeUntilPhoneAlertSlot(now, breakthrough));
+                        if (delay > TimeSpan.Zero)
+                        {
+                            using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            allowanceDelay = wake;
+                            try { await Task.Delay(delay, clock, wake.Token).ConfigureAwait(true); }
+                            catch (OperationCanceledException) when (wake.IsCancellationRequested) { }
+                            finally { allowanceDelay = null; }
+                            continue;
+                        }
+
+                        var readyReminders = pending.Where(alert => alert.Reminder is not null &&
+                            TimeUntilPhoneAlertSlot(now, IsBreakthrough(alert.Category)) <= TimeSpan.Zero).ToHashSet();
+                        if (readyReminders.Count > 0)
+                        {
+                            // A reminder may be settled, acknowledged or withdrawn while waiting for a slot.
+                            AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
+                            if (!IsCurrentWatch()) return;
+                            if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
+                                throw new InvalidOperationException("No checked reminder state was returned.");
+                            var current = attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
+                                .Select(item => (item.Reminder!.EventKey, item.Reminder.Occurrence)).ToHashSet();
+                            foreach (PendingPhoneAlert alert in readyReminders)
+                            {
+                                if (current.Contains((alert.Key, alert.Occurrence))) continue;
+                                if (pending.Remove(alert)) RemoveReminderRow(alert.Key);
+                            }
+                            now = clock.GetUtcNow();
+                        }
+
+                        foreach (PendingPhoneAlert alert in pending.OrderByDescending(item => item.Reminder?.Kind == "reminder-missed").ToArray())
+                        {
+                            if (!IsCurrentWatch()) return;
+                            if (alert.Reminder is not null && !readyReminders.Contains(alert)) continue;
+                            bool breakthrough = IsBreakthrough(alert.Category);
+                            if (TimeUntilPhoneAlertSlot(now, breakthrough) > TimeSpan.Zero) continue;
+                            if (ClaimReminder(alert)) PostPhoneAlert(alert, now, breakthrough);
+                            pending.Remove(alert);
+                        }
+
+                        SaveCheckpoint();
+                    }
+                }
+                catch (Exception exception)
+                {
+                    if (IsCurrentWatch())
+                    {
+                        ReportFailure(exception);
+                        watch.Cancel();
+                    }
+                }
+            }
+
+            bool IsBreakthrough(string category)
             {
                 IReadOnlyList<string> categories = estate.Observation?.Communication.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough;
-                bool breakthrough = categories.Contains(category, StringComparer.Ordinal);
+                return categories.Contains(category, StringComparer.Ordinal);
+            }
+
+            TimeSpan TimeUntilPhoneAlertSlot(DateTimeOffset now, bool breakthrough)
+            {
                 List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
                 int limit = breakthrough ? EventVocabulary.RemoteBreakthroughNoticesPerWindow : EventVocabulary.RemoteNoticesPerWindow;
                 ClampFutureAlerts(alerts, now, breakthrough);
-                alerts.RemoveAll(at => now - at >= PhoneAlertWindow);
-                return alerts.Count < limit ? (alerts, breakthrough) : null;
+                alerts.RemoveAll(at => now - at >= EventVocabulary.RemoteNoticeWindow);
+                return alerts.Count < limit ? TimeSpan.Zero : EventVocabulary.RemoteNoticeWindow - (now - alerts.Min());
             }
 
             List<DateTimeOffset> LoadPhoneAlerts(DateTimeOffset now, bool breakthrough)
@@ -422,21 +526,25 @@ public sealed partial class RemoteViewModel
         }
         catch (Exception exception)
         {
-            if (notificationWatch == watch && !cancellationToken.IsCancellationRequested)
-            {
-                ClearNotifications();
-                ReportDelivery(exception is NotSupportedException
-                    ? "This runtime does not serve Remote notifications."
-                    : "Notification delivery is unavailable. Refresh to check current access.");
-            }
+            if (IsCurrentWatch()) ReportFailure(exception);
         }
         finally
         {
             if (notificationWatch == watch) notificationWatch = null;
+            watch.Cancel();
+            if (followAllowance is not null) await followAllowance.ConfigureAwait(true);
             watch.Dispose();
         }
 
         bool IsCurrentWatch() => notificationWatch == watch && Selected == estate && !cancellationToken.IsCancellationRequested;
+
+        void ReportFailure(Exception exception)
+        {
+            ClearNotifications();
+            ReportDelivery(exception is NotSupportedException
+                ? "This runtime does not serve Remote notifications."
+                : "Notification delivery is unavailable. Refresh to check current access.");
+        }
 
         void ReportDelivery(string message) => NotificationMessage = historyReset
             ? ReplayHistoryResetMessage + " " + message : message;

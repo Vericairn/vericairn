@@ -60,7 +60,7 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
             live = await NextWatchAsync();
             Assert.Equal(0, newPresenter.Posted.Reader.Count);
 
-            clock.Now += EventVocabulary.RemoteNoticeWindow;
+            clock.Elapse(EventVocabulary.RemoteNoticeWindow);
             await live.WriteAsync(new("open", Event(limit + 5, "information")));
             Assert.Equal(Key(limit + 5), await newPresenter.NextAsync());
             restarted.Selected = null;
@@ -214,8 +214,11 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
         });
     }
 
-    [Fact]
-    public async Task TheNextRuntimeBatchCanArriveFiftyMillisecondsEarly()
+    [Theory]
+    [InlineData(50)]
+    [InlineData(150)]
+    [InlineData(2000)]
+    public async Task AnEarlyRuntimeBatchWaitsForItsPhoneAllowance(int millisecondsEarly)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
@@ -239,13 +242,66 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                     Assert.Equal(Key(id), await presenter.NextAsync());
                 }
 
-                clock.Now += EventVocabulary.RemoteNoticeWindow - TimeSpan.FromMilliseconds(50);
+                TimeSpan early = TimeSpan.FromMilliseconds(millisecondsEarly);
+                clock.Elapse(EventVocabulary.RemoteNoticeWindow - early);
                 for (int id = 101; id < 101 + limit; id++)
-                    await stream.Writer.WriteAsync(new("second", LiveEvent(phone, id, "blocked")));
+                    await stream.Writer.WriteAsync(new("early", LiveEvent(phone, id, "blocked")));
                 await stream.Writer.WriteAsync(new("second", LiveEvent(phone, 200, "incident")));
+                Assert.Equal(Key(200), await presenter.NextAsync());
+                Assert.DoesNotContain(connections.LoadPhoneAlertTimes(phone), at => at == clock.Now);
+                Assert.Equal("first", connections.LoadNotificationCheckpoint(phone));
+
+                clock.Elapse(early);
                 for (int id = 101; id < 101 + limit; id++)
                     Assert.Equal(Key(id), await presenter.NextAsync());
+                Assert.Equal("second", connections.LoadNotificationCheckpoint(phone));
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
+    [Fact]
+    public async Task AQueuedLiveMissAlertsWhenItsPhoneSlotFreesWithoutANewFrame()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", []) { EventsCursor = "current" };
+        var clock = new TestClock();
+        var stream = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => stream.Reader.ReadAllAsync(token);
+
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            try
+            {
+                int limit = EventVocabulary.RemoteNoticesPerWindow;
+                for (int id = 1; id <= limit; id++)
+                {
+                    await stream.Writer.WriteAsync(new("first", LiveEvent(phone, id, "information")));
+                    Assert.Equal(Key(id), await presenter.NextAsync());
+                }
+
+                clock.Elapse(EventVocabulary.RemoteNoticeWindow - TimeSpan.FromSeconds(2));
+                AttentionNotice missed = Due(99, "reminder-missed", "2026-11-23T18:30:00Z");
+                connections.NotificationAttention = connections.NotificationAttention with { Items = [missed] };
+                await stream.Writer.WriteAsync(new("missed", LiveEvent(phone, 99, "blocked") with
+                {
+                    Kind = "due",
+                    Subject = new("reminder-missed", "occurrence-99"),
+                }));
+                await stream.Writer.WriteAsync(new("sentinel", LiveEvent(phone, 200, "incident")));
                 Assert.Equal(Key(200), await presenter.NextAsync());
+                Assert.Contains(model.Notifications, item => item.Key == Key(99));
+
+                clock.Elapse(TimeSpan.FromSeconds(2));
+                Assert.Equal(Key(99), await presenter.NextAsync());
+                Assert.Single(model.Notifications, item => item.Key == Key(99));
                 return true;
             }
             finally { model.Selected = null; }
@@ -306,7 +362,8 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                 Assert.All(connections.LoadPhoneAlertTimes(phone), at => Assert.Equal(clock.Now, at));
                 Assert.All(connections.LoadPhoneAlertTimes(phone, breakthrough: true), at => Assert.Equal(clock.Now, at));
 
-                clock.Now += TimeSpan.FromMinutes(30);
+                clock.Elapse(TimeSpan.FromMinutes(30));
+                Assert.Equal(Key(91), await presenter.NextAsync());
                 await stream.WriteAsync(new("next-window", LiveEvent(phone, 93, "blocked")));
                 await stream.WriteAsync(new("next-window", LiveEvent(phone, 94, "incident")));
                 Assert.Equal(Key(93), await presenter.NextAsync());
@@ -376,7 +433,15 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
 
     private sealed class TestClock : TimeProvider
     {
+        private readonly ClientClock timers = new();
         public DateTimeOffset Now { get; set; } = new(2026, 11, 23, 19, 0, 0, TimeSpan.Zero);
         public override DateTimeOffset GetUtcNow() => Now;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            timers.CreateTimer(callback, state, dueTime, period);
+        public void Elapse(TimeSpan elapsed)
+        {
+            Now += elapsed;
+            timers.Elapse(elapsed);
+        }
     }
 }

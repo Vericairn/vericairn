@@ -171,6 +171,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                 opened.Writer.TryWrite(new(connection.Id, after, arrivals.Writer));
                 return arrivals.Reader.ReadAllAsync(token);
             };
+            var clock = new InspectionClock();
             const string checkpoint = "held-checkpoint";
             var notices = Enumerable.Range(0, 1500).Select(index => Notice($"sha256:{index:x64}", account) with
             {
@@ -180,7 +181,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
             await fixture.UiAsync(async () =>
             {
                 var originalPresenter = new TestPresenter();
-                var original = new RemoteViewModel(connections, presenter: originalPresenter);
+                var original = new RemoteViewModel(connections, clock, originalPresenter);
                 await original.RefreshCommand.ExecuteAsync();
                 OpenedWatch first = await OpenedAsync(opened);
                 await first.Arrivals.WriteAsync(new(checkpoint));
@@ -188,12 +189,13 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                 {
                     await first.Arrivals.WriteAsync(new(checkpoint, notice));
                     Assert.Equal(notice.Key, (await PostedAsync(originalPresenter)).Key);
+                    clock.Advance(TimeSpan.FromSeconds(10));
                 }
                 original.Selected = null;
 
                 connections.PhoneNotifications = new LocalNetworkConnections(home.FullName, keys);
                 var presenter = new TestPresenter();
-                var restarted = new RemoteViewModel(connections, presenter: presenter);
+                var restarted = new RemoteViewModel(connections, clock, presenter);
                 await restarted.RefreshCommand.ExecuteAsync();
                 OpenedWatch next = await OpenedAsync(opened);
                 Assert.Equal(checkpoint, next.After);
