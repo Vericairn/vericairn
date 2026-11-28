@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 
@@ -17,6 +18,43 @@ public sealed class WritePresenceCommandTests
     private static readonly string[] DecisionPaths = ["ship"];
 
     public WritePresenceCommandTests() => _ = CliHarness.BuiltExecutable;
+
+    [Theory]
+    [InlineData("required", false, null)]
+    [InlineData("declared", false, null)]
+    [InlineData("none", false, null)]
+    [InlineData("none", true, null)]
+    [InlineData("none", true, "per-action")]
+    public void CliJudgmentsCheckPairedSignersAndDeviceRequests(string presence, bool authenticateRequest, string? charterPresence)
+    {
+        using var fixture = new OperatorCloseFixture();
+        TestEstate estate = fixture.Estate;
+        RecordEnvelope result = fixture.Add("TEST-1").Result;
+        using var phone = new WritePresenceSigner(estate, fixture.Api, presence, charterPresence, holdKey: !authenticateRequest);
+        Assert.Equal(charterPresence, EstateType.PresencePolicy(estate.Load()));
+        if (authenticateRequest)
+            Assert.False(Assert.Single(fixture.Api.Devices(), d => d.Id == phone.Device).HeldHere);
+
+        // The CLI borrows the runtime that already authenticated the request. Its local file key remains the proposed signer.
+        using var scope = authenticateRequest ? fixture.Api.ForDeviceRequest(phone.Device, phone.PublicKey, "local-network") : null;
+        CliHarness.Outcome outcome = RunWrite(estate, fixture.Api, """{"statement":"Accept the inspected result.","basis":[],"self":false}""",
+            "records", "new", "acceptance", "--by", estate.OperatorId,
+            "--subject", Subject(result), "--body", "-");
+        if (presence == "required")
+        {
+            Assert.True(outcome.Code == 0, outcome.Out + outcome.Err);
+            RecordEnvelope accepted = Assert.Single(estate.Load().OfType("acceptance"));
+            Assert.Equal(phone.Device, Assert.Single(accepted.Signatures).Device);
+            return;
+        }
+
+        Assert.True(outcome.Code != 0, outcome.Out + outcome.Err);
+        JsonElement problem = outcome.Json.GetProperty("problem");
+        Assert.Equal("presence-required", problem.GetProperty("code").GetString());
+        Assert.Contains(authenticateRequest ? fixture.Device! : phone.Device, problem.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Empty(estate.Load().OfType("acceptance"));
+        Assert.Equal(0, phone.Signatures);
+    }
 
     public static TheoryData<string, string> Paths()
     {
@@ -210,16 +248,7 @@ public sealed class WritePresenceCommandTests
     {
         using var signer = new WritePresenceSigner(estate, service, presence);
         HashSet<string> before = [.. estate.Load().Records.Select(record => record.Id)];
-
-        string scratch = CliHarness.TempDirectory("write-presence-input");
-        CliHarness.Outcome outcome;
-        try
-        {
-            if (input is not null)
-                arguments[Array.IndexOf(arguments, "--body") + 1] = CliHarness.WriteJson(scratch, "body.json", input);
-            outcome = CliHarness.RunWithApi(service, null, ["--estate", estate.Root, "--json", .. arguments]);
-        }
-        finally { CliHarness.Delete(scratch); }
+        CliHarness.Outcome outcome = RunWrite(estate, service, input, arguments);
         RecordEnvelope[] written = [.. estate.Load().Records.Where(record => !before.Contains(record.Id))];
 
         if (presence is "required" or "desktop")
@@ -238,5 +267,17 @@ public sealed class WritePresenceCommandTests
         Assert.Contains("verified", problem.GetProperty("message").GetString()!, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(written);
         Assert.Equal(0, signer.Signatures);
+    }
+
+    private static CliHarness.Outcome RunWrite(TestEstate estate, EstateService service, string? input, params string[] arguments)
+    {
+        string scratch = CliHarness.TempDirectory("write-presence-input");
+        try
+        {
+            if (input is not null)
+                arguments[Array.IndexOf(arguments, "--body") + 1] = CliHarness.WriteJson(scratch, "body.json", input);
+            return CliHarness.RunWithApi(service, null, ["--estate", estate.Root, "--json", .. arguments]);
+        }
+        finally { CliHarness.Delete(scratch); }
     }
 }

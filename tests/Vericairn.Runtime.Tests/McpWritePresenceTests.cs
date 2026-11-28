@@ -9,12 +9,55 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
 public sealed class McpWritePresenceTests
 {
+    [Theory]
+    [InlineData("required", false, null)]
+    [InlineData("declared", false, null)]
+    [InlineData("none", false, null)]
+    [InlineData("none", true, null)]
+    [InlineData("none", true, "per-action")]
+    public async Task LocalMcpJudgmentsCheckPairedSignersAndDeviceRequests(string presence, bool authenticateRequest, string? charterPresence)
+    {
+        using var writer = new PromptWriter();
+        AddDocument(writer);
+        using var phone = new WritePresenceSigner(writer.Fixture.Estate, writer.Api, presence, charterPresence, holdKey: !authenticateRequest);
+        Assert.Equal(charterPresence, EstateType.PresencePolicy(writer.Model));
+        if (authenticateRequest)
+            Assert.False(Assert.Single(writer.Api.Devices(), d => d.Id == phone.Device).HeldHere);
+
+        string signer = authenticateRequest
+            ? Assert.Single(writer.Api.Devices(), d => d.Principal == writer.Operator && d.HeldHere).Id
+            : phone.Device;
+        // Exercise the local tool registry with the runtime's authenticated request scope already set.
+        using var scope = authenticateRequest ? writer.Api.ForDeviceRequest(phone.Device, phone.PublicKey, "local-network") : null;
+        var registry = new ToolRegistry(writer.Api, writer.Operator);
+        ToolCallResult response = await registry.CallAsync("document_review", new JsonObject
+        {
+            ["path"] = "docs/guide.md", ["outcome"] = "current", ["summary"] = "Reviewed the guide.",
+        }, TestContext.Current.CancellationToken);
+        Assert.False(response.Unknown, response.Text);
+        WriteOutcome outcome = JsonSerializer.Deserialize<WriteOutcome>(response.Text, ProtocolJson.Options)!;
+        if (presence == "required")
+        {
+            Assert.True(outcome.Ok, outcome.Problem?.Message);
+            var review = Assert.Single(writer.Model.OfType("document-review"));
+            Assert.Equal(signer, Assert.Single(review.Signatures).Device);
+            return;
+        }
+
+        Assert.Equal("presence-required", outcome.Problem?.Code);
+        Assert.Contains(signer, outcome.Problem!.Message, StringComparison.Ordinal);
+        Assert.Null(outcome.Written);
+        Assert.Empty(writer.Model.OfType("document-review"));
+        Assert.Equal(0, phone.Signatures);
+    }
+
     [Theory]
     [InlineData("prompt_use", "required")]
     [InlineData("prompt_use", "desktop")]

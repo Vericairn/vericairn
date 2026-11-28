@@ -11,6 +11,7 @@ using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
@@ -20,9 +21,11 @@ using RequestData = Vericairn.Records.Tests.OperatorRequestTests;
 namespace Vericairn.Daemon.Tests;
 
 [Collection("daemon")]
-public sealed class WritePresenceApiTests
+public sealed partial class WritePresenceApiTests
 {
     private static readonly string[] DecisionEffects = ["The work continues."];
+    private static readonly string[] JudgmentWrites = ["record-decision", "record-acceptance", "work-review", "document-review", "act", "act-dismiss", "answer", "close",
+        "request-done", "request-dismiss", "prompt-answer", "goal-accept", "goal-pause", "goal-evaluate"];
 
     public WritePresenceApiTests() => DaemonTestHome.Ensure();
 
@@ -31,14 +34,45 @@ public sealed class WritePresenceApiTests
         get
         {
             var writes = new TheoryData<string, string>();
-            foreach (string operation in new[] { "record-decision", "record-acceptance", "work-review", "document-review", "act", "act-dismiss", "answer", "close",
-                "request-done", "request-dismiss", "prompt-answer", "goal-accept", "goal-pause", "goal-evaluate" })
+            foreach (string operation in JudgmentWrites)
             {
                 foreach (string presence in new[] { "required", "declared", "none", "desktop" })
                     writes.Add(operation, presence);
             }
             return writes;
         }
+    }
+
+    public static TheoryData<string> DeviceRequestedWrites => new(JudgmentWrites.Where(operation => operation != "goal-pause"));
+
+    [Theory]
+    [MemberData(nameof(DeviceRequestedWrites))]
+    public async Task ThePairedRequestTriggersPresenceWithoutACharterRule(string operation)
+    {
+        using var fixture = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords step = fixture.Add("READY-1");
+        RecordEnvelope ask = OperatorAnswerTests.Ask(fixture, "Continue?", "Continue with the reviewed work.");
+        (string path, object request, string[] recordTypes, HttpStatusCode failureStatus) = Draft(fixture, step, ask, operation);
+        using var phone = new WritePresenceSigner(fixture.Estate, fixture.Api, "none", charterPresence: null, holdKey: false);
+        Assert.Null(EstateType.PresencePolicy(fixture.Estate.Load()));
+        Assert.False(Assert.Single(fixture.Api.Devices(), row => row.Id == phone.Device).HeldHere);
+        string signer = Assert.IsType<string>(fixture.Device);
+        Assert.NotEqual(signer, phone.Device);
+        var requesting = new AuthenticatedDevice(phone.Device, fixture.Estate.OperatorId, phone.PublicKey, LocalNetwork: false);
+        using HttpClient device = Client(fixture.Estate, fixture.Api, requesting);
+        HashSet<string> before = fixture.Estate.Load().Records.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+
+        using JsonDocument refused = await Post(device, path, request, failureStatus);
+
+        AssertOutcome(refused.RootElement, "none", signer);
+        Assert.All(fixture.Estate.Load().Records, record => Assert.Contains(record.Id, before));
+        Assert.Equal(0, phone.Signatures);
+
+        using HttpClient local = Client(fixture.Estate, fixture.Api);
+        using JsonDocument accepted = await Post(local, path, request, HttpStatusCode.OK);
+        RecordEnvelope[] written = fixture.Estate.Load().Records.Where(record => !before.Contains(record.Id)).ToArray();
+        Assert.Equal(recordTypes.Order(), written.Select(record => record.Type).Order());
+        Assert.All(written, record => Assert.Equal(signer, Assert.Single(record.Signatures).Device));
     }
 
     [Theory]

@@ -15,7 +15,7 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-/// <summary>A phone or desktop signer in an estate whose charter requires presence, with only its key available for local writes.</summary>
+/// <summary>A test phone or desktop signer, optionally held by the runtime in an estate with a presence policy.</summary>
 public sealed class WritePresenceSigner : IDisposable
 {
     private static readonly string[] Profiles = ["local-network"];
@@ -24,14 +24,17 @@ public sealed class WritePresenceSigner : IDisposable
     private readonly MemoryKey store;
     private readonly SyntheticAndroidAttestation? attestation;
 
-    public WritePresenceSigner(TestEstate estate, EstateService service, string presence)
+    public WritePresenceSigner(TestEstate estate, EstateService service, string presence, string? charterPresence = "per-signature", bool holdKey = true)
     {
         if (presence == "required") SyntheticAndroidAttestation.RequireNativeTrust();
         this.service = service;
         originalStores = service.KeyStores;
-        JsonObject charter = JsonNode.Parse(estate.Estate.Body.GetRawText())!.AsObject();
-        charter["policies"]!["presence"] = "per-signature";
-        estate.Add("estate", estate.OperatorId, charter.ToJsonString(), supersedes: estate.Estate.Id);
+        if (charterPresence is not null)
+        {
+            JsonObject charter = JsonNode.Parse(estate.Estate.Body.GetRawText())!.AsObject();
+            charter["policies"]!["presence"] = charterPresence;
+            estate.Add("estate", estate.OperatorId, charter.ToJsonString(), supersedes: estate.Estate.Id);
+        }
 
         using var localAuthority = new MemoryKey(Ulid.NewUlid().Value, "file-owner-only");
         if (SignatureChecks.FirstAuthority(estate.Load(), estate.OperatorId) is null)
@@ -53,7 +56,7 @@ public sealed class WritePresenceSigner : IDisposable
             estate.Add("device", estate.OperatorId, desktop.ToJsonString(), id: Device, signer: new StoreSigner(store, Device));
             WriteOutcome admission = service.DeviceAdmit(new(Device, estate.OperatorId, "Enrolled at the desk by the test operator."));
             Assert.True(admission.Ok, admission.Problem?.Message);
-            Select("required");
+            Select("required", holdKey);
             return;
         }
 
@@ -80,13 +83,13 @@ public sealed class WritePresenceSigner : IDisposable
         (WriteOutcome written, WriteOutcome? admitted) = service.PairDevice(plan, Profiles, device, Sign(RecordSigning.Digest(hash)), issuer!, "Test phone pairing.");
         Assert.True(written.Ok, written.Problem?.Message);
         Assert.True(admitted?.Ok, admitted?.Problem?.Message);
-        Select(presence);
+        Select(presence, holdKey);
     }
 
-    private void Select(string presence)
+    private void Select(string presence, bool holdKey)
     {
         Assert.Equal(presence, Assert.Single(service.Devices(), row => row.Id == Device).Presence);
-        service.KeyStores = [store];
+        service.KeyStores = holdKey ? [store] : originalStores;
         store.Signatures = 0;
     }
 
