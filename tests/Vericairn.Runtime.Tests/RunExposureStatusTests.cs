@@ -198,6 +198,88 @@ public sealed class RunExposureStatusTests
         AssertStop(run, request.Id, operation.Id);
     }
 
+    [Theory]
+    [InlineData("request", false)]
+    [InlineData("request", true)]
+    [InlineData("operation", false)]
+    [InlineData("operation", true)]
+    public void DuplicateIdentifiersCannotHideAnExposureStop(string type, bool duplicateRevision)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        RecordEnvelope original = type == "request" ? request : operation;
+        JsonObject body = PolicyFixture.Body(original);
+        if (type == "request") body["why"] = "Fixture request revision.";
+        else body["status"] = "canceled";
+        RecordEnvelope? revision = null;
+        if (duplicateRevision)
+        {
+            run.Estate.SetClock(request.AtTime);
+            revision = run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Id);
+        }
+
+        RecordEnvelope copy = WriteDuplicate(run, revision ?? original, body);
+        EstateModel model = run.Estate.Load();
+        Assert.True(model.IsUnreadable(original.Id));
+        Assert.Equal(2, model.Findings.Count(finding => finding.Code == "record.duplicate-id"));
+        AssertUnreadableStop(run, operation, request);
+
+        if (revision is not null) File.Delete(Path.Combine(run.Estate.Root, revision.ExpectedPath));
+        File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
+        AssertValid(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
+        presence.Write(run, new NewRecordRequest("operator-request-close", request.By,
+            RunEstate.Json("""{"outcome":"done"}"""), Subject(request)));
+        AssertStop(run, null, operation.Id);
+    }
+
+    [Fact]
+    public void AClosureCannotClearAnExposureStopWhileItsOperationLineIsUnreadable()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
+        presence.Write(run, new NewRecordRequest("operator-request-close", request.By,
+            RunEstate.Json("""{"outcome":"done"}"""), Subject(request)));
+        AssertStop(run, null, operation.Id);
+
+        RecordEnvelope copy = WriteDuplicate(run, operation, PolicyFixture.Body(operation));
+        AssertUnreadableStop(run, operation, request);
+
+        File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
+        AssertValid(run);
+        AssertStop(run, null, operation.Id);
+    }
+
+    private static RecordEnvelope WriteDuplicate(RunEstate run, RecordEnvelope original, JsonObject body)
+    {
+        run.Estate.SetClock(original.AtTime.AddMonths(1));
+        return run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Supersedes, id: original.Id);
+    }
+
+    private static void AssertUnreadableStop(RunEstate run, RecordEnvelope operation, RecordEnvelope request)
+    {
+        StatusResponse response = run.Service.Status();
+        JsonElement row = Assert.Single(response.Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Contains("duplicate identifiers", response.Text, StringComparison.OrdinalIgnoreCase);
+        ExposureStopRow status = Assert.IsType<ExposureStopRow>(row.Deserialize<ExposureStopRow>(ProtocolJson.Options));
+        ExposureStopRow listed = Assert.Single(run.Service.Runs().ExposureStops!);
+        foreach (ExposureStopRow stop in new[] { status, listed })
+        {
+            Assert.Equal(new AttentionReference(operation.Type, operation.Id, operation.ComputedHash), stop.Operation);
+            Assert.Equal(new AttentionReference(request.Type, request.Id, request.ComputedHash), stop.Request);
+            Assert.Contains("duplicate identifiers", stop.Reason, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Outward effect", stop.Action);
+            Assert.Equal(JsonValueKind.Null, stop.Exposure.ValueKind);
+        }
+    }
+
     [Fact]
     public void ADuplicateOperationIdentityCannotHideAnExposureStop()
     {
@@ -260,6 +342,11 @@ public sealed class RunExposureStatusTests
         Assert.True(SignatureChecks.IsAuthentic(model, intent));
         Assert.True(SignatureChecks.IsAuthentic(model, opened));
         Assert.Contains(model.Findings, finding => finding.Code == "body.length" && finding.Location.StartsWith(path, StringComparison.Ordinal));
+        AssertStop(run, null, intent.Id);
+
+        RecordEnvelope invalid = invalidRequest ? opened : intent;
+        WriteDuplicate(run, invalid, invalidRequest ? request : operation);
+        Assert.True(run.Estate.Load().IsUnreadable(invalid.Id));
         AssertStop(run, null, intent.Id);
     }
 

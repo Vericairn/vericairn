@@ -88,6 +88,9 @@ public sealed class EstateModel
     /// <summary>From 0.9.4 (FIX-156): every record of <see cref="UnreadableLines"/>, in path order within each line.</summary>
     internal IEnumerable<RecordEnvelope> Unreadable => unreadableLines.SelectMany(line => line);
 
+    /// <summary>Unreadable records that occupy their expected paths. These can provide evidence of an unresolved stop.</summary>
+    internal IReadOnlyList<RecordEnvelope> UnreadableAtExpectedPaths { get; init; } = [];
+
     /// <summary>From 0.9.4 (FIX-156): whether an identifier is that of a record left out of this model as unreadable.</summary>
     internal bool IsUnreadable(string? id) => id is not null && unreadableIds.Contains(id);
 

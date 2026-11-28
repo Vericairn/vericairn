@@ -28,8 +28,9 @@
 > be rendered. A stop clears after the addressed operator records a valid completion of the exact request or a valid
 > terminal operation revision. Either change requires an authentic signature, verified presence and a clean origin
 > observed by the runtime. The same checks govern a revision of the displayed request. Revisions that fail these
-> checks leave the stop visible. Divergent revisions and duplicate-operation or duplicate-request findings do not hide
-> the original stop.
+> checks leave the stop visible. The original stop stays visible through divergent revisions and duplicate findings,
+> including when duplicate identifiers leave the request or operation line unreadable. Reconcile the line before reviewing
+> a close or terminal revision.
 
 ## docs/api-v1.md
 
@@ -41,6 +42,9 @@
 > `readingRunsByMachine` and `exposureStops`, `RunRow` adds `machine`, and `LedgerRow` adds coded `refusals`.
 > Interval membership and the exposure stop view use this runtime's local evidence. Attention and `statusHash` continue to
 > derive from the records.
+> When duplicate identifiers leave either record line unreadable, the stop keeps the exact original references, sets
+> `exposure` to null and reports the conflict in `reason`. The runtime considers a close or terminal revision once it
+> can read both lines again.
 
 ## docs/api-compatibility-0.9.5.md
 
