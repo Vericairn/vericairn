@@ -398,7 +398,8 @@ public sealed partial class EstateService
         if (basis.Type != "goal") return true;
         RecordEnvelope current = model.Latest(basis);
         if (current.Id != basis.Id) return ReminderRecordUsable(model, current, errors);
-        return GoalRules.Statuses(model, basis).LastOrDefault() is { } status && ReminderRecordUsable(model, status, errors) &&
+        IReadOnlyList<RecordEnvelope> statuses = GoalRules.Statuses(model, basis);
+        return statuses.Count > 0 && ReminderRecordUsable(model, statuses[^1], errors) &&
             GoalRules.Status(model, basis) is "closed" or "abandoned" or "impossible" or "achieved";
     }
 
