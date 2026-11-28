@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
@@ -32,8 +33,7 @@ public sealed partial class EstateService
     private JsonElement GoalInstanceNames(EstateModel model, RecordEnvelope candidate, bool fromRun, string? device = null)
     {
         if (!HasFlowInstanceNames(candidate)) return candidate.Body;
-        bool agent = model.CurrentPrincipal(candidate.By) is { } principal && EstateModel.BodyString(principal, "kind") == "agent";
-        if (McpActive || agent || fromRun || RunEnvironment.IsRunProcess) return OrdinalGoalInstanceNames(model, candidate);
+        if (McpActive || fromRun || RunEnvironment.IsRunProcess) return OrdinalGoalInstanceNames(model, candidate);
 
         if (device is null && requestDevice.Value is { Closed: false, Signing: not null } requesting) device = requesting.Device;
         if (device is null)
@@ -41,8 +41,18 @@ public sealed partial class EstateService
             var draft = new RecordDraft(candidate.Type, candidate.By, candidate.Body, candidate.Subject, candidate.Supersedes);
             if (ResolveSigner(model, draft, out var signer) is null) device = signer?.DeviceId;
         }
-        return device is not null && runAdmission.Origins(model).AtWrite(candidate, [device]).Any(evidence => evidence.Reads)
+        return runAdmission.Origins(model).AtWrite(candidate, device is null ? [] : [device]).Any(evidence => evidence.Reads)
             ? OrdinalGoalInstanceNames(model, candidate) : candidate.Body;
+    }
+
+    private Problem? GoalInstanceNameStorageRefusal(EstateModel model, RecordEnvelope record)
+    {
+        // Exposure may change after preparation, or the device that signs may differ from the one that prepared the goal.
+        return record is { Type: "goal", Signatures.Count: > 0 } && HasFlowInstanceNames(record)
+            && runAdmission.Origins(model).AtWrite(record).Any(evidence => evidence.Reads)
+            && !JsonElement.DeepEquals(record.Body, OrdinalGoalInstanceNames(model, record))
+            ? new Problem("refused", "This outside-derived goal now needs ordinal instance names. Prepare or propose it again.", [])
+            : null;
     }
 
     private static bool HasFlowInstanceNames(RecordEnvelope candidate) => candidate.Format >= 3

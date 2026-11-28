@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.History;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
@@ -93,6 +94,30 @@ public sealed class McpOrdinalTests
     }
 
     [Fact]
+    public void PreparingAGoalUsesTheRequestDeviceWhenItsKeyIsNotHeldHere()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        EstateModel model = estate.Estate.Load();
+        string key = EstateModel.BodyString(model.ById[estate.OperatorDevice], "publicKey")!;
+        JsonObject body = PolicyFixture.Body(model.ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", "caller-selected-track");
+        OpenLegacyReadingRun(estate);
+
+        DeviceSigning preparing = DeviceSigning.Prepare();
+        using (estate.Service.ForDeviceRequest(estate.OperatorDevice, key, null, preparing))
+        {
+            WriteOutcome outcome = RunEstate.WithFixtureKeysOffWorker(() => estate.Service.GoalPropose(new(
+                estate.Estate.OperatorId, PolicyFixture.Element(body), original)), estate.OperatorDevice);
+            Assert.Equal("prepared", outcome.Problem?.Code);
+        }
+
+        RecordPrepared plan = Assert.IsType<RecordPrepared>(preparing.Prepared);
+        Assert.Equal(["intro", "item-1"], plan.Record.GetProperty("body").GetProperty("plan").GetProperty("flow")
+            .GetProperty("subject").GetProperty("tracks").EnumerateArray().Select(item => item.GetString()));
+    }
+
+    [Fact]
     public void AGoalPreparedBeforeAReadingRunMustBePreparedAgainIfItNowNeedsOrdinals()
     {
         using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
@@ -117,6 +142,41 @@ public sealed class McpOrdinalTests
         Assert.Contains("ordinal", written.Problem?.Message);
         EstateModel model = estate.Estate.Load();
         Assert.True(model.IsCurrent(model.ById[original]));
+    }
+
+    [Fact]
+    public void AGoalStoredWithACheckpointRechecksOrdinalNames()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        StandingAgentRoutingTests.Adopt(estate);
+        estate.Estate.SetClock(DateTimeOffset.UtcNow.AddDays(-2));
+        estate.Estate.Add("work-order", estate.Estate.OperatorId, """
+            {"key":"OLD-1","kind":"ordinary","title":"Older work","intent":"Exercise the checkpoint interval.","scope":["path:song/"],"exitQuestion":"Done?","inputs":[],"deliverables":["song"]}
+            """);
+        estate.Estate.SetClock(DateTimeOffset.UtcNow);
+        EstateModel before = estate.Estate.Load();
+        Assert.True(SignedHistory.IntervalDue(before, DateTimeOffset.UtcNow));
+        JsonObject body = PolicyFixture.Body(before.ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", "caller-selected-track");
+        var key = new StoreSigner(new FileKeyStore(VericairnHome.Path()), estate.OperatorDevice);
+        var custody = new RecordingCustody(VericairnHome.Path(), "file-owner-only");
+        custody.BeforeSigning = number =>
+        {
+            if (number == 1)
+                estate.Estate.Add("operation", estate.Estate.OperatorId, LegacyReadingRunBody(estate).ToJsonString(),
+                    before.ById[estate.Assignment].Reference, signer: key);
+        };
+        estate.Service.KeyStores = [custody];
+
+        WriteOutcome outcome = estate.Service.GoalPropose(new(estate.Estate.OperatorId, PolicyFixture.Element(body), original));
+
+        Assert.Equal(2, custody.Reasons.Count);
+        Assert.Null(outcome.Written);
+        Assert.Contains("ordinal", outcome.Problem?.Message);
+        EstateModel after = estate.Estate.Load();
+        Assert.True(after.IsCurrent(after.ById[original]));
+        Assert.Equal(before.OfType("history-checkpoint").Count(), after.OfType("history-checkpoint").Count());
     }
 
     [Fact]
@@ -210,17 +270,18 @@ public sealed class McpOrdinalTests
     private static void OpenLegacyReadingRun(RunEstate estate)
     {
         RecordEnvelope assignment = estate.Estate.Load().ById[estate.Assignment];
-        var operation = new JsonObject
-        {
-            ["action"] = "agent-run", ["provider"] = "fixture", ["identity"] = "agent-run:legacy-flow",
-            ["intent"] = "An open run from before recorded exposure.", ["status"] = "not-started", ["evidence"] = new JsonArray(),
-            ["cap"] = new JsonObject { ["wallMinutes"] = 1 },
-            ["target"] = new JsonObject
-            {
-                ["assignment"] = assignment.Id, ["principal"] = estate.Estate.BuilderId, ["workspace"] = "Fixture workspace",
-            },
-        };
         string subject = $"{assignment.Type}:{assignment.Id}:{assignment.ComputedHash}";
-        RunEstate.Ok(estate.Service.NewRecord(new("operation", estate.Estate.OperatorId, PolicyFixture.Element(operation), subject)));
+        RunEstate.Ok(estate.Service.NewRecord(new("operation", estate.Estate.OperatorId, PolicyFixture.Element(LegacyReadingRunBody(estate)), subject)));
     }
+
+    private static JsonObject LegacyReadingRunBody(RunEstate estate) => new()
+    {
+        ["action"] = "agent-run", ["provider"] = "fixture", ["identity"] = "agent-run:legacy-flow",
+        ["intent"] = "An open run from before recorded exposure.", ["status"] = "not-started", ["evidence"] = new JsonArray(),
+        ["cap"] = new JsonObject { ["wallMinutes"] = 1 },
+        ["target"] = new JsonObject
+        {
+            ["assignment"] = estate.Assignment, ["principal"] = estate.Estate.BuilderId, ["workspace"] = "Fixture workspace",
+        },
+    };
 }

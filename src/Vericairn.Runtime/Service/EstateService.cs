@@ -2984,11 +2984,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         if (record.Envelope is { Type: "goal", Signatures.Count: > 0 } goal && HasFlowInstanceNames(goal))
         {
-            // Exposure may change between preparing and storing a record, or the submitting device may differ from the signer.
             current = session.Load();
-            if (runAdmission.Origins(current).AtWrite(goal).Any(evidence => evidence.Reads)
-                && !JsonElement.DeepEquals(goal.Body, OrdinalGoalInstanceNames(current, goal)))
-                return Refuse("This outside-derived goal now needs ordinal instance names. Prepare or propose it again.");
+            if (GoalInstanceNameStorageRefusal(current, goal) is Problem names) return WriteOutcome.Fail(names);
         }
 
         if (IsPerRunReconciliation(current, record.Envelope.Type, record.Envelope.By, record.Envelope.Body, record.Envelope.Supersedes)
@@ -3263,8 +3260,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         foreach (AuthoredRecord record in records)
+        {
+            if (GoalInstanceNameStorageRefusal(current, record.Envelope) is Problem names) return ([], names);
             if (PerRunReconciliationSignerProblem(current, record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
                 return ([], listed);
+        }
 
         if (JudgeProposedLocked(records) is Problem rejected)
         {
