@@ -32,8 +32,9 @@ internal static class TemplateEvidence
         if (path is null) return null;
         if (EstateModel.BodyString(declaration, "repository") is null)
         {
-            string file = GeneratedDocumentVerification.SafeFile(model.Root, path);
-            return File.Exists(file) ? File.ReadAllBytes(file) : null;
+            if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
+                throw new InvalidOperationException("An output path is not a safe document destination.");
+            return model.Root.Length == 0 ? null : EstateFiles.TryReadAllBytes(model.Root, path, exactCase: true, missingForDirectory: true);
         }
         IDocumentSource? source = DocumentSources.Find(EstateModel.BodyString(declaration, "source"));
         commit ??= source?.Head(model, declaration);
@@ -88,7 +89,7 @@ internal static class TemplateEvidence
                     if (kind == "external") identity = TJson.Text(source, "reference") + " at " + identity;
                 }
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or DecoderFallbackException)
+            catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or DecoderFallbackException)
             { content = null; }
             byte[] payload = content is null ? [] : Encoding.UTF8.GetBytes(content);
             results.Add(new(id, kind, identity, ContentHash.Sha256(payload), payload.LongLength, content, content is null ? "unavailable" : "available", references));

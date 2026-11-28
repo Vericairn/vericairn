@@ -17,6 +17,8 @@ internal static class EstateFiles
 
     internal static bool IsProtected(string path) => ProtectedTrees.Contains(path.Split('/')[0], StringComparer.OrdinalIgnoreCase);
 
+    internal static bool IsSafeRelativePath(string path) => path.Split('/').All(SafeEstateName);
+
     internal static IReadOnlyList<string> RootNames(string root)
     {
         try
@@ -32,10 +34,10 @@ internal static class EstateFiles
         foreach (string path in ProtectedTrees) Walk(root, path, recursive: true, static (_, _, _) => { });
     }
 
-    internal static IReadOnlyList<string> EnumerateFiles(string root, string path, bool recursive = true)
+    internal static IReadOnlyList<string> EnumerateFiles(string root, string path, bool recursive = true, bool exactCase = false)
     {
         var result = new List<string>();
-        Walk(root, path, recursive, (relative, _, _) => result.Add(relative));
+        Walk(root, path, recursive, (relative, _, _) => result.Add(relative), exactCase);
         result.Sort(StringComparer.Ordinal);
         return result;
     }
@@ -49,16 +51,17 @@ internal static class EstateFiles
         });
     }
 
-    internal static FileStream? TryOpen(string root, string path) =>
-        Visit(root, path, (parent, leaf, entry) => Open(parent, leaf, entry, out _));
+    internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false) =>
+        Visit(root, path, (parent, leaf, entry) => missingForDirectory && entry.Type == DirectoryMode
+            ? null : Open(parent, leaf, entry, out _), exactCase);
 
     internal static bool Exists(string root, string path) => Visit(root, path, static (_, _, entry) => entry.Type == RegularMode);
 
     internal static bool EntryExists(string root, string path) => Visit(root, path, static (_, _, _) => true);
 
-    internal static byte[]? TryReadAllBytes(string root, string path)
+    internal static byte[]? TryReadAllBytes(string root, string path, bool exactCase = false, bool missingForDirectory = false)
     {
-        using FileStream? file = TryOpen(root, path);
+        using FileStream? file = TryOpen(root, path, exactCase, missingForDirectory);
         return file is null ? null : ReadAllBytes(file);
     }
 
@@ -82,13 +85,13 @@ internal static class EstateFiles
     private static FileStream Open(OpenedDirectory parent, string leaf, Entry entry, out int mode)
         => new(parent.OpenFile(leaf, entry, out mode, singleLink: false), FileAccess.Read);
 
-    private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file)
+    private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file, bool exactCase = false)
     {
         return Visit(root, path, (parent, leaf, entry) =>
         {
             Descend(parent, leaf, entry, path, 0);
             return true;
-        });
+        }, exactCase);
 
         void Descend(OpenedDirectory parent, string leaf, Entry entry, string relative, int depth)
         {
@@ -120,7 +123,7 @@ internal static class EstateFiles
         }
     }
 
-    private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read)
+    private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read, bool exactCase = false)
     {
         string[] names = path.Split('/');
         if (!names.All(SafeEstateName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
@@ -138,6 +141,8 @@ internal static class EstateFiles
             string name = names[index];
             current = prefix + name;
             Entry entry = parent.Classify(name);
+            if (exactCase && parent.Names().Any(alias => alias != name && string.Equals(alias, name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("A destination has a case alias.");
             if (index == names.Length - 1) return read(parent, name, entry);
             if (entry.Type != DirectoryMode) throw new DirectoryNotFoundException();
             using OpenedDirectory child = parent.OpenDirectory(name);

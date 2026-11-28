@@ -95,7 +95,7 @@ public static class TemplateRecords
             }
             TemplateInstances.Effective(definition, context.Record);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         {
             if (resolved) context.Error("template.override", "The instance overrides do not form a valid template contract.");
             else context.Warning("template.unavailable", "The pinned template or its declared primitives cannot be resolved; the instance cannot be cleared here.");
@@ -137,7 +137,7 @@ public static class TemplateRecords
             if (declaration is not null && TemplateCatalog.Pin(declaration) is { } pin)
                 definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, pin), declaration);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         { context.Warning("template.unavailable", "The retained section contract is unavailable; no current clearance can be established here."); }
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader section in sections)
@@ -263,7 +263,7 @@ public static class TemplateRecords
                     context.Findings.Info("result.output-changed", output.Location, "The section bytes no longer match this result's exact output pin.");
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or DecoderFallbackException)
+        catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or DecoderFallbackException)
         { context.Warning("template.unavailable", "The result's retained template or section is unavailable here."); }
         return true;
     }

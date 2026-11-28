@@ -316,15 +316,19 @@ public sealed class ResultType : IRecordType
 
         if (context.CheckingBody) return null;
 
-        string full = Path.Combine(context.Model.Root, location.Replace('/', Path.DirectorySeparatorChar));
-        if (!File.Exists(full))
+        // Retained results may spell a relative location with "./" or repeated separators.
+        string relative = string.Join('/', location.Split('/').Where(part => part is not ("" or ".")));
+        if (context.Model.Root.Length == 0 || !EstateFiles.IsSafeRelativePath(relative))
         {
             return null;
         }
 
+        using FileStream? file = EstateFiles.TryOpen(context.Model.Root, relative, missingForDirectory: true);
+        if (file is null || location.EndsWith('/') || location.EndsWith("/.", StringComparison.Ordinal)) return null;
+
         // A result names the exact bytes it produced. The path may legitimately change later (a manifest is re-pinned,
         // a document is revised), so drift is reported as information; the CLI refuses a mismatch at authoring time.
-        if ((hash is not null && ContentHash.Sha256File(full) != hash) || (bytes is not null && new FileInfo(full).Length != bytes.Value))
+        if ((hash is not null && ContentHash.Sha256Stream(file) != hash) || (bytes is not null && file.Length != bytes.Value))
         {
             context.Findings.Info("result.output-changed", output.Location, $"The file at {location} no longer has the hash or size this result recorded; the result names the bytes it produced, not the path's current content.");
         }

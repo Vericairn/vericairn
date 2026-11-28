@@ -69,7 +69,7 @@ public sealed class TemplateDefaultsType : IRecordType
                     || !TJson.Strings(option, "values").Contains(choice.Value.GetString(), StringComparer.Ordinal))
                     context.Error("template.defaults-option", "Defaults must name allowed template options and values.");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
+        catch (Exception error) when (error is not Estate.EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
         { context.Warning("template.unavailable", "The exact template for these retained defaults is unavailable here."); }
     }
 }

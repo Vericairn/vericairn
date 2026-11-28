@@ -21,8 +21,10 @@ public static class ContentHash
     public static string Sha256File(string path)
     {
         using FileStream stream = File.OpenRead(path);
-        return Prefix + Convert.ToHexStringLower(SHA256.HashData(stream));
+        return Sha256Stream(stream);
     }
+
+    internal static string Sha256Stream(Stream stream) => Prefix + Convert.ToHexStringLower(SHA256.HashData(stream));
 
     /// <summary>True when the text is a well-formed hash.</summary>
     public static bool IsValid(string? text)

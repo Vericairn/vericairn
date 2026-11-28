@@ -48,19 +48,19 @@ public static class TemplateCatalog
         lock (Installed) definitions = new(Installed);
         // A records-only snapshot, such as a policy basis, has no root: its retained content is read from the snapshot, never from the
         // process's working directory.
-        string directory = Path.Combine(model.Root, "docs", "templates");
-        if (!string.IsNullOrEmpty(model.Root) && Directory.Exists(directory))
+        if (!string.IsNullOrEmpty(model.Root))
         {
-            // Refuse redirected roots and members; templates are ordinary content, never executable loaders.
-            GeneratedDocumentVerification.SafeFile(model.Root, "docs/templates");
-            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-            foreach (string file in Directory.EnumerateFiles(directory, "*.json", options).Order(StringComparer.Ordinal))
+            StringComparison extensionComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string relative in EstateFiles.EnumerateFiles(model.Root, "docs/templates", exactCase: true))
             {
-                string relative = Path.GetRelativePath(model.Root, file).Replace(Path.DirectorySeparatorChar, '/');
+                if (!relative.StartsWith("docs/templates/", StringComparison.Ordinal) || !relative.EndsWith(".json", extensionComparison)) continue;
+                if (!DocumentPatterns.IsSafePath(relative)) throw new InvalidOperationException("An output path is not a safe document destination.");
+                byte[]? bytes = EstateFiles.TryReadAllBytes(model.Root, relative, exactCase: true);
+                if (bytes is null) continue;
                 TemplateDefinition definition;
                 try
                 {
-                    using JsonDocument json = CanonicalJson.Parse(File.ReadAllBytes(GeneratedDocumentVerification.SafeFile(model.Root, relative)));
+                    using JsonDocument json = CanonicalJson.Parse(bytes);
                     definition = TemplateDefinition.Read(json.RootElement);
                 }
                 catch (CanonicalJsonException error) { throw new InvalidOperationException("Template content must be valid canonical JSON.", error); }
