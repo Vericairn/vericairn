@@ -120,6 +120,9 @@ public sealed partial class EstateService
             RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null);
             if (launches)
                 facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
+            bool unprobed = preview && launches && clone is null;
+            if (unprobed)
+                facts.Labels = [.. facts.Labels, "Run goal step --check with the intended repository and configuration for the launch verdict."];
             targetHead = facts.WorkspaceBase;
             workspaceContract ??= facts.WorkspaceContractProblem;
             if (launches && facts.CheckoutProblem is string checkoutProblem)
@@ -153,7 +156,8 @@ public sealed partial class EstateService
             }
 
             if (!includeBasis && !preview) return new(null, null, null, null, exposureProblem);
-            JsonObject report = preview ? facts.Card(verdict?.Code ?? "pass", previewOffset) : facts.Document;
+            if (unprobed) exposureProblem = null;
+            JsonObject report = preview ? facts.Card(unprobed ? "unprobed" : verdict?.Code ?? "pass", previewOffset) : facts.Document;
             if (!preview) report["verdict"] = verdict?.Code ?? "pass";
             exposure = Element(report);
         }
