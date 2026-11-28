@@ -48,6 +48,7 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
             connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [Reminder(current), Reminder(legacyCurrent)])
             {
                 EventsCursor = "current",
+                RetainedMissedReminderKeys = [Key(current), Key(legacyCurrent)],
             };
 
             await fixture.UiAsync(async () =>
@@ -112,7 +113,7 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
                     };
 
                     await ObserveClaimsAsync(20);
-                    Assert.True(storage.RememberReminder(phone, Key(12)));
+                    Assert.False(storage.RememberReminder(phone, Key(12)));
                     Assert.False(storage.RememberReminder(phone, Key(11)));
 
                     clock.Now += TimeSpan.FromHours(2);
@@ -136,6 +137,98 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
                     Assert.Equal(Key(sentinel), await presenter.NextAsync());
                 }
             });
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACheckedReadKeepsAnOmittedMissClaimUntilTheRuntimeRetiresIt(bool completeInventory)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-missed-claims-");
+        try
+        {
+            var storage = new LocalNetworkConnections(home.FullName, new FileKeyStore(home.FullName));
+            connections.ReminderStorage = storage;
+            AttentionNotice missed = Reminder(1);
+            string missKey = missed.Reminder!.EventKey;
+            var stream = Channel.CreateUnbounded<EventStreamItem>();
+            connections.NotificationStream = (_, _, _, token) => stream.Reader.ReadAllAsync(token);
+            connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [missed]) { EventsCursor = "current" };
+            var clock = new TestClock();
+
+            await fixture.UiAsync(async () =>
+            {
+                var presenter = new TestPresenter();
+                var model = new RemoteViewModel(connections, clock, presenter);
+                await model.RefreshCommand.ExecuteAsync();
+                try
+                {
+                    Assert.Equal(missKey, await presenter.NextAsync());
+                    clock.Now += TimeSpan.FromHours(26);
+                    connections.NotificationAttention = connections.NotificationAttention with
+                    {
+                        Items = [],
+                        RetainedMissedReminderKeys = completeInventory ? [missKey] : null,
+                    };
+                    await FollowMissAndWaitForMarkerAsync(10);
+                    Assert.DoesNotContain(model.Notifications, item => item.Key == missKey);
+                    Assert.False(storage.RememberReminder(phone, missed.Reminder));
+
+                    connections.NotificationAttention = connections.NotificationAttention with { Items = [missed] };
+                    await FollowMissAndWaitForMarkerAsync(11);
+
+                    connections.NotificationAttention = connections.NotificationAttention with { Items = [], RetainedMissedReminderKeys = [] };
+                    await FollowMissAndWaitForMarkerAsync(12);
+                    Assert.True(storage.RememberReminder(phone, missed.Reminder));
+                    return true;
+                }
+                finally { model.Selected = null; }
+
+                async Task FollowMissAndWaitForMarkerAsync(int marker)
+                {
+                    EventEnvelope due = new(EventVocabulary.Format, missKey, "current", "due", "raised", missed.AsOf,
+                        new("reminder-missed", "same-window"), [], phone.Principal, "blocked");
+                    await stream.Writer.WriteAsync(new("current", due));
+                    await stream.Writer.WriteAsync(new("current", due with { Kind = "attention", Key = Key(marker), Category = "incident" }));
+                    Assert.Equal(Key(marker), await presenter.NextAsync());
+                }
+            });
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task ACheckedReadWithoutAnInventoryKeepsLegacyClaimsAcrossRepair()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-legacy-claims-");
+        try
+        {
+            var storage = new LocalNetworkConnections(home.FullName, new FileKeyStore(home.FullName));
+            Assert.True(storage.RememberReminder(phone, Key(1)));
+
+            byte[] pairing = JsonSerializer.SerializeToUtf8Bytes(
+                new { phone.Id, phone.Estate, phone.Principal, phone.Identity, phone.Device }, ProtocolJson.Options);
+            DirectoryInfo legacy = home.CreateSubdirectory(Path.Combine("remote-notifications", Convert.ToHexStringLower(SHA256.HashData(pairing))));
+            File.WriteAllText(Path.Combine(legacy.FullName, Key(2)[7..]), string.Empty);
+
+            DateTimeOffset now = new TestClock().Now;
+            storage.PruneReminderClaims(phone, [], now);
+            RuntimeConnection repaired = phone with { Id = Ulid.NewUlid().Value, Device = Ulid.NewUlid().Value };
+            Assert.False(storage.RememberReminder(repaired, Key(1)));
+            Assert.False(storage.RememberReminder(repaired, Key(2)));
+
+            storage.PruneReminderClaims(repaired, [], now, []);
+            Assert.True(storage.RememberReminder(repaired, Key(1)));
+            Assert.True(storage.RememberReminder(repaired, Key(2)));
         }
         finally { home.Delete(recursive: true); }
     }

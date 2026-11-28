@@ -371,7 +371,8 @@ public sealed partial class RemoteViewModel
                 // An unavailable journal can omit reminders from Attention without retiring their windows.
                 if (string.IsNullOrEmpty(attention.EventsCursor)) return;
                 WindowReminder[] reminders = attention.Items.Select(item => item.Reminder).OfType<WindowReminder>().ToArray();
-                connections.PruneReminderClaims(estate.Connection, reminders, clock.GetUtcNow());
+                connections.PruneReminderClaims(estate.Connection, reminders, clock.GetUtcNow(),
+                    attention.RetainedMissedReminderKeys);
                 if (pending.Any(alert => alert.Reminder is not null))
                 {
                     var deliverable = attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })

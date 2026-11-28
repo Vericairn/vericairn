@@ -194,12 +194,21 @@ public sealed partial class EstateService
         var pending = new List<PendingEvent>();
         var attempted = new List<ReminderNotice>();
         var withdrawn = new List<string>();
+        var networkReads = remindersReadOverNetwork.Keys.ToHashSet(StringComparer.Ordinal);
         var changed = false;
 
         foreach (KeptWindow original in kept.Values.ToArray())
         {
             KeptWindow state = original;
             ReminderWindow window = state.Window;
+            foreach (ReminderNotice notice in state.Notices.Values.Where(notice => !notice.NetworkRead).ToArray())
+            {
+                EventItem item = ReminderItem(window, notice);
+                if (!networkReads.Contains(item.Key(item.State))) continue;
+                state.Notices[notice.Name] = notice with { NetworkRead = true };
+                changed = true;
+            }
+
             // Preserve an observed closing across a backward step. An unconfirmed miss can still be withdrawn
             // if the clock returns to its earlier timeline or the forward step clearly overshot closing.
             if (now < window.Closing)
@@ -231,10 +240,10 @@ public sealed partial class EstateService
 
             if (windows.ContainsKey(window.Occurrence)) continue;
 
-            // Keep open windows through a temporary absence. A pending withdrawal keeps its row until the
-            // journal commits it. Once a readable window has closed and left the derivation, prune its row.
+            // A paused goal can resume the same window after closing. Keep its delivery and read together
+            // until the window retires, including a read received just before the pause was observed.
             if (state.Withdrawal is null && (state.Notices.Count == 0 && state.MissedGeneration == 0 ||
-                now >= window.Closing && ReminderSourcesUsable(model, window, errors)))
+                now >= window.Closing && ReminderWindowRetired(model, window, errors)))
             {
                 kept.Remove(window.Occurrence);
                 changed = true;
@@ -246,7 +255,6 @@ public sealed partial class EstateService
             }
         }
 
-        var networkReads = remindersReadOverNetwork.Keys.ToHashSet(StringComparer.Ordinal);
         var quietHours = new Dictionary<string, QuietHoursSetting?>(StringComparer.Ordinal);
         var acknowledgments = new Dictionary<string, Dictionary<string, AttentionAcknowledgment>>(StringComparer.Ordinal);
         foreach (ReminderWindow window in windows.Values.OrderBy(window => window.Opening).ThenBy(window => window.Occurrence, StringComparer.Ordinal))
@@ -264,14 +272,6 @@ public sealed partial class EstateService
             {
                 state = state with { Window = window, Active = true };
                 kept[window.Occurrence] = state;
-                changed = true;
-            }
-
-            foreach (ReminderNotice previous in state.Notices.Values.Where(notice => !notice.NetworkRead).ToArray())
-            {
-                EventItem item = ReminderItem(window, previous);
-                if (!networkReads.Contains(item.Key(item.State))) continue;
-                state.Notices[previous.Name] = previous with { NetworkRead = true };
                 changed = true;
             }
 
@@ -390,6 +390,35 @@ public sealed partial class EstateService
 
     private static bool ReminderSourcesUsable(EstateModel model, ReminderWindow window, IReadOnlySet<string> errors) =>
         window.Sources.Count > 0 && window.Sources.All(source => ReminderSourceUsable(model, source.Id, source.Hash, errors));
+
+    private static bool ReminderWindowRetired(EstateModel model, ReminderWindow window, IReadOnlySet<string> errors)
+    {
+        if (!ReminderSourcesUsable(model, window, errors)) return false;
+        RecordEnvelope basis = model.ById[window.Sources[0].Id];
+        if (basis.Type != "goal") return true;
+        RecordEnvelope current = model.Latest(basis);
+        if (current.Id != basis.Id) return ReminderRecordUsable(model, current, errors);
+        return GoalRules.Statuses(model, basis).LastOrDefault() is { } status && ReminderRecordUsable(model, status, errors) &&
+            GoalRules.Status(model, basis) is "closed" or "abandoned" or "impossible" or "achieved";
+    }
+
+    private List<string>? RetainedMissedReminderKeys(string principal)
+    {
+        var keys = new List<string>();
+        foreach (KeptWindow kept in ReadReminders().Values.Where(kept => kept.Window.To == principal))
+        {
+            ReminderWindow window = kept.Window;
+            foreach (ReminderNotice notice in kept.Notices.Values.Where(notice => notice.Kind == ReminderMissed))
+            {
+                EventItem item = ReminderItem(window, notice);
+                // An unreadable source makes omission inconclusive. Neither disclose the key nor attest to retirement.
+                if (!CanReadEventReference(principal, item.Subject) || !window.Sources.All(source => CanReadEventReference(principal, source)))
+                    return null;
+                keys.Add(item.Key(item.State));
+            }
+        }
+        return keys;
+    }
 
     private static bool ReminderGoalCurrent(EstateModel model, RecordEnvelope goal, IReadOnlySet<string> errors)
     {

@@ -49,6 +49,11 @@ public sealed record AttentionResponse(string Principal, string AsOf, IReadOnlyL
     /// <summary>The event journal's position as of this read, sealed for the reader, so a stream from it leaves no gap (0.9.2); null when the runtime keeps no journal.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EventsCursor { get; init; }
+
+    /// <summary>Missed alert keys the runtime still keeps for this recipient, including temporarily hidden windows.
+    /// Null when the runtime cannot give a complete inventory.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RetainedMissedReminderKeys { get; init; }
 }
 
 /// <summary>Acknowledge only the exact observed notice for the acting principal, without a record or a signature.</summary>

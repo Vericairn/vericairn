@@ -28,7 +28,11 @@ public sealed partial class EstateService
             AttentionResponse attention = pass.AttentionResults.GetValueOrDefault(identity) ?? AttentionLocked(model, principal!);
             if (cursor is not null && requestDevice.Value is { Closed: false, Profile: "local-network" })
                 ObserveReminderAttentionRead(attention);
-            return attention with { EventsCursor = cursor };
+            return attention with
+            {
+                EventsCursor = cursor,
+                RetainedMissedReminderKeys = cursor is null ? null : RetainedMissedReminderKeys(identity),
+            };
         }
     }
 

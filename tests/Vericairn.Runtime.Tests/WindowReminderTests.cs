@@ -407,6 +407,52 @@ public sealed class WindowReminderTests
         Assert.Equal(currentOccurrence, Assert.Single(outbox.RootElement.EnumerateObject()).Name);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AClosedWindowKeepsItsDeliveredMissWhileTheGoalIsPaused(bool readPendingWhenPaused)
+    {
+        using var fixture = new FlowFixture(FlowFixture.Timed(When("17:00", "PT1H"), reserved: true));
+        fixture.Marked("PREPARED");
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:30:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Advance(TimeSpan.FromMinutes(90));
+        EventEnvelope missed = Assert.Single(service.Events(after: before, filter: Due).Events);
+        Assert.Equal("reminder-missed", missed.Subject.Type);
+        service.ObserveReminderRead(missed.Key, missed.Kind, missed.Subject.Type, "local-network");
+        if (!readPendingWhenPaused) service.DeriveEvents();
+
+        fixture.Estate.SetClock(Utc("17:31:00"));
+        fixture.Add("goal-status", new JsonObject { ["status"] = "paused", ["note"] = "Pause the goal." }, subject: fixture.Goal.Reference);
+        clock.Advance(TimeSpan.FromMinutes(32));
+        AttentionResponse paused = service.AttentionGet(principal);
+        Assert.DoesNotContain(paused.Items, item => item.Reminder is not null);
+        Assert.Equal(missed.Key, Assert.Single(paused.RetainedMissedReminderKeys!));
+        Assert.Empty(service.AttentionGet(fixture.Estate.BuilderId).RetainedMissedReminderKeys!);
+
+        service.EventReadRule = (_, source) => source.Id != fixture.Goal.Id;
+        Assert.Null(service.AttentionGet(principal).RetainedMissedReminderKeys);
+        service.EventReadRule = null;
+
+        fixture.Estate.SetClock(Utc("17:33:00"));
+        fixture.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Resume the goal." }, subject: fixture.Goal.Reference);
+        clock.Advance(TimeSpan.FromMinutes(8));
+        AttentionResponse resumed = service.AttentionGet(principal);
+        WindowReminder reminder = Assert.Single(resumed.Items, item => item.State == "missed").Reminder!;
+        Assert.Equal(missed.Key, reminder.EventKey);
+        Assert.Equal(missed.At, Assert.Single(reminder.Attempts));
+        Assert.DoesNotContain(resumed.Items, item => item.SubjectType == "observer" && item.State == "silent");
+        Assert.Empty(service.Events(after: missed.Cursor, filter: Due).Events);
+
+        fixture.Estate.SetClock(Utc("17:41:00"));
+        fixture.Add("goal", fixture.GoalBody(), supersedes: fixture.Goal.Id);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Empty(service.AttentionGet(principal).RetainedMissedReminderKeys!);
+    }
+
     [Fact]
     public void AnAcknowledgedReminderKeepsItsAcknowledgmentWhenItsSourceIsTemporarilyUnreadable()
     {

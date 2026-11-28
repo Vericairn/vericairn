@@ -197,15 +197,18 @@ public sealed partial class LocalNetworkConnections
         }
     }
 
+    private const string MissedClaim = "missed";
+    private const string TimedClaimPrefix = "until:";
+
     /// <inheritdoc />
     public bool RememberReminder(RuntimeConnection connection, string key) =>
         RememberReminder(connection, key, null);
 
     /// <inheritdoc />
     public bool RememberReminder(RuntimeConnection connection, WindowReminder reminder) =>
-        RememberReminder(connection, reminder.EventKey, reminder.Closing);
+        RememberReminder(connection, reminder.EventKey, ClaimValue(reminder));
 
-    private bool RememberReminder(RuntimeConnection connection, string key, string? closing)
+    private bool RememberReminder(RuntimeConnection connection, string key, string? claim)
     {
         if (key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) || !key.Skip(7).All(Uri.IsHexDigit))
             throw new ArgumentException("A reminder key must be an event digest.", nameof(key));
@@ -216,7 +219,7 @@ public sealed partial class LocalNetworkConnections
         string path = Path.Combine(ReminderClaimsPath(connection), fileName);
         try
         {
-            SaveNotificationFile(path, closing ?? string.Empty, overwrite: false);
+            SaveNotificationFile(path, claim ?? string.Empty, overwrite: false);
             return true;
         }
         catch (IOException) when (File.Exists(path))
@@ -226,36 +229,58 @@ public sealed partial class LocalNetworkConnections
     }
 
     /// <inheritdoc />
-    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlyList<WindowReminder> reminders, DateTimeOffset now)
+    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlyList<WindowReminder> reminders, DateTimeOffset now,
+        IReadOnlyList<string>? retainedMissedKeys = null)
     {
-        var eligible = reminders.Where(reminder => reminder.Deliverable || WindowIsOpen(reminder.Closing, now))
-            .DistinctBy(reminder => reminder.EventKey).ToDictionary(reminder => reminder.EventKey, reminder => reminder.Closing, StringComparer.Ordinal);
+        var current = reminders.Where(reminder => IsMissed(reminder) || reminder.Deliverable || WindowIsOpen(reminder.Closing, now))
+            .DistinctBy(reminder => reminder.EventKey).ToDictionary(reminder => reminder.EventKey, ClaimValue, StringComparer.Ordinal);
+        HashSet<string>? retained = retainedMissedKeys?.ToHashSet(StringComparer.Ordinal);
         string directory = ReminderClaimsPath(connection);
         foreach (string path in ReminderClaimFiles(directory))
         {
-            if (eligible.TryGetValue("sha256:" + Path.GetFileName(path), out string? closing))
+            string key = "sha256:" + Path.GetFileName(path);
+            string saved = File.ReadAllText(path);
+            if (ClaimToKeep(key) is { } claim)
             {
-                if (new FileInfo(path).Length == 0) SaveNotificationFile(path, closing);
+                if (saved != claim) SaveNotificationFile(path, claim);
             }
-            else if (!WindowIsOpen(File.ReadAllText(path), now))
+            else if (Expired(saved))
             {
                 File.Delete(path);
             }
         }
 
-        // Older builds kept empty claims under the pairing. A checked read can migrate its current keys to the account.
+        // Older builds kept empty claims under the pairing. A checked read can migrate retained keys to the account.
         foreach (string path in ReminderClaimFiles(Path.Combine(NotificationDirectory, Binding(connection))))
         {
             string fileName = Path.GetFileName(path);
-            if (eligible.TryGetValue("sha256:" + fileName, out string? closing))
+            string? claim = ClaimToKeep("sha256:" + fileName);
+            if (retained is null && claim is null) claim = File.ReadAllText(path);
+            if (claim is not null)
             {
                 string migrated = Path.Combine(directory, fileName);
-                if (!File.Exists(migrated)) SaveNotificationFile(migrated, closing);
+                if (!File.Exists(migrated)) SaveNotificationFile(migrated, claim);
             }
 
             File.Delete(path);
         }
+
+        string? ClaimToKeep(string key) =>
+            retained?.Contains(key) == true ? MissedClaim : current.GetValueOrDefault(key);
+
+        bool Expired(string value)
+        {
+            if (value == MissedClaim) return retained is not null;
+            if (value.StartsWith(TimedClaimPrefix, StringComparison.Ordinal))
+                return !WindowIsOpen(value[TimedClaimPrefix.Length..], now);
+
+            // Old claims may have only a closing time or no metadata. A missing inventory cannot retire them.
+            return retained is not null && !WindowIsOpen(value, now);
+        }
     }
+
+    private static bool IsMissed(WindowReminder reminder) => reminder.Kind == "reminder-missed";
+    private static string ClaimValue(WindowReminder reminder) => IsMissed(reminder) ? MissedClaim : TimedClaimPrefix + reminder.Closing;
 
     private static bool WindowIsOpen(string closing, DateTimeOffset now) =>
         DateTimeOffset.TryParseExact(closing, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
