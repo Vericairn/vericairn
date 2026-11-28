@@ -508,6 +508,10 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     public RunStopResponse RunStop(string run, RunStopRequest request) => Post<RunStopRequest, RunStopResponse>("/v1/runs/" + Uri.EscapeDataString(run) + "/stop", request)!;
 
     /// <inheritdoc />
+    public RunReconcileResponse RunReconcile(RunReconcileRequest request) =>
+        Post<RunReconcileRequest, RunReconcileResponse>("/v1/runs/reconcile", request)!;
+
+    /// <inheritdoc />
     public RunSettleResponse RunSettle(string run, RunSettleRequest request) => Post<RunSettleRequest, RunSettleResponse>("/v1/runs/" + Uri.EscapeDataString(run) + "/settle", request)!;
 
     /// <inheritdoc />

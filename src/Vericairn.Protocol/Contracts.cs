@@ -883,6 +883,30 @@ public sealed record RunSettleRequest(string By)
 /// <param name="Problem">Why no settlement was written.</param>
 public sealed record RunSettleResponse(string Run, string Status, string Message, bool Ok, RecordWritten? Operation = null, Problem? Problem = null);
 
+/// <summary>List settled open reading runs, or reconcile the complete list at its exact settlement pins.</summary>
+/// <param name="By">The person acting, or the root operator when omitted.</param>
+/// <param name="Settlements">Omit to preview. To reconcile, supply every exact settlement pin from that preview.</param>
+public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string>? Settlements = null);
+
+/// <summary>A settled run with an open reading interval and its recorded exit observation.</summary>
+/// <param name="Run">The run's original id.</param>
+/// <param name="Status">The current terminal status.</param>
+/// <param name="Settlement">The exact operation revision pin.</param>
+/// <param name="ObservedAt">The time in the retained record's observation.</param>
+/// <param name="Observation">The settlement's recorded observation.</param>
+public sealed record RunReconcileItem(string Run, string Status, string Settlement, string? ObservedAt, string? Observation);
+
+/// <summary>The preview or batch reconciliation result.</summary>
+/// <param name="By">The principal selected.</param>
+/// <param name="Runs">The settled open runs in the preview or reconciled batch.</param>
+/// <param name="Written">The single reconciliation record, when written.</param>
+/// <param name="Problem">The reason the request was refused or could not finish.</param>
+public sealed record RunReconcileResponse(string? By, IReadOnlyList<RunReconcileItem> Runs, RecordWritten? Written = null, Problem? Problem = null)
+{
+    /// <summary>Whether the requested preview or write completed.</summary>
+    public bool Ok => Problem is null;
+}
+
 /// <summary>
 /// A stop's facts, each one present only once observed: requested, transmitted to the harness, acknowledged by it, escalated, and
 /// observed as contained. A stop that is not observed is reported as requested.

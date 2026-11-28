@@ -17,6 +17,10 @@
 >
 > `goal step --check` previews routing, the assignment brief, and exposure with a basis. A check identifies the sources and risks it could not probe. Supply its basis to the dispatching command to refuse an outdated check before the step acts.
 
+### In "18. Routing, asks and the worker", where reading runs close
+
+> A reading run with qualified key confinement closes on its worker's observed settlement. An unconfined reading run stays open after settlement, and its listed devices' signatures remain outside-derived. On a device none of those runs listed, use `vericairn run reconcile --settled` to review the exit observations and close the whole batch under one verified presence check. Add `--check` to preview without signing.
+
 ### In "18. Routing, asks and the worker", where exposure receipt recovery is described
 
 > A damaged or incorrectly permissioned exposure receipt clock blocks every record write for that estate. Stop the daemon with `vericairn runtime stop` and close other writers before repairing `<runtime-home>/estates/<estate-id>/exposure-writes/clock`. See "Coding agents: the worker and its launchers" in [Software](software.md) for the commands to correct the mode or restore a trusted backup of the clock without losing write order.
@@ -35,8 +39,14 @@
 
 > The step check response can include the draft brief, exposure facts and a basis identifying roster, grants, source revisions, target head and configuration. POSTing the same basis with a step request compares dependencies before writing or dispatching. The check endpoint signs, records and dispatches nothing.
 
+### In the run endpoints
+
+> POST `/v1/runs/reconcile` with an optional `by` to list settled open unconfined reading runs and their exit observations. Supply all exact `settlements` from the preview to reconcile them under one verified presence check. SDK callers use `RunReconcile` or `RunReconcileAsync`.
+
 ## docs/api-compatibility-0.9.5.md
 
 ### In the record and generated companion changes
 
 > Optional format-3 additions cover credential access, exposure, repository range reviews and settlement commits. `device.purpose` gains `run` in format 3. Records written before these additions remain valid. The generic record reader uses `vericairn.records/readers/13`, with fresh golden renditions and all earlier versions retained.
+
+> The format-3 `run-reconciliation` observation pins the estate charter and lists exact terminal operation revisions in `facts.settlements`. The runtime verifies the human signature, presence and whether each run listed the signing device before using it as a closure.

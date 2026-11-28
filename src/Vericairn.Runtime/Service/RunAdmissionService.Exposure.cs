@@ -80,7 +80,6 @@ internal sealed partial class RunAdmissionService
         string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
         bool shellless = boundaries.ToolSet != "standard" && launcher?.ShelllessToolSets == true;
         bool confinedReads = confinement?.Reads == true && (shellless || confinement.Commands);
-        exposure.ConfinedReads = confinedReads;
         if (confinedReads)
             exposure.Absent("holds", "same-user file reach", confinement!.Qualification.Reference.ToString());
         else
@@ -168,7 +167,7 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
-        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null);
+        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinement?.Keys == true);
 
         return exposure;
     }

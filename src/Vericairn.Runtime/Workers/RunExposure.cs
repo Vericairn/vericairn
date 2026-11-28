@@ -25,8 +25,6 @@ internal sealed class RunExposure
 
     public Problem? Restriction { get; set; }
 
-    public bool ConfinedReads { get; set; }
-
     public bool Sends => facts.Any(fact => fact.Kind == "sends" && fact.State != "absent");
 
     public bool Reads => facts.Any(fact => fact.Kind == "reads" && fact.State != "absent");
@@ -69,11 +67,11 @@ internal sealed class RunExposure
 
     public IReadOnlyList<string> MachineDevices { get; set; } = [];
 
-    internal void CaptureCustody(MachineDeviceInventory inventory, bool hasConfinement)
+    internal void CaptureCustody(MachineDeviceInventory inventory, bool hasConfinement, bool confinedCustody)
     {
         Custody = inventory;
         MachineDevices = Reads || hasConfinement ? inventory.Held : [];
-        ListedDevices = Reads && !ConfinedReads ? MachineDevices : [];
+        ListedDevices = Reads && !confinedCustody ? MachineDevices : [];
     }
 
     public string? RunDevice { get; set; }

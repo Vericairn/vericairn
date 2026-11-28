@@ -669,7 +669,7 @@ internal sealed partial class RunAdmissionService(
             if (lapsed.Count != 0) return null;
             if (dispatchExposure is not null)
             {
-                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null);
+                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null, dispatchConfinement?.Keys == true);
                 if (!dispatchExposure.MachineDevices.SequenceEqual(plan.Exposure?.MachineDevices ?? [], StringComparer.Ordinal)
                     || !dispatchExposure.ListedDevices.SequenceEqual(plan.Exposure?.ListedDevices ?? [], StringComparer.Ordinal))
                     throw new ProviderRefusedException("The machine's device custody changed after intent; no harness was dispatched.");
