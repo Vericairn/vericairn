@@ -99,6 +99,22 @@ public sealed class ClaudeOutputRedactorTests
     }
 
     [Theory]
+    [InlineData(@"\u0000")]
+    [InlineData(@"\x01")]
+    [InlineData("%1F")]
+    [InlineData("&#127;")]
+    [InlineData("&#x7f;")]
+    public void EscapedControlsInSetupTokensWithholdTheWholeLineByShapeAlone(string separator)
+    {
+        string setup = Token();
+        string input = $"error: {setup[..60]}{separator}{setup[60..]}!";
+
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == "<secret>");
+        Assert.Equal(1, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual(["<secret>"]));
+    }
+
+    [Theory]
     [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp")]
     [InlineData(@"\\buildhost\share\Temp")]
     public void WindowsPathsRemainInDiagnosticsWhenPlainCredentialsAreRemoved(string directory)

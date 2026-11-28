@@ -54,7 +54,7 @@ internal static partial class SecretShapes
     {
         if (normalized is null || compact is null || UnresolvedTerminal().IsMatch(normalized)
             || (compact.Contains(ClaudeSetupStem, StringComparison.Ordinal)
-            && (OutputControls().IsMatch(text) || HasSeparatedSetupTail(normalized)
+            && (OutputControls().IsMatch(text) || OutputControls().IsMatch(normalized) || HasSeparatedSetupTail(normalized)
                 || compact.AsSpan().Count(ClaudeSetupStem) > ClaudeSetupToken().Count(text))))
         {
             // Raw offsets are ambiguous after decoding or joining fragments. Withhold the entire text in that case.
