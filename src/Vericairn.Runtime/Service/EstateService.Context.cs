@@ -84,8 +84,8 @@ public sealed partial class EstateService
                 string? id = source.Identity["id"]?.GetValue<string>() ?? source.Identity["revision"]?.GetValue<string>();
                 return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? record) || !McpCanServe(model, record);
             }
-            if (sources.Any(source => source.Mandatory && Withheld(source)))
-                return ContextRefusal("mcp.exposure", McpExposure("A required original contains outside text.").Message);
+            // The order itself was checked above. Withhold its inaccessible dependencies while
+            // keeping the brief available, including when a prepared run names an agent's device.
             sources.RemoveAll(Withheld);
         }
 
