@@ -1202,6 +1202,16 @@ public sealed class OperatorRecordTests
         Assert.Equal(2, f.Remote.Memory.Effects);
     }
 
+    /// <summary>Exposes the checked operator-record workflow to transport tests using only test adapters.</summary>
+    public static class AcceptanceFixture
+    {
+        public static async Task RunAsync(Func<TestEstate, EstateService, OperatorRecordRequest, Task> action)
+        {
+            using var fixture = new Fixture(device: false);
+            await action(fixture.Estate, fixture.Service, fixture.Request);
+        }
+    }
+
     private static ChangeCheck[] Checks(string head) => Required.Select(n => new ChangeCheck(n, head, "completed", "success")).ToArray();
 
     private sealed class Fixture : IDisposable

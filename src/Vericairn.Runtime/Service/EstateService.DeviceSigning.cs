@@ -171,6 +171,11 @@ public sealed partial class EstateService
             return Refuse("The prepared record lapsed unsigned. Prepare it again.");
         }
 
+        if ((RecordPresenceRefusal(model, draft, standing.Identity) ?? PlannedSignerRefusal(plan, standing.Identity)) is Problem signerRefusal)
+        {
+            return WriteOutcome.Fail(signerRefusal);
+        }
+
         if (string.IsNullOrEmpty(signing.Signature) || !RecordSigning.Verify(device.PublicKey, RecordSigning.Digest(plan.Hash), signing.Signature))
         {
             return Refuse($"The signature does not verify with device {device.Device}'s key over the prepared record; nothing was written.");
@@ -192,9 +197,18 @@ public sealed partial class EstateService
     /// Prepares a draft whose id and time are fixed for a device's signature: the authoring checks every write runs, with no
     /// signature, and the plan kept for that device alone until it lapses. Writes nothing. Caller holds the gate.
     /// </summary>
-    private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now)
+    private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now,
+        string? signingDevice = null, bool allowLegacyAlternate = false)
     {
         draft = draft with { Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
+        // Older record API clients name an alternate only at submission. They may prepare an unbound plan when an eligible
+        // alternate exists. The actual signer always goes through the presence check again when the signature is submitted.
+        if (RecordPresenceRefusal(model, draft, signingDevice ?? device) is Problem signerRefusal
+            && !(allowLegacyAlternate && signingDevice is null && HasVerifiedAlternateSigner(model, device, draft.By)))
+        {
+            return (null, signerRefusal);
+        }
+
         if (IsPolicyWrite(draft) || IsDutyEvidence(draft, model))
         {
             return (null, new Problem("refused", "Policy writes and duty evidence are authored on the runtime's machine, with their expected hashes; they are not prepared for a device's signature.", []));
@@ -256,7 +270,7 @@ public sealed partial class EstateService
 
         string plan = Ulid.NewUlid(now).Value;
         DateTimeOffset expires = now + PreparedLifetime;
-        preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires);
+        preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires, signingDevice);
         using JsonDocument unsigned = JsonDocument.Parse(record.Bytes);
         return (new RecordPrepared(plan, record.Envelope.Id, record.Envelope.At, record.Envelope.ComputedHash, RecordParser.FormatTimestamp(expires), unsigned.RootElement.Clone()), null);
     }
