@@ -31,7 +31,7 @@ public sealed partial class EstateService
     }
 
     private static bool RequiresPersonAuthor(EstateModel model, RecordDraft draft) =>
-        draft.Type is "decision" or "acceptance" && !GoalRules.IsPerson(model, draft.By);
+        draft.Type == "decision" && !GoalRules.IsPerson(model, draft.By);
 
     private static Problem PersonAuthorRefusal(RecordDraft draft, List<string> devices)
     {
@@ -45,8 +45,8 @@ public sealed partial class EstateService
         if (!IsPresenceJudgment(draft)) return false;
         if (draft.Type == RunStopRecord || PinnedPause(draft)) return true;
 
-        // Agents can review evidence and record their assigned flow steps under their own authority.
-        if (draft.Type is not ("decision" or "acceptance") && !GoalRules.IsPerson(model, draft.By)) return false;
+        // Agents can accept ordinary work, review evidence and record assigned flow steps under their own authority.
+        if (draft.Type != "decision" && !GoalRules.IsPerson(model, draft.By)) return false;
 
         // Phone keys and paired devices retain request access. A device-signed request cannot use that access to get a
         // judgment signed without presence. Local unattended custody keeps its existing policy unless the estate requires it.
