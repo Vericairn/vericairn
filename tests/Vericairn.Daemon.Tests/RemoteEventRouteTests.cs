@@ -5,6 +5,7 @@ using System.IO.Pipelines;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -200,6 +201,36 @@ public sealed class RemoteEventRouteTests
         Assert.Empty(replay.Events);
     }
 
+    [Fact]
+    public async Task WritingAMissedReminderOnTheMappedRouteClearsTheSilentDeliveryObserver()
+    {
+        JsonObject flow = FlowFixture.Song();
+        flow["steps"]![0]!["when"] = new JsonObject
+        {
+            ["at"] = new JsonObject { ["time"] = "2026-10-16T16:00:00Z" },
+            ["deadline"] = "PT1H",
+            ["remindBefore"] = new JsonArray(),
+        };
+        using var run = new FlowFixture(flow);
+        await using var fixture = new DeliveryRoute(policies: run.Policies, now: new DateTimeOffset(2026, 10, 16, 15, 59, 59, TimeSpan.Zero));
+        string principal = run.Estate.OperatorId;
+        string before = fixture.Service.AttentionGet(principal).EventsCursor!;
+        fixture.Time.Advance(TimeSpan.FromHours(1).Add(TimeSpan.FromSeconds(1)));
+        fixture.Service.DeriveEvents();
+        fixture.Time.Advance(TimeSpan.FromMinutes(6));
+        Assert.Contains(fixture.Service.AttentionGet(principal).Items, item => item is { SubjectType: "observer", State: "silent" });
+
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["blocked"], token, before, kind: "due"));
+        EventEnvelope missed = await follower.NextEventAsync();
+        Assert.Equal("reminder-missed", missed.Subject.Type);
+        // The route writes its new checkpoint after flushing the due frame and recording that read.
+        EventStreamItem checkpoint = await follower.NextAsync();
+        Assert.Null(checkpoint.Event);
+        Assert.NotEqual(missed.Cursor, checkpoint.Cursor);
+        fixture.Service.DeriveEvents();
+        Assert.DoesNotContain(fixture.Service.AttentionGet(principal).Items, item => item is { SubjectType: "observer", State: "silent" });
+    }
+
     /// <summary>Exercises the mapped route and a real journal without a socket, beginning after device authentication.</summary>
     private sealed class DeliveryRoute : IAsyncDisposable
     {
@@ -207,14 +238,16 @@ public sealed class RemoteEventRouteTests
         private readonly ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
         private readonly RouteEndpoint endpoint;
         private readonly AuthenticatedDevice device;
+        private readonly bool ownsEstate;
 
-        public DeliveryRoute(bool person = true)
+        public DeliveryRoute(bool person = true, PolicyFixture? policies = null, DateTimeOffset? now = null)
         {
-            Estate = new TestEstate(3);
+            ownsEstate = policies is null;
+            Estate = policies?.Estate ?? new TestEstate(3);
             Service = EstateService.Open(Estate.Root);
-            Time = new ManualTime(new DateTimeOffset(2026, 10, 13, 12, 0, 55, TimeSpan.Zero));
-            DeviceStanding authority = Admit(Estate.OperatorId);
-            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId);
+            Time = new ManualTime(now ?? new DateTimeOffset(2026, 10, 13, 12, 0, 55, TimeSpan.Zero));
+            DeviceStanding authority = Admit(Estate.OperatorId, policies);
+            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId, policies);
             device = new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
 
             Service.EnableEvents(Estate.Root, Time);
@@ -229,13 +262,23 @@ public sealed class RemoteEventRouteTests
         public EstateService Service { get; }
         public ManualTime Time { get; }
 
-        private DeviceStanding Admit(string principal)
+        private DeviceStanding Admit(string principal, PolicyFixture? policies)
         {
+            const string note = "Fixture admission.";
             WriteOutcome created = Service.DeviceCreate(new(principal, "Remote fixture", "file", ["local-network"]));
             Assert.True(created.Ok, created.Problem?.Message);
-            WriteOutcome admitted = Service.DeviceAdmit(new(created.Written!.Id, Estate.OperatorId, "Fixture admission."));
-            Assert.True(admitted.Ok, admitted.Problem?.Message);
-            return Service.Standing(created.Written.Id)!;
+            string identity = created.Written!.Id;
+            if (policies is null)
+            {
+                WriteOutcome admitted = Service.DeviceAdmit(new(identity, Estate.OperatorId, note));
+                Assert.True(admitted.Ok, admitted.Problem?.Message);
+            }
+            else
+            {
+                policies.Add("admission", new JsonObject { ["principal"] = principal, ["status"] = "admitted", ["note"] = note },
+                    subject: Estate.Load().ById[identity].Reference);
+            }
+            return Service.Standing(identity)!;
         }
 
         public RecordEnvelope Ask(string to) => Estate.Add("ask", Estate.BuilderId, JsonSerializer.Serialize(new
@@ -350,7 +393,7 @@ public sealed class RemoteEventRouteTests
         public async ValueTask DisposeAsync()
         {
             Service.Dispose();
-            Estate.Dispose();
+            if (ownsEstate) Estate.Dispose();
             await services.DisposeAsync();
         }
 
