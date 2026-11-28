@@ -619,6 +619,46 @@ public sealed class RunExposureJourneyTests
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
     }
 
+    [Fact]
+    public void APreparedReconciliationIsWrittenOnlyWithTheVerifiedPresenceDevice()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        var presence = new RecordingCustody(Path.Combine(run.Scratch, "presence-device"));
+        string presenceDevice = AddReconciliationDevice(run, presence);
+        string requestKey = EstateModel.BodyString(run.Service.Session.Load().ById[run.OperatorDevice], "publicKey")!;
+        RemoveOperatorKey(run);
+
+        RunResponse response = run.Start("generic", "generic", run.Report("paired-reconciliation"), wallMinutes: 1, by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        run.Service.KeyStores = [];
+        int signatures = presence.Reasons.Count;
+        using (run.Service.ForDeviceRequest(run.OperatorDevice, requestKey))
+        {
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            RunReconcileItem item = Assert.Single(preview.Runs);
+            Assert.Equal(run.Estate.OperatorId, preview.By);
+            var request = new RunReconcileRequest(preview.By, [item.Settlement]) { PresenceDevice = presenceDevice };
+            var refused = run.Service.RunReconcile(request with { PresenceDevice = run.OperatorDevice });
+            Assert.Equal("run.reconcile-device", refused.Problem?.Code);
+            RunReconcileResponse prepared = run.Service.RunReconcile(request);
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
+            Assert.Equal(signatures, presence.Reasons.Count);
+            Assert.DoesNotContain(plan.Id, run.Service.Session.Load().ById.Keys);
+            Assert.Equal(item.Settlement, Assert.Single(plan.Record.GetProperty("body").GetProperty("facts")
+                .GetProperty("settlements").EnumerateArray()).GetString());
+
+            RecordSignature signature = new StoreSigner(presence, presenceDevice).Sign(RecordSigning.Digest(plan.Hash));
+            RecordWritten written = RunEstate.Ok(run.Service.NewSignedRecord(new(plan.Plan, signature.Signature) { Device = presenceDevice }));
+            Assert.Equal((plan.Id, plan.Hash), (written.Id, written.Hash));
+            Assert.Equal(signatures + 1, presence.Reasons.Count);
+        }
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+        Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(run.Service.Session.Load()).IsOpenReadingRun(response.Run));
+    }
+
     private static WriteOutcome WriteReconciliation(RunEstate run, string settlement) =>
         run.Service.NewRecord(new("observation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(new
         {
