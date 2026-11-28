@@ -42,7 +42,7 @@ public sealed partial class EstateService
             IRecordSigner? signer = ReconciliationSigner(model, draft, initial);
             if (signer is null)
                 return new(by, items, Problem: new("run.reconcile-device",
-                    "Reconcile from an admitted device of the person that verifies presence and is unlisted by every run in this batch. Nothing was written.", []));
+                    "Reconcile from an admitted device of the person that verifies presence and is unlisted by every open unconfined reading run. Nothing was written.", []));
 
             const string action = "run reconcile --settled";
             using IDisposable counted = SessionAction(action, [DescribeRecord(draft, model)],
@@ -56,7 +56,7 @@ public sealed partial class EstateService
                 if (current.CurrentEstate?.Reference != draft.Subject)
                     return new("conflict", "The estate charter changed. Repeat the preview. Nothing was written.", []);
                 if (!ExposureOrigins.SignedWithHumanPresence(current, authored.Envelope, device => ReportedPresence(current, device))
-                    || items.Any(item => origins.ListsDevice(item.Run, signer.DeviceId)))
+                    || origins.ListedByOpenReadingRun(signer.DeviceId))
                     return new("run.reconcile-device", "The reconciliation device does not verify presence or is listed by a run. Nothing was written.", []);
                 return null;
             });
@@ -86,7 +86,7 @@ public sealed partial class EstateService
                     && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(device, "custody") ?? "")))
                 {
                     string identity = current.Chain(device)[0];
-                    if (items.Any(item => origins.ListsDevice(item.Run, identity))) continue;
+                    if (origins.ListedByOpenReadingRun(identity)) continue;
                     IDeviceKeyStore? store = stores.FirstOrDefault(store => store.Has(identity));
                     if (store is null) continue;
                     var candidate = new StoreSigner(store, identity);

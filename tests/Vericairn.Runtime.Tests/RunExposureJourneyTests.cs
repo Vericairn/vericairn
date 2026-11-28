@@ -477,6 +477,47 @@ public sealed class RunExposureJourneyTests
         Assert.True(admission.Origins(run.Service.Session.Load()).IsOpenReadingRun(intent.Id));
     }
 
+    [Fact]
+    public void AnotherOpenReadingRunsListedDeviceCannotReconcileTheBatch()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        var store = new RecordingCustody(Path.Combine(run.Scratch, "second-device"));
+        string device = AddReconciliationDevice(run, store);
+        RemoveOperatorKey(run);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        try
+        {
+            MachineDeviceInventory.NativeSource.Value = () => new([], []);
+            RunResponse first = run.Start("generic", "generic", run.Report("first"), wallMinutes: 1, by: dispatcher, branch: "batch/first");
+            Assert.True(first.Ok, first.Message);
+            Assert.Equal("observed-success", run.Settled(first.Run).Status);
+
+            MachineDeviceInventory.NativeSource.Value = () => new([new(device, "macos-secure-enclave")], []);
+            var admission = RunAdmissionServiceTests.Admission(run, new object());
+            var open = RunAdmissionServiceTests.Prepare(run, admission);
+            ExposureOrigins before = admission.Origins(run.Service.Session.Load());
+            Assert.True(before.IsOpenReadingRun(open.Intent.Id));
+            Assert.True(before.ListsDevice(open.Intent.Id, device));
+            Assert.False(before.ListsDevice(first.Run, device));
+
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            RunReconcileItem item = Assert.Single(preview.Runs);
+            Assert.Equal(first.Run, item.Run);
+            run.Service.KeyStores = [store];
+            int checks = store.Reasons.Count;
+            Assert.Equal("run.reconcile-device", run.Service.RunReconcile(new(preview.By, [item.Settlement])).Problem?.Code);
+            Assert.Equal(checks, store.Reasons.Count);
+
+            RecordWritten written = RunEstate.Ok(WriteReconciliation(run, item.Settlement));
+            EstateModel model = run.Service.Session.Load();
+            ExposureOrigins after = admission.Origins(model);
+            Assert.Contains(after.Of(model.ById[written.Id]), origin => origin.Run?.Id == open.Intent.Id);
+            Assert.True(after.IsOpenReadingRun(first.Run));
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
     private static WriteOutcome WriteReconciliation(RunEstate run, string settlement) =>
         run.Service.NewRecord(new("observation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(new
         {

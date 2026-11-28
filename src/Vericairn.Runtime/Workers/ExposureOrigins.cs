@@ -32,7 +32,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             && (Legacy || signers.Overlaps(Devices) || Run.Principal == author && RunDevice is not null && signers.Contains(RunDevice));
     }
 
-    private readonly Interval[] intervals = Intervals(model, supervisedExit, reportedPresence);
+    private readonly Interval[] intervals = Intervals(model, observed, supervisedExit, reportedPresence);
 
     internal bool IsOpenReadingRun(string run) => intervals.Any(interval =>
         interval.Run.Id == run && interval.Settlement is null && (interval.Reads || interval.Legacy));
@@ -44,8 +44,11 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal bool ListsDevice(string run, string device) =>
         intervals.Any(interval => interval.Run.Id == run && interval.Devices.Contains(Identity(device)));
 
-    private static Interval[] Intervals(EstateModel model, Func<RecordEnvelope, RecordReference?>? supervisedExit,
-        Func<RecordEnvelope, string?>? reportedPresence)
+    internal bool ListedByOpenReadingRun(string device) => intervals.Any(interval =>
+        interval.OpenForReconciliation && interval.Devices.Contains(Identity(device)));
+
+    private static Interval[] Intervals(EstateModel model, Func<RecordEnvelope, long?> observed,
+        Func<RecordEnvelope, RecordReference?>? supervisedExit, Func<RecordEnvelope, string?>? reportedPresence)
     {
         var qualifications = new Dictionary<(string?, string?), (bool Unverified, bool KeyCustody)>();
         Interval[] intervals = AgentRuns.All(model).Select(run =>
@@ -78,26 +81,42 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                 unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"), keyCustody, workerSettled);
         }).ToArray();
 
-        ApplyBatchReconciliations(model, intervals, reportedPresence);
+        ApplyBatchReconciliations(model, intervals, observed, reportedPresence);
         return intervals;
     }
 
-    private static void ApplyBatchReconciliations(EstateModel model, Interval[] intervals, Func<RecordEnvelope, string?>? reportedPresence)
+    private static void ApplyBatchReconciliations(EstateModel model, Interval[] intervals, Func<RecordEnvelope, long?> observed,
+        Func<RecordEnvelope, string?>? reportedPresence)
     {
         var batches = intervals.Where(interval => interval.OpenForReconciliation && interval.HasWorkerSettlement)
             .ToDictionary(interval => interval.Run.Latest.Reference.ToString(), StringComparer.Ordinal);
         if (batches.Count == 0) return;
 
-        foreach (RecordEnvelope record in model.OfType("observation")
+        var listed = intervals.Where(interval => !interval.ConfinedCustody && (interval.Reads || interval.Legacy))
+            .SelectMany(interval => interval.Devices.Select(device => (Device: device, Interval: interval)))
+            .ToLookup(item => item.Device, item => item.Interval, StringComparer.Ordinal);
+        foreach (var (record, position) in model.OfType("observation")
             .Where(record => EstateModel.BodyString(record, "kind") == ObservationType.RunReconciliation
-                && record is { Subject.Type: "estate", Supersedes: null } && model.Counts(record)
-                && SignatureChecks.IsAuthentic(model, record) && SignedWithHumanPresence(model, record, reportedPresence)))
+                && record is { Subject.Type: "estate", Supersedes: null } && model.Counts(record))
+            .Select(record => (Record: record, Position: observed(record)))
+            .OrderBy(item => item.Position ?? long.MaxValue))
         {
+            if (!SignatureChecks.IsAuthentic(model, record) || !SignedWithHumanPresence(model, record, reportedPresence)
+                || record.Signatures.Any(signature => listed[Identity(model, signature.Device)].Any(PossiblyOpenHere))) continue;
+
             foreach (JsonElement pin in Items(Child(Child(record.Body, "facts"), "settlements")))
                 if (pin.ValueKind == JsonValueKind.String && batches.TryGetValue(pin.GetString()!, out Interval? interval)
-                    && interval.Settlement is null && record.By != interval.Run.Principal
-                    && record.Signatures.All(signature => !interval.Devices.Contains(Identity(model, signature.Device))))
+                    && interval.Settlement is null && record.By != interval.Run.Principal)
                     interval.Settlement = record;
+
+            bool PossiblyOpenHere(Interval interval)
+            {
+                RecordEnvelope intent = interval.Run.Intent;
+                RecordEnvelope? end = interval.Settlement;
+                // Only causal pins and local write order can place a reconciliation outside another run's interval.
+                return !Pins(intent, record) && (position is null || observed(intent) is not long start || start <= position)
+                    && (end is null || !Pins(record, end) && (position is null || observed(end) is not long stop || stop >= position));
+            }
         }
     }
 
