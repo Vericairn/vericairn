@@ -302,7 +302,7 @@ internal static class EventRoutes
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
-                EventBatch batch = subscription.Read();
+                EventBatch batch = delivery is null ? subscription.Read() : subscription.ReadForRemoteDelivery();
                 if (batch.Closed)
                 {
                     // The journal closed without the daemon's stop being signalled: end rather than wait on a journal that never wakes.

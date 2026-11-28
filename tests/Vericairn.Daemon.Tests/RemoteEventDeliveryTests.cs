@@ -226,6 +226,28 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(new RemoteNotificationBacklog(6, 0), delivery.Summary);
     }
 
+    [Fact]
+    public void FiftyRaiseAndClearCyclesSpendTheAllowanceAndCoalesceEvenWithTheSameKey()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope raised = Event("repeat", "information");
+
+        Assert.Equal([raised], delivery.Advance([raised], profile, Midnight, _ => true));
+        for (int cycle = 0; cycle < 50; cycle++)
+        {
+            Assert.Empty(delivery.Advance([raised with { Change = "cleared" }], profile, Midnight.AddSeconds(cycle * 2 + 1), _ => true));
+            raised = raised with { At = Midnight.AddSeconds(cycle * 2 + 2).ToString("O", System.Globalization.CultureInfo.InvariantCulture) };
+            Assert.Empty(delivery.Advance([raised], profile, Midnight.AddSeconds(cycle * 2 + 2), _ => true));
+        }
+
+        EventEnvelope[] other = Enumerable.Range(0, 11).Select(n => Event("other-" + n, "information")).ToArray();
+        Assert.Equal(other, delivery.Advance(other, profile, Midnight.AddSeconds(101), _ => true));
+        Assert.Equal([raised], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Empty(delivery.Advance([Event("beyond-allowance", "information")], profile, Midnight.AddSeconds(121), _ => true));
+        Assert.Equal(new RemoteNotificationBacklog(1, 0), delivery.Summary);
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

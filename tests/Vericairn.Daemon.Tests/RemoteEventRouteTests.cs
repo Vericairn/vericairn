@@ -111,6 +111,29 @@ public sealed class RemoteEventRouteTests
         Assert.Equal(incident.Key, (await follower.NextEventAsync()).Key);
     }
 
+    [Fact]
+    public async Task RemoteStreamIdentifiesReplayedEntriesAndSameTimestampRecurrences()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["incident"], token));
+        string checkpoint = (await follower.NextAsync()).Cursor;
+        PendingEvent incident = fixture.Notice("incident", 'a');
+        fixture.Append(incident);
+        EventEnvelope first = await follower.NextEventAsync();
+        Assert.NotNull(first.Occurrence);
+
+        fixture.Append(incident with { Key = fixture.Notice("incident", 'b').Key, Change = "cleared" }, incident);
+        (EventSubscription? replay, Problem? refusal) = fixture.Service.OpenEvents(checkpoint, new EventFilter(Categories: ["incident"]), fixture.Estate.OperatorId);
+        Assert.Null(refusal);
+        Assert.NotNull(replay);
+        EventEnvelope[] raised = replay.ReadForRemoteDelivery().Events.Where(e => e.Change == "raised").ToArray();
+        Assert.Equal(2, raised.Length);
+        Assert.Equal((first.Key, first.At, first.Occurrence), (raised[0].Key, raised[0].At, raised[0].Occurrence));
+        Assert.Equal((first.Key, first.At), (raised[1].Key, raised[1].At));
+        Assert.NotNull(raised[1].Occurrence);
+        Assert.NotEqual(first.Occurrence, raised[1].Occurrence);
+    }
+
     [Theory]
     [InlineData("answered")]
     [InlineData("withdrawn")]

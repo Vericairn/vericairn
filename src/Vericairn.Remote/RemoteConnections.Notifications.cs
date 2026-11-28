@@ -53,24 +53,23 @@ public sealed partial class LocalNetworkConnections
         SaveNotificationFile(NotificationCheckpointPath(connection), cursor);
 
     /// <inheritdoc />
-    public IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection)
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection)
     {
         string path = NotificationHistoryPath(connection);
-        return File.Exists(path) ? File.ReadLines(path).TakeLast(RemoteNotification.RecentSystemKeyLimit).ToArray() : [];
+        if (!File.Exists(path)) return [];
+        using StreamReader history = File.OpenText(path);
+        // A key-only history cannot distinguish a replay from a recurrence.
+        if (history.Peek() != '[') return [];
+        return JsonSerializer.Deserialize<RemoteNotificationReceipt[]>(history.ReadToEnd(), ProtocolJson.Options) is
+            { Length: <= RemoteNotificationReceipt.Limit } recent
+            ? recent : throw new InvalidDataException("The phone's notification history could not be read.");
     }
 
     /// <inheritdoc />
-    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap)
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent)
     {
         SaveNotificationFile(PhoneNotificationPath, JsonSerializer.Serialize(new PhoneNotification(Binding(connection), tap), ProtocolJson.Options));
-        string path = NotificationHistoryPath(connection);
-        var history = new FileInfo(path);
-        // System keys are fixed-length SHA-256 identifiers. Compact in one atomic write when the file reaches its allowance.
-        if (history.Exists && history.Length >= RemoteNotification.RecentSystemKeyLimit * 72)
-            SaveNotificationFile(path, string.Join('\n', LoadRecentPhoneNotificationKeys(connection)
-                .TakeLast(RemoteNotification.RecentSystemKeyLimit / 2).Append(tap.Key)) + "\n");
-        else
-            File.AppendAllText(path, tap.Key + "\n");
+        SaveNotificationFile(NotificationHistoryPath(connection), JsonSerializer.Serialize(recent, ProtocolJson.Options));
     }
 
     /// <inheritdoc />

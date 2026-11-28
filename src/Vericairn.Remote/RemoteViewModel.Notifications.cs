@@ -187,14 +187,12 @@ public sealed partial class RemoteViewModel
         // Let the caller install the task before a synchronously refused subscription completes.
         await Task.Yield();
         CancellationToken cancellationToken = watch.Token;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new Dictionary<(string Key, string Occurrence), DateTimeOffset>();
         bool deliveryUnavailable = false;
         string backlogMessage = string.Empty;
         try
         {
-            IReadOnlyList<string> recentKeys = connections.LoadRecentPhoneNotificationKeys(estate.Connection);
-            var recent = new HashSet<string>(recentKeys, StringComparer.Ordinal);
-            var recentOrder = new Queue<string>(recentKeys);
+            List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection).ToList();
             while (!cancellationToken.IsCancellationRequested)
             {
                 bool reset = false;
@@ -230,28 +228,12 @@ public sealed partial class RemoteViewModel
                     }
 
                     if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
-                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
-                        !recent.Contains(notice.Key) && seen.Add(notice.Key))
-                    {
-                        if (seen.Count > ReplayKeyLimit)
-                            throw new InvalidDataException("The notification stream did not advance its checkpoint.");
-                        string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-                        Notifications = new[] { new RemoteNotification(notice.Key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
-                        if (presenter is not null)
-                        {
-                            var tap = new RemoteNotificationTap(notice.Key, Guid.NewGuid().ToString("N"));
-                            connections.RememberPhoneNotification(estate.Connection, tap);
-                            presenter.Show(tap);
-                            recentOrder.Enqueue(notice.Key);
-                            recent.Add(notice.Key);
-                            if (recentOrder.Count > RemoteNotification.RecentSystemKeyLimit)
-                                recent.Remove(recentOrder.Dequeue());
-                        }
-                    }
+                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal))
+                        ShowNotification(notice.Key, notice.Occurrence ?? notice.At, category);
 
                     if (savedCursor != item.Cursor)
                     {
-                        // An id-only checkpoint closes the replay interval. Until then breakthrough keys can repeat on reconnect.
+                        // An id-only checkpoint closes the replay interval. Until then events can repeat on reconnect.
                         if (item.Event is null) seen.Clear();
                         connections.SaveNotificationCheckpoint(estate.Connection, item.Cursor);
                         savedCursor = item.Cursor;
@@ -263,6 +245,33 @@ public sealed partial class RemoteViewModel
 
             if (notificationWatch == watch)
                 NotificationMessage = "Notification delivery ended. Refresh this estate to reconnect.";
+
+            void ShowNotification(string key, string occurrence, string category)
+            {
+                DateTimeOffset now = clock.GetUtcNow();
+                if ((seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now) ||
+                    recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
+                    return;
+
+                DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
+                seen[(key, occurrence)] = expiresAt;
+                if (seen.Count > ReplayKeyLimit)
+                {
+                    foreach (var expired in seen.Where(entry => entry.Value <= now).ToArray()) seen.Remove(expired.Key);
+                    if (seen.Count > ReplayKeyLimit)
+                        throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                }
+
+                string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
+                Notifications = new[] { new RemoteNotification(key, text) { Occurrence = occurrence } }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                if (presenter is null) return;
+                recent.RemoveAll(receipt => receipt.ExpiresAt <= now);
+                if (recent.Count == RemoteNotificationReceipt.Limit) recent.RemoveAt(0);
+                recent.Add(new(key, occurrence, expiresAt));
+                var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
+                connections.RememberPhoneNotification(estate.Connection, tap, recent);
+                presenter.Show(tap);
+            }
         }
         catch (Exception exception)
         {

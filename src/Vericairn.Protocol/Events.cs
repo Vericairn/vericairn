@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace Vericairn.Protocol;
 
@@ -30,7 +31,12 @@ public sealed record EventReference(string Type, string Id, string? Hash = null)
 /// <param name="To">The principal concerned, when one is.</param>
 /// <param name="Category">One of the six attention kinds, when the change is attention.</param>
 public sealed record EventEnvelope(string Format, string Key, string Cursor, string Kind, string Change, string At, EventReference Subject,
-    IReadOnlyList<EventReference> Sources, string? To = null, string? Category = null);
+    IReadOnlyList<EventReference> Sources, string? To = null, string? Category = null)
+{
+    /// <summary>An opaque journal occurrence identity supplied by Remote delivery, stable across replays of this entry.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Occurrence { get; init; }
+}
 
 /// <summary>
 /// What a subscriber narrows its events to. Every non-empty list narrows, and a value in any one of a list's entries matches; empty

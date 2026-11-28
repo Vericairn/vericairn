@@ -49,7 +49,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
 
     private readonly Dictionary<string, string> notificationCheckpoints = [];
     private (string Connection, RemoteNotificationTap Tap)? postedNotification;
-    private readonly Dictionary<string, List<string>> recentNotificationKeys = [];
+    private readonly Dictionary<string, IReadOnlyList<RemoteNotificationReceipt>> recentNotifications = [];
 
     public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
         notificationCheckpoints.GetValueOrDefault(connection.Id);
@@ -57,14 +57,13 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) =>
         notificationCheckpoints[connection.Id] = cursor;
 
-    public IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection) =>
-        recentNotificationKeys.TryGetValue(connection.Id, out List<string>? keys) ? keys.ToArray() : [];
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
+        recentNotifications.GetValueOrDefault(connection.Id, []);
 
-    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap)
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent)
     {
         postedNotification = (connection.Id, tap);
-        if (!recentNotificationKeys.TryGetValue(connection.Id, out List<string>? keys)) recentNotificationKeys[connection.Id] = keys = [];
-        keys.Add(tap.Key);
+        recentNotifications[connection.Id] = recent.ToArray();
     }
 
     public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
@@ -77,7 +76,7 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         decisions.Clear();
         NotificationPreferences.Clear();
         notificationCheckpoints.Clear();
-        recentNotificationKeys.Clear();
+        recentNotifications.Clear();
         postedNotification = null;
     }
 

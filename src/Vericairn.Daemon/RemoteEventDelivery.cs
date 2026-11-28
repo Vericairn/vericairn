@@ -97,7 +97,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
                 continue;
             }
 
-            if (rate.Admit(profile.Recipient!, pending.Key, item.Key, breakthrough, now, out bool rateLimited) is DateTimeOffset retryAt)
+            if (rate.Admit(profile.Recipient!, pending.Key, (item.Key, item.Occurrence ?? item.At), breakthrough, now, out bool rateLimited) is DateTimeOffset retryAt)
             {
                 if (rateLimited) (breakthrough ? limitedBreakthroughs : limitedOrdinary).Add(pending.Key);
                 WakeAt(retryAt);
@@ -170,8 +170,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 }
 
 
-// One rolling window per recipient. Streams to the same person share the budget, and a second device may
-// receive the same notice without using another slot. Saturated windows postpone every new subject alike.
+// A recipient's streams share two rolling allowances. Replaying one journal occurrence to another device shares its slot.
 internal sealed class RemoteNoticeRate
 {
     internal const int NoticesPerWindow = 12;
@@ -189,7 +188,7 @@ internal sealed class RemoteNoticeRate
         }
     }
 
-    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, string eventKey,
+    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, (string Key, string Id) occurrence,
         bool breakthrough, DateTimeOffset now, out bool rateLimited)
     {
         rateLimited = false;
@@ -214,7 +213,7 @@ internal sealed class RemoteNoticeRate
             deliveries.RemoveAll(notice => notice.Until <= now);
             foreach (DeliveredNotice delivered in deliveries)
             {
-                if (delivered.EventKey == eventKey)
+                if (delivered.Occurrence == occurrence)
                     return null;
                 if (delivered.Subject == subject)
                     return delivered.Until;
@@ -228,10 +227,10 @@ internal sealed class RemoteNoticeRate
                 return inAllowance.Min(notice => notice.Until);
             }
 
-            deliveries.Add(new(subject, eventKey, breakthrough, now + Window));
+            deliveries.Add(new(subject, occurrence, breakthrough, now + Window));
             return null;
         }
     }
 
-    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, string EventKey, bool Breakthrough, DateTimeOffset Until);
+    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, (string Key, string Id) Occurrence, bool Breakthrough, DateTimeOffset Until);
 }
