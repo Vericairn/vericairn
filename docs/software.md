@@ -1154,20 +1154,27 @@ worker counts it as a read. A step that reads it cannot route to a live session.
 a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
 repository commits. Cutting the earlier records themselves awaits GOAL-15.
 
-A confined reading run closes automatically when the worker records its observed exit using the supervising
-device from intent. The exact confinement qualification pinned at intent must show that the harness cannot reach
-the machine's keys. The worker excludes that supervising device from the run's listed devices.
+A confined reading run lists no devices. It closes automatically when the worker settles it using the supervising
+device from intent and records its observed exit receipt. A reading run with a shell that can reach local sockets
+or the CLI lists the machine's devices even when the qualification shows key custody blocked. Revoking the pinned
+qualification reopens a reading interval that closed on the worker's settlement and restores the device inventory
+from intent.
 
 An unconfined reading run stays open after settlement. Signatures from its listed devices count as outside-derived
-during that interval. On a device that none of the runs listed, run `vericairn run reconcile --settled` to review
-each run's recorded exit observation and close them together with one verified presence check. The command defaults
-to the estate's root operator. Use `--by <person>` to select another person or `--check` to see the list without
-signing. The signed observation pins each settlement at its exact hash.
+during that interval. Use `vericairn run reconcile --settled --check` to preview each eligible exit observation and its
+author. The batch includes only terminal revisions from the supervising worker's unlisted device with the worker's
+observed exit receipt. Confirm each harness exited before using `vericairn run reconcile --settled` to attest to the
+batch under one verified presence check. The signing device must be unlisted by every open unconfined reading run.
+The command defaults to the estate's root operator, and `--by <person>` selects another person. The signed observation
+pins each settlement at its exact hash. A paired phone can preview through the API and sign with a verified presence
+device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`.
 
-For a run with no recorded exit, confirm that the harness ended and use a presence-verified, unlisted device to
-revise the operation and explain how its end was confirmed in `reconciliation`. Use
+For a run where the worker's signing device was listed or the exit receipt is unavailable, confirm that the harness
+ended and use an unlisted presence device to revise the operation. Explain how you confirmed its end in
+`reconciliation`. Use
 `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Keep the original subject and any facts already recorded.
+Keep the original subject and any facts already recorded. If every computer key was listed, a paired phone can sign
+the revision through the SDK's `DeviceSignedRecords.WriteWithPresenceAsync`.
 
 A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
 including writes by a person. The refusal names the attempted record. Stop the estate's daemon with

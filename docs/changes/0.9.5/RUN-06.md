@@ -15,11 +15,15 @@
 > A new run starts from its work branch's committed head in an isolated checkout. Save anything you need from the previous checkout before starting it again. The machine's configured setup command runs again before dispatch.
 > Agent launch requires workspace contract `vericairn.workspace/2`, including read-only history inspection for the exact head the provider prepares. If the runtime reports `operation.workspace-contract`, upgrade the workspace provider or select the built-in Git provider. A version 1 provider can still prepare a workspace without starting a harness.
 >
-> `goal step --check` previews routing, the assignment brief, and exposure with a basis. A check identifies the sources and risks it could not probe. Supply its basis to the dispatching command to refuse an outdated check before the step acts.
+> `goal step --check` previews routing, the assignment brief, and exposure with a basis. It applies the same signed Git configuration reviews as launch and identifies the sources and risks it could not probe. Supply its basis to the dispatching command to refuse an outdated check before the step acts.
 
 ### In "18. Routing, asks and the worker", where reading runs close
 
-> A reading run with qualified key confinement closes on its worker's observed settlement. An unconfined reading run stays open after settlement, and its listed devices' signatures remain outside-derived. On a device none of those runs listed, use `vericairn run reconcile --settled` to review the exit observations and close the whole batch under one verified presence check. Add `--check` to preview without signing. The presence prompt identifies how many reading runs the observation reconciles.
+> A confined reading run lists no devices and closes when the worker records settlement with its observed exit receipt. Key custody alone leaves a reading run's machine devices listed if its shell can reach local sockets or the CLI. Revocation of the pinned qualification restores the intent's machine inventory and reopens any reading interval that relied on confinement to close.
+>
+> An unconfined reading run stays open after settlement, and its listed devices' signatures remain outside-derived. Use `vericairn run reconcile --settled --check` to review the batch, including who wrote each exit observation. The batch includes only terminal revisions from the supervising worker's unlisted device with the worker's observed exit receipt. Confirm each harness exited, then use `vericairn run reconcile --settled` to attest to the batch with one verified presence check on a device unlisted by every open unconfined reading run. A paired phone with verified presence can sign through the device-signed API.
+>
+> Where the worker's signing key was listed or its exit receipt is unavailable, confirm the harness exited and reconcile the run individually. Use an unlisted presence device to revise the operation and explain how you confirmed its end in `reconciliation`. A paired phone can sign that revision through the device-signed API if every computer key was listed.
 
 ### In "18. Routing, asks and the worker", where exposure receipt recovery is described
 
@@ -41,7 +45,7 @@
 
 ### In the run endpoints
 
-> POST `/v1/runs/reconcile` with an optional `by` to list settled open unconfined reading runs and their exit observations. Supply all exact `settlements` from the preview over the runtime’s local socket to reconcile them under one verified presence check. SDK callers use `RunReconcile` or `RunReconcileAsync`.
+> POST `/v1/runs/reconcile` with an optional `by` to preview eligible settlements with their exit observations and `observedBy`. Over the runtime's local socket, supply all exact `settlements` from the preview to reconcile them with one verified presence check. A paired client supplies those pins and the same person's verified `presenceDevice`, then signs the returned `prepared` observation on that device and submits it to POST `/v1/records/signed`. SDK callers can preview with `RunReconcileAsync` and sign with `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The paired client can sign an individual operation revision with `DeviceSignedRecords.WriteWithPresenceAsync`.
 
 ## docs/api-compatibility-0.9.5.md
 
@@ -49,4 +53,4 @@
 
 > Optional format-3 additions cover credential access, exposure, repository range reviews and settlement commits. `device.purpose` gains `run` in format 3. Records written before these additions remain valid. The generic record reader uses `vericairn.records/readers/13`, with fresh golden renditions and all earlier versions retained.
 
-> The format-3 `run-reconciliation` observation pins the estate charter and lists exact terminal operation revisions in `facts.settlements`. The runtime verifies the human signature, presence and whether each run listed the signing device before using it as a closure.
+> The format-3 `run-reconciliation` observation pins the estate charter and lists exact terminal operation revisions in `facts.settlements`. The runtime verifies each worker's terminal revision and exit receipt, the human signature and verified presence, and that every open unconfined reading run left that signature's device unlisted.
