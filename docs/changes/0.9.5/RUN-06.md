@@ -19,7 +19,7 @@
 
 ### In "18. Routing, asks and the worker", where reading runs close
 
-> A reading run with qualified key confinement closes on its worker's observed settlement. An unconfined reading run stays open after settlement, and its listed devices' signatures remain outside-derived. On a device none of those runs listed, use `vericairn run reconcile --settled` to review the exit observations and close the whole batch under one verified presence check. Add `--check` to preview without signing.
+> A reading run with qualified key confinement closes on its worker's observed settlement. An unconfined reading run stays open after settlement, and its listed devices' signatures remain outside-derived. On a device none of those runs listed, use `vericairn run reconcile --settled` to review the exit observations and close the whole batch under one verified presence check. Add `--check` to preview without signing. The presence prompt identifies how many reading runs the observation reconciles.
 
 ### In "18. Routing, asks and the worker", where exposure receipt recovery is described
 
