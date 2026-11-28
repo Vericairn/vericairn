@@ -43,7 +43,8 @@ public sealed partial class EstateService
         return response with { Runs = response.Runs.Select(run =>
         {
             if (run.Assignment is not string id || !model.ById.TryGetValue(id, out RecordEnvelope? assignment)) return run;
-            RequestedProgress progress = RequestedProgressOf(model, assignment, AttemptOfRun(model, run), run);
+            RecordEnvelope? attempt = AttemptOfRun(model, run);
+            RequestedProgress progress = WithProgressPin(model, attempt, RequestedProgressOf(model, assignment, attempt, run));
             return progress.Request is null && progress.Claim?.Progress is null && progress.Problem is null ? run : run with { RequestedProgress = progress };
         }).ToList() };
     }
