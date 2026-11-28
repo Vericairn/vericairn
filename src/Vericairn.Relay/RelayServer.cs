@@ -127,7 +127,7 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
             return;
         }
 
-        var registration = new Registration(key, name is null ? null : new GatewayRegistration(name));
+        var registration = new Registration(key, name is null ? null : new GatewayRegistration(name, peer));
         // Load all still-relevant revocations before this address can be joined. A disconnected relay holds no registration.
         while (true)
         {

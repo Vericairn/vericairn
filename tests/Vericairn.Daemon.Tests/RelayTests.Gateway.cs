@@ -229,12 +229,12 @@ public partial class RelayTests
 
         for (int call = 0; call < 32; call++)
         {
-            await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop);
+            await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop, GatewaySource(call / 8));
         }
-        await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(firstName)), stop);
-        await OpenGatewayAsync(relay, secondControl, second, secondAddress, secondName, stop);
+        await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(firstName)), stop, GatewaySource(4));
+        await OpenGatewayAsync(relay, secondControl, second, secondAddress, secondName, stop, GatewaySource(4));
         clock.Advance(TimeSpan.FromSeconds(10));
-        await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop);
+        await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop, GatewaySource(0));
     }
 
     [Fact]
@@ -253,7 +253,7 @@ public partial class RelayTests
         {
             for (int connection = 0; connection < 256; connection++)
             {
-                pending.Add(relay.ConnectGateway());
+                pending.Add(relay.ConnectGateway(GatewaySource(connection / 8, connection % 8 + 1)));
             }
             (Stream extra, Task refused) = relay.ConnectGateway();
             using (extra)
@@ -277,9 +277,10 @@ public partial class RelayTests
         }
     }
 
-    private static async Task OpenGatewayAsync(InProcessRelay relay, WebSocket control, ECDsa owner, string address, string name, CancellationToken stop)
+    private static async Task OpenGatewayAsync(InProcessRelay relay, WebSocket control, ECDsa owner, string address, string name,
+        CancellationToken stop, IPAddress? sourceAddress = null)
     {
-        (Stream client, Task forwarding) = relay.ConnectGateway();
+        (Stream client, Task forwarding) = relay.ConnectGateway(sourceAddress);
         using (client)
         {
             byte[] hello = TlsRecord(22, GatewayClientHello(name));
@@ -294,9 +295,9 @@ public partial class RelayTests
         await forwarding.WaitAsync(stop);
     }
 
-    private static async Task RefuseGatewayAsync(InProcessRelay relay, byte[] hello, CancellationToken stop)
+    private static async Task RefuseGatewayAsync(InProcessRelay relay, byte[] hello, CancellationToken stop, IPAddress? sourceAddress = null)
     {
-        (Stream client, Task forwarding) = relay.ConnectGateway();
+        (Stream client, Task forwarding) = relay.ConnectGateway(sourceAddress);
         using (client)
         {
             await client.WriteAsync(hello, stop);

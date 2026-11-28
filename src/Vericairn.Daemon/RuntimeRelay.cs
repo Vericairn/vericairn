@@ -272,9 +272,10 @@ internal sealed class RuntimeRelay : IDisposable
                 }
                 else if (message.Kind == "gateway-stream" && GatewayName is { } name && message.ServerName == name)
                 {
-                    if (GatewayListener is not null || gatewayAcmePort is not null)
+                    if ((GatewayListener is not null || gatewayAcmePort is not null)
+                        && IPAddress.TryParse(message.SourceAddress, out IPAddress? sourceAddress))
                     {
-                        active.Add(OpenGatewayAsync(name, join, stop.Token));
+                        active.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
                     }
                 }
                 else
@@ -421,7 +422,7 @@ internal sealed class RuntimeRelay : IDisposable
         }
     }
 
-    private async Task OpenGatewayAsync(string name, string nonce, CancellationToken cancellationToken)
+    private async Task OpenGatewayAsync(string name, string nonce, IPAddress sourceAddress, CancellationToken cancellationToken)
     {
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         setup.CancelAfter(TimeSpan.FromSeconds(10));
@@ -445,7 +446,7 @@ internal sealed class RuntimeRelay : IDisposable
             using var stream = new RelayStream(socket);
             if (acme is null)
             {
-                await GatewayListener!.ServeAsync(stream, null, cancellationToken).ConfigureAwait(false);
+                await GatewayListener!.ServeAsync(stream, null, cancellationToken, sourceAddress).ConfigureAwait(false);
                 return;
             }
 

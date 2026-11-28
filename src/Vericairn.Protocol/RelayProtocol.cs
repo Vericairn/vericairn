@@ -17,7 +17,11 @@ public sealed record RelayTicket(string Address, string Device, long Issued, lon
 
 /// <summary>The control messages exchanged before an opaque relay stream starts.</summary>
 public sealed record RelayMessage(string Kind, string? Address = null, string? PublicKey = null, string? Nonce = null,
-    string? Signature = null, RelayTicket? Ticket = null, string? Device = null, long Counter = 0, string? ServerName = null);
+    string? Signature = null, RelayTicket? Ticket = null, string? Device = null, long Counter = 0, string? ServerName = null)
+{
+    /// <summary>The TCP peer observed by the gateway, sent only on the runtime's registered control channel.</summary>
+    public string? SourceAddress { get; init; }
+}
 
 /// <summary>Wire encoding of the relay's control channel. The end-to-end transport following it is opaque.</summary>
 public static class RelayProtocol

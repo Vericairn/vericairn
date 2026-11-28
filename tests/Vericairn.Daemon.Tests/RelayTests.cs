@@ -3,6 +3,7 @@
 
 using System.Buffers.Text;
 using System.IO.Pipelines;
+using System.Net;
 using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Authentication;
@@ -540,7 +541,8 @@ public partial class RelayTests
         internal WebSocket Connect(string peer = "in-process")
             => WebSocket.CreateFromStream(Start(transport => RunAsync(transport, peer)).Client, false, null, Timeout.InfiniteTimeSpan);
 
-        internal (Stream Client, Task Forwarding) ConnectGateway() => Start(ForwardAsync);
+        internal (Stream Client, Task Forwarding) ConnectGateway(IPAddress? sourceAddress = null) =>
+            Start(transport => ForwardAsync(transport, sourceAddress ?? IPAddress.Loopback));
 
         private (Stream Client, Task Handling) Start(Func<Stream, Task> run)
         {
@@ -556,11 +558,11 @@ public partial class RelayTests
             }
         }
 
-        private async Task ForwardAsync(Stream transport)
+        private async Task ForwardAsync(Stream transport, IPAddress sourceAddress)
         {
             using (transport)
             {
-                await server.ForwardGatewayAsync(transport, stopped.Token);
+                await server.ForwardGatewayAsync(transport, sourceAddress, stopped.Token);
             }
         }
 

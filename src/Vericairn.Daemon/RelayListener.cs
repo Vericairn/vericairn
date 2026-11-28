@@ -48,9 +48,14 @@ internal sealed class RelayListener(string transportName = "relay") : IConnectio
         }
     }
 
-    internal async Task ServeAsync(Stream stream, string? device, CancellationToken cancellationToken)
+    internal async Task ServeAsync(Stream stream, string? device, CancellationToken cancellationToken, IPAddress? sourceAddress = null)
     {
         var connection = new RelayConnection(stream, device, cancellationToken);
+        if (sourceAddress is not null)
+        {
+            // Only the runtime's registered relay supplies this metadata, before any public TLS bytes are read.
+            connection.RemoteEndPoint = new IPEndPoint(sourceAddress, 0);
+        }
         using CancellationTokenRegistration stop = cancellationToken.Register(() => connection.Abort());
         if (!connections.Writer.TryWrite(connection))
         {

@@ -69,9 +69,9 @@ internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : 
         {
             try
             {
-                if (client.Client.RemoteEndPoint is IPEndPoint)
+                if (client.Client.RemoteEndPoint is IPEndPoint source)
                 {
-                    await relay.ForwardGatewayAsync(client.GetStream(), cancellationToken).ConfigureAwait(false);
+                    await relay.ForwardGatewayAsync(client.GetStream(), source.Address, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (SocketException)

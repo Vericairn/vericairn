@@ -12,19 +12,30 @@ internal sealed partial class RelayServer
 {
     private const int GatewayConnectionLimit = 256;
     private const int GatewayWindowLimit = 1024;
+    private const int GatewaySourceConnectionLimit = 8;
+    private const int GatewaySourceWindowLimit = 64;
+    private const int GatewayNameSourceConnectionLimit = 4;
+    private const int GatewayNameSourceWindowLimit = 8;
+    private const int GatewayOwnerConnectionLimit = 64;
     private readonly Dictionary<string, Registration> gatewayNames = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConnectionRate gatewayRate = new(GatewayWindowLimit);
+    private readonly ConnectionRate gatewayRate = new(GatewayWindowLimit, GatewaySourceWindowLimit);
+    private readonly Dictionary<string, int> gatewaySources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> gatewayOwners = new(StringComparer.Ordinal);
     private int gatewayConnections;
 
-    internal async Task ForwardGatewayAsync(Stream client, CancellationToken cancellationToken)
+    internal async Task ForwardGatewayAsync(Stream client, IPAddress sourceAddress, CancellationToken cancellationToken)
     {
+        string source = PeerOf(sourceAddress);
         lock (gate)
         {
-            if (gatewayDomain is null || gatewayConnections >= GatewayConnectionLimit || !gatewayRate.TryStart(Now()))
+            int fromSource = gatewaySources.GetValueOrDefault(source);
+            if (gatewayDomain is null || gatewayConnections >= GatewayConnectionLimit
+                || fromSource >= GatewaySourceConnectionLimit || !gatewayRate.TryStart(source, Now()))
             {
                 return;
             }
 
+            gatewaySources[source] = fromSource + 1;
             gatewayConnections++;
         }
 
@@ -44,21 +55,24 @@ internal sealed partial class RelayServer
             {
                 if (!gatewayNames.TryGetValue(hello.ServerName, out Registration? registration)
                     || registration.Gateway is not { } candidate || candidate.Streams.Count >= AddressLimit
-                    || !candidate.Rate.TryStart(Now()))
+                    || candidate.Streams.Values.Count(item => item.Source == source) >= GatewayNameSourceConnectionLimit
+                    || gatewayOwners.GetValueOrDefault(candidate.Owner) >= GatewayOwnerConnectionLimit
+                    || !candidate.Rate.TryStart(source, Now()))
                 {
                     return;
                 }
 
                 gateway = candidate;
                 nonce = RelayProtocol.RandomId();
-                stream = new GatewayStream();
-                gateway.Streams.Add(nonce, stream);
-                if (!registration.Requests.Writer.TryWrite(new("gateway-stream", Nonce: nonce, ServerName: gateway.Name)))
+                if (!registration.Requests.Writer.TryWrite(new("gateway-stream", Nonce: nonce, ServerName: gateway.Name)
+                    { SourceAddress = sourceAddress.ToString() }))
                 {
-                    gateway.Streams.Remove(nonce);
-                    stream.Dispose();
                     return;
                 }
+
+                stream = new GatewayStream(source);
+                gateway.Streams.Add(nonce, stream);
+                gatewayOwners[gateway.Owner] = gatewayOwners.GetValueOrDefault(gateway.Owner) + 1;
             }
 
             using (stream)
@@ -80,6 +94,7 @@ internal sealed partial class RelayServer
                     lock (gate)
                     {
                         gateway.Streams.Remove(nonce);
+                        if (--gatewayOwners[gateway.Owner] == 0) gatewayOwners.Remove(gateway.Owner);
                     }
 
                     stream.Ended.TrySetResult();
@@ -94,6 +109,7 @@ internal sealed partial class RelayServer
         {
             lock (gate)
             {
+                if (--gatewaySources[source] == 0) gatewaySources.Remove(source);
                 gatewayConnections--;
             }
         }
@@ -131,39 +147,46 @@ internal sealed partial class RelayServer
         await Task.WhenAll(toOwner, toClient).ConfigureAwait(false);
     }
 
-    private sealed class ConnectionRate(int limit)
+    private sealed class ConnectionRate(int limit, int sourceLimit)
     {
         private long window = -1;
         private int starts;
+        private readonly Dictionary<string, int> sources = new(StringComparer.Ordinal);
 
-        internal bool TryStart(long now)
+        internal bool TryStart(string source, long now)
         {
             long current = now / WindowSeconds;
             if (window != current)
             {
                 window = current;
                 starts = 0;
+                sources.Clear();
             }
 
-            if (starts >= limit)
+            int fromSource = sources.GetValueOrDefault(source);
+            if (starts >= limit || fromSource >= sourceLimit)
             {
                 return false;
             }
 
             starts++;
+            sources[source] = fromSource + 1;
             return true;
         }
     }
 
-    private sealed class GatewayRegistration(string name)
+    private sealed class GatewayRegistration(string name, string owner)
     {
         internal string Name { get; } = name;
-        internal ConnectionRate Rate { get; } = new(AddressLimit);
+        // Each registration key gives one name. The registration peer groups an owner's names across keys.
+        internal string Owner { get; } = owner;
+        internal ConnectionRate Rate { get; } = new(AddressLimit, GatewayNameSourceWindowLimit);
         internal Dictionary<string, GatewayStream> Streams { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class GatewayStream : IDisposable
+    private sealed class GatewayStream(string source) : IDisposable
     {
+        internal string Source { get; } = source;
         internal CancellationTokenSource Stop { get; } = new();
         internal TaskCompletionSource<WebSocket> Accepted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
