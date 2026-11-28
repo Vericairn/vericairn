@@ -38,6 +38,8 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         intervals.Where(interval => interval.Settlement is null && (interval.Reads || interval.Legacy || subsequentlyRead(interval.Run)))
             .Select(interval => interval.Run);
 
+    internal bool IsOpenReadingRun(string id) => OpenReadingRuns(_ => false).Any(run => run.Id == id);
+
     internal IEnumerable<AgentRuns.Run> SettledReadingRuns() => intervals
         .Where(interval => interval.Settlement is null && !interval.ConfinedCustody && (interval.Reads || interval.Legacy)
             && !interval.Run.InFlight && Child(interval.Run.Latest.Body, "observed").ValueKind == JsonValueKind.Object)
