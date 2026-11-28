@@ -63,11 +63,12 @@ public sealed partial class EstateService
             if (subject[field] is not JsonArray list) continue;
             string[] names = list.OfType<JsonValue>()
                 .Select(value => value.TryGetValue(out string? text) ? text : null).OfType<string>().ToArray();
+            HashSet<string> existing = previous is null ? [] : FlowRuns.Items(model, previous, field).ToHashSet(StringComparer.Ordinal);
             // Leave malformed fields to the ordinary validator.
-            if (names.Length != list.Count || names.Any(name => name.Length > 100 || !Patterns.Slug.IsMatch(name))
+            if (names.Length != list.Count || names.Any(name => !Patterns.Slug.IsMatch(name)
+                    || name.Length > FlowRuns.MaxInstanceNameLength && !(previous is { Signatures.Count: > 0 } && existing.Contains(name)))
                 || names.Distinct(StringComparer.Ordinal).Count() != list.Count)
                 continue;
-            HashSet<string> existing = previous is null ? [] : FlowRuns.Items(model, previous, field).ToHashSet(StringComparer.Ordinal);
             int ordinal = 0;
             for (int index = 0; index < names.Length; index++)
             {

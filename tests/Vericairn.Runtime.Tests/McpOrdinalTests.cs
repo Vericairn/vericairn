@@ -119,6 +119,23 @@ public sealed class McpOrdinalTests
         Assert.True(model.IsCurrent(model.ById[original]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewLongInstanceNameIsRejectedEvenWhenOrdinalsWouldBeAllocated(bool fromMcp)
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        JsonObject body = PolicyFixture.Body(estate.Estate.Load().ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", new string('a', 25));
+        using IDisposable? scope = fromMcp ? estate.Service.ForMcpRequest() : null;
+
+        WriteOutcome outcome = estate.Service.GoalPropose(new(estate.Estate.OperatorId, PolicyFixture.Element(body), original));
+
+        Assert.False(outcome.Ok);
+        Assert.Contains(outcome.Problem!.Findings, finding => finding.Code == "body.length");
+    }
+
     [Fact]
     public void AGoalPreparedForAnAgentSignatureGetsOrdinalNamesBeforeItIsSigned()
     {

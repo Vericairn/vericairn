@@ -25,8 +25,8 @@
 > Flow inputs declared as `path`, `outcome`, `disposition` or `measure` receive the runtime's projection. Reasons, summaries,
 > evidence and the producing record are excluded from the hand-off. Identifiers and hashes in a projection confer no access
 > to originals. The runtime assigns `item-1`, `item-2` and so on to new `each` list entries for outside-derived goal writes,
-> including a person's write signed by a device covered by an open reading run. Signed historical names continue to
-> identify their existing assignments.
+> including a person's write signed by a device covered by an open reading run. New instance names are slugs of at most 24
+> characters. Signed historical names continue to identify their existing assignments.
 
 ## docs/api-v1.md
 
