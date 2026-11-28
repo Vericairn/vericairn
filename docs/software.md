@@ -619,19 +619,20 @@ exactly `path:docs/**`. The agents variant sets `${builderCommand}` to the launc
 walkthrough, the first dispatch demonstrates the file-custody guard. The sponsor can then record a time-limited exception
 for the scratch estate's file keys. Use presence-backed keys in your own estate. The worker launches the builder, and
 the builder records each attempt and result through the run's MCP server. In the people variant, record that evidence
-with the CLI. For `docs-set`, the result outputs are `manifest` and `notes`. For `release-commit`, the result names the
-commit and its `frozen-index`. Supply each output's hash and media type. Use that exact commit and the product hash for the gate.
+with the CLI. For `docs-set`, the result outputs are `manifest` and `notes`. For `release-commit`, record the `frozen-index`
+output from the release checkout. Supply each output's hash and media type. Use that exact checkout commit and the product hash
+for the gate.
 
 When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer reads the resulting
 candidate through MCP `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
 with the passing review as the basis. The publication command appears once `publish` is next.
 
-The agents variant withdraws: delete the draft at the provider and close the request, then copy the withdrawal operation's
+To withdraw in the agents variant, delete the draft at the provider and close the request. Copy the withdrawal operation's
 body, set its status to `dispatched` and set `dispatchedAt` to the actual dispatch time. Record that successor and observe
 the draft's absence. Propose the corrective revision for 0.2.1, update its guides and check them. The new check makes
 `docs-set` stale, so prepare the set again.
 
-The people variant publishes: take the publication request, publish as the operator at the provider and observe the
+To publish in the people variant, take the publication request, publish as the operator at the provider and observe the
 publication. Run the documentation pass, accept the release carrier and record the evaluator's verdicts. The sponsor
 then accepts the goal.
 
