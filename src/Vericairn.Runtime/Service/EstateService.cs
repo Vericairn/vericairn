@@ -1367,13 +1367,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RefuseMcpView(model, model.Current("ask").Concat(model.Current("decision")));
+            EstateModel judged = session.Load();
+            EstateModel model = McpReadView(judged);
             using JsonDocument json = JsonDocument.Parse(global::Vericairn.Records.Estate.Asks.RenderJson(model, principal));
             // A device's cursor is its own principal's; on the local socket the user reads for the principal asked, when one is.
             return new AsksResponse(global::Vericairn.Records.Estate.Asks.RenderText(model, principal), json.RootElement.Clone())
             {
-                EventsCursor = EventsCursorLocked(model, RequestPrincipal(model) ?? (model.CurrentPrincipal(principal) is null ? null : principal), new EventPass { Asks = true }),
+                EventsCursor = EventsCursorLocked(judged, RequestPrincipal(judged) ?? (judged.CurrentPrincipal(principal) is null ? null : principal), new EventPass { Asks = true }),
             };
         }
     }
@@ -1395,19 +1395,20 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RecordEnvelope? goal = GoalView.Find(model, id);
+            EstateModel judged = session.Load();
+            RecordEnvelope? goal = GoalView.Find(judged, id);
             if (goal is null)
             {
                 return null;
             }
 
-            RefuseMcpView(model);
+            RefuseMcpView(judged, [goal]);
+            EstateModel model = McpReadView(judged);
             DateTimeOffset now = FlowClock.GetUtcNow();
             using JsonDocument json = JsonDocument.Parse(GoalView.RenderJson(model, goal, now));
             return new GoalResponse(GoalView.RenderText(model, goal, now), json.RootElement.Clone())
             {
-                EventsCursor = EventsCursorLocked(model, null, new EventPass { StepsOfGoal = model.Chain(goal)[0] }),
+                EventsCursor = EventsCursorLocked(judged, null, new EventPass { StepsOfGoal = judged.Chain(goal)[0] }),
             };
         }
     }
@@ -1884,11 +1885,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <inheritdoc />
     public ReleaseResponse ReleaseCheck(ReleaseSubmitRequest request)
     {
-        if (McpActive)
+        return releaseCoordination.ReleaseCheck(request, McpActive ? ReleaseCheckView : null);
+
+        EstateModel ReleaseCheckView(EstateModel judged, string product)
         {
-            lock (gate) RefuseMcpView(session.Load());
+            if (judged.ById.TryGetValue(product, out RecordEnvelope? selected) && selected.Type == "product")
+                RefuseMcpView(judged, [selected]);
+            return McpReadView(judged);
         }
-        return releaseCoordination.ReleaseCheck(request);
     }
 
     /// <inheritdoc />
@@ -2241,8 +2245,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RefuseMcpView(model, model.Current("decision"));
+            EstateModel model = McpReadView(session.Load());
             using JsonDocument json = JsonDocument.Parse(DecisionView.RenderJson(model));
             return new DecisionsResponse(DecisionView.RenderList(model), json.RootElement.Clone());
         }

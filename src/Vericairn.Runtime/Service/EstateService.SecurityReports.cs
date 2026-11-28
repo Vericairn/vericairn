@@ -150,18 +150,18 @@ public sealed partial class EstateService
     /// of admission it reads the canonical records without refreshing the live cache, and a check (<paramref name="store"/> false)
     /// keeps what it read in memory, leaving the store unchanged.
     /// </summary>
-    internal IReadOnlyList<FindingDto> SecurityReportObjections(string? by, bool store, bool unread)
+    internal IReadOnlyList<FindingDto> SecurityReportObjections(string? by, bool store, bool unread, EstateModel? visible)
     {
         lock (gate)
         {
-            if (SecurityDeclarations(session.Read()).Count == 0) return [];
+            if (SecurityDeclarations(visible ?? session.Read()).Count == 0) return [];
             if (unread) return [new("error", "release.security-reports", "security-reports", SecurityHeldMessage)];
         }
 
-        SecurityState state = RefreshSecurityReports(SecurityReportsReuse, store: store);
+        SecurityState state = RefreshSecurityReports(SecurityReportsReuse, store: store, visible: visible);
         lock (gate)
         {
-            EstateModel model = session.Read();
+            EstateModel model = visible ?? session.Read();
             IReadOnlyList<SecurityDeclaration> declared = SecurityDeclarations(model);
             if (declared.Count == 0) return [];
             var findings = new List<FindingDto>();
@@ -247,7 +247,7 @@ public sealed partial class EstateService
     }
 
     // One read of every declared repository, serialized with other reads, never under the service gate.
-    private SecurityState RefreshSecurityReports(TimeSpan reuse, bool scheduled = false, bool store = true)
+    private SecurityState RefreshSecurityReports(TimeSpan reuse, bool scheduled = false, bool store = true, EstateModel? visible = null)
     {
         lock (securityReads)
         {
@@ -255,7 +255,7 @@ public sealed partial class EstateService
             SecurityState prior;
             lock (gate)
             {
-                declared = SecurityDeclarations(store ? session.Load() : session.Read());
+                declared = SecurityDeclarations(visible ?? (store ? session.Load() : session.Read()));
                 prior = ReadSecurityState();
             }
             SecurityDeclaration[] readable = [.. declared.Where(d => d.Repository is not null)];
