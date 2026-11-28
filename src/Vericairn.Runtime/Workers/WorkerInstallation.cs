@@ -3,6 +3,7 @@
 
 using System.Text;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -17,21 +18,31 @@ internal static class WorkerInstallation
         {
             if (!File.Exists(path))
             {
-                OwnerOnlyState.CreateDirectory(directory, home);
-                string id = Guid.NewGuid().ToString("N");
-                string temporary = path + "." + id + ".tmp";
-                try
+                string lockRoot = Path.Combine(directory, "worker-installation-lock");
+                // This lock is shared by clones using the same home and separate from their record write locks.
+                using var publication = WorkingTreeLock.For(lockRoot, "local-only", Path.Combine(lockRoot, "installation"), home);
+                publication.Wait = TimeSpan.FromSeconds(2);
+                string lockDirectory = Path.GetDirectoryName(publication.LockPath)!;
+                if (new DirectoryInfo(directory).LinkTarget is not null || new DirectoryInfo(lockRoot).LinkTarget is not null
+                    || new DirectoryInfo(lockDirectory).LinkTarget is not null || new FileInfo(publication.LockPath).LinkTarget is not null)
+                    return null;
+                OwnerOnlyState.CreateDirectory(lockDirectory, home);
+
+                using WorkingTreeLock.Hold held = publication.Enter();
+                if (new FileInfo(path).LinkTarget is not null || Directory.Exists(path)) return null;
+                if (!File.Exists(path))
                 {
-                    OwnerOnlyState.WriteAllBytes(temporary, Encoding.UTF8.GetBytes(id));
-                    File.Move(temporary, path);
-                }
-                catch (IOException) when (File.Exists(path))
-                {
-                    // Another worker published the installation's identifier first.
-                }
-                finally
-                {
-                    File.Delete(temporary);
+                    string id = Guid.NewGuid().ToString("N");
+                    string temporary = path + "." + id + ".tmp";
+                    try
+                    {
+                        OwnerOnlyState.WriteAllBytes(temporary, Encoding.UTF8.GetBytes(id));
+                        File.Move(temporary, path);
+                    }
+                    finally
+                    {
+                        File.Delete(temporary);
+                    }
                 }
             }
 

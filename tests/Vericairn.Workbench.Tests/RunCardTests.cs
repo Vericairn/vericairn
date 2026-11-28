@@ -153,6 +153,8 @@ public sealed class RunCardTests(HeadlessFixture fixture)
             });
             await fixture.Ui(() =>
             {
+                Assert.Same(page, shell.SelectedDocument);
+                window.UpdateLayout();
                 Assert.True(page.HasRunCards);
                 ListBox list = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<ListBox>(),
                     control => AutomationProperties.GetName(control) == "Run cards");
