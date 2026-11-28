@@ -291,13 +291,14 @@ internal static class EventRoutes
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
         using var limit = signed ? new CancellationTokenSource(SignedStreamLimit, host.Time) : new CancellationTokenSource();
         using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, host.Stopping, limit.Token);
+        RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate, remote.Identity);
         try
         {
             // The opening message carries where the stream starts, so a client that sees no event before a drop still resumes there.
             // A validated Remote resume keeps the receipt interval identified by the cursor it supplied.
             string checkpoint = remote is not null && !subscription.Reset && after is not null ? after : subscription.Cursor;
+            if (subscription.CaughtUpOnOpen) delivery?.FollowLive(subscription.Principal);
             await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
-            RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate, remote.Identity);
             QuietHoursSetting? lastQuietHours = null;
             bool? deliveryUnavailable = null;
             // A resumed client can still show a summary from its previous stream.
@@ -322,7 +323,12 @@ internal static class EventRoutes
                 if (batch.Reset)
                 {
                     checkpoint = subscription.Cursor;
-                    if (remote is not null) delivery = new(host.RemoteNoticeRate, remote.Identity);
+                    delivery?.Dispose();
+                    if (remote is not null)
+                    {
+                        delivery = new(host.RemoteNoticeRate, remote.Identity);
+                        delivery.FollowLive(subscription.Principal);
+                    }
                     backlogAnnounced = false;
                     deliveredSinceCheckpoint = false;
                     await WriteAsync(response, Reset(checkpoint), end.Token).ConfigureAwait(false);
@@ -349,7 +355,7 @@ internal static class EventRoutes
                     {
                         events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
                             host.Service.RemoteNotificationReadable(envelope, subscription.Principal, remote!.Identity, remote.PublicKey,
-                                RequestAuthenticator.LocalNetworkProfile));
+                                RequestAuthenticator.LocalNetworkProfile), batch.RemoteCatchUpCount);
                         backlog = delivery.Summary;
                     }
                 }
@@ -369,7 +375,6 @@ internal static class EventRoutes
                     await WriteAsync(response, text.ToString(), end.Token).ConfigureAwait(false);
                     if (delivery is not null)
                     {
-                        delivery.ConfirmDelivered(events);
                         deliveredSinceCheckpoint = true;
                     }
                 }
@@ -383,6 +388,7 @@ internal static class EventRoutes
                 // All initial pages share the receipt interval of the supplied checkpoint.
                 if (delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen)
                 {
+                    delivery.FollowLive(subscription.Principal);
                     bool advance = deliveredSinceCheckpoint || wasHolding;
                     if (advance) checkpoint = subscription.Cursor;
                     if (backlogAnnounced && backlog is null)
@@ -438,6 +444,10 @@ internal static class EventRoutes
         catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException)
         {
             // The client left, the 60 minutes ended or the daemon is stopping: the stream ends, and a client resumes from its last id.
+        }
+        finally
+        {
+            delivery?.Dispose();
         }
     }
 
