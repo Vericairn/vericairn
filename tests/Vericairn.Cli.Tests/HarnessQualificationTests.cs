@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
@@ -31,7 +32,7 @@ public class HarnessQualificationTests
     [Theory]
     [InlineData("codex")]
     [InlineData("claude-code")]
-    public Task EmbeddedQualificationUsesStandIns(string launcher) => Qualify(launcher, throughDaemon: false);
+    public Task EmbeddedQualificationUsesStandInsAndReportsTheDiagnostic(string launcher) => Qualify(launcher, throughDaemon: false);
 
     private static async Task Qualify(string launcher, bool throughDaemon)
     {
@@ -72,6 +73,12 @@ public class HarnessQualificationTests
                 "--setting", "command=" + FakeHarness.Setting(launcher == "codex" ? "native-codex" : "native-claude", report)];
             CliHarness.Outcome qualified = host is null ? CliHarness.RunWithApi(service, null, args) : CliHarness.Ok(args);
             Assert.True(qualified.Code == 0, qualified.Err);
+            Assert.Contains(HarnessConfinementRecord.DiagnosticLimitation, qualified.Err, StringComparison.Ordinal);
+            CliHarness.Outcome confinement = host is null
+                ? CliHarness.RunWithApi(service, null, [.. args, "--confinement"])
+                : CliHarness.Run([.. args, "--confinement"]);
+            Assert.NotEqual(0, confinement.Code);
+            Assert.Contains(HarnessConfinementRecord.DiagnosticLimitation, confinement.Err, StringComparison.Ordinal);
             RecordResponse record = service.Record(qualified.Id)!;
             Assert.Equal("harness-qualification", record.Type);
             Assert.Contains(launcher == "codex" ? "0.160.0" : "2.1.297", record.Envelope.GetRawText(), StringComparison.Ordinal);
@@ -79,6 +86,7 @@ public class HarnessQualificationTests
             Assert.DoesNotContain("synthetic-login", record.Envelope.GetRawText(), StringComparison.Ordinal);
             Assert.False(File.Exists(report));
             Assert.Equal(0, service.Check().Errors);
+            Assert.Contains(HarnessConfinementRecord.DiagnosticLimitation, service.Status().Text, StringComparison.Ordinal);
         }
         finally
         {

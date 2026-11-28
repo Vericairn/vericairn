@@ -32,7 +32,11 @@ public sealed partial class EstateService
         }
         IAgentLauncher? launcher = request.Launcher is "codex" or "claude-code" ? Providers.Launcher(request.Launcher) : null;
         if (launcher is null) return Refuse("Qualification requires an available codex or claude-code launcher.");
-        string? confinementProblem = (launcher as IHarnessConfinementProbe)?.ConfinementProblem;
+        var confinementProbe = launcher as IHarnessConfinementProbe;
+        bool diagnostic = confinementProbe?.DiagnosticOnly == true;
+        string? confinementProblem = confinementProbe?.ConfinementProblem;
+        if (request.RequireConfinement && diagnostic)
+            return Refuse(HarnessConfinementRecord.DiagnosticLimitation + (confinementProblem is null ? "" : " " + confinementProblem));
         if (request.RequireConfinement && confinementProblem is not null) return Refuse(confinementProblem);
         IReadOnlyDictionary<string, string> settings = request.Settings ?? new Dictionary<string, string>(StringComparer.Ordinal);
         if (settings.Keys.Any(k => launcher.Descriptor.DeclaredSettings.All(s => s.Name != k))) return Refuse("An unknown launcher setting was supplied.");
@@ -90,7 +94,10 @@ public sealed partial class EstateService
             lock (gate)
             {
                 // Revalidate the person's authority and the whole estate after probing, under the write gate.
-                return WriteLocked(new RecordDraft("harness-qualification", request.By, Element(body)), session.Load());
+                WriteOutcome outcome = WriteLocked(new RecordDraft("harness-qualification", request.By, Element(body)), session.Load());
+                return diagnostic && outcome.Written is not null && session.Manifest.RecordFormat >= 3
+                    ? outcome with { Notices = [.. outcome.Notices ?? [], HarnessConfinementRecord.DiagnosticLimitation] }
+                    : outcome;
             }
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)

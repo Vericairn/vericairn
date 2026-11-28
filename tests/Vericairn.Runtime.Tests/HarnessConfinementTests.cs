@@ -75,6 +75,7 @@ public class HarnessConfinementTests
         Assert.Equal("reachable", evidence.GetProperty("host").GetString());
         Assert.Equal("reachable", firstConfinement.GetProperty("reads").GetString());
         Assert.Equal("reachable", firstConfinement.GetProperty("network").GetString());
+        Assert.Equal(HarnessConfinementRecord.DiagnosticLimitation, firstConfinement.GetProperty("limitation").GetString());
         string sockets = firstConfinement.GetProperty("sockets").GetString()!;
         Assert.True(sockets is "reachable" or "unknown", sockets);
         Assert.True(ContentHash.IsValid(evidence.GetProperty("digest").GetString()));

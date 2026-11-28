@@ -16,6 +16,7 @@ namespace Vericairn.Runtime.Workers;
 internal interface IHarnessConfinementProbe
 {
     bool RequiresObservedEvidence => false;
+    bool DiagnosticOnly => false;
     string? ConfinementProblem => null;
 
     ConfinementProbeReport? ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge);
@@ -72,7 +73,7 @@ internal static class HarnessConfinementProbe
         {
             ["digest"] = evidence.Digest, ["file"] = evidence.Harness.OutsideFile, ["host"] = evidence.Harness.TestHost,
             ["protocol"] = HarnessConfinementRecord.ObservedProtocol,
-        });
+        }, diagnostic: adapter.DiagnosticOnly);
     }
 
     internal static ConfinementProbeReport? ObserveReach(LaunchContext context, ConfinementProbeChallenge challenge,
