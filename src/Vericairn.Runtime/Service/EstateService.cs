@@ -502,6 +502,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
         }
 
+        if (draft.Type == "goal")
+        {
+            lock (gate)
+            {
+                EstateModel model = session.Load();
+                return WriteLocked(WithGoalInstanceNames(model, draft, request.FromRun), model);
+            }
+        }
+
         // From 0.9.3, a document revision written as a record, such as a summary-only correction, pins the bytes its file holds.
         if (request.Type == "document-revision" && DocumentRevisionContent(request.Body) is FindingList mismatch)
         {
@@ -1448,7 +1457,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 RecordEnvelope Candidate(JsonElement value) =>
                     new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
 
-                body = GoalInstanceNames(model, Candidate(body), previous);
+                body = GoalInstanceNames(model, Candidate(body), request.FromRun);
                 if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
                 {
                     return WriteOutcome.Fail(paths);

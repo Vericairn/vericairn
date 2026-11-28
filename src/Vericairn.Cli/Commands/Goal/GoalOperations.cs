@@ -10,6 +10,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
+using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
 
@@ -199,7 +200,10 @@ internal sealed class GoalOperations(CommandContext context)
                 }
             }
 
-            WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes));
+            WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes)
+            {
+                FromRun = RunEnvironment.IsRunProcess,
+            });
             int code = ReportGoalWrite(outcome, json);
             // A standing agent's preview: its triggers, what would be due and its caps, before its sponsor activates it.
             if (standing && outcome.Ok && !json && outcome.Written is RecordWritten written && api.GoalDue(written.Id) is GoalDueResponse due)

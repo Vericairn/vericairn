@@ -165,7 +165,12 @@ public sealed record RecordResponse(string Path, string Id, string Type, string 
 /// <param name="At">Authoring time.</param>
 /// <param name="Id">Explicit id (root operator only).</param>
 /// <param name="Expected">Required for policy and placement authoring: the current predecessor or policy hash, or canonical body hash for a creation.</param>
-public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null);
+public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null)
+{
+    /// <summary>Requests ordinal names for new goal instances when the caller is running inside an agent run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FromRun { get; init; }
+}
 
 /// <summary>A brief: everything a contributor needs, from the records alone.</summary>
 /// <param name="Markdown">Human form.</param>
@@ -602,7 +607,12 @@ public sealed record AsksResponse(string Text, JsonElement Json)
 /// <param name="By">The proposing principal; for a revision, who decides for the goal it supersedes.</param>
 /// <param name="Body">The goal record's body: title, objective, completion, constraints, kind, sponsor, budget, plan and inputs, and optionally roster, roles and limits. limits.deadline is validated and recorded but not yet enforced; goal next and goal step hold a run of a flow at limits.consecutiveFailures, which is otherwise validated and recorded but not enforced, and a direct worker start is not held by it.</param>
 /// <param name="Supersedes">The goal this proposal revises, by the id of its current revision.</param>
-public sealed record GoalProposeRequest(string By, JsonElement Body, string? Supersedes = null);
+public sealed record GoalProposeRequest(string By, JsonElement Body, string? Supersedes = null)
+{
+    /// <summary>Requests ordinal names for new instances when the caller is running inside an agent run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FromRun { get; init; }
+}
 
 /// <summary>Activate, pause, resume or stop a goal.</summary>
 /// <param name="By">The principal acting: the goal's sponsor, or an operator for a goal an agent sponsors.</param>

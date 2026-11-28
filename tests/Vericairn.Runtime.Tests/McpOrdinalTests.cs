@@ -31,6 +31,54 @@ public sealed class McpOrdinalTests
             finding.Location.Contains(assignment.Id, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnlaunchedSessionCannotChooseNewInstanceNames(bool genericWrite)
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        string person = estate.Estate.OperatorId;
+        JsonObject body = PolicyFixture.Body(estate.Estate.Load().ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", "agent-chosen-name");
+        using IDisposable session = estate.Service.ForMcpRequest();
+
+        JsonElement proposal = JsonSerializer.SerializeToElement(body);
+        RecordWritten written = RunEstate.Ok(genericWrite
+            ? estate.Service.NewRecord(new("goal", person, proposal, Supersedes: original))
+            : estate.Service.GoalPropose(new(person, proposal, original)));
+
+        EstateModel model = estate.Estate.Load();
+        Assert.Equal(["intro", "outro"], FlowRuns.Items(model, model.ById[original], "tracks"));
+        Assert.Equal(["intro", "item-1"], FlowRuns.Items(model, model.ById[written.Id], "tracks"));
+    }
+
+    [Fact]
+    public void AGoalPreparedForAnAgentSignatureGetsOrdinalNamesBeforeItIsSigned()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        EstateModel model = estate.Estate.Load();
+        JsonObject body = PolicyFixture.Body(model.ById[original]);
+        string person = estate.Estate.OperatorId;
+        string order = RunEstate.Ok(estate.Service.NewRecord(new("work-order", person,
+            RunEstate.Json("""{"key":"SONG-2","kind":"ordinary","title":"Produce another song","intent":"Produce another song.","scope":["path:song/"],"exitQuestion":"Is the song released?","inputs":[],"deliverables":["song"]}""")))).Id;
+        body["plan"]!["workOrders"]![0] = order;
+        body["plan"]!["flow"]!["subject"]!["recording"]!["id"] = order;
+        string key = EstateModel.BodyString(model.ById[estate.BuilderDevice], "publicKey")!;
+        using EstateService.RequestDeviceScope scope = estate.Service.ForDeviceRequest(estate.BuilderDevice, key);
+
+        RecordPrepareResponse prepared = estate.Service.PrepareRecord(new("goal", estate.Estate.BuilderId, JsonSerializer.SerializeToElement(body)));
+        Assert.True(prepared.Ok, prepared.Problem?.Message);
+        RecordPrepared plan = prepared.Prepared!;
+        Assert.Equal(["item-1", "item-2"], plan.Record.GetProperty("body").GetProperty("plan").GetProperty("flow").GetProperty("subject")
+            .GetProperty("tracks").EnumerateArray().Select(item => item.GetString()));
+
+        var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), estate.BuilderDevice);
+        RecordWritten written = RunEstate.Ok(estate.Service.NewSignedRecord(new(plan.Plan, signer.Sign(RecordSigning.Digest(plan.Hash)).Signature)));
+        Assert.Equal(plan.Hash, written.Hash);
+    }
+
     [Fact]
     public void AGoalProposedFromABoundReadingRunRecordsOrdinalNames()
     {
