@@ -69,6 +69,37 @@ public class LivingDocumentContentTests
         Assert.Equal("skipped", DocumentChecks.Run(model, declaration, bad, "docs/guide.md", estate.Root, []).Single(o => o.Name == "names-version").Result);
     }
 
+    [Theory]
+    [InlineData("present.md")]
+    [InlineData("absent.md")]
+    public void TheLinksResolveCheckRefusesACrossCloneLink(string filename)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        using var outside = new TestEstate(recordFormat: 2);
+        outside.WriteFile("present.md", "# Fixture\n");
+        string metadata = Path.Combine(estate.Root, ".vericairn");
+        Directory.CreateDirectory(metadata);
+        string link = Path.Combine(metadata, "linked");
+        RecordEnvelope declaration = estate.Add("living-document", estate.OperatorId, """{"path":"docs/guide.md","title":"Guide","kind":"authored","source":"estate-file","triggers":[{"on":"decision","level":"warn"}],"checks":["links-resolve"],"summary":"Check local links."}""");
+        EstateModel model = estate.Load();
+        try { Directory.CreateSymbolicLink(link, outside.Root); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a directory symlink needs Windows Developer Mode or the symbolic-link privilege.");
+        }
+        try
+        {
+            EstatePathRefusedException refused = Assert.Throws<EstatePathRefusedException>(
+                () => DocumentChecks.Run(model, declaration, $"[Fixture](../.vericairn/linked/{filename})", "docs/guide.md", estate.Root, []));
+            Assert.Equal("Refusing estate path \".vericairn/linked\": symbolic links and reparse points are not permitted.", refused.Message);
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
     private static RecordEnvelope Product(TestEstate estate) =>
         estate.Add("product", estate.OperatorId, """{"name":"Example","slug":"example","summary":"A product.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""");
 

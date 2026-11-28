@@ -470,8 +470,8 @@ public static partial class EstateChecks
                 continue;
             }
 
-            bool exists = EstateFiles.IsProtected(path) ? EstateFiles.EntryExists(model.Root, path)
-                : File.Exists(Path.Combine(model.Root, path)) || Directory.Exists(Path.Combine(model.Root, path));
+            // A retirement may name an entry in a directory the layout walk intentionally skips.
+            bool exists = EstateFiles.IsSafeRelativePath(path) && EstateFiles.EntryExists(model.Root, path);
             string? retiredAt = EstateModel.BodyString(retirement, "retiredAt");
             if (retiredAt is not null && exists)
             {
