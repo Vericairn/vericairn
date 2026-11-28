@@ -25,6 +25,8 @@ internal static class ContextAssembly
     internal sealed record Source(JsonObject Identity, byte[]? Original, bool Mandatory, string Dependency,
         bool Inline = true, int? ExcerptBytes = null, string State = "missing", int ExcerptStart = 0)
     {
+        internal bool AccessWithheld { get; init; }
+
         /// <summary>0 for the explicit selection; n for a candidate of the package's nth search, which always follows it.</summary>
         internal int Origin { get; init; }
 
@@ -62,10 +64,11 @@ internal static class ContextAssembly
         var originals = new JsonArray();
         var withheld = new JsonArray();
         var excerpts = new JsonArray();
+        bool mandatoryWithheld = false;
         for (int i = 0; i < sources.Count; i++)
         {
             Source source = sources[i];
-            if (source.Mandatory && (source.Original is null || !source.Inline || source.ExcerptBytes is not null))
+            if (source.Mandatory && !source.AccessWithheld && (source.Original is null || !source.Inline || source.ExcerptBytes is not null))
             {
                 throw new InvalidOperationException("Mandatory originals must be available and fully inlined before the dependent step.");
             }
@@ -90,9 +93,18 @@ internal static class ContextAssembly
             identity["key"] = key;
             identity["mandatory"] = source.Mandatory;
             identity["dependency"] = source.Dependency;
-            identity["state"] = source.Original is null ? source.State : "retained";
+            identity["state"] = source.AccessWithheld ? "withheld-by-access" : source.Original is null ? source.State : "retained";
             if (source.Search is not null) identity["search"] = new JsonObject { ["selection"] = source.Search, ["rank"] = source.Rank };
             entries.Add(identity);
+            if (source.AccessWithheld)
+            {
+                var entry = identity.DeepClone().AsObject();
+                entry["reason"] = "access";
+                withheld.Add(entry);
+                mandatoryWithheld |= source.Mandatory;
+                continue;
+            }
+
             bool full = source.Original is not null && source.Inline && source.ExcerptBytes is null;
             if (full)
             {
@@ -184,7 +196,8 @@ internal static class ContextAssembly
             ["derivatives"] = derivatives,
             ["excerpts"] = excerpts,
             ["withheld"] = withheld,
-            ["completeness"] = withheld.Count == 0 ? "Complete for the declared selection; no claim about sources outside it."
+            ["completeness"] = mandatoryWithheld ? "Mandatory originals were withheld. Retrieve and verify them by exact pin before depending on them."
+                : withheld.Count == 0 ? "Complete for the declared selection; no claim about sources outside it."
                 : "Mandatory originals are inlined; inspect every withheld entry before depending on optional material. No claim about sources outside this selection.",
             ["limitations"] = new JsonArray("This derived package grants no authority; check current authority before acting.", "Remote does not show it yet."),
         };

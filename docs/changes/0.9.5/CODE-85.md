@@ -6,9 +6,10 @@
 
 > From 0.9.5, MCP lists and derived views continue with the records the caller can read. Status, check, progress, policies,
 > documents, events, goal detail, goal progress, goal due, release submission checks, release bases, asks, decisions and
-> assignment overlap checks and previews omit or mark withheld records. Work briefs and context packages omit withheld
-> dependencies, including devices named by prepared runs. Template rendering omits withheld reachable originals and names
-> them as withheld. A release basis with withheld evidence marks the response with `withheld: true`.
+> assignment overlap checks and previews omit or mark withheld records. Work briefs and context packages identify
+> withheld mandatory dependencies, including devices named by prepared runs, by exact reference and context pin and mark the
+> selection incomplete. Template rendering omits withheld reachable originals and names them as withheld. A release basis
+> with withheld evidence marks the response with `withheld: true`.
 >
 > An exact withheld record or view subject returns `mcp.exposure`. An admitted bound run can supply the original's exact
 > context pin to read outside text. For `template_render`, provide the pins in `contextPins`. The runtime records each

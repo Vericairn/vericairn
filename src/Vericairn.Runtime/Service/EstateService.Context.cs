@@ -79,17 +79,21 @@ public sealed partial class EstateService
 
         if (McpActive)
         {
-            bool Withheld(ContextAssembly.Source source)
+            var visible = new List<ContextAssembly.Source>(sources.Count);
+            foreach (ContextAssembly.Source source in sources)
             {
                 string? id = source.Identity["id"]?.GetValue<string>() ?? source.Identity["revision"]?.GetValue<string>();
-                return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? record) || !McpCanServe(model, record);
+                if (id is not null && model.ById.TryGetValue(id, out RecordEnvelope? record) && McpCanServe(model, record))
+                    visible.Add(source);
+                else if (source.Mandatory)
+                    visible.Add(source with { Original = null, Inline = false, AccessWithheld = true });
             }
             // The order itself was checked above. Withhold its inaccessible dependencies while
-            // keeping the brief available, including when a prepared run names an agent's device.
-            sources.RemoveAll(Withheld);
+            // keeping the brief and the exact pins of its mandatory sources available.
+            sources = visible;
         }
 
-        List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null).ToList();
+        List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null && !s.AccessWithheld).ToList();
         if (missing.Count > 0)
         {
             const string message = "Context refused: required originals are unavailable; restore their exact pinned bytes or use a complete estate clone with matching local history before the dependent step. Shallow or missing history cannot supply originals; no other revision is substituted.";

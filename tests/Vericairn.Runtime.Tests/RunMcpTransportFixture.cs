@@ -14,7 +14,7 @@ public sealed class RunMcpTransportFixture : IDisposable
     private readonly RunEstate estate = new(recordFormat: 3, keepOperatorKey: true);
     private readonly RunDirectory directory;
 
-    public RunMcpTransportFixture()
+    public RunMcpTransportFixture(string recordReach = "brief")
     {
         try
         {
@@ -24,7 +24,7 @@ public sealed class RunMcpTransportFixture : IDisposable
             new FileKeyStore(VericairnHome.Path()).Remove(estate.OperatorDevice);
             RunConfiguration configuration = estate.Service.Providers.Launcher("generic")!.Configuration!;
             var policy = JsonNode.Parse(configuration.Policy.GetRawText())!.AsObject();
-            policy["restrictions"] = new JsonObject { ["recordReach"] = "brief" };
+            policy["restrictions"] = new JsonObject { ["recordReach"] = recordReach };
             estate.Service.WorkerOptions = estate.Service.WorkerOptions with
             {
                 Configurations = new Dictionary<string, RunConfiguration>(StringComparer.Ordinal)
@@ -47,6 +47,7 @@ public sealed class RunMcpTransportFixture : IDisposable
 
     public string Root => estate.Estate.Root;
     public string Principal => estate.Estate.BuilderId;
+    public string BuilderDevice => estate.BuilderDevice;
     public string Assignment => estate.Assignment;
     public string Device { get; }
     public string Run { get; }
