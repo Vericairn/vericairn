@@ -7,8 +7,8 @@ using static Vericairn.Records.Processes.RegularFileHandle;
 namespace Vericairn.Records.Estate;
 
 /// <summary>A refusal identifies the entry in the clone, without describing its target.</summary>
-internal sealed class EstatePathRefusedException(string path)
-    : IOException($"Refusing estate path {JsonSerializer.Serialize(path)}: symbolic links and reparse points are not permitted.");
+internal sealed class EstatePathRefusedException(string path, string reason = "symbolic links and reparse points are not permitted.")
+    : IOException($"Refusing estate path {JsonSerializer.Serialize(path)}: {reason}");
 
 /// <summary>Reads repository-relative files through pinned directories, without traversing links.</summary>
 internal static class EstateFiles
@@ -42,13 +42,15 @@ internal static class EstateFiles
         return result;
     }
 
-    internal static bool VisitFiles(string root, string path, Action<string, FileStream> read)
+    internal static bool VisitFiles(string root, string path, Action<string, FileStream> read, Func<string, bool>? select = null,
+        Predicate<string>? skipEntry = null)
     {
         return Walk(root, path, recursive: true, (relative, parent, entry) =>
         {
+            if (select is not null && !select(relative)) return;
             using FileStream stream = Open(parent, Path.GetFileName(relative), entry, out _);
             read(relative, stream);
-        });
+        }, skipEntry: skipEntry);
     }
 
     internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false) =>
@@ -85,7 +87,8 @@ internal static class EstateFiles
     private static FileStream Open(OpenedDirectory parent, string leaf, Entry entry, out int mode)
         => new(parent.OpenFile(leaf, entry, out mode, singleLink: false), FileAccess.Read);
 
-    private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file, bool exactCase = false)
+    private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file, bool exactCase = false,
+        Predicate<string>? skipEntry = null)
     {
         return Visit(root, path, (parent, leaf, entry) =>
         {
@@ -100,7 +103,7 @@ internal static class EstateFiles
                 if (entry.Type != DirectoryMode)
                 {
                     if (entry.Type == RegularMode) file(relative, parent, entry);
-                    else throw new IOException($"The estate path {JsonSerializer.Serialize(relative)} is not a regular file or directory.");
+                    else throw RefuseType(relative);
                     return;
                 }
 
@@ -108,6 +111,7 @@ internal static class EstateFiles
                 using OpenedDirectory child = parent.OpenDirectory(leaf);
                 foreach (string name in child.Names().Order(StringComparer.Ordinal))
                 {
+                    if (skipEntry?.Invoke(name) == true) continue;
                     string next = relative + "/" + name;
                     if (!SafeEstateName(name)) throw new IOException($"The estate path {JsonSerializer.Serialize(next)} has an unsafe name.");
                     try
@@ -119,7 +123,8 @@ internal static class EstateFiles
                     catch (Exception error) when (IsMissing(error)) { } // The child was removed after enumeration.
                 }
             }
-            catch (LinkRefusedException) { throw new EstatePathRefusedException(relative); }
+            catch (LinkRefusedException) { throw RefuseLink(parent, leaf, relative); }
+            catch (NonRegularFileException) { throw RefuseType(relative); }
         }
     }
 
@@ -127,28 +132,50 @@ internal static class EstateFiles
     {
         string[] names = path.Split('/');
         if (!names.All(SafeEstateName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
-        string current = ".";
         try
         {
             using OpenedDirectory directory = OpenRoot(root);
             return Descend(directory, 0, string.Empty);
         }
-        catch (LinkRefusedException) { throw new EstatePathRefusedException(current); }
+        catch (LinkRefusedException) { throw new EstatePathRefusedException("."); }
         catch (Exception error) when (IsMissing(error)) { return default; }
 
         T Descend(OpenedDirectory parent, int index, string prefix)
         {
             string name = names[index];
-            current = prefix + name;
-            Entry entry = parent.Classify(name);
-            if (exactCase && parent.Names().Any(alias => alias != name && string.Equals(alias, name, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("A destination has a case alias.");
-            if (index == names.Length - 1) return read(parent, name, entry);
-            if (entry.Type != DirectoryMode) throw new DirectoryNotFoundException();
-            using OpenedDirectory child = parent.OpenDirectory(name);
-            return Descend(child, index + 1, current + "/");
+            string relative = prefix + name;
+            try
+            {
+                Entry entry = parent.Classify(name);
+                if (exactCase && parent.Names().Any(alias => alias != name && string.Equals(alias, name, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("A destination has a case alias.");
+                if (index == names.Length - 1) return read(parent, name, entry);
+                if (entry.Type == RegularMode) throw new DirectoryNotFoundException();
+                if (entry.Type != DirectoryMode) throw RefuseType(relative);
+                using OpenedDirectory child = parent.OpenDirectory(name);
+                return Descend(child, index + 1, relative + "/");
+            }
+            catch (LinkRefusedException) { throw RefuseLink(parent, name, relative); }
+            catch (NonRegularFileException) { throw RefuseType(relative); }
         }
     }
+
+    private static EstatePathRefusedException RefuseLink(OpenedDirectory parent, string leaf, string relative)
+    {
+        // A lookup on a case-insensitive volume may have matched another spelling. Report the entry as enumerated.
+        try
+        {
+            string[] matches = parent.Names().Where(name => string.Equals(name, leaf, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (matches.Length == 1) relative = relative[..^leaf.Length] + matches[0];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A failed listing does not change the refusal of the requested path.
+        }
+        return new EstatePathRefusedException(relative);
+    }
+
+    private static EstatePathRefusedException RefuseType(string path) => new(path, "not a regular file or directory.");
 
     // Estate paths are split on '/'. On Unix a colon or backslash in a component is a literal filename character.
     private static bool SafeEstateName(string name) => OperatingSystem.IsWindows() ? SafeName(name)

@@ -441,9 +441,9 @@ public static partial class EstateChecks
             }
 
             // The estate's own generated content is held to its generator: a hand edit inside a region, or to a generated file, is refused.
-            string file = Path.Combine(model.Root, state.Path.Replace('/', Path.DirectorySeparatorChar));
-            using FileStream? protectedFile = EstateFiles.IsProtected(state.Path) ? EstateFiles.TryOpen(model.Root, state.Path) : null;
-            if (protectedFile is null && (EstateFiles.IsProtected(state.Path) || !File.Exists(file)))
+            using FileStream? file = EstateFiles.IsSafeRelativePath(state.Path)
+                ? EstateFiles.TryOpen(model.Root, state.Path, missingForDirectory: true) : null;
+            if (file is null)
             {
                 if (GeneratedDocumentContract.UsesStrictRegions(model, state.Declaration))
                     findings.Error("document.generated-unavailable", state.Path, "The declared generated regions are absent.");
@@ -451,8 +451,8 @@ public static partial class EstateChecks
                 continue;
             }
 
-            using var reader = protectedFile is null ? null : new StreamReader(protectedFile);
-            string text = reader?.ReadToEnd() ?? File.ReadAllText(file);
+            using var reader = new StreamReader(file);
+            string text = reader.ReadToEnd();
             foreach (string problem in DocumentChecks.Generated(model, state.Declaration, text))
             {
                 findings.Error("document.generated-edited", state.Path, $"Generated content was edited by hand: {problem}. Run vericairn docs regenerate {state.Path}; author outside the markers.");
@@ -537,9 +537,8 @@ public static partial class EstateChecks
                 continue;
             }
 
-            string full = Path.Combine(model.Root, path);
-            byte[]? bytes = EstateFiles.IsProtected(path) ? EstateFiles.TryReadAllBytes(model.Root, path)
-                : File.Exists(full) ? File.ReadAllBytes(full) : null;
+            byte[]? bytes = EstateFiles.IsSafeRelativePath(path)
+                ? EstateFiles.TryReadAllBytes(model.Root, path, missingForDirectory: true) : null;
             if (bytes is null)
             {
                 bool historicalGenerated = model.Current("living-document").Any(d => EstateModel.BodyString(d, "repository") is null

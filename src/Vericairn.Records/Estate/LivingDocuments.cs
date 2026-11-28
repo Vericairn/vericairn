@@ -193,33 +193,10 @@ public static class LivingDocuments
         var lines = new SortedSet<string>(StringComparer.Ordinal);
         foreach (string covered in paths)
         {
-            if (EstateFiles.IsProtected(covered))
-            {
-                bool found = EstateFiles.VisitFiles(root, covered, (relative, file) =>
-                {
-                    if (!relative.Split('/').Any(segment => segment is ".git" or ".vericairn"))
-                        lines.Add(Line(relative, SHA256.HashData(file)));
-                });
-                if (!found) lines.Add(covered + "\tabsent");
-                continue;
-            }
-
-            string full = System.IO.Path.Combine(root, covered.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            if (File.Exists(full))
-            {
-                lines.Add(Line(root, full));
-            }
-            else if (Directory.Exists(full))
-            {
-                foreach (string file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories).Where(f => !Hidden(root, f)))
-                {
-                    lines.Add(Line(root, file));
-                }
-            }
-            else
-            {
-                lines.Add(covered + "\tabsent");
-            }
+            if (covered.Split('/').Any(Hidden)) continue;
+            bool found = EstateFiles.IsSafeRelativePath(covered) && EstateFiles.VisitFiles(root, covered,
+                (relative, file) => lines.Add(Line(relative, SHA256.HashData(file))), skipEntry: Hidden);
+            if (!found) lines.Add(covered + "\tabsent");
         }
 
         return "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Concat(lines.Select(l => l + "\n"))))).ToLowerInvariant();
@@ -402,9 +379,9 @@ public static class LivingDocuments
                 : $"{path}: no clone of {name} ({repository}) is registered on this machine, so its content comparison cannot run; register one with `vericairn sources clone <path> --resource {repository}`") with { Unregistered = unregistered };
         }
 
-        string file = System.IO.Path.Combine(model.Root, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
         byte[]? bytes = repository is not null ? source!.Read(model, declaration, commit!)
-            : EstateFiles.IsProtected(path) ? EstateFiles.TryReadAllBytes(model.Root, path) : File.Exists(file) ? File.ReadAllBytes(file) : null;
+            : model.Root.Length > 0 && EstateFiles.IsSafeRelativePath(path)
+                ? EstateFiles.TryReadAllBytes(model.Root, path, missingForDirectory: true) : null;
         string? currentHash;
         try
         {
@@ -467,8 +444,7 @@ public static class LivingDocuments
         checkingRevision = true;
         try
         {
-            string file = System.IO.Path.Combine(model.Root, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            byte[] bytes = EstateFiles.IsProtected(path) ? EstateFiles.ReadAllBytes(model.Root, path) : File.ReadAllBytes(file);
+            byte[] bytes = EstateFiles.ReadAllBytes(model.Root, path);
             string text = Encoding.UTF8.GetString(bytes);
             List<DocumentChecks.Outcome> failed = DocumentChecks.Run(model, declaration, text, path, model.Root, answered).Where(o => o.Result == "failed").ToList();
             return failed.Count == 0 ? null
@@ -557,10 +533,7 @@ public static class LivingDocuments
         return byTime > 0 || (byTime == 0 && string.CompareOrdinal(a.Id, b.Id) > 0);
     }
 
-    private static string Line(string root, string file) => Line(EstateLayout.Relative(root, file), SHA256.HashData(File.ReadAllBytes(file)));
-
     private static string Line(string relative, byte[] digest) => relative + "\tsha256:" + Convert.ToHexStringLower(digest);
 
-    private static bool Hidden(string root, string file) =>
-        EstateLayout.Relative(root, file).Split('/').Any(segment => segment is ".git" or ".vericairn");
+    private static bool Hidden(string name) => name is ".git" or ".vericairn";
 }

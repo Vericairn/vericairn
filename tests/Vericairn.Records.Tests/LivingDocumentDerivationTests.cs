@@ -93,6 +93,27 @@ public class LivingDocumentDerivationTests
     }
 
     [Fact]
+    public void CoveredPathsRefuseLinkedDocumentationFiles()
+    {
+        using var estate = new TestEstate(2);
+        using var fixture = new TestEstate(2);
+        fixture.WriteFile("docs/fixture.md", "# Fixture\n");
+        string directory = Path.Combine(estate.Root, "docs", "source");
+        Directory.CreateDirectory(directory);
+        string link = Path.Combine(directory, "linked.md");
+        try { File.CreateSymbolicLink(link, Path.Combine(fixture.Root, "docs", "fixture.md")); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a file symlink needs Windows Developer Mode or the symbolic-link privilege.");
+        }
+
+        EstatePathRefusedException refused = Assert.Throws<EstatePathRefusedException>(
+            () => LivingDocuments.CoveredIdentity(estate.Root, ["docs/source"]));
+        Assert.Equal("Refusing estate path \"docs/source/linked.md\": symbolic links and reparse points are not permitted.", refused.Message);
+    }
+
+    [Fact]
     public void WithinOneSecondRecordsAreOrderedByIdentifierAndARevisedDeclarationKeepsItsClearances()
     {
         using var estate = new TestEstate(recordFormat: 2);

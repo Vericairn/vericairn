@@ -3,6 +3,8 @@
 
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Text.Json;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Cli.Tests;
 
@@ -27,9 +29,7 @@ public sealed class EstateLinkJourneyTests
         bool linked = false;
         try
         {
-            CliHarness.Ok("--estate", root, "estate", "init", "--name", "Example", "--slug", "example",
-                "--purpose", "Check the clone boundary.", "--operator-name", "Operator", "--organization", "Example",
-                "--commit", new string('a', 40));
+            Init(root);
             string source = Path.Combine(root, tree);
             if (tree == "records")
             {
@@ -96,6 +96,154 @@ public sealed class EstateLinkJourneyTests
             CliHarness.Delete(scratch);
         }
     }
+
+    [Fact]
+    public void CheckAndStatusNameTheDirectoryUsingItsOnDiskCase()
+    {
+        string scratch = CliHarness.TempDirectory("estate-link-case");
+        string root = Path.Combine(scratch, "clone");
+        string link = Path.Combine(root, "OBJECTS");
+        bool linked = false;
+        try
+        {
+            Init(root);
+            string canonical = Path.Combine(root, "objects");
+            if (Directory.Exists(canonical)) Directory.Move(canonical, Path.Combine(scratch, "original-objects"));
+            string docs = Path.Combine(root, "docs");
+            Directory.CreateDirectory(docs);
+            CreateDirectoryLink(link, docs);
+            linked = true;
+
+            foreach (string[] command in new string[][] { ["estate", "check"], ["status"] })
+            {
+                CliHarness.Outcome refused = CliHarness.Run(["--estate", root, "--json", .. command]);
+                Assert.Equal(2, refused.Code);
+                Assert.Empty(refused.Out);
+                string error = Assert.Single(refused.Err.Split('\n'), line => line.StartsWith("error: ", StringComparison.Ordinal));
+                Assert.Equal("error: Refusing estate path \"OBJECTS\": symbolic links and reparse points are not permitted.", error);
+            }
+        }
+        finally
+        {
+            if (linked) Directory.Delete(link);
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    [Fact]
+    public async Task McpStatusRefusesALinkWithinTheClone()
+    {
+        string scratch = CliHarness.TempDirectory("estate-link-mcp");
+        string root = Path.Combine(scratch, "clone");
+        string link = Path.Combine(root, "docs", "linked");
+        bool linked = false;
+        try
+        {
+            Init(root);
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            string design = Path.Combine(root, "design");
+            Directory.CreateDirectory(design);
+            CreateDirectoryLink(link, design);
+            linked = true;
+
+            const string messages = """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
+                {"jsonrpc":"2.0","method":"notifications/initialized"}
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"estate_status","arguments":{}}}
+                """;
+            var start = new ProcessStartInfo(CliHarness.BuiltExecutable)
+            {
+                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (string argument in new[] { "--estate", root, "mcp", "serve" }) start.ArgumentList.Add(argument);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            using Process process = Process.Start(start)!;
+            Task<string> output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            Task<string> error = process.StandardError.ReadToEndAsync(deadline.Token);
+            try
+            {
+                await process.StandardInput.WriteLineAsync(messages.AsMemory(), deadline.Token);
+                process.StandardInput.Close();
+                await process.WaitForExitAsync(deadline.Token);
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync(TestContext.Current.CancellationToken)
+                        .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                }
+            }
+
+            string diagnostic = await error;
+            Assert.True(process.ExitCode == 0, diagnostic);
+            string[] replies = (await output).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, replies.Length);
+            using JsonDocument reply = JsonDocument.Parse(replies[1]);
+            Assert.Equal(2, reply.RootElement.GetProperty("id").GetInt32());
+            Assert.True(reply.RootElement.TryGetProperty("result", out JsonElement result), reply.RootElement.GetRawText());
+            Assert.True(result.GetProperty("isError").GetBoolean());
+            JsonElement refusal = Assert.Single(result.GetProperty("content").EnumerateArray());
+            Assert.Equal("Refusing estate path \"docs/linked\": symbolic links and reparse points are not permitted.", refusal.GetProperty("text").GetString());
+        }
+        finally
+        {
+            if (linked) Directory.Delete(link);
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    [Theory]
+    [InlineData("check")]
+    [InlineData("status")]
+    [InlineData("export")]
+    public void DocumentationFifosAreRefusedByPath(string operation)
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("The fixture requires a POSIX FIFO.");
+        string scratch = CliHarness.TempDirectory("estate-docs-fifo");
+        string root = Path.Combine(scratch, "clone");
+        string archive = Path.Combine(scratch, "export.zip");
+        try
+        {
+            Init(root);
+            string docs = Path.Combine(root, "docs");
+            Directory.CreateDirectory(docs);
+            ProcessResult fifo = Run("mkfifo", Path.Combine(docs, "pipe.md"));
+            Assert.Equal(ProcessOutcome.Exited, fifo.Outcome);
+            Assert.Equal(0, fifo.ExitCode);
+
+            string[] command = operation switch
+            {
+                "status" => ["status"],
+                "export" => ["estate", "export", "--out", archive],
+                _ => ["estate", "check"],
+            };
+            ProcessResult refused = Run(CliHarness.BuiltExecutable, ["--estate", root, "--json", .. command]);
+            Assert.Equal(ProcessOutcome.Exited, refused.Outcome);
+            Assert.Equal(2, refused.ExitCode);
+            Assert.Empty(refused.StandardOutput);
+            Assert.Contains("error: Refusing estate path \"docs/pipe.md\": not a regular file or directory.", refused.StandardError.Split('\n'));
+            Assert.False(File.Exists(archive));
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
+
+        static ProcessResult Run(string executable, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(executable);
+            foreach (string argument in arguments) start.ArgumentList.Add(argument);
+            return BoundedProcess.Run(start, TimeSpan.FromSeconds(15), cancellationToken: TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static void Init(string root) =>
+        CliHarness.Ok("--estate", root, "estate", "init", "--name", "Example", "--slug", "example",
+            "--purpose", "Check the clone boundary.", "--operator-name", "Operator", "--organization", "Example",
+            "--commit", new string('a', 40));
 
     internal static void CreateDirectoryLink(string path, string target)
     {

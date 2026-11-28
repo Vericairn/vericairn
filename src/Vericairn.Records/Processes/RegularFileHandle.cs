@@ -170,11 +170,13 @@ internal static partial class RegularFileHandle
 
     private static void RequireRegular(Entry entry, bool singleLink)
     {
-        if (entry.Type != RegularMode) throw new IOException("the entry is a symbolic link or another kind of non-regular file.");
+        if (entry.Type != RegularMode) throw new NonRegularFileException();
         if (singleLink && entry.Links != 1) throw new HardLinkedFileException();
     }
 
     internal sealed class HardLinkedFileException() : IOException("hard links are refused.");
+
+    internal sealed class NonRegularFileException() : IOException("the entry is a symbolic link or another kind of non-regular file.");
 
     internal sealed class LinkRefusedException(string path) : IOException("symbolic links and reparse points are refused.")
     {
@@ -232,7 +234,8 @@ internal static partial class RegularFileHandle
         int linkLoop = OperatingSystem.IsMacOS() ? 62 : 40; // ELOOP
         if (error == linkLoop) throw new LinkRefusedException(full);
         // On Linux, O_DIRECTORY can take precedence over the no-follow error.
-        if (directory && error == 20) _ = ClassifyUnix(parent, name, full); // ENOTDIR
+        if (directory && error == 20 && ClassifyUnix(parent, name, full).Type is not (DirectoryMode or RegularMode)) // ENOTDIR
+            throw new NonRegularFileException();
         throw OpenFailure(error, full, directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.");
     }
 
