@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using Vericairn.Relay;
+
+namespace Vericairn.Daemon.Tests;
+
+public sealed class RelayProgramTests
+{
+    public static TheoryData<string[]> InvalidGatewayArguments { get; } = new()
+    {
+        new[] { "--mcp-gateway-domain", "gateway.invalid" },
+        new[] { "--mcp-gateway-listen=127.0.0.1:443" },
+        new[] { "--mcp-gateway-domain=bad_domain.invalid", "--mcp-gateway-listen=127.0.0.1:443" },
+        new[] { "--mcp-gateway-domain=gateway.invalid", "--mcp-gateway-listen=localhost:443" },
+        new[] { "--mcp-gateway-domain=gateway.invalid", "--mcp-gateway-listen=[::1]:0" },
+        new[] { "--mcp-gateway-domain" },
+        new[] { "--mcp-gateway-domain=gateway.invalid", "--mcp-gateway-listen=127.0.0.1:443", "--mcp-gateway-listen" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidGatewayArguments))]
+    public async Task InvalidGatewayFlagsRejectStartupWithOneLine(string[] flags)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        CancellationToken stop = deadline.Token;
+        using Process relay = StartRelay(flags);
+        try
+        {
+            Task<string> output = relay.StandardOutput.ReadToEndAsync(stop);
+            Task<string> errors = relay.StandardError.ReadToEndAsync(stop);
+            await relay.WaitForExitAsync(stop);
+            Assert.Empty(await output);
+            using var lines = new StringReader(await errors);
+            string line = Assert.IsType<string>(lines.ReadLine());
+            Assert.Contains("--mcp-gateway-domain", line, StringComparison.Ordinal);
+            Assert.Contains("--mcp-gateway-listen", line, StringComparison.Ordinal);
+            Assert.Null(lines.ReadLine());
+            Assert.Equal(2, relay.ExitCode);
+        }
+        finally
+        {
+            await StopRelayAsync(relay);
+        }
+    }
+
+    [Fact]
+    public async Task ValidGatewayFlagsStartThePublicListenerOnTheSelectedEndpoint()
+    {
+        TestPrerequisites.RequireLoopback();
+        IPEndPoint endpoint;
+        using (var reservation = new TcpListener(IPAddress.Loopback, 0))
+        {
+            reservation.Start();
+            endpoint = (IPEndPoint)reservation.LocalEndpoint;
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        CancellationToken stop = deadline.Token;
+        using Process relay = StartRelay(["--mcp-gateway-domain", "gateway.invalid", $"--mcp-gateway-listen={endpoint}"]);
+        try
+        {
+            Task<string> errors = relay.StandardError.ReadToEndAsync(stop);
+            string? line;
+            do
+            {
+                line = await relay.StandardOutput.ReadLineAsync(stop);
+            } while (line is not null && !line.Contains("Application started", StringComparison.Ordinal));
+
+            if (line is null)
+            {
+                Assert.Fail($"The relay exited during startup. {await errors}");
+            }
+
+            await ExpectNonTlsConnectionClosedAsync(endpoint, stop);
+        }
+        finally
+        {
+            await StopRelayAsync(relay);
+        }
+    }
+
+    private static Process StartRelay(string[] flags)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            CreateNoWindow = true,
+            WorkingDirectory = AppContext.BaseDirectory,
+        };
+        start.Environment["DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE"] = "false";
+        start.Environment["Logging__LogLevel__Microsoft.Hosting.Lifetime"] = "Information";
+        start.ArgumentList.Add(typeof(RelayServer).Assembly.Location);
+        start.ArgumentList.Add("--urls=http://127.0.0.1:0");
+        foreach (string flag in flags)
+        {
+            start.ArgumentList.Add(flag);
+        }
+
+        return Assert.IsType<Process>(Process.Start(start));
+    }
+
+    private static async Task StopRelayAsync(Process relay)
+    {
+        if (!relay.HasExited)
+        {
+            try
+            {
+                relay.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) when (relay.HasExited)
+            {
+            }
+            await relay.WaitForExitAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task ExpectNonTlsConnectionClosedAsync(IPEndPoint endpoint, CancellationToken cancellationToken)
+    {
+        using var client = new TcpClient(AddressFamily.InterNetwork);
+        await client.ConnectAsync(endpoint, cancellationToken);
+        using NetworkStream stream = client.GetStream();
+        await stream.WriteAsync("hello"u8.ToArray(), cancellationToken);
+        Assert.Equal(0, await stream.ReadAsync(new byte[1], cancellationToken));
+    }
+}

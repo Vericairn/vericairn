@@ -24,17 +24,22 @@ if (Limit("Relay:Registrations", 256) is not { } total || Limit("Relay:Registrat
     return 2;
 }
 
-string? gatewayDomain = builder.Configuration["mcp-gateway-domain"];
-string? gatewayListen = builder.Configuration["mcp-gateway-listen"];
-var relay = new RelayServer(TimeProvider.System, new RelayLimits(total, perClient), gatewayDomain);
-if (gatewayDomain is not null || gatewayListen is not null)
+const string gatewayDomainKey = "mcp-gateway-domain";
+const string gatewayListenKey = "mcp-gateway-listen";
+string? gatewayDomain = builder.Configuration[gatewayDomainKey];
+string? gatewayListen = builder.Configuration[gatewayListenKey];
+IPEndPoint? endpoint = null;
+if (HasIncompleteGatewayFlag(args) || ((gatewayDomain is not null || gatewayListen is not null)
+    && (!RelayProtocol.IsGatewayDomain(gatewayDomain) || gatewayListen is null
+        || !IPEndPoint.TryParse(gatewayListen, out endpoint) || endpoint.Port == 0)))
 {
-    if (!RelayProtocol.IsGatewayDomain(gatewayDomain) || gatewayListen is null || !IPEndPoint.TryParse(gatewayListen, out IPEndPoint? endpoint)
-        || endpoint.Port == 0)
-    {
-        throw new InvalidOperationException("Configure the public TCP port with --mcp-gateway-domain <DNS name> and --mcp-gateway-listen <IP:port>.");
-    }
+    Console.Error.WriteLine("Use --mcp-gateway-domain <DNS name> with --mcp-gateway-listen <IP:port> and a nonzero port. The relay did not start.");
+    return 2;
+}
 
+var relay = new RelayServer(TimeProvider.System, new RelayLimits(total, perClient), gatewayDomain);
+if (endpoint is not null)
+{
     builder.Services.AddHostedService(_ => new GatewayListener(endpoint, relay));
 }
 
@@ -61,4 +66,24 @@ int? Limit(string name, int fallback)
     if (int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int limit) && limit > 0) return limit;
     Console.Error.WriteLine($"{name} must be a whole number above zero; it is \"{value}\". The relay did not start.");
     return null;
+}
+
+// The command-line configuration provider silently drops a final switch without a value.
+static bool HasIncompleteGatewayFlag(string[] arguments)
+{
+    for (int i = 0; i < arguments.Length; i++)
+    {
+        if (!arguments[i].Equals("--" + gatewayDomainKey, StringComparison.OrdinalIgnoreCase)
+            && !arguments[i].Equals("--" + gatewayListenKey, StringComparison.OrdinalIgnoreCase))
+        {
+            continue;
+        }
+
+        if (i + 1 == arguments.Length || arguments[i + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
