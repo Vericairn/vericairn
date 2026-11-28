@@ -477,6 +477,39 @@ public sealed class RunExposureJourneyTests
         Assert.True(admission.Origins(run.Service.Session.Load()).IsOpenReadingRun(intent.Id));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheReaderRequiresPresenceAndRejectsADeviceListedByTheTargetRun(bool listed)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        var store = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
+        string device = AddReconciliationDevice(run, store);
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(device, "macos-secure-enclave")], []);
+        try
+        {
+            RunResponse started = run.Start("generic", "generic", run.Report("direct-observation"), wallMinutes: 1, by: dispatcher);
+            Assert.True(started.Ok, started.Message);
+            Assert.Equal("observed-success", run.Settled(started.Run).Status);
+            RunReconcileItem item = Assert.Single(run.Service.RunReconcile(new()).Runs);
+
+            if (!listed) restore();
+            run.Service.KeyStores = listed ? [store] : [new FileKeyStore(VericairnHome.Path())];
+            RecordWritten written = RunEstate.Ok(WriteReconciliation(run, item.Settlement));
+            EstateModel model = run.Service.Session.Load();
+            Assert.Equal(listed ? device : run.OperatorDevice, Assert.Single(model.ById[written.Id].Signatures).Device);
+            Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(started.Run));
+        }
+        finally
+        {
+            restore();
+            MachineDeviceInventory.NativeSource.Value = previousInventory;
+        }
+    }
+
     [Fact]
     public void AnotherOpenReadingRunsListedDeviceCannotReconcileTheBatch()
     {
