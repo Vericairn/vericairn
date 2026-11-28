@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
+
+namespace Vericairn.Runtime.Tests;
+
+[Collection("home")]
+public sealed class InstructionAdmissionGuardTests
+{
+    private const string Instructions = "Route publication requests to the operator.\n";
+
+    [Fact]
+    public void ACheckoutWithDifferentInstructionBytesRefusesBeforeSetupRuns()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        File.WriteAllText(Path.Combine(run.Clone, ".gitattributes"), "AGENTS.md text eol=crlf\n");
+        RunEstate.Git(run.Clone, "add", ".gitattributes");
+        CommitReview(run, "AGENTS.md");
+
+        var store = new WorkerConfigurationStore();
+        string setup = run.Report("setup-before-instruction-check");
+        store.WriteSetup(null, run.Resource, new() { Command = FakeHarness.Command("generic", setup) });
+        try
+        {
+            RunResponse response = StartWithoutOperatorKey(run);
+            Assert.False(File.Exists(setup), "Setup observed a checkout whose instructions differed from the review.");
+            AssertInstructionRefusal(run, response);
+        }
+        finally { store.ClearSetup(null, run.Resource); }
+    }
+
+    [Fact]
+    public void SetupChangingInstructionsRefusesBeforeLauncherPreparation()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        CommitReview(run, "widget/AGENTS.md");
+        bool prepared = false;
+        run.Service.Providers.Register(new HookedLauncher(new ReportedLauncher(new GenericLauncher()), prepared: _ => prepared = true));
+        var store = new WorkerConfigurationStore();
+        string setup = run.Report("setup-instruction");
+        store.WriteSetup(null, run.Resource, new() { Command = FakeHarness.Command("setup-instruction", setup) });
+        try
+        {
+            RunResponse response = StartWithoutOperatorKey(run);
+            Assert.True(File.Exists(setup));
+            Assert.False(prepared, "The launcher observed instruction bytes written by setup.");
+            AssertInstructionRefusal(run, response);
+        }
+        finally { store.ClearSetup(null, run.Resource); }
+    }
+
+    [Fact]
+    public void InstructionChangeDuringLauncherPreparationRefusesBeforeIntent()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        CommitReview(run, "AGENTS.md");
+        bool prepared = false;
+        run.Service.Providers.Register(new HookedLauncher(new ReportedLauncher(new GenericLauncher()), prepared: context =>
+        {
+            File.AppendAllText(Path.Combine(context.Workspace, "AGENTS.md"), "Changed during launcher preparation.\n");
+            prepared = true;
+        }));
+        var admission = RunAdmissionServiceTests.Admission(run, new object());
+        var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
+            Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("instructions")) });
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        try
+        {
+            RunResponse? response = admission.Prepare(request, null, out var admitted, out var assignment);
+            Assert.True(prepared);
+            Assert.Null(admitted);
+            Assert.Null(assignment);
+            AssertInstructionRefusal(run, Assert.IsType<RunResponse>(response));
+        }
+        finally { restore(); }
+    }
+
+    [Fact]
+    public void MatchingInstructionBytesInAMultiplyLinkedFileRefuse()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instructions);
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        string root = Path.Combine(run.Scratch, "prepared");
+        PreparedWorkspace workspace = provider.PrepareClean(run.Clone, "work/instructions", null, Path.Combine(root, "workspace"), root);
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["AGENTS.md"] = RepositoryInstructionAdmissionTests.Hash(Instructions),
+        };
+        Assert.Null(provider.CheckPreparedInstructions(workspace, expected));
+
+        WorkspaceCleanupTests.HardLink(Path.Combine(run.Scratch, "other-name.md"), Path.Combine(workspace.Path, "AGENTS.md"));
+
+        Assert.Throws<ProviderRefusedException>(() => provider.CheckPreparedInstructions(workspace, expected));
+    }
+
+    [Fact]
+    public void AnInstructionRefusalDoesNotReachALauncherThatCanProbeConfinement()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instructions);
+        var launcher = new ProbeableLauncher();
+        run.Service.Providers.Register(launcher);
+
+        RunResponse response = run.Start("generic", "generic", run.Report("instructions"));
+
+        Assert.False(launcher.Verified);
+        Assert.Equal("operation.exposure", response.Problem?.Code);
+        Assert.Contains("AGENTS.md", response.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+    }
+
+    private static void CommitReview(RunEstate run, string path)
+    {
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, path, Instructions);
+        RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", path, commit,
+            RepositoryInstructionAdmissionTests.Hash(Instructions));
+    }
+
+    private static RunResponse StartWithoutOperatorKey(RunEstate run)
+    {
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        try { return run.Start("generic", "generic", run.Report("instructions")); }
+        finally { restore(); }
+    }
+
+    private static void AssertInstructionRefusal(RunEstate run, RunResponse response)
+    {
+        Assert.Equal("operation.exposure-unknown", response.Problem?.Code);
+        Assert.Contains("instruction files differ from the reviewed commit", response.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(run.Report("instructions")));
+    }
+
+    private sealed class ProbeableLauncher : IAgentLauncher, IHarnessConfinementProbe
+    {
+        private readonly ReportedLauncher inner = new(new GenericLauncher());
+        public string Launcher => inner.Launcher;
+        public ProviderDescriptor Descriptor => inner.Descriptor;
+        public RunCapabilities ExecutionCapabilities => inner.ExecutionCapabilities;
+        public RunConfiguration Configuration => inner.Configuration;
+        public bool? StandardToolsSend => false;
+        public bool Verified { get; private set; }
+
+        public string Verify(IReadOnlyDictionary<string, string> settings, IReadOnlyDictionary<string, string> environment)
+        {
+            Verified = true;
+            return "The instruction refusal should precede launcher verification.";
+        }
+
+        public IReadOnlyList<string> Command(LaunchContext context) => throw new InvalidOperationException();
+        public ConfinementProbeReport? ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge) => null;
+    }
+}

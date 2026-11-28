@@ -712,6 +712,9 @@ internal static partial class FakeHarness
                 Directory.CreateDirectory(Path.Combine("node_modules", ".bin"));
                 File.CreateSymbolicLink(Path.Combine("node_modules", ".bin", "left-pad"), Path.Combine("..", "left-pad", "index.js"));
                 return 0;
+            case "setup-instruction":
+                File.AppendAllText(Path.Combine("widget", "AGENTS.md"), "Changed during setup.\n");
+                return 0;
             case "setup-outside":
                 File.AppendAllText("README.md", "changed by a setup command\n");
                 return 0;
