@@ -32,7 +32,9 @@ public sealed partial class EstateService
         if (!reads && RunMcpBinding.Triage(bound.Run))
             return (null, new("operation.triage-scope", "This operation is unavailable to triage.", []));
         if (!reads && operation is not ("POST /v1/work/attempt" or "POST /v1/work/progress" or "POST /v1/work/result"
-            or "POST /v1/work/amend" or "POST /v1/standing/outputs" or "POST /v1/documents/{id}/reviews" or "POST /v1/goals/{id}/decide"
+            or "POST /v1/work/review" or "POST /v1/work/amend" or "POST /v1/standing/outputs" or "POST /v1/documents/{id}/reviews"
+            or "POST /v1/goals" or "POST /v1/goals/{id}/activate" or "POST /v1/goals/{id}/step" or "POST /v1/goals/{id}/decide"
+            or "POST /v1/prompts" or "POST /v1/prompts/use" or "POST /v1/prompts/copy" or "POST /v1/prompts/preferences"
             or "POST /v1/estate-policies" or "POST /v1/estate-policies/{key}/revisions" or "POST /v1/estate-policies/{key}/retire"
             or "POST /v1/estate-policies/{key}/exceptions" or "POST /v1/estate-policies/{key}/exceptions/{id}/revoke"
             or "POST /v1/writing-exceptions" or "POST /v1/writing-exceptions/{id}/remove"))

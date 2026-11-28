@@ -40,15 +40,17 @@ internal sealed class GoalOperations(CommandContext context)
     /// A goal's next steps routed from the runtime's machine: the one named, or the one goal neither achieved nor ended; with none or
     /// several, the list. It records and starts nothing.
     /// </summary>
-    public int GoalNext(string root, string? id, bool json) => context.WithApi(root, api =>
+    public int GoalNext(string root, string? id, bool json, string? exposureStep = null, int exposureOffset = 0) => context.WithApi(root, api =>
     {
+        if (exposureOffset < 0 || exposureStep is null && exposureOffset != 0)
+            return context.Fail("An exposure offset must be nonnegative and names a page of one --exposure-step.");
         id ??= OpenGoal(api, json);
         if (id is null)
         {
             return Clean;
         }
 
-        NextResponse? next = api.GoalNext(id);
+        NextResponse? next = exposureStep is null ? api.GoalNext(id) : api.GoalNext(id, exposureStep, exposureOffset);
         if (next is null)
         {
             return context.Fail($"No goal has id {id}.");

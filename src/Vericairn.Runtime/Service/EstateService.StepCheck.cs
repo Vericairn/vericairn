@@ -34,7 +34,7 @@ public sealed partial class EstateService
         }
     }
 
-    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false, Lazy<MachineDeviceInventory>? custody = null)
+    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false, Lazy<MachineDeviceInventory>? custody = null, int? previewOffset = null)
     {
         NextEligible.Route? route = step?.Route;
         bool launches = route is { State: "agent", Session: null };
@@ -120,10 +120,16 @@ public sealed partial class EstateService
             RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null);
             if (launches)
                 facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
+            bool unprobed = preview && launches && clone is null;
+            if (unprobed)
+                facts.Labels = [.. facts.Labels, "Run goal step --check with the intended repository and configuration for the launch verdict."];
             targetHead = facts.WorkspaceBase;
             workspaceContract ??= facts.WorkspaceContractProblem;
-            if (launches && targetHead is null) localProblem ??= InspectionProblem("The target workspace's committed head could not be established.");
-            Problem? runEffects = facts.Refusal;
+            if (launches && facts.CheckoutProblem is string checkoutProblem)
+                localProblem ??= InspectionProblem($"The workspace could not be prepared: {checkoutProblem}");
+            if (launches && targetHead is null)
+                localProblem ??= InspectionProblem("The target workspace's committed head could not be established.");
+            Problem? runEffects = preview ? facts.PreviewRefusal : facts.Refusal;
             if (includeBasis && launches && request.Search is { Count: > 0 })
             {
                 facts.Read("optional context sources", "requested context search", unknown: true, unprobed: true);
@@ -131,10 +137,10 @@ public sealed partial class EstateService
             Problem? verdict = null;
             if (route?.Session is not null && facts.Reads)
             {
-                Problem? stop = facts.Refusal;
+                Problem? stop = runEffects;
                 exposureProblem = new Problem(stop?.Code ?? "operation.exposure",
                     "A live session cannot carry a step whose exposure reads. Use a launched run or review the exact inputs." + (stop is null ? string.Empty : " " + stop.Message),
-                    stop?.Findings ?? facts.Findings("operation.exposure"));
+                    stop?.Findings ?? (preview ? [] : facts.Findings("operation.exposure")));
                 verdict = exposureProblem;
             }
             else if (launches)
@@ -142,16 +148,17 @@ public sealed partial class EstateService
                 Problem? custodyProblem = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!, facts.Custody);
                 Problem? budgetProblem = route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : null;
                 verdict = workspaceContract ?? (preview
-                    ? facts.Refusal ?? custodyProblem ?? budgetProblem ?? localProblem
-                    : localProblem ?? budgetProblem ?? facts.Refusal ?? custodyProblem);
+                    ? runEffects ?? custodyProblem ?? budgetProblem ?? localProblem
+                    : localProblem ?? budgetProblem ?? runEffects ?? custodyProblem);
                 // Dispatch validates the repository and checkout before it can check that checkout's instruction files.
                 Problem? dispatchProblem = clone is null || facts.CheckoutProblem is not null ? null : runEffects ?? custodyProblem;
                 exposureProblem = request.Check ? verdict : workspaceContract ?? dispatchProblem;
             }
 
             if (!includeBasis && !preview) return new(null, null, null, null, exposureProblem);
-            JsonObject report = facts.Document;
-            report["verdict"] = verdict?.Code ?? "pass";
+            if (unprobed) exposureProblem = null;
+            JsonObject report = preview ? facts.Card(unprobed ? "unprobed" : verdict?.Code ?? "pass", previewOffset) : facts.Document;
+            if (!preview) report["verdict"] = verdict?.Code ?? "pass";
             exposure = Element(report);
         }
 

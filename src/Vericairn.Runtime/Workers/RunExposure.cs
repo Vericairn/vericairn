@@ -21,12 +21,14 @@ internal sealed class RunExposure
     private static readonly string[] Required = ["holds", "reads", "sends"];
     private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace whose history is covered by a repository range review or baseline. Remove outside-text inputs where the run does not need them.";
 
-    private bool instructionsUnknown;
+    private string? instructionInventoryProblem;
     private bool instructionsUnreviewed;
 
     public IReadOnlyDictionary<string, string> InstructionFiles { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
-    public bool HasInstructionRefusal => instructionsUnknown || instructionsUnreviewed;
+    public string? InstructionReviewUnavailable { get; set; }
+
+    public bool HasInstructionRefusal => instructionInventoryProblem is not null || instructionsUnreviewed;
 
     public bool ProbeCanResolveRestriction { get; set; }
 
@@ -36,25 +38,29 @@ internal sealed class RunExposure
 
     public bool Reads => facts.Any(fact => fact.Kind == "reads" && fact.State != "absent");
 
-    public Problem? Refusal
+    public Problem? Refusal => Refuse(includeFacts: true);
+
+    internal Problem? PreviewRefusal => Refuse(includeFacts: false);
+
+    private Problem? Refuse(bool includeFacts)
     {
-        get
-        {
-            if (!HasInstructionRefusal && Restriction is { } restriction) return restriction with
+        if (!HasInstructionRefusal && Restriction is { } restriction)
+            return includeFacts ? restriction with
             {
                 Message = restriction.Message + " " + DescribeFacts() + " " + Remedies,
                 Findings = [.. restriction.Findings, .. Findings(restriction.Code)],
-            };
-            bool combined = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
-            if (!combined && !HasInstructionRefusal) return null;
-            bool unknown = !instructionsUnreviewed && (instructionsUnknown || Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present")));
-            string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
-            string reason = combined ? "Run admission refuses a run that holds private material, reads outside text and can send outward. " : "";
-            if (HasInstructionRefusal)
-                reason += "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. ";
-            string message = reason + DescribeFacts() + (combined ? " " + Remedies : "");
-            return new Problem(code, message, Findings(code));
-        }
+            } : restriction;
+        bool combined = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+        if (!combined && !HasInstructionRefusal) return null;
+        bool unknown = !instructionsUnreviewed && (instructionInventoryProblem is not null || Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present")));
+        string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
+        string reason = combined ? "Run admission refuses a run that holds private material, reads outside text and can send outward. " : "";
+        if (instructionInventoryProblem is not null)
+            reason += "Run admission needs a complete repository instruction inventory. " + instructionInventoryProblem + " ";
+        if (instructionsUnreviewed)
+            reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " ";
+        string message = reason + (includeFacts ? DescribeFacts() : "") + (combined ? " " + Remedies : "");
+        return new Problem(code, includeFacts ? message : message.Trim(), includeFacts ? Findings(code) : []);
     }
 
     private string DescribeFacts() => string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}."));
@@ -90,18 +96,28 @@ internal sealed class RunExposure
 
     public JsonObject Document => new()
     {
-        ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(fact => new
-        {
-            fact.Kind, Name = fact.FactName, fact.Source, fact.State, fact.Unprobed,
-        }), ProtocolJson.Options),
+        ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
         ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
         ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
         ["machineDevices"] = JsonSerializer.SerializeToNode(MachineDevices, ProtocolJson.Options),
         ["workspaceBase"] = WorkspaceBase,
         ["runDevice"] = RunDevice,
         ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
-        ["verdict"] = Refusal?.Code ?? "pass",
+        ["verdict"] = PreviewRefusal?.Code ?? "pass",
     };
+
+    internal JsonObject Card(string verdict, int? offset)
+    {
+        JsonObject card = RunExposureCard.Facts(Ordered, fact => fact.Kind,
+            fact => JsonSerializer.SerializeToNode(FactValue(fact), ProtocolJson.Options), offset);
+        card["verdict"] = verdict;
+        card["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal).Take(12), ProtocolJson.Options);
+        card["handoffCount"] = handoffs.Count;
+        card["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options);
+        return card;
+    }
+
+    private static object FactValue(Fact fact) => new { fact.Kind, Name = fact.FactName, fact.Source, fact.State, fact.Unprobed };
 
     public void Hold(string name, string source, bool unknown = false, bool unprobed = false) =>
         Add("holds", name, source, unknown, unprobed);
@@ -115,9 +131,9 @@ internal sealed class RunExposure
     public void Absent(string kind, string name, string source) =>
         facts.Add(new(kind, name, source, "absent", false));
 
-    public void UnknownInstructions(string source)
+    public void UnknownInstructions(string source, string problem)
     {
-        instructionsUnknown = true;
+        instructionInventoryProblem = problem;
         Read("repository instruction file inventory", source, unknown: true, unprobed: true);
     }
 

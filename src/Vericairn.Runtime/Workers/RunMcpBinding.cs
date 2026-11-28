@@ -27,6 +27,15 @@ public sealed record RunMcpBinding(string Run, string Principal, string Device)
     private static string BindingFile(RunDirectory directory) => Path.Combine(directory.Path, "mcp-binding.json");
     internal static string TicketFile(RunDirectory directory) => Path.Combine(directory.Path, "mcp-ticket");
 
+    internal static void RemoveTicket(string estate, string run)
+    {
+        try { File.Delete(TicketFile(new RunDirectory(estate, run))); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Filesystem failure cannot undo a written settlement. Authentication also checks the settled run.
+        }
+    }
+
     internal static string? SelectDevice(EstateModel model, string principal)
     {
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
@@ -73,12 +82,17 @@ public sealed record RunMcpBinding(string Run, string Principal, string Device)
         if (!Ulid.IsValid(id)) return false;
         try
         {
-            if (ObservedMcpWrites.Contains(directory, id, hash)) return true;
             string path = Path.Combine(directory.Path, "mcp-writes", id);
             return File.Exists(path) && OwnerOnlyState.IsOwnRegularFile(path) != false && new FileInfo(path).Length == 71
                 && (hash is null || File.ReadAllText(path) == hash);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal static void KeepWrite(RunDirectory directory, RecordWritten record)
+    {
+        string parent = OwnerOnlyState.CreateDirectory(Path.Combine(directory.Path, "mcp-writes"));
+        OwnerOnlyState.WriteAllBytes(Path.Combine(parent, record.Id), Encoding.ASCII.GetBytes(record.Hash));
     }
 
     internal static bool PinnedRecord(RunDirectory directory, AgentRuns.Run run, string id, string? hash = null) =>

@@ -159,8 +159,9 @@ retention: after a reconnection an event can come again.
 
 Each state read a stream complements returns `eventsCursor`, the journal's position as of that read sealed
 for the reader: `GET /v1/status`, `/v1/progress`, `/v1/attention`, `/v1/asks` and `/v1/goals/{id}`. Read,
-then follow from that cursor, and no change is missed. The status document's own JSON stays portable; the
-cursor sits beside it on the response. A device's cursor is sealed for its own principal. On the local
+then follow from that cursor, and no change is missed. The cursor sits beside the status document on the
+response. Status includes record-derived views and local exposure evidence as described under
+[run exposure views](#run-exposure-views-095). A device's cursor is sealed for its own principal. On the local
 socket an attention read's cursor is sealed for its `principal`, an asks read's for its `to` principal when
 it names a known one, and the other reads' for the operator, the local socket's default reader. A journal
 that cannot be read or derived never fails a state read: the read answers without `eventsCursor`, and
@@ -1224,6 +1225,40 @@ local-only inspectors return unavailable without source metadata. A retained sou
 requires its exact commit, and a collection its explicit snapshot. See
 [readable companions](readable-companions.md#surface-contract-and-access) for query
 fields, currentness, completeness and all surface mappings.
+
+## Run exposure views (0.9.5)
+
+`GET /v1/status` adds three members to the status document:
+
+- `agentRuns` gives an open interval's run id, recorded status, goal, assignment, installation id, recorded admission
+  exposure summary and audit signals. `?runHistory=true` includes closed intervals. The summaries come from the
+  signed records. Default membership uses this runtime's supervision and reconciliation evidence.
+- `readingRunsByMachine` groups open reading intervals by `machine` and lists their run ids in `runs`. A null machine
+  means unknown. Membership also uses this runtime's local run markers and supervision evidence. Clones may differ.
+- `exposureStops` gives the exact `operation` and `request` references, `action`, `code`, `reason` and recorded
+  `exposure`. Clearing a stop in this view requires an exact, valid completion signed by the addressed operator with
+  verified presence. The runtime's observed-write and exposure evidence determines whether it counts.
+
+The remaining record-derived status sections are portable for the same records and repository checks. In full-history
+mode the run rows are also record-derived. `statusHash` continues to hash the base record-derived status document.
+`StatusResponse.exposureRefusals`, beside `json`, carries up to 20 local observations of refused launches. Each gives
+`at`, `goal`, `assignment`, `step`, `code`, `reason` and diagnostic `facts` with sources. These observations do not
+record a run.
+
+`GET /v1/runs` carries the same `readingRunsByMachine`, `exposureStops` and `exposureRefusals` on `RunsResponse`.
+`RunRow.machine` reads the format-3 agent-run intent's signed `target.machine`, when present. It is an opaque
+installation identifier of 32 hexadecimal digits, for display. `LedgerRow.refusals` gives a `code` and `reason` for
+each current fence. `fenced` continues to carry the reasons in words.
+
+`GET /v1/goals/{id}/next` adds `json.runCards` when cards exist. It previews steps with a current route to act and
+shows the latest recorded run for each linked step. A run card carries its ledger `state`, `machine` and
+`openReading`. A terminal state can still have an open exposure interval. A launch preview without a selected
+repository and configuration is `unprobed`. Use `goal step --check` for preflight with those inputs.
+
+The `exposure` object in a card gives the verdict, counts by kind (`factCounts`), `factCount` in total, up to four
+example facts per kind, hand-offs and labels. Request `?exposureStep=<step-or-run-id>&exposureOffset=<n>` for one
+card's complete facts, up to 100 per page. Start at offset zero and follow `nextFactOffset` until it is absent. A
+step key selects its actionable preview, or its latest recorded run. A run id selects that exact run.
 
 ## Worker run observations
 

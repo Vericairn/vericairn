@@ -3,9 +3,17 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
+using Vericairn.Packs.Software;
 using Vericairn.Presentation;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Workbench.Tests;
@@ -50,7 +58,58 @@ public sealed class RunCardTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public void ASettledRunShowsRecordedAuditSignalsAndLeavesLegacyExposureUnknown()
+    public async Task ALaunchedAgentStepRendersItsUnprobedVerdictBeforeRepositorySelection()
+    {
+        using var run = new FlowFixture();
+        JsonObject builder = PolicyFixture.Body(run.Estate.Builder);
+        builder["agent"]!["product"] = "Claude Code";
+        run.Add("principal", builder, supersedes: run.Estate.BuilderId);
+        string id = Ulid.NewUlid().Value;
+        var keys = new FileKeyStore(VericairnHome.Path());
+        string key = RecordSigning.EncodePublicKey(keys.Create(id));
+        try
+        {
+            RecordEnvelope device = run.Estate.Add("device", run.Estate.BuilderId,
+                DeviceRecords.Body(run.Estate.BuilderId, "Fixture worker key", "other", "file-owner-only", key, ["embedded"], 3).ToJsonString(),
+                id: id, signer: new StoreSigner(keys, id));
+            run.Add("admission", new JsonObject
+            {
+                ["principal"] = run.Estate.BuilderId, ["status"] = "admitted", ["note"] = "Fixture worker admission.",
+            }, subject: device.Reference);
+
+            var shell = new ShellViewModel(root =>
+            {
+                var connection = new ServiceConnection(root);
+                connection.Service!.Providers = new ProviderRegistry();
+                connection.Service.Providers.Register(new ClaudeCodeLauncher());
+                return connection;
+            }, new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-prefs-launched-card")));
+            MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+            try
+            {
+                RunCardRow rendered = await fixture.UiAsync(async () =>
+                {
+                    await shell.OpenEstateAsync(run.Estate.Root);
+                    GoalsWorkspace page = Assert.IsType<GoalsWorkspace>(await shell.OpenGoalsAsync(run.Goal.Id));
+                    return Assert.Single(page.RunCards, card => card.Heading.StartsWith("draft ·", StringComparison.Ordinal));
+                });
+                Assert.EndsWith("(agent)", rendered.Heading, StringComparison.Ordinal);
+                Assert.Contains("Verdict · unprobed", rendered.Detail, StringComparison.Ordinal);
+                Assert.Contains("goal step --check", rendered.Detail, StringComparison.Ordinal);
+            }
+            finally
+            {
+                await fixture.Ui(window.Close);
+            }
+        }
+        finally
+        {
+            keys.Remove(id);
+        }
+    }
+
+    [Fact]
+    public async Task ASettledRunRendersAuditSignalsAndKeepsItsReadingIntervalOpen()
     {
         using var run = new FlowFixture();
         RecordEnvelope assignment = run.Assign("draft", run.Estate.BuilderId);
@@ -80,5 +139,36 @@ public sealed class RunCardTests(HeadlessFixture fixture)
         Assert.Equal("known-failure", card.GetProperty("state").GetString());
         Assert.False(card.TryGetProperty("exposure", out JsonElement recordedExposure) && recordedExposure.ValueKind == JsonValueKind.Object);
         Assert.Equal("scope-read", Assert.Single(card.GetProperty("signals").EnumerateArray()).GetProperty("code").GetString());
+        JsonElement group = Assert.Single(service.Status().Json.GetProperty("readingRunsByMachine").EnumerateArray());
+        Assert.Equal(intent.Id, Assert.Single(group.GetProperty("runs").EnumerateArray()).GetString());
+
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-prefs-settled-card")));
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            GoalsWorkspace page = await fixture.UiAsync(async () =>
+            {
+                await shell.OpenEstateAsync(run.Estate.Root);
+                return Assert.IsType<GoalsWorkspace>(await shell.OpenGoalsAsync(run.Goal.Id));
+            });
+            await fixture.Ui(() =>
+            {
+                Assert.True(page.HasRunCards);
+                ListBox list = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<ListBox>(),
+                    control => AutomationProperties.GetName(control) == "Run cards");
+                Assert.Same(page.RunCards, list.ItemsSource);
+                RunCardRow rendered = Assert.Single(list.Items.OfType<RunCardRow>(),
+                    row => row.Heading.Contains(intent.Id, StringComparison.Ordinal));
+                Assert.Contains("known-failure", rendered.Heading, StringComparison.Ordinal);
+                Assert.Contains("Audit signals", rendered.Detail, StringComparison.Ordinal);
+                Assert.Contains("scope-read (warning)", rendered.Detail, StringComparison.Ordinal);
+                Assert.Contains("The worker observed a read outside the workspace.", rendered.Detail, StringComparison.Ordinal);
+                Assert.Contains("Exposure interval open", rendered.Detail, StringComparison.Ordinal);
+            });
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
     }
 }

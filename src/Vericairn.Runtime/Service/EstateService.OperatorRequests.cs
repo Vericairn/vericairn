@@ -20,7 +20,7 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = McpReadView(session.Load());
             DateTimeOffset now = FlowClock.GetUtcNow();
             return new(Requests.RenderText(model, principal, now), Element(Requests.Derive(model, principal, now)), model.Findings.HasErrors);
         }

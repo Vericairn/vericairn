@@ -6,6 +6,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using static Vericairn.Runtime.Workers.RunExposure;
 
 namespace Vericairn.Runtime.Workers;
@@ -20,6 +21,14 @@ internal static class RunExposureStatus
         return new RunExposureRow(run.Id, run.Status, run.Goal, run.Assignment, Machine(run),
             exposure.ValueKind == JsonValueKind.Object ? exposure : null,
             RecordedSignals(recorded));
+    }
+
+    internal static RunExposureRow Summary(AgentRuns.Run run)
+    {
+        RunExposureRow row = Of(run);
+        return RunExposureCard.Recorded(row.Exposure) is { } report
+            ? row with { Exposure = JsonSerializer.SerializeToElement(report, ProtocolJson.Options) }
+            : row;
     }
 
     internal static RunSignal[] RecordedSignals(JsonElement recorded)
@@ -41,14 +50,13 @@ internal static class RunExposureStatus
 
     internal static string? Machine(AgentRuns.Run run) => WorkerInstallation.ValidId(run.Target("machine"));
 
-    internal static IReadOnlyList<ReadingRunsRow> ReadingRuns(ExposureOrigins origins, Func<AgentRuns.Run, bool>? readHere = null) =>
-        [.. origins.OpenReadingRuns(run => Items(Child(run.Latest.Body, "signals")).Any(signal => Text(signal, "code") == "outside-read")
-            || readHere?.Invoke(run) == true)
+    internal static IReadOnlyList<ReadingRunsRow> ReadingRuns(ExposureOrigins origins) =>
+        [.. origins.OpenReadingRuns(_ => false)
             .GroupBy(Machine, StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new ReadingRunsRow(group.Key, group.Select(run => run.Id).ToArray()))];
 
-    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model)
+    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins)
     {
         var stops = new List<ExposureStopRow>();
         foreach (RecordEnvelope request in model.Current("operator-request"))
@@ -58,7 +66,7 @@ internal static class RunExposureStatus
                 || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.Type != "operation" || operation.ComputedHash != hash
                 || Text(Child(operation.Body, "exposure"), "verdict") != "stop"
                 || EstateModel.BodyString(model.Latest(operation), "status") is not ("not-started" or "dispatched" or "uncertain")
-                || OperatorRequests.Closures(model, request).Any())
+                || OperatorRequests.Closures(model, request).Any(close => ClearsStop(model, origins, request, close)))
                 continue;
 
             JsonElement exposure = Child(operation.Body, "exposure");
@@ -70,6 +78,14 @@ internal static class RunExposureStatus
 
         return stops.OrderBy(stop => stop.Request.Id, StringComparer.Ordinal).ToArray();
     }
+
+    private static bool ClearsStop(EstateModel model, ExposureOrigins origins, RecordEnvelope request, RecordEnvelope close) =>
+        close.Type == "operator-request-close" && close.Subject == request.Reference
+        && EstateModel.BodyString(close, "outcome") == "done" && close.By == EstateModel.BodyString(request, "to")
+        && model.HasRoleAt(close.By, Roles.Operator, close)
+        && !model.Findings.Any(finding => finding.Severity == Severity.Error
+            && (finding.Location == close.ExpectedPath || finding.Location.StartsWith(close.ExpectedPath + "#", StringComparison.Ordinal)))
+        && origins.CanCut(close);
 
     internal static string Render(IReadOnlyList<RunExposureRow> runs, IReadOnlyList<ReadingRunsRow> reading, IReadOnlyList<ExposureStopRow> stops)
     {

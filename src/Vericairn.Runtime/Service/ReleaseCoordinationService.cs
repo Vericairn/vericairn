@@ -306,12 +306,12 @@ internal sealed partial class ReleaseCoordinationService(
             .SelectMany(model.Chain).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Returns the current release records.</summary>
-    internal IReadOnlyList<ReleaseRow> Releases()
+    internal IReadOnlyList<ReleaseRow> Releases(Func<EstateModel, RecordEnvelope, bool>? canServe = null)
     {
         lock (gate)
         {
             EstateModel model = session.Load();
-            return model.Current("release").OrderBy(r => EstateModel.BodyString(r, "version"), StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
+            return model.Current("release").Where(record => canServe?.Invoke(model, record) != false).OrderBy(r => EstateModel.BodyString(r, "version"), StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
                 .Select(r => new ReleaseRow(EstateModel.BodyString(r, "version"), EstateModel.BodyString(r, "status"), EstateModel.BodyString(r, "commit"), r.Id, r.ComputedHash, EstateModel.BodyString(r, "signing"))).ToList();
         }
     }

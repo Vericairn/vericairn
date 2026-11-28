@@ -76,8 +76,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     /// <summary>Applies the runtime's MCP read boundary to every call by this local session.</summary>
     internal void EnableMcpScope()
     {
-        http.DefaultRequestHeaders.Add(McpScopeHeader, "session");
-        asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, "session");
+        string marker = "session:" + Guid.NewGuid().ToString("N");
+        http.DefaultRequestHeaders.Add(McpScopeHeader, marker);
+        asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, marker);
     }
 
     private VericairnClient(DaemonEndpoint endpoint, LoopbackEndpoint loopback, IRequestSigner? signer)
@@ -277,6 +278,11 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     public StatusResponse Status() => Get<StatusResponse>("/v1/status")!;
 
     /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) => Get<StatusResponse>(StatusPath(includeRunHistory))!;
+
+    private static string StatusPath(bool includeRunHistory) => includeRunHistory ? "/v1/status?runHistory=true" : "/v1/status";
+
+    /// <inheritdoc />
     public WriteOutcome ObserveEstate(EstateObserveRequest request) => Post<EstateObserveRequest, WriteOutcome>("/v1/status/observations", request)!;
 
     /// <inheritdoc />
@@ -453,6 +459,17 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
 
     /// <inheritdoc />
     public NextResponse? GoalNext(string goal) => Get<NextResponse>(GoalPath(goal, "next"), allowNotFound: true);
+
+    /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) =>
+        Get<NextResponse>(GoalNextPath(goal, exposureStep, exposureOffset), allowNotFound: true);
+
+    private static string GoalNextPath(string goal, string? exposureStep, int exposureOffset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(exposureOffset);
+        return GoalPath(goal, "next") + (exposureStep is null ? string.Empty
+            : FormattableString.Invariant($"?exposureStep={Uri.EscapeDataString(exposureStep)}&exposureOffset={exposureOffset}"));
+    }
 
     /// <inheritdoc />
     public GoalDueResponse? GoalDue(string goal, string? asOf = null) => Get<GoalDueResponse>(GoalPath(goal, "due") + (asOf is null ? string.Empty : "?asOf=" + Uri.EscapeDataString(asOf)), allowNotFound: true);

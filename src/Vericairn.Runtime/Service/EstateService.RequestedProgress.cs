@@ -22,11 +22,24 @@ public sealed partial class EstateService
             if (RequestDeviceRefusal(model) is not null) throw new UnauthorizedAccessException(ContextDenied);
             IReadOnlyList<RunRow> runs = runDispatch.Runs(model).Runs;
             if (Latest(model, id, "attempt") is { } attempt && WorkView.AssignmentOfAttempt(model, attempt) is { } assignment)
-                return RequestedProgressOf(model, assignment, attempt, RunOfAttempt(model, runs, attempt));
+                return WithProgressPin(model, attempt, RequestedProgressOf(model, assignment, attempt, RunOfAttempt(model, runs, attempt)));
             RunRow? run = runs.FirstOrDefault(r => r.Run == id);
-            return run?.Assignment is string assigned && model.ById.TryGetValue(assigned, out assignment)
-                ? RequestedProgressOf(model, assignment, AttemptOfRun(model, run), run) : null;
+            if (run?.Assignment is not string assigned || !model.ById.TryGetValue(assigned, out assignment)) return null;
+            RecordEnvelope? linked = AttemptOfRun(model, run);
+            return WithProgressPin(model, linked, RequestedProgressOf(model, assignment, linked, run));
         }
+    }
+
+    private RequestedProgress WithProgressPin(EstateModel model, RecordEnvelope? attempt, RequestedProgress progress)
+    {
+        if (attempt is null || session.Live.Meta(ProgressExposure.LivePrefix + attempt.Id) is not string live) return progress;
+        try
+        {
+            return JsonSerializer.Deserialize<WorkProgressClaim>(live, ProtocolJson.Options) is { Record: null } note
+                && note.Attempt == attempt.Id && note.By == attempt.By && ParseAt(note.At) is not null
+                ? progress with { ClaimPin = ContextRetrieval.ProgressNote(attempt, note, model.Manifest!.Estate) } : progress;
+        }
+        catch (JsonException) { return progress; }
     }
 
     private List<RequestedProgress> CurrentRequestedProgress(EstateModel model, RecordEnvelope? order = null)

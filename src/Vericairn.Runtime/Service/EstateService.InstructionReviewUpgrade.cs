@@ -19,33 +19,52 @@ public sealed partial class EstateService
         format >= 3 && InstructionReviewUpgrade.Applies(from, to)
         && !model.OfType("operator-request").Any(InstructionReviewUpgrade.IsRequest);
 
-    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration)
+    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration, bool resuming = false)
     {
         if (model.Manifest is null || model.RootOperator is not string operatorId)
             return (null, new Problem("refused", "No estate operator can receive the instruction-file review request.", []));
         var inventory = new List<string>();
         IWorkspaceProvider? workspace = Providers.Workspace("git");
-        IReadOnlyDictionary<string, string> clones;
+        IReadOnlyDictionary<string, string>? clones;
         try { clones = RepositoryClones.All(model.Manifest.Estate); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
-            clones = new Dictionary<string, string>(StringComparer.Ordinal);
+            clones = null;
         }
 
         foreach (RecordEnvelope repository in model.Current("resource").Where(resource => EstateModel.BodyString(resource, "kind") == "repository")
             .OrderBy(resource => resource.Id, StringComparer.Ordinal))
         {
-            string? clone = model.Chain(repository).Reverse().Select(id => clones.GetValueOrDefault(id)).FirstOrDefault(path => path is not null);
-            WorkspaceHistory? history = clone is null || !Directory.Exists(clone) ? null : workspace?.CheckCloneHistory(clone);
-            if (history is not { Problem: null, Head: string head } || !RepositoryCommitCoverage.MatchesRepository(repository, history)
-                || history.ReadInstructionFiles?.Invoke(head) is not { Problem: null } files)
+            string? clone = model.Chain(repository).Reverse().Select(id => clones?.GetValueOrDefault(id)).FirstOrDefault(path => path is not null);
+            string register = $"Register a complete clone with vericairn sources clone <clone> --resource {repository.Id}.";
+            if (clone is null || !Directory.Exists(clone))
             {
-                inventory.Add(InstructionReviewUpgrade.UnavailableText(repository.Id));
+                string reason = clones is null ? "The local clone registry could not be read. Repair the local clone registry first."
+                    : clone is null ? "No clone is registered on this machine." : "The registered clone is unavailable on this machine.";
+                inventory.Add(InstructionReviewUpgrade.UnavailableText(repository.Id, reason + " " + register));
+                continue;
+            }
+            WorkspaceHistory? history = workspace?.CheckCloneHistory(clone);
+            if (history is not { Problem: null, Head: string head } || !RepositoryCommitCoverage.MatchesRepository(repository, history))
+            {
+                string reason = workspace is null ? "No Git workspace provider is installed. Install the built-in Git workspace provider."
+                    : history?.Problem ?? "The clone's origin or root does not match the repository resource.";
+                inventory.Add(InstructionReviewUpgrade.UnavailableText(repository.Id, reason + " " + register));
+                continue;
+            }
+            WorkspaceInstructions? files = history.ReadInstructionFiles?.Invoke(head);
+            if (files is not { Problem: null })
+            {
+                inventory.Add(InstructionReviewUpgrade.UnavailableText(repository.Id, files?.Problem
+                    ?? "The workspace provider cannot inventory committed instruction files. Select the built-in Git workspace provider."));
                 continue;
             }
             inventory.AddRange(files.Files.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file =>
                 InstructionReviewUpgrade.Text(new(repository.Reference, new(file.Key, ContentHash.Sha256(file.Value), head)))));
         }
+        // An initial empty inventory preserves optional signature policy for a no-action migration.
+        // Recovery always verifies the migration author, even when the caller is that author.
+        bool requiresSignature = resuming || inventory.Count > 0;
         if (inventory.Count == 0) inventory.Add(InstructionReviewUpgrade.EmptyText);
 
         JsonElement body = JsonSerializer.SerializeToElement(new
@@ -54,12 +73,17 @@ public sealed partial class EstateService
             askedBy = migration.By,
             action = "Review repository instruction files after the Vericairn upgrade.",
             why = "Worker run admission requires signed human reviews of the exact instruction bytes.",
-            recommendation = "Register missing clones, render each named commit with vericairn sources render-review <resource> --head <commit> --instructions, then record the passing reviews and close this request.",
+            recommendation = "Follow the remedy on any unavailable inventory line. Render each named or repaired commit with vericairn sources render-review <resource> --head <commit> --instructions. The migration author can replace unavailable or outdated lines with the exact inventory in a signed superseding request using vericairn records new operator-request --supersedes <request> --by <migration-author> --subject <migration-pin> --body <file>. Then record the passing reviews with the reviewers' admitted presence-required devices from sessions with no outside-derived exposure, and close the request.",
             consequence = "Runs that use instruction files without reviews at their current hashes wait.",
             kind = "action",
             destination = InstructionReviewUpgrade.Destination,
             content = inventory.Select(text => new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text }).ToArray(),
         });
-        return AuthorLocked(new RecordDraft("operator-request", migration.By, body, migration.Reference, Format: 3), model);
+        var draft = new RecordDraft("operator-request", migration.By, body, migration.Reference, Format: 3);
+        (AuthoredRecord? request, Problem? refusal) = AuthorLocked(draft, model);
+        if (request is null || !requiresSignature || request.Envelope.Signatures.Count > 0) return (request, refusal);
+
+        string message = $"The instruction-file review request must be signed by migration author {migration.By}. Rerun the upgrade on a machine that holds one of that author's admitted device keys.";
+        return (null, new Problem("rejected", message, [new("error", "signature.required", "operator-request", message)]));
     }
 }

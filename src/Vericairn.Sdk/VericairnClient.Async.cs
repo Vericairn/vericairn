@@ -144,6 +144,10 @@ public sealed partial class VericairnClient
     public Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) =>
         RunOperationAsync<StatusResponse>(nameof(Status), async token => (await GetAsync<StatusResponse>("/v1/status", cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(Status)), cancellationToken);
 
+    /// <inheritdoc />
+    public Task<StatusResponse> StatusAsync(bool includeRunHistory, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<StatusResponse>(nameof(Status), async token => (await GetAsync<StatusResponse>(StatusPath(includeRunHistory), cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(Status)), cancellationToken);
+
     /// <summary>The cancellable ObserveEstate operation, with a deadline covering the complete response.</summary>
     public Task<WriteOutcome> ObserveEstateAsync(EstateObserveRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<WriteOutcome>(nameof(ObserveEstate), async token => (await PostAsync<EstateObserveRequest, WriteOutcome>("/v1/status/observations", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ObserveEstate)), cancellationToken);
@@ -360,6 +364,10 @@ public sealed partial class VericairnClient
     public Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) =>
         RunOperationAsync<NextResponse?>(nameof(GoalNext), async token => (await GetAsync<NextResponse>(GoalPath(goal, "next"), allowNotFound: true, cancellationToken: token).ConfigureAwait(false)), false, OperationTimeout?.Invoke(nameof(GoalNext)), cancellationToken);
 
+    /// <inheritdoc />
+    public Task<NextResponse?> GoalNextAsync(string goal, string? exposureStep, int exposureOffset = 0, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<NextResponse?>(nameof(GoalNext), async token => (await GetAsync<NextResponse>(GoalNextPath(goal, exposureStep, exposureOffset), allowNotFound: true, cancellationToken: token).ConfigureAwait(false)), false, OperationTimeout?.Invoke(nameof(GoalNext)), cancellationToken);
+
     /// <summary>The cancellable GoalDue operation, with a deadline covering the complete response.</summary>
     public Task<GoalDueResponse?> GoalDueAsync(string goal, string? asOf = null, CancellationToken cancellationToken = default) =>
         RunOperationAsync<GoalDueResponse?>(nameof(GoalDue), async token => (await GetAsync<GoalDueResponse>(GoalPath(goal, "due") + (asOf is null ? string.Empty : "?asOf=" + Uri.EscapeDataString(asOf)), allowNotFound: true, cancellationToken: token).ConfigureAwait(false)), false, OperationTimeout?.Invoke(nameof(GoalDue)), cancellationToken);
@@ -440,7 +448,7 @@ public sealed partial class VericairnClient
     public Task<RunReconcileResponse> RunReconcileAsync(RunReconcileRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<RunReconcileResponse>(nameof(RunReconcile), async token =>
             (await PostAsync<RunReconcileRequest, RunReconcileResponse>("/v1/runs/reconcile", request, cancellationToken: token).ConfigureAwait(false))!,
-            request?.Settlements is not null, OperationTimeout?.Invoke(nameof(RunReconcile)), cancellationToken);
+            request is { Settlements: not null, PresenceDevice: null }, OperationTimeout?.Invoke(nameof(RunReconcile)), cancellationToken);
 
     /// <summary>The cancellable settlement recovery operation, with a deadline covering the complete response.</summary>
     public Task<RunSettleResponse> RunSettleAsync(string run, RunSettleRequest request, CancellationToken cancellationToken = default) =>

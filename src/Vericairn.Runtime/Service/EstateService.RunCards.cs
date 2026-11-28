@@ -13,75 +13,101 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private JsonElement WithRunCards(EstateModel model, RecordEnvelope goal, string routes, AgentRuns.Ledger ledger,
-        IEnumerable<Taken> steps, JsonArray? overlaps = null)
+    private NextResponse WithRunCards(EstateModel model, RecordEnvelope goal, string text, string routes, AgentRuns.Ledger ledger,
+        IEnumerable<Taken> steps, string? exposureStep, int exposureOffset, JsonArray? overlaps = null)
     {
         JsonObject json = JsonNode.Parse(routes)!.AsObject();
         if (overlaps is { Count: > 0 }) json["overlaps"] = overlaps;
-        if (McpActive) return Element(json);
+        if (McpActive) return new NextResponse(text, Element(json));
 
+        HashSet<string>? activeReading = null;
         var cards = new JsonArray();
-        // The workspace has no dispatch parameters. A launched route therefore shows unknown workspace facts
-        // until a repository and configuration are supplied to the full goal step check.
         var check = new GoalStepRequest(EstateModel.BodyString(goal, "sponsor") ?? goal.By) { Check = true };
-        foreach (Taken step in steps)
+        if (exposureStep is null)
         {
-            StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, preview: true);
-            JsonElement? exposure = inspection.Exposure;
-            string state = step.Route.State;
-            Problem? problem = inspection.Problem;
-            if (state == "agent" && step.Step is { } instance)
-                problem = StepPathProblem(model, goal, step, instance, out _) ?? problem;
-            if (exposure is { } inspected)
+            foreach (Taken step in steps) cards.Add(Preview(step, null));
+            var shown = new HashSet<string?>(StringComparer.Ordinal);
+            foreach (AgentRuns.Run run in ledger.Runs.Reverse())
             {
-                JsonObject report = JsonNode.Parse(inspected.GetRawText())!.AsObject();
-                if (problem is not null) report["verdict"] = problem.Code;
-                else if (state is not ("person" or "agent")) report["verdict"] = state;
-                exposure = Element(report);
+                string? key = CardStep(model, run);
+                if (shown.Add(key)) cards.Add(Recorded(run, key, null));
             }
-
-            string reason = problem?.Message ?? step.Route.Reason;
-            if (state == "agent" && step.Route.Session is null)
-                reason += " Run goal step --check with the intended repository and configuration for the complete preflight.";
-            cards.Add(JsonSerializer.SerializeToNode(new { step = step.Key, step.Title, state, reason, exposure }, ProtocolJson.Options));
         }
-
-        foreach (AgentRuns.Run run in ledger.Runs)
+        else
         {
-            RecordEnvelope? assignment = run.Assignment is { } id ? model.ById.GetValueOrDefault(id) : null;
-            string? step = assignment is null ? null : StandingAgents.KeyOf(assignment)
-                ?? FlowRuns.StepOf(assignment)?.ToString() ?? (WorkView.OrderOfAssignment(model, assignment) is { } order ? EstateModel.BodyString(order, "key") : null);
-            RunExposureRow recorded = RunExposureStatus.Of(run);
-            cards.Add(JsonSerializer.SerializeToNode(new
+            // A run id selects that exact historical card. A step key selects its preview, then falls back to its latest run.
+            AgentRuns.Run? run = ledger.Runs.LastOrDefault(candidate => candidate.Id == exposureStep);
+            Taken? step = run is null ? steps.FirstOrDefault(candidate => candidate.Key == exposureStep) : null;
+            run ??= step is null ? ledger.Runs.LastOrDefault(candidate => CardStep(model, candidate) == exposureStep) : null;
+            if (step is not null) cards.Add(Preview(step, exposureOffset));
+            else if (run is not null) cards.Add(Recorded(run, CardStep(model, run), exposureOffset));
+
+            if (cards.Count != 0 && cards[0] is JsonObject selected && selected["exposure"] is JsonObject selectedExposure)
             {
-                step, run = run.Id, state = run.Status, recorded.Exposure, recorded.Signals,
-            }, ProtocolJson.Options));
+                JsonElement exposure = Element(selectedExposure);
+                text = $"Exposure for {exposureStep}\n" + string.Join('\n', RunExposurePresentation.Facts(exposure)) + "\n";
+                if (RunExposure.Child(exposure, "nextFactOffset") is { ValueKind: JsonValueKind.Number } next)
+                    text += $"Next page: goal next {goal.Id} --exposure-step {exposureStep} --exposure-offset {next.GetInt32()}\n";
+            }
+            else
+            {
+                text = $"No exposure facts are available for {exposureStep} in goal {goal.Id}.\n";
+            }
         }
 
         if (cards.Count > 0) json["runCards"] = cards;
-        return Element(json);
+        return new NextResponse(text, Element(json));
+
+        JsonObject Preview(Taken step, int? offset)
+        {
+            StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, preview: true, previewOffset: offset);
+            string state = step.Route.State;
+            Problem? pathProblem = state == "agent" && step.Step is { } instance
+                ? StepPathProblem(model, goal, step, instance, out _) : null;
+            Problem? problem = pathProblem ?? inspection.Problem;
+            JsonObject? exposure = inspection.Exposure is { } inspected ? JsonNode.Parse(inspected.GetRawText())!.AsObject() : null;
+            if (pathProblem is not null && exposure is not null) exposure["verdict"] = pathProblem.Code;
+            else if (state is not ("person" or "agent") && exposure is not null) exposure["verdict"] = state;
+            return new JsonObject
+            {
+                ["step"] = step.Key, ["title"] = step.Title, ["state"] = state,
+                ["reason"] = problem?.Message ?? step.Route.Reason, ["exposure"] = exposure,
+            };
+        }
+
+        JsonNode? Recorded(AgentRuns.Run run, string? key, int? offset)
+        {
+            activeReading ??= runAdmission.Origins(model).OpenReadingRuns(_ => false).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            RunExposureRow recorded = RunExposureStatus.Of(run);
+            return JsonSerializer.SerializeToNode(new
+            {
+                step = key, run = run.Id, state = run.Status, recorded.Machine, openReading = activeReading.Contains(run.Id),
+                exposure = RunExposureCard.Recorded(recorded.Exposure, offset), recorded.Signals,
+            }, ProtocolJson.Options);
+        }
+    }
+
+    private static string? CardStep(EstateModel model, AgentRuns.Run run)
+    {
+        if (run.Assignment is not { } id || !model.ById.TryGetValue(id, out RecordEnvelope? assignment)) return null;
+        return StandingAgents.KeyOf(assignment) ?? FlowRuns.StepOf(assignment)?.ToString()
+            ?? (WorkView.OrderOfAssignment(model, assignment) is { } order ? EstateModel.BodyString(order, "key") : null);
     }
 
     private static IEnumerable<Taken> GoalCardSteps(NextEligible.GoalRoutes routes) =>
-        routes.Steps.Select(step =>
+        routes.Status != "active" ? [] : routes.Steps.Where(step => step.Route is { State: "agent" or "person" or "reserved" }).Select(step =>
         {
             string key = EstateModel.BodyString(step.Order, "key") ?? step.Order.Id;
-            return new Taken(step.Order, key, EstateModel.BodyString(step.Order, "title") ?? key,
-                step.Route ?? HeldCardRoute(Routing.RoleOf(step.Order), step.Status, $"The work order is {step.Status}.", step.Assignment));
+            return new Taken(step.Order, key, EstateModel.BodyString(step.Order, "title") ?? key, step.Route!);
         });
 
     private static IEnumerable<Taken> FlowCardSteps(NextEligible.FlowRunRoutes routes) =>
-        routes.Position.Work is not { } order ? [] : routes.Steps.Select(step =>
-            new Taken(order, step.Name, step.Step.Step.Title,
-                step.Route ?? HeldCardRoute(step.Step.Step.Role, step.Step.State, string.Join(" ", step.Step.Reasons), step.Step.Assignment),
-                routes.Position, step.Step, step.Review, step.Attention));
+        routes.Status != "active" || routes.Held || routes.Position.Work is not { } order ? [] : routes.Steps.Where(step => step.Dispatches)
+            .Select(step => new Taken(order, step.Name, step.Step.Step.Title, step.Route!, routes.Position, step.Step, step.Review, step.Attention));
 
     private static IEnumerable<Taken> StandingCardSteps(NextEligible.StandingRoutes routes) =>
-        routes.Agent.Order is not { } order ? [] : routes.Occurrences.Select(step =>
-            new Taken(order, step.Occurrence.Occurrence.Key, step.Occurrence.Occurrence.Summary,
-                step.Route ?? HeldCardRoute(routes.Agent.Step?.Role ?? string.Empty, step.Occurrence.State, "This occurrence has no current route.", step.Occurrence.Assignment))
+        routes.Failure is not null || routes.Agent.Order is not { } order ? [] : routes.Occurrences
+            .Where(step => step.Route is { State: "agent" or "person" or "reserved" })
+            .Select(step => new Taken(order, step.Occurrence.Occurrence.Key, step.Occurrence.Occurrence.Summary, step.Route!)
             { Standing = routes.Agent, Occurrence = step.Occurrence.Occurrence });
-
-    private static NextEligible.Route HeldCardRoute(string role, string state, string reason, RecordEnvelope? assignment) =>
-        new(role, null, new Routing.Source(null, "no current route"), [], state, null, null, assignment, null, null, [], [], reason);
 }

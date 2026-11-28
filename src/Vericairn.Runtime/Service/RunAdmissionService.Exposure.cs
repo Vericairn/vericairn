@@ -60,6 +60,10 @@ internal sealed partial class RunAdmissionService
         }
         if (!launches) return exposure;
 
+        if (model.Manifest!.RecordFormat < 3)
+            exposure.InstructionReviewUnavailable = "Repository instruction reviews require record format 3. Use the target release's command line to preview vericairn estate upgrade --to 0.9.5 --check, then apply the upgrade as the operator with --by <operator-id> and --one-way if the plan requires it. Record the instruction reviews after upgrading.";
+
+
         string? agent = model.Manifest!.RecordFormat >= 3 ? EstateModel.BodyString(assignment, "contributor") : null;
         exposure.RunDevice = agent is null ? null : RunMcpBinding.SelectDevice(model, agent);
         if (exposure.RunDevice is null && (boundaries.RecordReach == "brief" || boundaries.Triage))
@@ -67,7 +71,7 @@ internal sealed partial class RunAdmissionService
                 "A run with this scope needs an admitted run device held by this worker.", []);
 
         string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
-        bool shellless = boundaries.ToolSet != "standard" && launcher?.ShelllessToolSets == true;
+        bool shellless = boundaries.Shellless(launcher);
         bool confinedReads = confinement?.Reads == true && (shellless || confinement.Commands);
         if (confinedReads)
             exposure.Absent("holds", "same-user file reach", confinement!.Qualification.Reference.ToString());
@@ -105,8 +109,7 @@ internal sealed partial class RunAdmissionService
             exposure.Send("web tools", source);
         }
 
-        bool workspaceIsEstate = resource is not null && estateRepository is not null
-            && model.Chain(estateRepository).Contains(resource.Id, StringComparer.Ordinal);
+        bool workspaceIsEstate = resource is not null && IsEstateRepository(model, resource);
         bool diskReads = !confinedReads || workspaceIsEstate;
         foreach (RecordEnvelope record in diskReads ? model.CountingRecords : [])
         {
@@ -135,19 +138,23 @@ internal sealed partial class RunAdmissionService
         if (resource is null || clone is null || branch is null || Providers.Workspace("git") is not { } workspace)
         {
             exposure.Read("workspace commit history", resource?.Reference.ToString() ?? "workspace repository identity", unknown: true, unprobed: true);
-            exposure.UnknownInstructions(resource?.Reference.ToString() ?? "workspace repository identity");
+            exposure.UnknownInstructions(resource?.Reference.ToString() ?? "workspace repository identity",
+                "Identify the repository resource and register a clone whose origin or root matches it before starting the run.");
         }
         else
         {
             (string path, string root) = Workspace(session.Manifest.Estate, branch);
-            WorkspaceHistory history = workspace.CheckHistory(clone, branch, @base, path, root);
+            WorkspaceHistory history = workspace.CheckHistory(clone, branch, @base, path, root, ConfigurationReviews(model, resource.Id));
             exposure.WorkspaceBase = history.Head;
             exposure.CheckoutProblem = history.CheckoutProblem;
             if (history.MissingCheckHistory)
-                exposure.WorkspaceContractProblem = new("operation.workspace-contract",
-                    $"Workspace provider '{workspace.Descriptor.Id}' declares {workspace.Descriptor.Contract} but does not implement CheckHistory. Upgrade the provider or select the built-in Git workspace provider.", []);
+                exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckHistory));
+            else if (history is { Problem: null, Head: not null, ReadInstructionFiles: null })
+                exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(WorkspaceHistory.ReadInstructionFiles));
+            else if (UsesDefaultInstructionCheck(workspace))
+                exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckPreparedInstructions));
             else
-                CheckInstructions(model, resource, history, exposure);
+                CheckInstructions(model, resource, history, exposure, origins.CanCut);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)
@@ -160,7 +167,8 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
-        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinement?.Keys == true);
+        bool confinedCustody = confinement?.BlocksSigning(shellless) == true;
+        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinedCustody);
 
         return exposure;
     }

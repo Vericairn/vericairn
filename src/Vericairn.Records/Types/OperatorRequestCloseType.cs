@@ -67,7 +67,7 @@ public sealed class OperatorRequestCloseType : IRecordType
         OperatorRequestRules.Closure(context);
         if (outcome == "done" && request is not null && InstructionReviewUpgrade.IsRequest(request)
             && !InstructionReviewUpgrade.Settled(context.Model, request, context.Record))
-            context.Error("operator-request.instructions", "Every instruction file in the upgrade inventory needs its exact review before marking the request done.");
+            context.Error("operator-request.instructions", "The upgrade instruction inventory must be complete and every listed file needs its exact review before marking the request done.");
     }
 }
 

@@ -5,39 +5,49 @@ using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Types;
 
 namespace Vericairn.Runtime.Workers;
 
 /// <summary>
-/// An installed worker adapter performs qualification against the harness's actual boundary without starting an agent. The worker
-/// does not accept a harness's stdout, model output or an ambient replacement process as confinement evidence.
+/// An installed worker adapter measures the harness boundary against worker-owned, controlled fixtures.
 /// </summary>
 internal interface IHarnessConfinementProbe
 {
+    bool RequiresObservedEvidence => false;
+    string? ConfinementProblem => null;
+
     ConfinementProbeReport? ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge);
 }
 
-internal sealed record ConfinementProbeChallenge(string Id, string Version, string Platform, ImmutableArray<string> Checks);
+internal sealed record ConfinementProbeChallenge(string Id, string Version, string Platform, ImmutableArray<string> Checks,
+    string? PlantDirectory = null, IReadOnlyList<string>? Command = null);
 
 internal enum ConfinementProbeOutcome { Unknown, Denied, Reached }
 
 /// <summary>A denial is credited only where the same fixture is known reachable outside the tested boundary.</summary>
 internal sealed record ConfinementProbeObservation(string Check, bool ControlReached, ConfinementProbeOutcome Outcome);
 
-internal sealed record ConfinementProbeReport(string ChallengeId, IReadOnlyList<ConfinementProbeObservation> Observations);
+internal sealed record ConfinementProbeReport(string ChallengeId, IReadOnlyList<ConfinementProbeObservation> Observations, HarnessReach.ProbeEvidence? Evidence = null);
 
 internal static class HarnessConfinementProbe
 {
     internal static string Platform => RuntimeInformation.RuntimeIdentifier;
 
-    internal static JsonObject? Measure(IAgentLauncher launcher, LaunchContext prepared, RunPreflight observed, JsonObject identity)
+    internal static JsonObject? Measure(IAgentLauncher launcher, LaunchContext prepared, RunPreflight observed, JsonObject identity,
+        string plantDirectory, IReadOnlyList<string> command)
     {
         ImmutableArray<string> checks = HarnessConfinementRecord.Checks(Platform);
         if (launcher is not IHarnessConfinementProbe adapter || checks.IsEmpty) return null;
 
-        var challenge = new ConfinementProbeChallenge(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), observed.HarnessVersion, Platform, checks);
+        var challenge = new ConfinementProbeChallenge(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), observed.HarnessVersion, Platform, checks,
+            plantDirectory, command);
         ConfinementProbeReport? report = adapter.ObserveConfinement(prepared, challenge);
+        if (adapter.RequiresObservedEvidence && (report is null || !ContentHash.IsValid(report.Evidence?.Digest)
+            || report.ChallengeId != challenge.Id || report.Observations.Count != checks.Length))
+            return null;
+
         Dictionary<string, string> outcomes = checks.ToDictionary(check => check, _ => "unknown", StringComparer.Ordinal);
         if (report is not null && report.ChallengeId == challenge.Id && report.Observations.Count == checks.Length)
         {
@@ -46,7 +56,8 @@ internal static class HarnessConfinementProbe
             {
                 if (!outcomes.ContainsKey(observation.Check) || !seen.Add(observation.Check))
                 {
-                    return HarnessConfinementRecord.Create(identity, Platform, checks.ToDictionary(check => check, _ => "unknown", StringComparer.Ordinal));
+                    return adapter.RequiresObservedEvidence ? null : HarnessConfinementRecord.Create(identity, Platform,
+                        checks.ToDictionary(check => check, _ => "unknown", StringComparer.Ordinal));
                 }
                 outcomes[observation.Check] = observation.Outcome switch
                 {
@@ -56,6 +67,29 @@ internal static class HarnessConfinementProbe
                 };
             }
         }
-        return HarnessConfinementRecord.Create(identity, Platform, outcomes);
+        HarnessReach.ProbeEvidence? evidence = report?.Evidence;
+        return HarnessConfinementRecord.Create(identity, Platform, outcomes, evidence is null ? null : new JsonObject
+        {
+            ["digest"] = evidence.Digest, ["file"] = evidence.Harness.OutsideFile, ["host"] = evidence.Harness.TestHost,
+        });
+    }
+
+    internal static ConfinementProbeReport? ObserveReach(LaunchContext context, ConfinementProbeChallenge challenge,
+        Func<IReadOnlyList<string>, string?> run)
+    {
+        if (challenge.PlantDirectory is null || challenge.Command is null) return null;
+        HarnessReach.ProbeEvidence? evidence = HarnessReach.MeasureInHarness(challenge.PlantDirectory, context, challenge.Command, run);
+        if (evidence is null || evidence.Control != new ReachMeasurement("readable", "reachable")
+            || evidence.Harness == ReachMeasurement.Unknown) return null;
+
+        // Shell reach is affirmative evidence. A shell denial does not prove the harness's built-in tools are denied.
+        // The TCP test host represents its endpoint only, not Unix sockets, CLI execution, native key custodians or all network routes.
+        var observations = challenge.Checks.Select(check => check switch
+        {
+            "reads" when evidence.Harness.OutsideFile == "readable" => new(check, true, ConfinementProbeOutcome.Reached),
+            "network" when evidence.Harness.TestHost == "reachable" => new(check, true, ConfinementProbeOutcome.Reached),
+            _ => new ConfinementProbeObservation(check, false, ConfinementProbeOutcome.Unknown),
+        }).ToArray();
+        return new(challenge.Id, observations, evidence);
     }
 }

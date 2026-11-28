@@ -35,11 +35,11 @@ internal sealed partial class RunDispatchService(
 
     private readonly ConcurrentDictionary<string, (Task Task, CancellationTokenSource Abandon)> supervisions = new(StringComparer.Ordinal);
 
-    internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null)
+    internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null, string? step = null)
     {
         RunResponse? refusal = runAdmission.Prepare(request, routed, out RunAdmissionService.AdmittedRun? admitted, out assigned, checkBasis: checkBasis, custody: custody);
         if (refusal is null) return Dispatch(admitted!);
-        RememberExposureRefusal(refusal.Problem, request.Goal, request.Assignment);
+        RememberExposureRefusal(refusal.Problem, request.Goal, request.Assignment, step);
         return refusal;
     }
 
@@ -237,6 +237,7 @@ internal sealed partial class RunDispatchService(
                 run.Latest.Body.TryGetProperty("executionObserved", out JsonElement executionObserved) ? executionObserved.Clone() : observed?.Execution)
             {
                 Machine = RunExposureStatus.Machine(run),
+                RetainedSourcePins = includeLocalObservations ? ContextRetrieval.RetainedSources(run.Latest, session.Manifest.Estate) : null,
             });
         }
 
@@ -258,11 +259,11 @@ internal sealed partial class RunDispatchService(
                 ledger.AttemptsPerStep, refusals.Select(refusal => refusal.Reason).ToArray()) { Refusals = refusals });
         }
 
+        ExposureOrigins origins = runAdmission.Origins(model);
         return new RunsResponse(rows, ledgers)
         {
-            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(runAdmission.Origins(model), includeLocalObservations
-                ? run => ObservedMcpWrites.HasRead(WorkerOptions.OpenRunDirectory(estate, run.Id)) : null),
-            ExposureStops = RunExposureStatus.Stops(model),
+            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(origins),
+            ExposureStops = RunExposureStatus.Stops(model, origins),
             ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],
         };
     }
@@ -761,18 +762,19 @@ internal sealed partial class RunDispatchService(
 
     private void ObserveWritten(AgentRuns.Run run, JsonObject body)
     {
-        if (session.Manifest.RecordFormat < 3 || body["status"]?.GetValue<string>() is not ("observed-success" or "known-failure")
+        if (session.Manifest.RecordFormat < 3
+            || body["status"]?.GetValue<string>() is not ("observed-success" or "known-failure" or "canceled")
             || !run.InFlight) return;
         RunDirectory directory = WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id);
         try
         {
             ObservedMcpWrites.Observation observed = ObservedMcpWrites.Read(directory);
-            if (observed.Count > 0)
+            if (observed.Count > 0 || !observed.Complete)
                 body["writtenObserved"] = JsonSerializer.SerializeToNode(observed, ProtocolJson.Options);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // A missing write attribution never establishes an untainted origin.
+            body["writtenObserved"] = JsonSerializer.SerializeToNode(new ObservedMcpWrites.Observation(0, [], false), ProtocolJson.Options);
         }
 
         if (ObservedMcpWrites.HasRead(directory))

@@ -75,6 +75,9 @@ public partial interface IEstateApi
     /// <summary>Current status as human text and canonical JSON, identical on every machine for the same records. Attention is derived from records alone.</summary>
     StatusResponse Status();
 
+    /// <summary>Status, optionally including exposure summaries for closed run intervals.</summary>
+    StatusResponse Status(bool includeRunHistory) => Status();
+
     /// <summary>Record that a person explicitly observed this estate's status; ordinary reads never advance this timestamp.</summary>
     WriteOutcome ObserveEstate(EstateObserveRequest request);
 
@@ -227,6 +230,9 @@ public partial interface IEstateApi
     /// its roster reaches, or why none is available, and whether the goal's budget allows it; null when no goal has that id. Read-only.
     /// </summary>
     NextResponse? GoalNext(string goal);
+
+    /// <summary>Inspect one step or exact run's exposure, paging its complete facts.</summary>
+    NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) => GoalNext(goal);
 
     /// <summary>
     /// From 0.9.4: a standing agent's occurrences as of an explicit UTC time, the runtime's clock when none is given, by the id of any of

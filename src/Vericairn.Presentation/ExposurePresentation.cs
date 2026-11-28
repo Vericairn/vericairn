@@ -18,7 +18,9 @@ internal static class ExposurePresentation
         {
             string[] values = facts.Where(fact => Text(fact, "kind") == kind)
                 .Select(fact => $"{Text(fact, "name")} ({Text(fact, "state")}{(Property(fact, "unprobed").ValueKind == JsonValueKind.True ? ", unprobed" : "")}) from {Text(fact, "source")}").ToArray();
-            lines.Add($"{heading}\n  {(values.Length == 0 ? "No facts reported" : string.Join("\n  ", values))}");
+            string label = Property(Property(exposure, "factCounts"), kind) is { ValueKind: JsonValueKind.Number } count
+                && count.TryGetInt32(out int total) && total > values.Length ? $" ({total} facts, {values.Length} shown)" : string.Empty;
+            lines.Add($"{heading}{label}\n  {(values.Length == 0 ? "No facts reported" : string.Join("\n  ", values))}");
         }
 
         if (Property(exposure, "handoffs").ValueKind == JsonValueKind.Array)
@@ -59,6 +61,8 @@ public sealed record RunCardRow(string Heading, string Detail)
             string heading = run is null ? $"{step}{(title is null || title == step ? "" : " · " + title)} ({state})" : $"{step} · Run {run} ({state})";
             string detail = ExposurePresentation.Describe(ExposurePresentation.Property(card, "exposure"));
             if (ExposurePresentation.Text(card, "reason") is { Length: > 0 } reason) detail += "\n" + reason;
+            if (ExposurePresentation.Property(card, "openReading").ValueKind == JsonValueKind.True)
+                detail += "\nExposure interval open · " + (ExposurePresentation.Text(card, "machine") ?? "Machine unknown");
             if (run is not null && state is "observed-success" or "known-failure" or "canceled")
             {
                 string[] signals = ExposurePresentation.Items(card, "signals").Select(signal =>
@@ -77,10 +81,11 @@ public sealed record ExposureStopView(string Heading, string Detail)
         {
             string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
             string? request = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "request"));
-            if (operation is null || request is null) return null;
+            if (operation is null || request is null)
+                return new ExposureStopView("Exposure stop could not render", "Refresh status or inspect the effect in the runtime.");
             string heading = $"{ExposurePresentation.Text(stop, "action") ?? "Outward effect"} · {ExposurePresentation.Text(stop, "code") ?? "exposure stop"}";
             string detail = $"{operation}\n{request}\n{ExposurePresentation.Text(stop, "reason")}\n"
                 + ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure"));
             return new ExposureStopView(heading, detail);
-        }).OfType<ExposureStopView>().ToArray();
+        }).ToArray();
 }
