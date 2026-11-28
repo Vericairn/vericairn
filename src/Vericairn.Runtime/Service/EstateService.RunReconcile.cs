@@ -22,7 +22,8 @@ public sealed partial class EstateService
         {
             EstateModel model = request.Settlements is null ? session.Read() : session.Load();
             string? by = request.By ?? Routing.RootOperator(model);
-            RunReconcileItem[] items = ReconcileItems(runAdmission.Origins(model));
+            ExposureOrigins initial = runAdmission.Origins(model);
+            RunReconcileItem[] items = ReconcileItems(initial);
             if (request.Settlements is null) return new(by, items);
             string[] expected = [.. request.Settlements];
             if (Check(model, items) is Problem refused) return new(by, items, Problem: refused);
@@ -38,7 +39,7 @@ public sealed partial class EstateService
                 limitations = Array.Empty<string>(),
             }), model.CurrentEstate!.Reference), now);
 
-            IRecordSigner? signer = ReconciliationSigner(model, draft, items);
+            IRecordSigner? signer = ReconciliationSigner(model, draft, initial);
             if (signer is null)
                 return new(by, items, Problem: new("run.reconcile-device",
                     "Reconcile from an admitted device of the person that verifies presence and is unlisted by every run in this batch. Nothing was written.", []));
@@ -76,9 +77,8 @@ public sealed partial class EstateService
                 return null;
             }
 
-            IRecordSigner? ReconciliationSigner(EstateModel current, RecordDraft record, RunReconcileItem[] listed)
+            IRecordSigner? ReconciliationSigner(EstateModel current, RecordDraft record, ExposureOrigins origins)
             {
-                ExposureOrigins origins = runAdmission.Origins(current);
                 IReadOnlyList<IDeviceKeyStore> stores = HeldKeyStores();
                 foreach (RecordEnvelope device in current.Current("device").Where(device =>
                     EstateModel.BodyString(device, "principal") == by && EstateModel.BodyString(device, "purpose") != "run"
@@ -86,7 +86,7 @@ public sealed partial class EstateService
                     && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(device, "custody") ?? "")))
                 {
                     string identity = current.Chain(device)[0];
-                    if (listed.Any(item => origins.ListsDevice(item.Run, identity))) continue;
+                    if (items.Any(item => origins.ListsDevice(item.Run, identity))) continue;
                     IDeviceKeyStore? store = stores.FirstOrDefault(store => store.Has(identity));
                     if (store is null) continue;
                     var candidate = new StoreSigner(store, identity);
