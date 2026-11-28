@@ -164,7 +164,7 @@ public sealed class EventSubscription
                     if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
                 }
                 delivered.Add(envelope);
-                if (!remoteDelivery) service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
+                if (!remoteDelivery && entry.Change == "raised") service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();

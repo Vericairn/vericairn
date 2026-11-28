@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
@@ -604,6 +605,42 @@ public sealed class WindowReminderTests
         service.ObserveReminderRead(missed.Key, missed.Kind, missed.Subject.Type, profile);
         service.DeriveEvents();
         Assert.DoesNotContain(service.AttentionGet(principal).Items, item => item.SubjectType == "observer" && item.State == "silent");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadingAWithdrawalDoesNotObserveTheMissedReminder(bool subscriptionRead)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("16:30:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        const string profile = "local-network";
+
+        // The withdrawal retires its event key, so the next derivation would discard an erroneous read mark.
+        FieldInfo field = typeof(EstateService).GetField("remindersReadOverNetwork", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var pending = Assert.IsAssignableFrom<IReadOnlyDictionary<string, byte>>(field.GetValue(service));
+
+        clock.Now = Utc("17:00:05");
+        EventEnvelope missed = Assert.Single(service.Events(after: before, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+        Assert.Equal("raised", Read(before, missed.Key).Change);
+        Assert.Contains(missed.Key, pending.Keys);
+
+        clock.Now = Utc("16:59:59");
+        service.DeriveEvents();
+        Assert.DoesNotContain(missed.Key, pending.Keys);
+        EventEnvelope cleared = Read(missed.Cursor, missed.Key);
+        Assert.Equal(("cleared", missed.Key), (cleared.Change, cleared.Key));
+        Assert.DoesNotContain(missed.Key, pending.Keys);
+
+        EventEnvelope Read(string after, string key)
+        {
+            if (!subscriptionRead) return Assert.IsType<EventEnvelope>(service.EventByKeyFor(key, principal, profile: profile).Event);
+            EventSubscription subscription = Assert.IsType<EventSubscription>(service.OpenEvents(after, Due, principal, profile: profile).Subscription);
+            return Assert.Single(subscription.Read().Events, item => item.Subject.Type == "reminder-missed");
+        }
     }
 
     [Fact]
