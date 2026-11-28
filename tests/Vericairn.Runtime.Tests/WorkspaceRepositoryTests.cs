@@ -289,9 +289,9 @@ public class WorkspaceRepositoryTests
         restoreOperatorKey();
         string subject = $"resource:{run.Resource}:{run.Service.Record(run.Resource)!.Hash}";
         RepositoryObservation observation = new GitCommandAdapter().Inspect(run.Clone);
-        var review = RunEstate.Json($$"""
+        var review = RunEstate.Json($$$"""
             {"independence":"self","outcome":"pass","summary":"Read the exact configuration.","findings":[],
-             "repositoryConfiguration":{"config":"{{observation.ConfigurationHash}}"}}
+             "repositoryConfiguration":{"config":"{{{observation.ConfigurationHash}}}"}}
             """);
         RunEstate.Ok(run.Service.NewRecord(new("review", run.Estate.OperatorId, review, subject)));
         RunEstate.WithholdFixtureKeys(run.OperatorDevice);
