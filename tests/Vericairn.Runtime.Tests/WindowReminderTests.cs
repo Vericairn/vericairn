@@ -174,6 +174,90 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void ACorrectedClockWithdrawsTheFalseMissAndTheActualMissAlertsAfterRestart()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        var clock = new ReminderClock(Utc("14:59:59"));
+        EventEnvelope premature;
+        string correctedCursor;
+
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            string before = service.AttentionGet(principal).EventsCursor!;
+            clock.Now = Utc("17:00:01");
+            AttentionNotice shown = Assert.Single(Reminders(service, principal));
+            Assert.Equal("missed", shown.State);
+            Assert.True(shown.Reminder!.Deliverable);
+            premature = Assert.Single(service.Events(after: before, filter: Due).Events);
+            Assert.Equal("reminder-missed", premature.Subject.Type);
+            Assert.True(service.RemoteNotificationReadable(premature, principal));
+            Assert.True(service.AttentionAcknowledge(Ack(principal, shown)).Ok);
+
+            clock.Now = Utc("15:30:00");
+            Assert.DoesNotContain(Reminders(service, principal), item => item.State == "missed");
+            Assert.False(service.RemoteNotificationReadable(premature, principal));
+            EventEnvelope cleared = Assert.Single(service.Events(after: premature.Cursor, filter: Due).Events,
+                item => item.Subject.Type == "reminder-missed");
+            Assert.Equal("cleared", cleared.Change);
+            Assert.Equal("blocked", cleared.Category);
+            Assert.Equal(premature.Key, cleared.Key);
+            Assert.True(service.RemoteNotificationReadable(cleared, principal));
+            correctedCursor = service.AttentionGet(principal).EventsCursor!;
+        }
+
+        using EstateService reopened = Open(fixture, journalPath, clock);
+        clock.Now = Utc("16:00:00");
+        Assert.Contains(Reminders(reopened, principal), item => item.Reminder!.Kind == "reminder-start");
+        clock.Now = Utc("17:00:00");
+        AttentionNotice actual = Assert.Single(Reminders(reopened, principal), item => item.State == "missed");
+        EventEnvelope missed = Assert.Single(reopened.Events(after: correctedCursor, filter: Due).Events,
+            item => item.Subject.Type == "reminder-missed");
+        Assert.Equal(("raised", "2026-10-16T17:00:00Z"), (missed.Change, missed.At));
+        Assert.Equal(premature.Subject, missed.Subject);
+        Assert.NotEqual(premature.Key, missed.Key);
+        Assert.Equal(missed.Key, actual.Reminder!.EventKey);
+        Assert.Equal("unacknowledged", actual.AttentionState);
+        Assert.True(reopened.RemoteNotificationReadable(missed, principal));
+        Assert.False(reopened.RemoteNotificationReadable(premature, principal));
+
+        clock.Now = Utc("17:10:00");
+        reopened.DeriveEvents();
+        clock.Now = Utc("17:01:00");
+        reopened.DeriveEvents();
+        Assert.Empty(reopened.Events(after: missed.Cursor, filter: Due).Events);
+    }
+
+    [Fact]
+    public void AnAcknowledgedFalseMissHeldByQuietHoursCannotSuppressTheActualMiss()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:30:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        WriteOutcome setting = service.CommunicationSet(new(principal, "person", new CommunicationValues
+        {
+            QuietHours = new("UTC", [new(["fri"], "17:00", "18:00")]),
+        }, principal));
+        Assert.True(setting.Ok, setting.Problem?.Message);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Now = Utc("17:15:00");
+        AttentionNotice held = Assert.Single(Reminders(service, principal));
+        Assert.False(held.Reminder!.Deliverable);
+        Assert.True(service.AttentionAcknowledge(Ack(principal, held)).Ok);
+
+        clock.Now = Utc("15:30:00");
+        Assert.Empty(Reminders(service, principal));
+        clock.Now = Utc("18:00:00");
+        EventEnvelope actual = Assert.Single(service.Events(after: before, filter: Due).Events);
+        Assert.Equal("raised", actual.Change);
+        Assert.NotEqual(held.Reminder.EventKey, actual.Key);
+        Assert.Equal("unacknowledged", Assert.Single(Reminders(service, principal)).AttentionState);
+    }
+
+    [Fact]
     public void AProjectedMissedReminderCountsAsObservedOnlyWhenTheNetworkDeliveryWritesIt()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));

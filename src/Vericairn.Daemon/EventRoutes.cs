@@ -367,7 +367,10 @@ internal static class EventRoutes
                     if (delivery is not null)
                     {
                         foreach (EventEnvelope item in events)
-                            host.Service.ObserveReminderRead(item.Key, item.Kind, item.Subject.Type, RequestAuthenticator.LocalNetworkProfile);
+                        {
+                            if (item.Change == "raised")
+                                host.Service.ObserveReminderRead(item.Key, item.Kind, item.Subject.Type, RequestAuthenticator.LocalNetworkProfile);
+                        }
                     }
                 }
 

@@ -32,6 +32,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
     internal IReadOnlyList<EventEnvelope> Advance(
         IReadOnlyList<EventEnvelope> arrivals, CommunicationProfile profile, DateTimeOffset now, Func<EventEnvelope, bool> readable)
     {
+        var due = new List<EventEnvelope>();
         foreach (EventEnvelope envelope in arrivals)
         {
             if (envelope.To != profile.Recipient || envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
@@ -43,6 +44,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
             if (envelope.Change is "cleared" or "acknowledged")
             {
                 waiting.Remove(subject);
+                // A corrected miss withdraws the existing phone row without spending an alert slot.
+                if (envelope is { Kind: "due", Change: "cleared", Subject.Type: "reminder-missed" } && readable(envelope))
+                    due.Add(envelope);
                 continue;
             }
 
@@ -63,7 +67,6 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
             }
         }
 
-        var due = new List<EventEnvelope>();
         NextDelivery = null;
         Summary = null;
         var limitedBreakthroughs = new List<(string Type, string Id, string Category)>();

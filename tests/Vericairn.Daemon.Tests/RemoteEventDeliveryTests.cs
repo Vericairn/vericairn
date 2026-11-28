@@ -424,6 +424,22 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(breakthrough ? [] : [missed, blocked], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
     }
 
+    [Fact]
+    public void AWithdrawnMissClearsItsPendingRaiseAndReachesThePhoneAtTheLimit()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] notices = Enumerable.Range(0, 12).Select(n => Event("blocker-" + n, "blocked")).ToArray();
+        EventEnvelope falseMiss = Event("false-miss", "blocked", kind: "due") with { Subject = new("reminder-missed", "window") };
+        EventEnvelope corrected = falseMiss with { Change = "cleared" };
+        EventEnvelope realMiss = falseMiss with { Key = "real-miss" };
+        Assert.Equal(notices, delivery.Advance([.. notices, falseMiss], profile, Midnight, _ => true));
+
+        Assert.Equal([corrected], delivery.Advance([corrected], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.False(delivery.Holding);
+        Assert.Equal([realMiss], delivery.Advance([realMiss], profile, Midnight.AddMinutes(2), _ => true));
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

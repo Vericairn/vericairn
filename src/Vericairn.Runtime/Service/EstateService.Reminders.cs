@@ -46,16 +46,18 @@ public sealed partial class EstateService
 
     private sealed record ReminderAttempt(string Epoch, DateTimeOffset ObservedAt, bool Committed = false);
 
-    private sealed record ReminderNotice(string Kind, DateTimeOffset Due, List<ReminderAttempt> Attempts, bool NetworkRead = false)
+    private sealed record ReminderNotice(string Kind, DateTimeOffset Due, List<ReminderAttempt> Attempts, bool NetworkRead = false, int Generation = 0)
     {
-        internal string Name => Kind + "/" + Due.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        internal string Name => Kind + "/" + Due.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) +
+            (Generation == 0 ? string.Empty : "/" + Generation.ToString(CultureInfo.InvariantCulture));
 
         internal string Category => Kind == ReminderMissed ? "blocked" : "information";
     }
 
     // This outbox lives beside the journal in the estate's owner-only live store, and survives a journal epoch reset. Delivery
     // attempts can therefore share one stable occurrence and event key even when an unclean restart makes delivery uncertain.
-    private sealed record KeptWindow(ReminderWindow Window, Dictionary<string, ReminderNotice> Notices, bool Active = true);
+    private sealed record KeptWindow(ReminderWindow Window, Dictionary<string, ReminderNotice> Notices, bool Active = true,
+        int MissedGeneration = 0, string? Withdrawal = null);
 
     private Dictionary<string, KeptWindow> ReadReminders() =>
         session.Live.Meta(ReminderMetaKey) is string kept
@@ -162,11 +164,12 @@ public sealed partial class EstateService
         Dictionary<string, KeptWindow> kept = ReadReminders();
         var pending = new List<PendingEvent>();
         var attempted = new List<ReminderNotice>();
+        var withdrawn = new List<string>();
         var changed = false;
 
         foreach (KeptWindow old in kept.Values.Where(state => state.Active && !windows.ContainsKey(state.Window.Occurrence)).ToArray())
         {
-            if (old.Notices.Count == 0)
+            if (old.Notices.Count == 0 && old.MissedGeneration == 0)
                 kept.Remove(old.Window.Occurrence);
             else
                 kept[old.Window.Occurrence] = old with { Active = false };
@@ -192,6 +195,32 @@ public sealed partial class EstateService
                 state = state with { Window = window, Active = true };
                 kept[window.Occurrence] = state;
                 changed = true;
+            }
+
+            // A correction before closing invalidates a missed notice from the clock that was ahead. The real
+            // miss has the same window identity and timing, with a fresh notice key for the phone and acknowledgments.
+            if (now < window.Closing)
+            {
+                var premature = new ReminderNotice(ReminderMissed, window.Closing, [], Generation: state.MissedGeneration);
+                if (state.Notices.Remove(premature.Name, out ReminderNotice? prior))
+                {
+                    state = state with
+                    {
+                        MissedGeneration = state.MissedGeneration + 1,
+                        Withdrawal = state.Withdrawal ?? (prior.Attempts.Count == 0 ? null : prior.Name),
+                    };
+                    kept[window.Occurrence] = state;
+                    changed = true;
+                }
+            }
+
+            if (state.Withdrawal is { } withdrawal)
+            {
+                EventItem item = ReminderItem(window, new(ReminderMissed, window.Closing, []));
+                string key = item.Key(withdrawal);
+                if (!events.WithKey(key, 64).Any(entry => entry.Change == "cleared"))
+                    pending.Add(new(key, item.Kind, "cleared", item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related));
+                withdrawn.Add(window.Occurrence);
             }
 
             foreach (ReminderNotice previous in state.Notices.Values.Where(notice => !notice.NetworkRead).ToArray())
@@ -236,7 +265,7 @@ public sealed partial class EstateService
             {
                 if (kind != ReminderMissed && now < (deliverAt > window.Ready ? deliverAt : window.Ready)) return;
 
-                var notice = new ReminderNotice(kind, due, []);
+                var notice = new ReminderNotice(kind, due, [], Generation: kind == ReminderMissed ? state.MissedGeneration : 0);
                 if (!state.Notices.TryAdd(notice.Name, notice))
                 {
                     notice = state.Notices[notice.Name];
@@ -277,7 +306,9 @@ public sealed partial class EstateService
 
         void MarkCommitted()
         {
-            if (attempted.Count == 0) return;
+            if (attempted.Count == 0 && withdrawn.Count == 0) return;
+            foreach (string occurrence in withdrawn)
+                kept[occurrence] = kept[occurrence] with { Withdrawal = null };
             foreach (ReminderNotice notice in attempted)
                 notice.Attempts[^1] = notice.Attempts[^1] with { Committed = true };
             Save();
@@ -305,6 +336,11 @@ public sealed partial class EstateService
             DutyRecords.Origin(model, policy, window.DutyRule).Id == basis.Id;
     }
 
+    private bool MissedReminderReadable(EstateModel model, JournalEntry entry) =>
+        entry.Change == "raised" && ReadReminders().GetValueOrDefault(entry.Subject.Id) is { Active: true } state &&
+        eventClock.GetUtcNow() >= state.Window.Closing && ReminderSourceCurrent(model, state.Window) &&
+        state.Notices.Values.Any(notice => notice.Kind == ReminderMissed && ReminderItem(state.Window, notice).Key(notice.Name) == entry.Key);
+
     private IEnumerable<AttentionNotice> ReminderAttention(EstateModel model, string principal)
     {
         if (journal is null || model.Findings.HasErrors) yield break;
@@ -315,6 +351,7 @@ public sealed partial class EstateService
             if (!state.Active || window.To != principal || !ReminderSourceCurrent(model, window)) continue;
             foreach (ReminderNotice notice in state.Notices.Values)
             {
+                if (notice.Kind == ReminderMissed && now < window.Closing) continue;
                 EventItem item = ReminderItem(window, notice);
                 if (!CanReadEventReference(principal, item.Subject) || !window.Sources.All(source => CanReadEventReference(principal, source)))
                     continue;

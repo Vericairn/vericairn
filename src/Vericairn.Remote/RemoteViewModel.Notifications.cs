@@ -251,7 +251,12 @@ public sealed partial class RemoteViewModel
                     if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
                         notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal))
                     {
-                        if (notice.Kind == "due")
+                        if (notice is { Kind: "due", Change: "cleared", Subject.Type: "reminder-missed" })
+                        {
+                            Notifications = Notifications.Where(item => item.Key != notice.Key).ToArray();
+                            if (SelectedNotification?.Key == notice.Key) SelectedNotification = null;
+                        }
+                        else if (notice.Kind == "due")
                         {
                             // Check current attention before posting a journaled reminder after an offline period.
                             AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
