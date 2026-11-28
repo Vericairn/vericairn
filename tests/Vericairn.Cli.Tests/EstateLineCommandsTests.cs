@@ -36,6 +36,7 @@ public class EstateLineCommandsTests
         f.Publish("1.1.0", "1.x", "lts");
         f.Publish("2.0.0");
         f.Follow("1.x", "lts");
+        f.Estate.AdmitFileSigner();
         using var api = EstateService.Open(f.Estate.Root);
         byte[] before = File.ReadAllBytes(f.ManifestPath);
         CliHarness.Outcome refused = CliHarness.RunWithApi(api, null, "--estate", f.Estate.Root, "estate", "upgrade", "--to", "2.0.0", "--check");
