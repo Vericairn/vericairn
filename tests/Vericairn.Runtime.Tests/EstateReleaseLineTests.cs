@@ -209,6 +209,7 @@ public class EstateReleaseLineTests
     public void RuntimeUpgradeRequiresAnExplicitLineChangeAndCheckNeverWrites()
     {
         using var f = new EstateLineFixture();
+        f.Estate.AdmitFileSigner();
         f.Publish("1.1.0", "1.x", "lts");
         f.Publish("2.0.0");
         f.Follow("1.x", "lts");
@@ -266,6 +267,7 @@ public class EstateReleaseLineTests
     public void AnInterruptedChannelOnlyChangeResumesOnceAndRefusesADifferentSelection(string stage)
     {
         using var f = new EstateLineFixture();
+        f.Estate.AdmitFileSigner();
         f.Publish("2.0.0");
         using var api = EstateService.Open(f.Estate.Root);
         Assert.Null(api.Upgrade(new("2.0.0", f.Estate.OperatorId, false)).Problem);
