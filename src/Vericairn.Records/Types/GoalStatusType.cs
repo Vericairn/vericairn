@@ -106,7 +106,7 @@ public sealed class GoalStatusType : IRecordType
             }
 
             // From 0.9.4 (GOAL-07): a standing agent is never activated past its until time, nor beside an active one of its role over its subject.
-            foreach ((string code, string message) in StandingAgents.ActivationRefusals(context.Model, goal, context.Record))
+            foreach ((string code, string message) in StandingAgents.ActivationRefusals(context, goal))
             {
                 context.Error(code, message);
             }

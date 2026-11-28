@@ -3507,8 +3507,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             relevant.Add(finding);
         }
 
-        // A linked catalog can leave a historical flow unavailable. A new record must still be checked by its flow.
-        foreach (Finding finding in model.Findings.Where(f => f.Code == FlowDefinition.UnavailableWithLinksCode
+        // A new record must be checked against the flow that governs it. Retained records keep unavailability as warnings.
+        foreach (Finding finding in model.Findings.Where(f => f.Code is FlowDefinition.UnavailableWithLinksCode or StandingAgents.UnavailableRoleCode
             && records.Any(r => f.Location == r.RelativePath)))
         {
             relevant.Add(finding with { Severity = Severity.Error });

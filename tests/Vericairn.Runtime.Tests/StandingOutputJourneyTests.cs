@@ -8,6 +8,8 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Templates;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -187,6 +189,53 @@ public class StandingOutputJourneyTests
         RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("possibility", op, JsonSerializer.SerializeToElement(declined), Supersedes: possibility)));
         Assert.Equal(0, JsonDocument.Parse(run.Service.GoalDue(goal)!.Json.GetRawText()).RootElement.GetProperty("outputs").GetProperty("open").GetInt32());
         Assert.Equal(0, run.Service.Check().Errors);
+    }
+
+    [Theory]
+    [InlineData("linked")]
+    [InlineData("deleted")]
+    [InlineData("malformed")]
+    public void TheWriteBoundaryRefusesADispositionWithoutTheStandingAgentsRole(string state)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string builder = run.Estate.BuilderId;
+        string helper = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("principal", op,
+            RunEstate.Json("""{"kind":"agent","name":"Helper","roles":["contributor"],"agent":{"vendor":"Example","product":"Example Agent"}}""")))).Id;
+        var roster = new JsonObject { ["roles"] = new JsonArray(FlowFixture.Role("researcher", builder, helper)) };
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("roster", op, JsonSerializer.SerializeToElement(roster))));
+        (string goal, string assignment) = Carried(run, useRoster: true);
+        string possibility = RunEstate.Ok(run.Service.StandingOutput(new StandingOutputRequest(builder, assignment, "possibility", JsonSerializer.SerializeToElement(Possibility("cache/index"))))).Id;
+        EstateModel model = run.Estate.Load();
+        JsonObject declined = JsonNode.Parse(model.ById[possibility].Body.GetRawText())!.AsObject();
+        declined["disposition"] = "declined";
+        declined["reason"] = "Not worth it.";
+        var request = new NewRecordRequest("possibility", helper, JsonSerializer.SerializeToElement(declined), Supersedes: possibility);
+
+        WriteOutcome tied = run.Service.NewRecord(request);
+        Assert.False(tied.Ok);
+        Assert.Contains(tied.Problem!.Findings, f => f.Code == "standing.own-output");
+        TemplatePin pin = StandingAgents.Pin(model.ById[goal])!;
+        string template = TemplateFixture.TemplatePath(pin.Id, pin.Version);
+        TemplateFixture.MakeUnavailable(run.Estate, template, state);
+        int before = EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count;
+        string? path = null;
+        run.Service.BeforeValidatingRecords = records => path = Assert.Single(records).RelativePath;
+
+        WriteOutcome refused = run.Service.NewRecord(request);
+        Assert.False(refused.Ok, "The disposition was stored without checking the standing agent's role.");
+        Assert.Equal("rejected", refused.Problem!.Code);
+        FindingDto finding = Assert.Single(refused.Problem.Findings, f => f.Code == "standing.flow-unavailable");
+        Assert.StartsWith("records/possibility/", finding.Location, StringComparison.Ordinal);
+        Assert.Equal((path, "error"), (finding.Location, finding.Severity));
+        Assert.Contains(pin.Id, finding.Message, StringComparison.Ordinal);
+        if (state == "linked")
+            Assert.Contains(refused.Problem.Findings, f => f.Code == "flow.template-link" && f.Location == path && f.Message.Contains(template, StringComparison.Ordinal));
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+        Assert.Equal(possibility, run.Estate.Load().Latest(model.ById[possibility]).Id);
+
+        // A person's disposition does not need the agent's role.
+        RunEstate.Ok(run.Service.NewRecord(request with { By = op }));
     }
 
     [Fact]
@@ -383,9 +432,9 @@ public class StandingOutputJourneyTests
     }
 
     /// <summary>A standing agent whose occurrence goal step routed to the builder, with a second run of it in flight; its goal and assignment.</summary>
-    private static (string Goal, string Assignment) Carried(RunEstate run, string[]? holders = null)
+    private static (string Goal, string Assignment) Carried(RunEstate run, string[]? holders = null, bool useRoster = false)
     {
-        string goal = StandingAgentRoutingTests.Standing(run, holders: holders);
+        string goal = StandingAgentRoutingTests.Standing(run, holders: holders, useRoster: useRoster);
         GoalStepResponse first = StandingAgentRoutingTests.Step(run, goal, "first");
         Assert.True(first.Ok, first.Message);
         Assert.Equal(run.Estate.BuilderId, first.Principal);

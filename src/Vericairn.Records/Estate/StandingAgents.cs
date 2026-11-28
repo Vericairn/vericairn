@@ -191,6 +191,20 @@ internal static partial class StandingAgents
             : (null, "the goal's plan names no standing flow");
     }
 
+    internal const string UnavailableRoleCode = "standing.flow-unavailable";
+
+    internal static string? RoleForValidation(ValidationContext context, RecordEnvelope goal)
+    {
+        (FlowDefinition? flow, string? unavailable) = Resolve(context.Model, goal, context);
+        if (flow is null)
+        {
+            context.Warning(UnavailableRoleCode, $"Standing agent {goal.Id}'s {unavailable}. Its role could not be checked for this record.");
+            return null;
+        }
+
+        return WorkStep(flow)?.Role;
+    }
+
     /// <summary>
     /// The step each occurrence carries: the flow's one routed step, of kind work. A standing flow in this release carries an occurrence
     /// as one assignment; null when the flow has no such single step.
@@ -1295,9 +1309,9 @@ internal static partial class StandingAgents
     /// Why a standing agent may not be activated (§§ 5 and 10): its until time has passed, or another active standing agent of the same
     /// role carries the same subject, so one subject never has two agents of one role.
     /// </summary>
-    public static IReadOnlyList<(string Code, string Message)> ActivationRefusals(EstateModel model, RecordEnvelope goal, RecordEnvelope? record)
+    public static IReadOnlyList<(string Code, string Message)> ActivationRefusals(ValidationContext context, RecordEnvelope goal)
     {
-        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(goal);
         if (!IsStanding(goal))
         {
@@ -1305,18 +1319,20 @@ internal static partial class StandingAgents
         }
 
         var refusals = new List<(string Code, string Message)>();
-        DateTimeOffset at = record?.AtTime ?? DateTimeOffset.UtcNow;
+        EstateModel model = context.Model;
+        RecordEnvelope record = context.Record;
+        DateTimeOffset at = record.AtTime;
         if (Until(goal) is { } until && at >= until)
         {
             refusals.Add(("goal-status.standing", $"The standing agent's until time {RecordParser.FormatTimestamp(until)} has passed: a renewal is a goal revision with a later until time, activated again."));
         }
 
         string identity = model.ById.ContainsKey(goal.Id) ? model.Chain(model.Latest(goal))[0] : goal.Id;
-        string? role = Resolve(model, goal).Flow is FlowDefinition flow && WorkStep(flow) is FlowStep step ? step.Role : null;
+        string? role = RoleForValidation(context, goal);
         string subject = CanonicalJson.Serialize(TJson.Object(Plan(goal), "subject"));
         foreach (RecordEnvelope other in model.Current("goal").Where(g => IsStanding(g) && model.Chain(g)[0] != identity))
         {
-            RecordEnvelope? revision = record is null ? other : AgentRuns.GoalAt(model, other.Id, record);
+            RecordEnvelope? revision = AgentRuns.GoalAt(model, other.Id, record);
             if (revision is null || GoalRules.Status(model, revision, record) != "active" || CanonicalJson.Serialize(TJson.Object(Plan(revision), "subject")) != subject)
             {
                 continue;
@@ -1324,7 +1340,7 @@ internal static partial class StandingAgents
 
             TemplatePin? mine = Pin(goal);
             TemplatePin? theirs = Pin(revision);
-            string? otherRole = Resolve(model, revision).Flow is FlowDefinition otherFlow && WorkStep(otherFlow) is FlowStep otherStep ? otherStep.Role : null;
+            string? otherRole = RoleForValidation(context, revision);
             if ((mine is not null && theirs is not null && mine.Id == theirs.Id) || (role is not null && role == otherRole))
             {
                 refusals.Add(("goal-status.standing", $"Standing agent {revision.Id} ({EstateModel.BodyString(revision, "title")}) of the same role is active over the same subject: one subject has one agent of a role, so stop or pause it first."));
