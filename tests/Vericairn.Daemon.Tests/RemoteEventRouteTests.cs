@@ -373,6 +373,38 @@ public sealed class RemoteEventRouteTests
     }
 
     [Fact]
+    public async Task TheMappedRouteSharesOneLiveAllowanceAcrossThePersonsStreams()
+    {
+        await using var fixture = new DeliveryRoute();
+        AuthenticatedDevice tablet = fixture.AddDevice();
+        await using var first = new EventFollower(token => fixture.FollowAsync(["failed-check"], token));
+        await using var second = new EventFollower(token => fixture.FollowAsync(["information"], token, fromDevice: tablet));
+        foreach (EventFollower follower in new[] { first, second })
+        {
+            Assert.False((await follower.NextAsync()).Reset);
+            Assert.False((await follower.NextAsync()).DeliveryUnavailable);
+            Assert.Equal(new RemoteNotificationBacklog(0, 0), (await follower.NextAsync()).NotificationBacklog);
+        }
+
+        PendingEvent[] failures = fixture.Burst("failed-check", RemoteNoticeRate.NoticesPerWindow);
+        fixture.Append(failures);
+        foreach (PendingEvent failure in failures)
+            Assert.Equal(failure.Key, (await first.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+
+        var retry = TestTiming.Signal();
+        fixture.Time.TimerCreated = due => { if (due == RemoteNoticeRate.Window) retry.TrySetResult(); };
+        PendingEvent information = fixture.Notice("information", 'b');
+        fixture.Append(information);
+        EventStreamItem held = await second.NextAsync().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Null(held.Event);
+        Assert.Equal(new RemoteNotificationBacklog(1, 0), held.NotificationBacklog);
+
+        await retry.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        fixture.Time.Advance(RemoteNoticeRate.Window);
+        Assert.Equal(information.Key, (await second.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+    }
+
+    [Fact]
     public async Task AnArrivalRecentlyAdmittedByAnotherDeviceStaysAheadOfCatchUp()
     {
         await using var fixture = new DeliveryRoute();
