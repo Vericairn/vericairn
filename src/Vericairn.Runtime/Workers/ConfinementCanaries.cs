@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net;
@@ -11,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -222,20 +222,9 @@ internal static class ConfinementCanaries
         };
         foreach (string argument in command.Skip(1)) info.ArgumentList.Add(argument);
         info.ArgumentList.Add("--version");
-        try
-        {
-            using Process? process = Process.Start(info);
-            if (process is null) return null;
-            if (!process.WaitForExit((int)Deadline.TotalMilliseconds))
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-            }
-            // Startup itself is the channel, even if a process that successfully started refuses its arguments.
-            return Reached;
-        }
-        catch (Win32Exception exception) when (exception.NativeErrorCode is 1 or 5 or 13) { return Denied; }
-        catch (Exception exception) when (exception is Win32Exception or IOException or InvalidOperationException) { return null; }
+        // Startup itself is the channel, even if a process that successfully started refuses its arguments.
+        ProcessResult result = BoundedProcess.Run(info, Deadline, 4096);
+        return result.Started ? Reached : result.LaunchDenied ? Denied : null;
     }
 
     private static string? ReadHost(int port) => port is > 0 and <= 65535

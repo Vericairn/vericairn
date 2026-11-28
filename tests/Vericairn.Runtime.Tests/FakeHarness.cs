@@ -75,8 +75,6 @@ internal static partial class FakeHarness
             Console.Out.Flush();
             Environment.Exit(probed);
         }
-        if (arguments.Length > 1 && Runtime.Workers.ConfinementCanaries.TryRun(arguments[^1..]) is int started)
-            Environment.Exit(started);
         // A probe that reports what a scenario says instead of what it read, so the worker's judgment of the report is tested alone.
         if (reach > 0 && arguments[..reach].FirstOrDefault(a => a.StartsWith(ReachReport, StringComparison.Ordinal)) is string report)
         {

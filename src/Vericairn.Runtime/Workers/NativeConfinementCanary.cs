@@ -149,7 +149,7 @@ internal sealed class NativeConfinementCanary : IDisposable
                 return Answer(Tool(SecurityTool, ["find-generic-password", "-a", fixture, "-s", fixture, "-w", Path.Combine(root, "canary.keychain")]));
         }
         catch (UnauthorizedAccessException) { return Denied; }
-        catch (Win32Exception exception) when (exception.NativeErrorCode is 1 or 5 or 13) { return Denied; }
+        catch (Win32Exception exception) when (ProcessResult.IsAccessDenied(exception)) { return Denied; }
         catch (CryptographicException exception) when (exception.HResult is unchecked((int)0x80090010) or unchecked((int)0x80070005))
         {
             return Denied;
@@ -212,7 +212,7 @@ internal sealed class NativeConfinementCanary : IDisposable
     {
         if (Succeeded(result)) return result.StandardOutput.TrimEnd();
         string error = result.StandardError;
-        return error.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase)
+        return result.LaunchDenied || error.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
             || error.Contains("AccessDenied", StringComparison.Ordinal) ? Denied : null;
     }
@@ -222,6 +222,12 @@ internal sealed class NativeConfinementCanary : IDisposable
     private static ProcessResult Tool(string executable, IReadOnlyList<string> arguments,
         IReadOnlyDictionary<string, string>? environment = null, string? input = null)
     {
+        if (input is not null)
+        {
+            // The Linux fixture needs stdin. Pass the disposable value and tool invocation as separate shell arguments.
+            arguments = ["-c", "token=$1; shift; printf '%s' \"$token\" | \"$@\"", "canary", input, executable, .. arguments];
+            executable = "/bin/sh";
+        }
         var info = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -233,27 +239,7 @@ internal sealed class NativeConfinementCanary : IDisposable
             foreach ((string name, string value) in environment) info.Environment[name] = value;
         }
         info.Environment["LC_ALL"] = "C";
-        if (input is null) return BoundedProcess.Run(info, Deadline, 4096);
-
-        // Only the Linux fixture writes a value to a service. The random canary is never a credential.
-        info.RedirectStandardInput = true;
-        try
-        {
-            using Process? process = Process.Start(info);
-            if (process is null) return new(ProcessOutcome.NotStarted, false, null, "", "");
-            process.StandardInput.Write(input);
-            process.StandardInput.Close();
-            if (!process.WaitForExit((int)Deadline.TotalMilliseconds))
-            {
-                process.Kill(entireProcessTree: true);
-                return new(ProcessOutcome.TimedOut, true, null, "", "");
-            }
-            return new(ProcessOutcome.Exited, true, process.ExitCode, "", "");
-        }
-        catch (Win32Exception)
-        {
-            return new(ProcessOutcome.NotStarted, false, null, "", "");
-        }
+        return BoundedProcess.Run(info, Deadline, 4096);
     }
 
     public void Dispose()
