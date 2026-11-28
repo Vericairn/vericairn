@@ -20,4 +20,6 @@
 
 ### In "The event stream (0.9.2)", after the paragraph beginning "The SDK adds"
 
+> From 0.9.5 (REMOTE-05), only waiting asks carry the `decision-needed` category in the event journal. Answering or withdrawing an ask still emits an `ask` change without a category. This applies to all consumers of the stream. Followers that filter on `decision-needed` see waiting asks, while followers that need closing changes can follow the `ask` kind without a category filter.
+>
 > From 0.9.5 (REMOTE-05), a signed local-network device can follow `GET /v1/events?delivery=remote` with `Accept: text/event-stream` and at least one `category`. The runtime binds this subscription to the device's principal, applies communication settings and quiet hours and confirms delivery mode with `Vericairn-Event-Delivery: remote`. Notifications keep the content-free event envelope. During a quiet-hours hold the stream uses a replay-safe checkpoint; a later breakthrough can arrive before the held event. Continue from the latest stream cursor and deduplicate by event key. The SDK's `WatchRemoteNotificationsAsync` checks the delivery mode on each connection. A `remote-delivery` status frame uses a boolean payload to report whether delivery settings are unavailable.
