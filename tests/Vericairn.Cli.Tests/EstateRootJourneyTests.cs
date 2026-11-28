@@ -86,6 +86,7 @@ public sealed class EstateRootJourneyTests
         try
         {
             Initialize(root);
+            string writable = Directory.CreateDirectory(Path.Combine(parent.FullName, "writable")).FullName;
             using WindowsIdentity identity = WindowsIdentity.GetCurrent();
             SecurityIdentifier user = identity.User!;
             DirectorySecurity previous = parent.GetAccessControl(AccessControlSections.Access);
@@ -98,6 +99,11 @@ public sealed class EstateRootJourneyTests
             {
                 Assert.Throws<UnauthorizedAccessException>(() => parent.EnumerateFileSystemInfos().ToArray());
                 AssertReadable(root, scratch);
+
+                string archive = Path.Combine(scratch, "export.zip");
+                string destination = Path.Combine(writable, "new", "restored");
+                CliHarness.Ok("estate", "restore", "--from", archive, "--to", destination);
+                Assert.True(File.Exists(Path.Combine(destination, "estate", "manifest.json")));
             }
             finally
             {

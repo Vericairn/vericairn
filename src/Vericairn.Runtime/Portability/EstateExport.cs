@@ -332,7 +332,7 @@ public static class EstateExport
         string[] destinationParts = relativeDestination == "." ? [] : relativeDestination.Split('/');
         try
         {
-            using OpenedDirectory anchor = OpenRoot(ancestor, forWrites: true);
+            using OpenedDirectory anchor = OpenRoot(ancestor);
             ThroughDirectories(anchor, destinationParts, destinationParts.Length, ExtractMembers);
         }
         catch (LinkRefusedException link) { throw new EstatePathRefusedException(Path.GetFileName(link.Path)); }

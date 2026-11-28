@@ -9,16 +9,15 @@ namespace Vericairn.Records.Processes;
 internal static partial class RegularFileHandle
 {
     /// <summary>Resolves the operator-selected directory and pins it before looking up any of its entries.</summary>
-    internal static OpenedDirectory OpenRoot(string root, bool forWrites = false)
+    internal static OpenedDirectory OpenRoot(string root)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         try
         {
             if (OperatingSystem.IsWindows())
             {
-                if (forWrites) return OpenWindowsWriteRoot(full);
                 // The kernel traverses the ancestors while opening the selected root. No ancestor is opened for listing.
-                return new OpenedDirectory(full, OpenWindows(full, directory: true, followLinks: true), windowsRelativeReads: true);
+                return new OpenedDirectory(full, OpenWindows(full, directory: true, followLinks: true), windowsRelativeEntries: true);
             }
 
             // Only this lookup follows links. The kernel opens the resolved root without opening its parents for reading.
@@ -31,18 +30,6 @@ internal static partial class RegularFileHandle
         {
             throw new RootOpenException(error);
         }
-    }
-
-    private static OpenedDirectory OpenWindowsWriteRoot(string full)
-    {
-        using SafeFileHandle selected = OpenWindows(full, directory: true, followLinks: true);
-        string physical = GetWindowsPhysicalPath(selected) ?? throw NativeFailure("the resolved directory path could not be read.");
-
-        // The restore destination uses Windows path-based writes. Hold all of its resolved ancestors without delete sharing.
-        OpenedDirectory resolved = OpenUnredirectedRoot(physical);
-        if (resolved.MatchesWindowsDirectory(selected)) return resolved;
-        resolved.Dispose();
-        throw new IOException("the selected directory changed while it was being resolved.");
     }
 
     private static string? GetWindowsPhysicalPath(SafeFileHandle directory)

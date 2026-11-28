@@ -64,7 +64,7 @@ internal static partial class RegularFileHandle
     }
 
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
-        bool windowsRelativeReads = false) : IDisposable
+        bool windowsRelativeEntries = false) : IDisposable
     {
         private int Descriptor => handle.DangerousGetHandle().ToInt32();
 
@@ -72,14 +72,7 @@ internal static partial class RegularFileHandle
 
         private SafeFileHandle DirectoryHandle => handle;
 
-        internal bool MatchesWindowsDirectory(SafeFileHandle other)
-        {
-            return GetFileInformationByHandle(handle, out WindowsFileInfo opened)
-                && GetFileInformationByHandle(other, out WindowsFileInfo selected)
-                && opened.Volume == selected.Volume
-                && opened.IndexHigh == selected.IndexHigh
-                && opened.IndexLow == selected.IndexLow;
-        }
+        private bool WindowsRelativeEntries => windowsRelativeEntries;
 
         internal bool HasEntry(string leaf)
         {
@@ -92,7 +85,7 @@ internal static partial class RegularFileHandle
             string full = Path.Combine(path, leaf);
             if (OperatingSystem.IsWindows())
             {
-                if (windowsRelativeReads) return ClassifyWindowsRelative(leaf, full);
+                if (windowsRelativeEntries) return ClassifyWindowsRelative(leaf, full);
                 FileAttributes attributes = File.GetAttributes(full);
                 if ((attributes & FileAttributes.ReparsePoint) != 0) throw new LinkRefusedException(full);
                 return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1);
@@ -105,9 +98,9 @@ internal static partial class RegularFileHandle
         {
             string child = Path.Combine(path, leaf);
             SafeFileHandle directory = !OperatingSystem.IsWindows() ? OpenUnix(Descriptor, leaf, directory: true, child)
-                : windowsRelativeReads ? OpenWindowsRelativeDirectory(leaf, child)
+                : windowsRelativeEntries ? OpenWindowsRelativeDirectory(leaf, child)
                 : OpenWindows(child, directory: true);
-            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeReads);
+            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeEntries);
         }
 
         internal SafeFileHandle OpenFile(string leaf, Entry before, out int mode, bool singleLink = true)
@@ -116,7 +109,7 @@ internal static partial class RegularFileHandle
             string full = Path.Combine(path, leaf);
             if (!OperatingSystem.IsWindows()) return OpenUnixFile(Descriptor, leaf, full, singleLink, out mode);
             mode = RegularMode;
-            if (windowsRelativeReads) return OpenWindowsRelativeFile(leaf, full, singleLink);
+            if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink);
             return OpenWindows(full, directory: false, singleLink: singleLink);
         }
 
@@ -124,7 +117,7 @@ internal static partial class RegularFileHandle
         {
             if (OperatingSystem.IsWindows())
             {
-                IEnumerable<string> names = windowsRelativeReads ? EnumerateWindowsRelative()
+                IEnumerable<string> names = windowsRelativeEntries ? EnumerateWindowsRelative()
                     : Directory.EnumerateFileSystemEntries(path).Select(entry => Path.GetFileName(entry));
                 foreach (string name in names) yield return name;
                 yield break;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -11,8 +12,11 @@ internal static partial class RegularFileHandle
     private const uint WindowsListDirectory = 0x00000001;
     private const uint WindowsReadAttributes = 0x00000080;
     private const uint WindowsSynchronize = 0x00100000;
+    private const uint WindowsGenericWrite = 0x40000000;
     private const uint WindowsGenericRead = 0x80000000;
     private const uint WindowsOpenReparsePoint = 0x00200000;
+    private const uint WindowsOpenExisting = 1, WindowsCreateNew = 2;
+    private const uint WindowsDirectoryFile = 0x00000001, WindowsNonDirectoryFile = 0x00000040;
 
     internal sealed partial class OpenedDirectory
     {
@@ -52,6 +56,36 @@ internal static partial class RegularFileHandle
             catch
             {
                 child.Dispose();
+                throw;
+            }
+        }
+
+        private OpenedDirectory CreateWindowsRelativeDirectory(string leaf, string full)
+        {
+            try
+            {
+                SafeFileHandle child = OpenWindowsRelativeEntry(DirectoryHandle, leaf, full,
+                    WindowsListDirectory | WindowsReadAttributes, share: 3, WindowsCreateNew, WindowsDirectoryFile,
+                    "the directory could not be created safely.");
+                return new OpenedDirectory(full, child, windowsRelativeEntries: true);
+            }
+            catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 183 })
+            {
+                // Another process created the entry first. The regular directory open still refuses a link.
+                return OpenDirectory(leaf);
+            }
+        }
+
+        private SafeFileHandle CreateWindowsRelativeFile(string leaf, string full)
+        {
+            try
+            {
+                return OpenWindowsRelativeEntry(DirectoryHandle, leaf, full, WindowsGenericWrite, share: 0,
+                    WindowsCreateNew, WindowsNonDirectoryFile, "the file could not be created exclusively.");
+            }
+            catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 5 or 80 or 183 })
+            {
+                if (HasEntry(leaf)) throw new IOException("the file already exists.");
                 throw;
             }
         }
@@ -121,39 +155,9 @@ internal static partial class RegularFileHandle
     private static SafeFileHandle OpenWindowsRelative(SafeFileHandle parent, string leaf, string full, uint access, uint share,
         out WindowsFileInfo info)
     {
-        if (!SafeName(leaf)) throw new IOException("the entry has an unsafe name.");
-        const uint caseInsensitive = 0x40, openExisting = 1, synchronousIo = 0x20;
-        int length = checked(leaf.Length * sizeof(char));
-        var name = new WindowsUnicodeString { Length = checked((ushort)length), MaximumLength = checked((ushort)(length + sizeof(char))) };
-        nint namePointer = Marshal.AllocHGlobal(Marshal.SizeOf<WindowsUnicodeString>());
-        bool held = false;
-        nint rawHandle;
         const string error = "the entry could not be opened without following links.";
-        try
-        {
-            name.Buffer = Marshal.StringToHGlobalUni(leaf);
-            Marshal.StructureToPtr(name, namePointer, fDeleteOld: false);
-            parent.DangerousAddRef(ref held);
-            var attributes = new WindowsObjectAttributes
-            {
-                Length = Marshal.SizeOf<WindowsObjectAttributes>(),
-                RootDirectory = parent.DangerousGetHandle(),
-                ObjectName = namePointer,
-                Attributes = caseInsensitive
-            };
-            // There is no intervening pathname to resolve. Open the final entry itself even if it is a reparse point.
-            int status = NtCreateFile(out rawHandle, access | WindowsSynchronize, ref attributes, out _, 0, 0, share,
-                openExisting, WindowsOpenReparsePoint | synchronousIo, 0, 0);
-            if (status < 0) throw OpenFailure(RtlNtStatusToDosError(status), full, error);
-        }
-        finally
-        {
-            if (held) parent.DangerousRelease();
-            Marshal.FreeHGlobal(name.Buffer);
-            Marshal.FreeHGlobal(namePointer);
-        }
-
-        var child = new SafeFileHandle(rawHandle, ownsHandle: true);
+        SafeFileHandle child = OpenWindowsRelativeEntry(parent, leaf, full, access, share, WindowsOpenExisting,
+            WindowsOpenReparsePoint, error);
         try
         {
             if (GetFileType(child) != 1 || !GetFileInformationByHandle(child, out info)) throw NativeFailure(error);
@@ -164,6 +168,45 @@ internal static partial class RegularFileHandle
             child.Dispose();
             throw;
         }
+    }
+
+    private static SafeFileHandle OpenWindowsRelativeEntry(SafeFileHandle parent, string leaf, string full, uint access,
+        uint share, uint disposition, uint options, string error)
+    {
+        if (!SafeName(leaf)) throw new IOException("the entry has an unsafe name.");
+        const uint caseInsensitive = 0x40, dontReparse = 0x1000, synchronousIo = 0x20;
+        const int reparsePointEncountered = unchecked((int)0xc000050b);
+        int length = checked(leaf.Length * sizeof(char));
+        var name = new WindowsUnicodeString { Length = checked((ushort)length), MaximumLength = checked((ushort)(length + sizeof(char))) };
+        nint namePointer = Marshal.AllocHGlobal(Marshal.SizeOf<WindowsUnicodeString>());
+        bool held = false;
+        nint rawHandle;
+        try
+        {
+            name.Buffer = Marshal.StringToHGlobalUni(leaf);
+            Marshal.StructureToPtr(name, namePointer, fDeleteOld: false);
+            parent.DangerousAddRef(ref held);
+            var attributes = new WindowsObjectAttributes
+            {
+                Length = Marshal.SizeOf<WindowsObjectAttributes>(),
+                RootDirectory = parent.DangerousGetHandle(),
+                ObjectName = namePointer,
+                // Existing entries are opened as themselves for inspection. A create must refuse any reparse.
+                Attributes = caseInsensitive | (disposition == WindowsCreateNew ? dontReparse : 0)
+            };
+            int status = NtCreateFile(out rawHandle, access | WindowsSynchronize, ref attributes, out _, 0, (uint)FileAttributes.Normal, share,
+                disposition, options | synchronousIo, 0, 0);
+            if (status == reparsePointEncountered) throw new LinkRefusedException(full);
+            if (status < 0) throw OpenFailure(RtlNtStatusToDosError(status), full, error);
+        }
+        finally
+        {
+            if (held) parent.DangerousRelease();
+            Marshal.FreeHGlobal(name.Buffer);
+            Marshal.FreeHGlobal(namePointer);
+        }
+
+        return new SafeFileHandle(rawHandle, ownsHandle: true);
     }
 
     private static void RefuseWindowsReparsePoint(WindowsFileInfo info, string full)

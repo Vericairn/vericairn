@@ -16,6 +16,7 @@ internal static partial class RegularFileHandle
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
                 string full = Path.Combine(FullPath, leaf);
+                if (WindowsRelativeEntries) return CreateWindowsRelativeDirectory(leaf, full);
                 bool created = OperatingSystem.IsWindows()
                     ? CreateDirectoryW(ExtendedWindowsPath(full), 0)
                     : mkdirat(Descriptor, leaf, (int)mode) == 0;
@@ -31,11 +32,12 @@ internal static partial class RegularFileHandle
         {
             string full = Path.Combine(FullPath, leaf);
             if (HasEntry(leaf)) throw new IOException("the file already exists.");
+            if (WindowsRelativeEntries) return CreateWindowsRelativeFile(leaf, full);
             SafeFileHandle file;
             if (OperatingSystem.IsWindows())
             {
-                const uint genericWrite = 0x40000000, createNew = 1, openReparsePoint = 0x00200000;
-                file = CreateFileW(ExtendedWindowsPath(full), genericWrite, 0, 0, createNew, openReparsePoint, 0);
+                const uint createNew = 1;
+                file = CreateFileW(ExtendedWindowsPath(full), WindowsGenericWrite, 0, 0, createNew, WindowsOpenReparsePoint, 0);
             }
             else
             {
