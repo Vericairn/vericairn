@@ -334,6 +334,29 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(513, delivered.Count);
     }
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(10)]
+    public void ReconnectingDuringABacklogDoesNotSpendSlotsOnReplays(int reconnectEveryMinutes)
+    {
+        var rate = new RemoteNoticeRate();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] notices = Enumerable.Range(0, 100).Select(n => Event("notice-" + n, "information")
+            with { Occurrence = "occurrence-" + n }).ToArray();
+        var received = new HashSet<string>();
+        var stream = new RemoteEventDelivery(rate);
+        for (int minute = 0; minute <= 60; minute += 2)
+        {
+            bool reconnect = minute % reconnectEveryMinutes == 0;
+            if (reconnect) stream = new(rate);
+            foreach (EventEnvelope item in stream.Advance(reconnect ? notices : [], profile, Midnight.AddMinutes(minute), _ => true))
+                received.Add(item.Key);
+
+            Assert.Equal(Math.Min(100, 12 * (minute / 2 + 1)), received.Count);
+        }
+        Assert.False(stream.Holding);
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

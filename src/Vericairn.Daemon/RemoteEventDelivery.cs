@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Protocol;
+using Vericairn.Runtime.Events;
 
 namespace Vericairn.Daemon;
 
@@ -200,6 +201,10 @@ internal sealed class RemoteNoticeRate
     internal const int BreakthroughsPerWindow = 60;
     internal static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
     private readonly Dictionary<string, List<DeliveredNotice>> people = new(StringComparer.Ordinal);
+    // An occurrence identifies one journal position across all device streams. Keep a journal's worth of admissions
+    // independently of the rolling windows so resuming a held checkpoint does not consume fresh slots.
+    private readonly HashSet<(string Person, string Key, string Id)> admittedOccurrences = [];
+    private readonly Queue<(string Person, string Key, string Id)> admittedOrder = new();
 
     internal bool HasDeliveredState(string person, (string Type, string Id, string Category) subject, DateTimeOffset now)
     {
@@ -216,6 +221,10 @@ internal sealed class RemoteNoticeRate
         rateLimited = false;
         lock (people)
         {
+            var replay = (person, occurrence.Key, occurrence.Id);
+            if (admittedOccurrences.Contains(replay))
+                return null;
+
             if (!people.TryGetValue(person, out List<DeliveredNotice>? deliveries))
             {
                 if (people.Count == MaxPeople)
@@ -235,8 +244,6 @@ internal sealed class RemoteNoticeRate
             deliveries.RemoveAll(notice => notice.Until <= now);
             foreach (DeliveredNotice delivered in deliveries)
             {
-                if (delivered.Occurrence == occurrence)
-                    return null;
                 if (delivered.Subject == subject)
                     return delivered.Until;
             }
@@ -256,10 +263,14 @@ internal sealed class RemoteNoticeRate
                 return inAllowance.Where(notice => notice.Ask).Min(notice => notice.Until);
             }
 
-            deliveries.Add(new(subject, occurrence, breakthrough, ask, now + Window));
+            deliveries.Add(new(subject, breakthrough, ask, now + Window));
+            admittedOccurrences.Add(replay);
+            admittedOrder.Enqueue(replay);
+            if (admittedOrder.Count > EventJournal.DefaultCapacity)
+                admittedOccurrences.Remove(admittedOrder.Dequeue());
             return null;
         }
     }
 
-    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, (string Key, string Id) Occurrence, bool Breakthrough, bool Ask, DateTimeOffset Until);
+    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, bool Breakthrough, bool Ask, DateTimeOffset Until);
 }
