@@ -216,7 +216,7 @@ public sealed partial class EstateService
 
             if (missed)
             {
-                Notice(ReminderMissed, window.Closing, AvailabilityRules.DeliverAt(quiet, "blocked", window.Closing));
+                Notice(ReminderMissed, window.Closing, AvailabilityRules.DeliverAt(quiet, "blocked", now));
             }
             else if (!alreadyTaken && now < window.Closing)
             {

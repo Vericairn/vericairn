@@ -133,6 +133,46 @@ public sealed class WindowReminderTests
         Assert.Empty(service.Events(after: opening.Cursor, filter: Due).Events);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AWindowSleptThroughIntoQuietHoursUsesTheActualDeliveryTime(bool closingInsideQuietHours, bool breakthrough)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:30:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        QuietHoursWindow[] quietWindows = closingInsideQuietHours
+            ? [new(["fri"], "16:30", "17:30"), new(["fri"], "17:40", "18:30")]
+            : [new(["fri"], "17:30", "18:30")];
+        WriteOutcome setting = service.CommunicationSet(new(principal, "person", new CommunicationValues
+        {
+            QuietHours = new("UTC", quietWindows, breakthrough ? ["blocked"] : []),
+        }, principal));
+        Assert.True(setting.Ok, setting.Problem?.Message);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        clock.Now = Utc("17:45:00");
+        service.DeriveEvents();
+
+        if (!breakthrough)
+        {
+            Assert.Empty(service.Events(after: before, filter: Due).Events);
+            AttentionNotice held = Assert.Single(Reminders(service, principal));
+            Assert.Equal("missed", held.State);
+            Assert.False(held.Reminder!.Deliverable);
+            clock.Now = Utc("18:30:00");
+            service.DeriveEvents();
+        }
+
+        EventEnvelope missed = Assert.Single(service.Events(after: before, filter: Due).Events);
+        Assert.Equal("reminder-missed", missed.Subject.Type);
+        Assert.Equal(breakthrough ? "2026-10-16T17:45:00Z" : "2026-10-16T18:30:00Z", missed.At);
+        WindowReminder timing = Assert.Single(Reminders(service, principal)).Reminder!;
+        Assert.Equal("2026-10-16T17:00:00Z", timing.Closing);
+        Assert.True(timing.Deliverable);
+    }
+
     [Fact]
     public void AProjectedMissedReminderCountsAsObservedOnlyWhenTheNetworkDeliveryWritesIt()
     {

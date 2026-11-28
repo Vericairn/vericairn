@@ -406,6 +406,24 @@ public sealed class RemoteEventDeliveryTests
         Assert.False(stream.Holding);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReplayOfAMissedReminderRespectsCurrentQuietHours(bool breakthrough)
+    {
+        var delivery = new RemoteEventDelivery();
+        var profile = Profile() with
+        {
+            QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")], breakthrough ? ["blocked"] : null),
+        };
+        EventEnvelope missed = Event("missed", "blocked", kind: "due") with { Subject = new("reminder-missed", "window") };
+        EventEnvelope blocked = Event("other-blocker", "blocked");
+        DateTimeOffset inside = Midnight.AddMinutes(10);
+
+        Assert.Equal(breakthrough ? [missed, blocked] : [], delivery.Advance([missed, blocked], profile, inside, _ => true));
+        Assert.Equal(breakthrough ? [] : [missed, blocked], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>

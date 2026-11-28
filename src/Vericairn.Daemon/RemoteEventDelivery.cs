@@ -85,8 +85,10 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
                 continue;
             }
 
-            // A due event is raised at the reminder's own scheduled delivery time.
-            DateTimeOffset at = item.Kind == "due" ? now : AvailabilityRules.DeliverAt(profile.QuietHours, item.Category!, now);
+            // Advance and opening reminders can be scheduled for the start of quiet hours. A missed
+            // reminder can be replayed or rate-held into a different quiet window, so recheck that hold.
+            bool scheduledAtQuietStart = item.Kind == "due" && item.Subject.Type != "reminder-missed";
+            DateTimeOffset at = scheduledAtQuietStart ? now : AvailabilityRules.DeliverAt(profile.QuietHours, item.Category!, now);
             bool ask = IsAsk(item);
             if (ask && nextAskDelivery > at) at = nextAskDelivery;
             if (at > now)
