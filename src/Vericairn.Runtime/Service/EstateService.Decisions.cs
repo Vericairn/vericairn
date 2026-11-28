@@ -183,6 +183,7 @@ public sealed partial class EstateService
             }
             body["changeSet"] = new JsonObject { ["baseCommit"] = change.BaseCommit, ["head"] = change.Head, ["pins"] = pins };
             RecordDraft deciding = Fixed(new RecordDraft("decision", request.By, JsonSerializer.SerializeToElement(body), Id: decisionId), at);
+            if (LocalRecordPresenceRefusal(model, deciding) is Problem presenceRequired) return new(null, [], presenceRequired);
             drafts.Add(deciding);
             // Every document pin and the decision are announced before the first presence prompt (FIX-124).
             using IDisposable counted = SessionAction("decision from ask " + ask.Id, SignsWithPresence(model, request.By)
