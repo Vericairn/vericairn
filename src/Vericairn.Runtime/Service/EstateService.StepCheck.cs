@@ -34,7 +34,7 @@ public sealed partial class EstateService
         }
     }
 
-    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true)
+    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, Lazy<MachineDeviceInventory>? custody = null)
     {
         NextEligible.Route? route = step?.Route;
         bool launches = route is { State: "agent", Session: null };
@@ -55,6 +55,7 @@ public sealed partial class EstateService
         string? targetHead = null;
         string? configuration = null;
         Problem? localProblem = null;
+        Problem? workspaceContract = null;
         RunBoundaries? boundaries = null;
         if (launches && assignment is not null && step is not null)
         {
@@ -68,6 +69,9 @@ public sealed partial class EstateService
             {
                 localProblem = InspectionProblem("Name a repository resource whose clone is registered on this machine.");
             }
+
+            IWorkspaceProvider? workspaces = Providers.Workspace("git");
+            if (workspaces is not null) workspaceContract = RunAdmissionService.WorkspaceContractProblem(workspaces);
 
             branch = RunAdmissionService.Branch(EstateModel.BodyString(step.Order, "key") ?? step.Order.Id, assignment, RequestedStepBranch(step, request));
             try
@@ -86,6 +90,7 @@ public sealed partial class EstateService
                         request.Search, request.ContextPackage, request.Repository, branch, request.Base,
                         setup = store.ReadSetup(launcher.Launcher, resource is null ? [] : model.Chain(resource)),
                         workspaceRoot = store.ReadWorkspaceRoot(),
+                        workspaceProvider = workspaces?.Descriptor,
                         adapter = store.ReadAdapter(),
                     }) : null;
                 }
@@ -112,7 +117,7 @@ public sealed partial class EstateService
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Select(input => input.Carrier?.Reference), ProtocolJson.Options),
                 },
             }));
-            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries);
+            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null);
             if (launches)
                 facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
             targetHead = facts.WorkspaceBase;
@@ -133,9 +138,9 @@ public sealed partial class EstateService
             }
             else if (launches)
             {
-                Problem? custody = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!);
-                verdict = localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custody;
-                exposureProblem = request.Check ? verdict : runEffects ?? custody;
+                Problem? custodyProblem = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!, facts.Custody);
+                verdict = workspaceContract ?? localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custodyProblem;
+                exposureProblem = request.Check ? verdict : workspaceContract ?? runEffects ?? custodyProblem;
             }
 
             if (!includeBasis) return new(null, null, null, null, exposureProblem);

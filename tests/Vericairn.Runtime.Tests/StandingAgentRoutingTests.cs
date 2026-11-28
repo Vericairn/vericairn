@@ -190,7 +190,6 @@ public class StandingAgentRoutingTests
             {
                 ["key"] = "bugs", ["kind"] = "event", ["recordType"] = "work-order", ["fields"] = new JsonObject { ["title"] = "Open bug" },
             }), outputs: new JsonObject { ["open"] = 1 });
-        AllowStandInWithFixtureKey(run, goal);
         EstateModel model = run.Estate.Load();
         RecordEnvelope activated = Assert.Single(GoalRules.Statuses(model, model.ById[goal]));
         // Event records must postdate activation at record timestamp precision.
@@ -212,7 +211,9 @@ public class StandingAgentRoutingTests
         Assert.All(due, occurrence => Assert.Equal("due", occurrence.GetProperty("state").GetString()));
         string firstKey = due[0].GetProperty("key").GetString()!;
         string[] heldKeys = [.. due.Skip(1).Select(occurrence => occurrence.GetProperty("key").GetString()!)];
-        GoalStepResponse first = Step(run, goal, "hold-first-event", firstKey, "ack-stop");
+        // The operator's unattended key must be off the worker before admitting the stand-in.
+        GoalStepResponse first = RunEstate.WithFixtureKeysOffWorker(
+            () => Step(run, goal, "hold-first-event", firstKey, "ack-stop"), run.OperatorDevice);
         Assert.True(first.Ok, first.Message);
         Assert.Equal("run", first.Outcome);
         string running = first.Run!.Run;
@@ -622,17 +623,15 @@ public class StandingAgentRoutingTests
 
     /// <summary>
     /// Three runs of the standing agent exit cleanly after the builder recorded a blocked result in each, and goal step asks the sponsor about
-    /// the failures; returns the goal and the ask. The operator's key signs on this machine, so the sponsor's custody exception for the goal
-    /// lets the stand-in launch.
+    /// the failures; returns the goal and the ask. Each launch takes place with the operator's unattended fixture key off the worker.
     /// </summary>
     internal static (string Goal, string Ask) PausedByThreeFailures(RunEstate run)
     {
         string goal = Standing(run, budget: new JsonObject { ["wallMinutes"] = 30, ["attemptsPerStep"] = 6 });
-        AllowStandInWithFixtureKey(run, goal);
         string? assignment = null;
         for (int i = 0; i < 3; i++)
         {
-            GoalStepResponse step = Step(run, goal, "blocked-" + i);
+            GoalStepResponse step = RunEstate.WithFixtureKeysOffWorker(() => Step(run, goal, "blocked-" + i), run.OperatorDevice);
             Assert.True(step.Run is not null, step.Message);
             Assert.Equal("observed-success", run.Settled(step.Run!.Run).Status);
             assignment ??= step.Assignment!.Id;
@@ -1138,13 +1137,6 @@ public class StandingAgentRoutingTests
         string goal = RunEstate.Ok(run.Service.GoalPropose(new GoalProposeRequest(op, JsonSerializer.SerializeToElement(body)))).Id;
         RunEstate.Ok(run.Service.GoalActivate(goal, new GoalActionRequest(op)));
         return goal;
-    }
-
-    internal static void AllowStandInWithFixtureKey(RunEstate run, string goal)
-    {
-        string hash = run.Service.Goal(goal)!.Json.GetProperty("goal").GetProperty("hash").GetString()!;
-        string expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(1));
-        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("custody-exception", run.Estate.OperatorId, RunEstate.Json($$"""{"reason":"The test's agent runs while the operator's key is held here.","expires":"{{expires}}"}"""), $"goal:{goal}:{hash}")));
     }
 
     /// <summary>One goal step of a standing agent taken by the principal named, its run capped at ten minutes, with the stand-in.</summary>

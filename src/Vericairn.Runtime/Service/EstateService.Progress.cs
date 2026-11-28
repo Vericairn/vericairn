@@ -103,6 +103,11 @@ public sealed partial class EstateService
                 return new WorkProgressResponse(null, Problem: new Problem("rejected", "The progress claim was not stored.", ToFindings(findings, "rejected").Findings));
             }
 
+            long? stamp = request.Completed ? null : ExposureWriteStamp();
+            if (!request.Completed && stamp is null)
+                return new WorkProgressResponse(null, Problem: Refuse(
+                    $"The exposure write receipt for progress on attempt {attempt.Id} could not be prepared. Restore writable, undamaged exposure-writes state in the runtime home before retrying.").Problem);
+
             RecordWritten? written = null;
             if (request.Completed)
             {
@@ -120,7 +125,7 @@ public sealed partial class EstateService
             string[] devices = requestDevice.Value is { Closed: false } requestScope ? [requestScope.Device]
                 : candidate.Envelope.Signatures.Select(signature => signature.Device).ToArray();
             session.Live.SetMeta(ProgressExposure.LivePrefix + attempt.Id, ProgressExposure.WriteNote(claim, runAdmission.Origins(model),
-                ExposureWriteStamp(), devices.Length > 0 ? devices : ProgressExposure.DevicesOf(model, claim.By)));
+                stamp, devices.Length > 0 ? devices : ProgressExposure.DevicesOf(model, claim.By)));
             // From 0.9.4 (ID-11): the claimant's live sessions hold the attempt's assignment.
             if (assignment is not null)
             {

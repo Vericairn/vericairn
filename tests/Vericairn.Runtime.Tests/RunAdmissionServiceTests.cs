@@ -100,7 +100,7 @@ public sealed class RunAdmissionServiceTests
             (_, _) => throw new InvalidOperationException("Release evidence is outside this fixture."),
             (_, _) => throw new InvalidOperationException("No history checkpoint is written by this fixture."),
             _ => throw new InvalidOperationException("Release admission is outside this fixture."),
-            new PresenceCounter(), (_, _) => false);
+            new PresenceCounter(), (_, _) => false, run.Service.ReportedPresence);
         return new RunAdmissionService(records, () => run.Service.Providers, () => run.Service.WorkerOptions,
             (_, _, order, goal, maxBytes, recipient, assignment, _, _, _) =>
             {

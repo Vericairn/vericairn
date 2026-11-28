@@ -16,23 +16,32 @@ public sealed partial class EstateService
 
     private void StoreWithExposure(AuthoredRecord record, EstateModel model)
     {
-        session.Write(record);
         RecordEnvelope envelope = record.Envelope;
+        string? receipt;
         try
         {
+            long stamp = ExposureWriteStamp() ?? throw new ExposureWriteReceipts.WriteFailure(envelope.Id);
             ExposureOrigins origin = runAdmission.Origins(model);
-            if (ExposureWriteStamp() is not long stamp) return;
             RunMcpBinding? binding = runMcpTicket.Value is string ticket ? RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket)?.Binding : null;
             IReadOnlyList<ExposureOrigins.Evidence> evidence = origin.AtWrite(envelope, binding);
             if (envelope is { Type: "result", Subject.Id: string attempt } && ProgressExposure.Retained(envelope) is { ValueKind: JsonValueKind.Object } progress
                 && ProgressExposure.LiveEvidence(session.Live, attempt, progress) is { Count: > 0 } inherited)
                 evidence = evidence.Concat(inherited).Distinct().ToArray();
-            ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
-                new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence));
+            RecordReference? exit = recordAccess.SupervisedExit is { } observed && observed.Settlement == envelope.Id ? observed.Intent : null;
+            receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
+                new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit));
         }
+        catch (ExposureWriteReceipts.WriteFailure) { throw; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Vericairn.Records.Canonical.CanonicalJsonException)
         {
-            // The record was already stored. Readers cannot use a missing local observation to establish a cut.
+            throw new ExposureWriteReceipts.WriteFailure(envelope.Id, error);
+        }
+
+        try { session.Write(record); }
+        catch
+        {
+            if (receipt is not null) File.Delete(receipt);
+            throw;
         }
     }
 }

@@ -18,12 +18,13 @@ public sealed class ExposureOriginsTests
     public void SignaturesFollowTheObservedIntervalAndStayOutsideDerivedWhenTheRunNeverSettles()
     {
         using var estate = new TestEstate(recordFormat: 3);
+        IRecordSigner worker = Worker(estate);
         string device = Ulid.NewUlid().Value;
         string unlisted = Ulid.NewUlid().Value;
         string runDevice = Ulid.NewUlid().Value;
         RecordEnvelope intent = Record("operation", estate.OperatorId,
-            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},"execution":{"exposure":{"listedDevices":["{{device}}"],"runDevice":"{{runDevice}}","facts":[{"kind":"holds","state":"present"},{"kind":"reads","state":"present"}]} } }""");
-        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"known-failure"}""", previous: intent.Id);
+            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},"execution":{"exposure":{"listedDevices":["{{device}}"],"runDevice":"{{runDevice}}","facts":[{"kind":"holds","state":"present"},{"kind":"reads","state":"present"}]} } }""", signer: worker);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"known-failure"}""", previous: intent.Id, signer: worker);
         RecordEnvelope before = Record("decision", estate.OperatorId, "{}", device: device);
         RecordEnvelope concurrent = Record("decision", estate.OperatorId, "{}", device: device);
         RecordEnvelope after = Record("decision", estate.OperatorId, "{}", device: device);
@@ -35,7 +36,8 @@ public sealed class ExposureOriginsTests
             [before.Id] = 9, [intent.Id] = 10, [concurrent.Id] = 11, [other.Id] = 11, [agent.Id] = 11, [settlement.Id] = 12, [after.Id] = 13,
         };
         long? Observed(RecordEnvelope record) => stamps.TryGetValue(record.Id, out long stamp) ? stamp : null;
-        var origins = new ExposureOrigins(Model(estate, intent, settlement, before, concurrent, after, unknownTime, other, agent), Observed);
+        var origins = new ExposureOrigins(Model(estate, intent, settlement, before, concurrent, after, unknownTime, other, agent), Observed,
+            record => record == settlement ? intent.Reference : null);
         Assert.Empty(origins.Of(before));
         Assert.True(Assert.Single(origins.Of(concurrent)).Reads);
         Assert.True(Assert.Single(origins.Of(unknownTime)).Reads);
@@ -52,16 +54,18 @@ public sealed class ExposureOriginsTests
     public void ExactRecordPinsBoundALegacyIntervalWithoutLocalTimestamps()
     {
         using var estate = new TestEstate(recordFormat: 3);
+        IRecordSigner worker = Worker(estate);
         string device = Ulid.NewUlid().Value;
         RecordEnvelope before = Record("decision", estate.OperatorId, "{}", device: device);
         RecordEnvelope intent = Record("operation", estate.OperatorId,
             $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"} }""",
-            subject: before.Reference);
-        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled"}""", previous: intent.Id);
+            subject: before.Reference, signer: worker);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled"}""", previous: intent.Id, signer: worker);
         RecordEnvelope after = Record("decision", estate.OperatorId, "{}", device: device, subject: settlement.Reference);
         RecordEnvelope omittedHash = Record("decision", estate.OperatorId, "{}", device: device, subject: settlement.Reference with { Hash = null });
         RecordEnvelope unrelated = Record("decision", estate.OperatorId, "{}", device: device, at: "2030-01-01T00:00:00Z");
-        var origins = new ExposureOrigins(Model(estate, intent, settlement, before, after, omittedHash, unrelated), _ => null);
+        var origins = new ExposureOrigins(Model(estate, intent, settlement, before, after, omittedHash, unrelated), _ => null,
+            record => record == settlement ? intent.Reference : null);
 
         Assert.Empty(origins.Of(before));
         Assert.Empty(origins.Of(after));
@@ -73,16 +77,17 @@ public sealed class ExposureOriginsTests
     public void AnUnobservedSettlementAlreadyKnownAtWriteBoundsOnlyItsExactRevision()
     {
         using var estate = new TestEstate(recordFormat: 3);
+        IRecordSigner worker = Worker(estate);
         string device = Ulid.NewUlid().Value;
         RecordEnvelope intent = Record("operation", estate.OperatorId,
-            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"} }""");
-        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled"}""", previous: intent.Id);
+            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"} }""", signer: worker);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled"}""", previous: intent.Id, signer: worker);
         RecordEnvelope after = Record("decision", estate.OperatorId, "{}", device: device);
-        var writing = new ExposureOrigins(Model(estate, intent, settlement), _ => null);
+        var writing = new ExposureOrigins(Model(estate, intent, settlement), _ => null, record => record == settlement ? intent.Reference : null);
         IReadOnlyList<RecordReference> seen = writing.SettlementsAtWrite(after, 11);
 
         Assert.Equal(settlement.Reference, Assert.Single(seen));
-        var reader = new ExposureOrigins(Model(estate, intent, settlement, after), _ => null)
+        var reader = new ExposureOrigins(Model(estate, intent, settlement, after), _ => null, record => record == settlement ? intent.Reference : null)
         {
             SettlementsSeenAtWrite = _ => seen,
         };
@@ -96,6 +101,25 @@ public sealed class ExposureOriginsTests
             SettlementsSeenAtWrite = _ => seen,
         };
         Assert.True(Assert.Single(otherReader.Of(after)).Unknown);
+    }
+
+    [Fact]
+    public void TheReceiptClockHandlesForwardJumpsAndRefusesDamagedState()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        string home = Path.Combine(estate.Root, "local-state");
+        string id = estate.Estate.Id;
+        Assert.Equal(1000, ExposureWriteReceipts.NextStamp(home, id, 1000));
+        Assert.Equal(1001, ExposureWriteReceipts.NextStamp(home, id, 500));
+        Assert.Equal(1002, ExposureWriteReceipts.NextStamp(home, id, 500));
+        Assert.Equal(9_000_000, ExposureWriteReceipts.NextStamp(home, id, 9_000_000));
+        Assert.Equal(9_000_001, ExposureWriteReceipts.NextStamp(home, id, 2000));
+        string path = Path.Combine(home, "estates", id, "exposure-writes", "clock");
+        File.Delete(path);
+        Assert.Equal(2001, ExposureWriteReceipts.NextStamp(home, id, 2001));
+        File.WriteAllBytes(path, [1, 2, 3]);
+        Assert.Null(ExposureWriteReceipts.NextStamp(home, id, 3000));
+        Assert.Null(ExposureWriteReceipts.NextStamp(home, id, 4000));
     }
 
     [Fact]
@@ -192,13 +216,29 @@ public sealed class ExposureOriginsTests
             extra.Where(record => record.Supersedes is not null).ToDictionary(record => record.Supersedes!, record => record.Id, StringComparer.Ordinal), new FindingList());
     }
 
+    private static StoreSigner Worker(TestEstate estate)
+    {
+        string id = Ulid.NewUlid().Value;
+        var keys = new FileKeyStore(Path.Combine(estate.Root, "fixture-keys"));
+        string key = RecordSigning.EncodePublicKey(keys.Create(id));
+        var signer = new StoreSigner(keys, id);
+        string author = estate.OperatorId;
+        RecordEnvelope device = estate.Add("device", author, $$"""
+            {"principal":"{{author}}","name":"Fixture worker","platform":"linux","custody":"file",
+             "algorithm":"ecdsa-p256-sha256","publicKey":"{{key}}","profiles":["embedded"],"presence":"none","purpose":"signing"}
+            """, id: id, signer: signer);
+        estate.Add("admission", author, $$"""{"principal":"{{author}}","status":"admitted","note":"The first authority."}""", device.Reference, signer: signer);
+        return signer;
+    }
+
     private static RecordEnvelope Record(string type, string author, string body, string? device = null, string? id = null, string? previous = null,
-        RecordReference? subject = null, string at = "2026-01-01T00:00:00Z")
+        RecordReference? subject = null, string at = "2026-11-01T00:00:00Z", IRecordSigner? signer = null)
     {
         // The tests inject local write times independently, with no signer or key store.
         using JsonDocument document = JsonDocument.Parse(body);
         string hash = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(body));
-        return new RecordEnvelope(type, id ?? Ulid.NewUlid().Value, at, author, subject, previous, document.RootElement.Clone(), hash, hash,
-            device is null ? [] : [new RecordSignature("test-signature", device, "test-value")], 3);
+        IReadOnlyList<RecordSignature> signatures = signer is not null ? [signer.Sign(RecordSigning.Digest(hash))]
+            : device is null ? [] : [new RecordSignature("test-signature", device, "test-value")];
+        return new RecordEnvelope(type, id ?? Ulid.NewUlid().Value, at, author, subject, previous, document.RootElement.Clone(), hash, hash, signatures, 3);
     }
 }

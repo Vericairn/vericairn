@@ -83,17 +83,26 @@ public class WatchSettingsTests
     }
 
     [Fact]
-    public void TheIntentUsesTheCurrentRosterAndGoalAfterPreparation()
+    public void ANewAdmissionUsesTheCurrentRosterAndGoalAfterTheirExposureBasisChanges()
     {
         using var run = new RunEstate();
         string first = Roster(run, """{"watch":{"normalTokensPerMinute":1000}}""");
         string? revision = null;
         HookedLauncher.Install(run, verify: () =>
         {
+            if (revision is not null) return null;
             revision = Roster(run, """{"watch":{"normalTokensPerMinute":2000,"burnMultiplier":6}}""", first);
             Goal(run, """{"watch":{"burnMultiplier":7}}""", first);
             return null;
         });
+
+        // The goal was pinned in the prepared exposure. Restart admission against the revised goal and roster.
+        RunResponse changed = run.Start("claude-code", "claude", run.Report("old-basis"));
+        Assert.False(changed.Ok);
+        Assert.Equal("operation.exposure-unknown", changed.Problem?.Code);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(run.Report("old-basis")));
+
         RunResponse started = run.Start("claude-code", "claude", run.Report("latest"));
         Assert.True(started.Ok, started.Message);
         run.Settled(started.Run);

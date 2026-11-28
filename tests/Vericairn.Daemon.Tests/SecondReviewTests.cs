@@ -349,6 +349,8 @@ public class SecondReviewTests
         harness.Host.Service.WorkerOptions = new WorkerOptions { Clock = harness.Time, Heartbeat = TimeSpan.FromMilliseconds(100), Grace = TimeSpan.FromSeconds(1), StopWait = TimeSpan.Zero };
         Assert.True(api.DeviceAdmit(new AdmitRequest(api.DeviceCreate(new DeviceCreateRequest(builder, "Builder's device", "file")).Written!.Id, op, "The builder's.")).Ok);
         devices();
+        // The paired laptop and other test estates' keys are outside this daemon's scratch home. The operator's local
+        // key goes away before launch because custody refuses unattended human signing keys on the worker.
         new FileKeyStore(VericairnHome.Path()).Remove(harness.OperatorDevice);
         string goal = api.GoalPropose(new GoalProposeRequest(op, Json($$$"""{"title":"Build the widget","objective":"Ship the widget.","completion":[{"evidence":"It ships.","check":"Read it."}],"constraints":[],"kind":"finite","sponsor":"{{{op}}}","budget":{"wallMinutes":60,"attemptsPerStep":3},"plan":{"policy":"proposed-by-planner","approval":"sponsor-approves"},"inputs":[]}"""))).Written!.Id;
         Assert.True(api.GoalActivate(goal, new GoalActionRequest(op)).Ok);

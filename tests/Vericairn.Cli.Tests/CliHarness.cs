@@ -151,6 +151,21 @@ internal static class CliHarness
         return path;
     }
 
+    /// <summary>Uses a journey's own scratch home when admitting a worker or inspecting its machine custody.</summary>
+    internal sealed class IsolatedHome : IDisposable
+    {
+        private readonly string? previous = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
+
+        internal IsolatedHome(string scratch)
+        {
+            string home = Path.Combine(scratch, "fixture-home");
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, home);
+            new ReleaseUpdateStore(home).Configure(false);
+        }
+
+        public void Dispose() => Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previous);
+    }
+
     public static string WriteJson(string directory, string name, string json)
     {
         string path = Path.Combine(directory, name);
