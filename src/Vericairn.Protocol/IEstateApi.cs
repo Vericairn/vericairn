@@ -228,6 +228,9 @@ public partial interface IEstateApi
     /// </summary>
     NextResponse? GoalNext(string goal);
 
+    /// <summary>Inspect one step or exact run's exposure, paging its complete facts.</summary>
+    NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) => GoalNext(goal);
+
     /// <summary>
     /// From 0.9.4: a standing agent's occurrences as of an explicit UTC time, the runtime's clock when none is given, by the id of any of
     /// the goal's revisions; null when no goal has that id. Read-only.

@@ -302,6 +302,13 @@ public static class OpenApiDocument
                     ["schema"] = new JsonObject { ["type"] = name is "favorites" or "includeUnavailable" ? "boolean" : "string" },
                 }).ToArray());
             }
+            if (method == "GET" && path == "/v1/goals/{id}/next")
+                operation["parameters"] = new JsonArray(
+                    new JsonObject { ["name"] = "exposureStep", ["in"] = "query", ["required"] = false,
+                        ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "One step key or run id whose complete exposure facts are paged." },
+                    new JsonObject { ["name"] = "exposureOffset", ["in"] = "query", ["required"] = false,
+                        ["schema"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 }, ["description"] = "Zero-based fact offset in that step or run." });
+
             if (method == "GET" && path == "/v1/events")
                 operation["parameters"] = EventParameters();
 

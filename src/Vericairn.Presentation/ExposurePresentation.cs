@@ -18,7 +18,9 @@ internal static class ExposurePresentation
         {
             string[] values = facts.Where(fact => Text(fact, "kind") == kind)
                 .Select(fact => $"{Text(fact, "name")} ({Text(fact, "state")}{(Property(fact, "unprobed").ValueKind == JsonValueKind.True ? ", unprobed" : "")}) from {Text(fact, "source")}").ToArray();
-            lines.Add($"{heading}\n  {(values.Length == 0 ? "No facts reported" : string.Join("\n  ", values))}");
+            string label = Property(Property(exposure, "factCounts"), kind) is { ValueKind: JsonValueKind.Number } count
+                && count.TryGetInt32(out int total) && total > values.Length ? $" ({total} facts, {values.Length} shown)" : string.Empty;
+            lines.Add($"{heading}{label}\n  {(values.Length == 0 ? "No facts reported" : string.Join("\n  ", values))}");
         }
 
         if (Property(exposure, "handoffs").ValueKind == JsonValueKind.Array)

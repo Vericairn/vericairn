@@ -277,9 +277,13 @@ public partial interface IEstateApi
     Task<GoalResponse?> GoalAsync(string id, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(Goal), () => Goal(id), false, this as IClientOperationLifetime, cancellationToken);
 
-    /// <summary>The cancellable counterpart of <see cref="GoalNext"/>; a stopped observation does not undo an effect.</summary>
+    /// <summary>The cancellable counterpart of <see cref="GoalNext(string)"/>; a stopped observation does not undo an effect.</summary>
     Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(GoalNext), () => GoalNext(goal), false, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>Inspect a page of one step or exact run's exposure without changing the estate.</summary>
+    Task<NextResponse?> GoalNextAsync(string goal, string? exposureStep, int exposureOffset = 0, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(GoalNext), () => GoalNext(goal, exposureStep, exposureOffset), false, this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="WorkOverlap"/>; a stopped observation does not undo an effect.</summary>
     Task<OverlapResponse> WorkOverlapAsync(string? repository = null, CancellationToken cancellationToken = default) =>

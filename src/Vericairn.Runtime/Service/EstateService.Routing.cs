@@ -24,8 +24,12 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     /// <inheritdoc />
-    public NextResponse? GoalNext(string goal)
+    public NextResponse? GoalNext(string goal) => GoalNext(goal, null);
+
+    /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(exposureOffset);
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
         lock (gate)
         {
@@ -41,8 +45,8 @@ public sealed partial class EstateService
             {
                 StandingAgents.Agent agent = StandingAgents.Derive(model, current, FlowClock.GetUtcNow(), Duties(model, current, FlowClock.GetUtcNow()));
                 NextEligible.StandingRoutes standing = NextEligible.Standing(model, agent, Machine(model));
-                return new NextResponse(NextEligible.RenderText(model, standing),
-                    WithRunCards(model, current, NextEligible.RenderJson(model, standing), standing.Ledger, StandingCardSteps(standing)));
+                return WithRunCards(model, current, NextEligible.RenderText(model, standing), NextEligible.RenderJson(model, standing),
+                    standing.Ledger, StandingCardSteps(standing), exposureStep, exposureOffset);
             }
 
             // A run's steps are its flow's, routed by each step's role (design/flow.md § 6). From 0.9.4 (CODE-73) the overlaps of the goal's
@@ -52,15 +56,15 @@ public sealed partial class EstateService
                 NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model));
                 (string runOverlaps, JsonArray runJson) = GoalOverlaps(model, flow.Position.Work is { } work ? [work] : [],
                     flow.Position.Work is { } order && flow.Next is NextEligible.FlowStepRoute { Route.Assignment: null } step ? (order, step.Name, FlowPermissions.For(model, current, order, step.Step.Step)) : null);
-                return new NextResponse(NextEligible.RenderText(model, flow) + runOverlaps,
-                    WithRunCards(model, current, NextEligible.RenderJson(model, flow), flow.Ledger, FlowCardSteps(flow), runJson));
+                return WithRunCards(model, current, NextEligible.RenderText(model, flow) + runOverlaps, NextEligible.RenderJson(model, flow),
+                    flow.Ledger, FlowCardSteps(flow), exposureStep, exposureOffset, runJson);
             }
 
             NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model));
             (string overlaps, JsonArray overlapJson) = GoalOverlaps(model, [.. GoalRules.Work(model, current)],
                 routes.Next is NextEligible.GoalStep { Route.Assignment: null } next ? (next.Order, EstateModel.BodyString(next.Order, "key") ?? next.Order.Id, null) : null);
-            return new NextResponse(NextEligible.RenderText(model, routes) + overlaps,
-                WithRunCards(model, current, NextEligible.RenderJson(model, routes), routes.Ledger, GoalCardSteps(routes), overlapJson));
+            return WithRunCards(model, current, NextEligible.RenderText(model, routes) + overlaps, NextEligible.RenderJson(model, routes),
+                routes.Ledger, GoalCardSteps(routes), exposureStep, exposureOffset, overlapJson);
         }
     }
 
@@ -318,7 +322,7 @@ public sealed partial class EstateService
 
         // The run starts through the worker, whose preflight comes before anything is recorded and which judges the custody precondition
         // and the budget again when it records the intent, routing's assignment with it.
-        RunResponse started = runDispatch.Start(run, routed, out RecordWritten? assignment, request.Basis is null ? null : CheckBasis, custody);
+        RunResponse started = runDispatch.Start(run, routed, out RecordWritten? assignment, request.Basis is null ? null : CheckBasis, custody, step: key);
         string assigned = assignment is null || started.Operation is null ? string.Empty : $"Routing assigned {key} to its agent (assignment {assignment.Id}), recorded with the run's intent. ";
         // The run's admission reports the overlaps of the assignment it carries (CODE-73); a step that did not start reports routing's.
         return new GoalStepResponse(goalId, started.Ok ? "run" : "none", $"{assigned}{key} is routed to the agent {agentName} [principal {route.Principal}] through {route.Launcher}: {route.Reason}. {started.Message}", started.Ok, key, route.State, route.Principal, assignment, null, started, started.Ok ? null : started.Problem)

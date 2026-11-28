@@ -456,6 +456,17 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     public NextResponse? GoalNext(string goal) => Get<NextResponse>(GoalPath(goal, "next"), allowNotFound: true);
 
     /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) =>
+        Get<NextResponse>(GoalNextPath(goal, exposureStep, exposureOffset), allowNotFound: true);
+
+    private static string GoalNextPath(string goal, string? exposureStep, int exposureOffset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(exposureOffset);
+        return GoalPath(goal, "next") + (exposureStep is null ? string.Empty
+            : FormattableString.Invariant($"?exposureStep={Uri.EscapeDataString(exposureStep)}&exposureOffset={exposureOffset}"));
+    }
+
+    /// <inheritdoc />
     public GoalDueResponse? GoalDue(string goal, string? asOf = null) => Get<GoalDueResponse>(GoalPath(goal, "due") + (asOf is null ? string.Empty : "?asOf=" + Uri.EscapeDataString(asOf)), allowNotFound: true);
 
     /// <inheritdoc />

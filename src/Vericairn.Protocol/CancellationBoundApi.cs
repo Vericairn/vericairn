@@ -436,6 +436,14 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.GoalNextAsync(goal, cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) =>
+        inner.GoalNextAsync(goal, exposureStep, exposureOffset, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<NextResponse?> GoalNextAsync(string goal, string? exposureStep, int exposureOffset = 0, CancellationToken cancellationToken = default) =>
+        ForwardAsync(token => inner.GoalNextAsync(goal, exposureStep, exposureOffset, token), cancellationToken);
+
+    /// <inheritdoc />
     public OverlapResponse WorkOverlap(string? repository = null) => inner.WorkOverlapAsync(repository, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />
