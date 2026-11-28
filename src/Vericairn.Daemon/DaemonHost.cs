@@ -524,6 +524,7 @@ public sealed class DaemonHost : IAsyncDisposable
             McpGateway = host.Relay?.GatewayName,
             PublicMcp = host.OAuth is not null && host.publicMcpExpiresAt is DateTimeOffset expires
                 ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
+            VericairnHome = VericairnHome.Path(),
         });
         if (certificates is not null)
         {
