@@ -40,4 +40,29 @@ public sealed class RunMcpTransportTests
         fixture.ObserveExit();
         Assert.Equal(HttpStatusCode.Forbidden, Assert.Throws<HttpRequestException>(() => bound.Health()).StatusCode);
     }
+
+    [Fact]
+    public async Task TheLocalSessionMarkerWithholdsAnotherSessionsAttemptWithForbidden()
+    {
+        DaemonTestHome.Ensure();
+        using var fixture = new RunMcpTransportFixture();
+        await using var host = await DaemonTestHome.StartAsync(fixture.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
+        using var writer = new VericairnClient(host.Endpoint);
+        writer.EnableMcpScope();
+        WriteOutcome written = writer.Attempt(new(fixture.Assignment, fixture.Principal, "Fixture", "The originating session's own words."));
+        Assert.True(written.Ok, written.Problem?.Message);
+        string id = written.Written!.Id;
+        Assert.NotNull(writer.Record(id));
+        Assert.DoesNotContain(writer.Records("attempt"), record => record.Id == id);
+        string order = writer.Record(fixture.Assignment)!.Envelope.GetProperty("subject").GetProperty("id").GetString()!;
+        Assert.Null(Assert.IsType<BriefResponse>(writer.BriefContext(order)).Problem);
+
+        using var other = new VericairnClient(host.Endpoint);
+        other.EnableMcpScope();
+        Assert.Equal(HttpStatusCode.Forbidden, Assert.Throws<HttpRequestException>(() => other.Record(id)).StatusCode);
+
+        using var ordinary = new VericairnClient(host.Endpoint);
+        Assert.NotNull(ordinary.Record(id));
+    }
+
 }

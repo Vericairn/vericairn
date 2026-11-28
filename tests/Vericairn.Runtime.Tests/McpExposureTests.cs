@@ -41,7 +41,9 @@ public sealed class McpExposureTests
         Assert.Equal("mcp.exposure", service.ResourceRead(new("record", attempt.Id)).Problem?.Code);
         Assert.Equal("mcp.exposure", service.ContextRead(pin).Problem?.Code);
         Assert.Null(service.ContextRead(pin).Content);
-        Assert.Equal("mcp.exposure", service.Context("H-1").Problem?.Code);
+        ContextResponse context = service.Context("H-1");
+        Assert.Null(context.Problem);
+        Assert.DoesNotContain(Distinctive, JsonSerializer.Serialize(context, ProtocolJson.Options), StringComparison.Ordinal);
         SearchResponse searched = service.Search(new SearchRequest("blue-sand", null, false, null));
         Assert.Null(searched.Problem);
         Assert.Empty(searched.Candidates);

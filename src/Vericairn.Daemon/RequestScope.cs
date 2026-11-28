@@ -34,10 +34,21 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
-        bool localMcp = context.HttpContext.Request.Headers[Vericairn.Sdk.VericairnClient.McpScopeHeader] == "session"
-            && DaemonHost.OverLocalSocket(context.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items);
+        string? localSession = null;
+        bool localMcp = false;
+        if (DaemonHost.OverLocalSocket(context.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items)
+            && context.HttpContext.Request.Headers[Vericairn.Sdk.VericairnClient.McpScopeHeader] is { Count: 1 } values
+            && values[0] is { } marker)
+        {
+            localMcp = marker == "session";
+            if (marker.StartsWith("session:", StringComparison.Ordinal) && Guid.TryParseExact(marker.AsSpan(8), "N", out Guid identity))
+            {
+                localMcp = true;
+                localSession = identity.ToString("N");
+            }
+        }
         bool servingMcp = localMcp || context.HttpContext.Items.ContainsKey(SigningItem);
-        using IDisposable? mcp = servingMcp ? service.ForMcpRequest() : null;
+        using IDisposable? mcp = servingMcp ? service.ForMcpRequest(localSession: localSession) : null;
         try { return await InvokeScopedAsync(context, next).ConfigureAwait(false); }
         catch (McpExposureRefusal refusal)
         {

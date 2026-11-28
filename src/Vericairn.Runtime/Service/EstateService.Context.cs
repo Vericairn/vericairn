@@ -37,7 +37,7 @@ public sealed partial class EstateService
             ContextResponse result = ContextLocked(model, files, order, maxBytes, searches: searches, principal: principal);
             try
             {
-                if (result.Package is { } package && PresentationUse(model, Vericairn.Records.Templates.PresentationTemplates.Context) is { } use)
+                if (result.Package is { } package && PresentationUse(McpReadView(model), Vericairn.Records.Templates.PresentationTemplates.Context) is { } use)
                     return result with { Text = RenderContextTemplate(use, package, result.Text, use.Depth).Text };
                 return result;
             }
@@ -65,7 +65,8 @@ public sealed partial class EstateService
         List<ContextAssembly.Source> sources;
         try
         {
-            sources = ContextSelection.Work(model, files, order, Providers.Source("git"));
+            sources = ContextSelection.Work(model, files, order, Providers.Source("git"),
+                McpActive ? record => !McpWithholds(model, record) : null);
         }
         catch (UnauthorizedAccessException)
         {
@@ -81,7 +82,7 @@ public sealed partial class EstateService
             bool Withheld(ContextAssembly.Source source)
             {
                 string? id = source.Identity["id"]?.GetValue<string>() ?? source.Identity["revision"]?.GetValue<string>();
-                return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? record) || McpWithholds(model, record);
+                return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? record) || !McpCanServe(model, record);
             }
             if (sources.Any(source => source.Mandatory && Withheld(source)))
                 return ContextRefusal("mcp.exposure", McpExposure("A required original contains outside text.").Message);
@@ -105,6 +106,8 @@ public sealed partial class EstateService
             selections = recorded;
         }
 
+        model = McpReadView(model);
+        if (progressGoal is not null && !model.ById.ContainsKey(progressGoal.Id)) progressGoal = null;
         JsonObject basis = ContextSelection.Basis(model, "This work step's instructions, governing decisions, effects and pinned input records, plus optional documents named by that work, its inputs and governing decisions. Referenced prerequisite work remains an input, not another assignment. Historical file bodies outside this step, unrelated records, output objects and unrecorded conversation are outside this selection.", order);
         if (selections is not null)
         {
@@ -135,6 +138,8 @@ public sealed partial class EstateService
             return new BriefResponse(context.Text, Element(new JsonObject { ["problem"] = JsonSerializer.SerializeToNode(context.Problem, ProtocolJson.Options) }), Problem: context.Problem);
         }
 
+        model = McpReadView(model);
+        if (progressGoal is not null && !model.ById.ContainsKey(progressGoal.Id)) progressGoal = null;
         JsonObject json = JsonNode.Parse(WorkView.RenderBriefJson(model, order, progressGoal))!.AsObject();
         if (promptUse is not null)
         {

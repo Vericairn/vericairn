@@ -14,7 +14,7 @@ namespace Vericairn.Runtime.Service;
 /// <summary>The working instructions and effects of one step, their pinned inputs, and only the optional documents they name.</summary>
 internal static partial class ContextSelection
 {
-    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null)
+    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null, Func<RecordEnvelope, bool>? includeRelated = null)
     {
         var working = new HashSet<string>(model.Chain(order), StringComparer.Ordinal);
         var required = new HashSet<string>(StringComparer.Ordinal);
@@ -51,10 +51,11 @@ internal static partial class ContextSelection
                         }
                     }
                 }
-                else if ((record.Subject is { } subject && working.Contains(subject.Id)) ||
+                else if (((record.Subject is { } subject && working.Contains(subject.Id)) ||
                     (record.Type == "decision" && record.Body.TryGetProperty("affects", out JsonElement affects) && Strings(affects).Any(working.Contains)) ||
                     (record.Type is "operation" or "goal" or "ask" && References(record).Any(id => working.Contains(id) &&
                         model.ById[id].Type is "work-order" or "assignment" or "attempt" or "result" or "operation" or "goal")))
+                    && includeRelated?.Invoke(record) != false)
                 {
                     changed |= AddChain(model, working, record);
                 }

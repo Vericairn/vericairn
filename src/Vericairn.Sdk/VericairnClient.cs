@@ -76,8 +76,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     /// <summary>Applies the runtime's MCP read boundary to every call by this local session.</summary>
     internal void EnableMcpScope()
     {
-        http.DefaultRequestHeaders.Add(McpScopeHeader, "session");
-        asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, "session");
+        string marker = "session:" + Guid.NewGuid().ToString("N");
+        http.DefaultRequestHeaders.Add(McpScopeHeader, marker);
+        asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, marker);
     }
 
     private VericairnClient(DaemonEndpoint endpoint, LoopbackEndpoint loopback, IRequestSigner? signer)
