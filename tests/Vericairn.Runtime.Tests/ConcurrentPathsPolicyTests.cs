@@ -80,7 +80,6 @@ public class ConcurrentPathsPolicyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         Order(run, "FIX-1", run.Goal);
         Order(run, "FIX-2", run.Goal);
-        StandingAgentRoutingTests.AllowStandInWithFixtureKey(run, run.Goal);
         Order(run, "DOCS-1");
         Declare(run, "compatibility-notes", [notes], "refuse");
         string first = RunEstate.Ok(Assign("FIX-1", Brief(["path:docs/**"], []))).Id;
@@ -114,8 +113,9 @@ public class ConcurrentPathsPolicyTests
             {
                 ["command"] = FakeHarness.Setting("write-compatibility-fragment", run.Report(key)),
             };
-            RunResponse work = run.Service.RunStart(new RunStartRequest(assignment, "claude-code", run.Estate.BuilderId, run.Estate.OperatorId,
-                run.Resource, Branch: branch, WallMinutes: 10, Settings: settings));
+            // A custody exception cannot allow a launch beside the operator's unattended key.
+            RunResponse work = RunEstate.WithFixtureKeysOffWorker(() => run.Service.RunStart(new RunStartRequest(assignment, "claude-code",
+                run.Estate.BuilderId, run.Estate.OperatorId, run.Resource, Branch: branch, WallMinutes: 10, Settings: settings)), run.OperatorDevice);
             Assert.True(work.Ok, work.Message);
             RunRow settled = run.Settled(work.Run);
             Assert.Equal("observed-success", settled.Status);

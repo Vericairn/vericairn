@@ -82,6 +82,30 @@ public sealed class SourceWorkspaceContractTests
     }
 
     [Fact]
+    public void AnOlderWorkspaceProviderNeedsAnUpgradeBeforeItCanLaunch()
+    {
+        using var run = new RunEstate();
+        var legacy = new DirectoryWorkspaces(new string('a', 40), "vericairn.workspace/1");
+        run.Service.Providers.Register(legacy);
+        string report = run.Report("legacy-workspace");
+
+        RunResponse refused = run.Start("generic", "claude", report);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.workspace-contract", refused.Problem!.Code);
+        Assert.Contains("vericairn.workspace/1", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("vericairn.workspace/2", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("built-in Git workspace provider", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+
+        RunResponse prepared = run.Service.RunPrepare(PrepareOnlyWorkspaceTests.Request(run, report));
+        Assert.True(prepared.Ok, prepared.Message);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+    }
+
+    [Fact]
     public void SourceReplacementNeverSilentlyFallsBackToGitAndExplicitWorkspaceOverridesRemainAvailable()
     {
         var registry = new ProviderRegistry();
@@ -122,11 +146,11 @@ public sealed class SourceWorkspaceContractTests
         public RepositoryObservation Inspect(string path) => observations.Inspect(path);
     }
 
-    private sealed class DirectoryWorkspaces(string commit) : IWorkspaceProvider
+    private sealed class DirectoryWorkspaces(string commit, string contract = IWorkspaceProvider.Contract) : IWorkspaceProvider
     {
         private readonly Dictionary<string, PreparedWorkspace> branches = new(StringComparer.Ordinal);
         private readonly HashSet<string> audited = new(StringComparer.Ordinal);
-        public ProviderDescriptor Descriptor { get; } = new("directory-recorded", IWorkspaceProvider.Contract, "implemented", ["prepare"], ["An empty workspace fixture, not a live scope auditor."]);
+        public ProviderDescriptor Descriptor { get; } = new("directory-recorded", contract, "implemented", ["prepare"], ["An empty workspace fixture, not a live scope auditor."]);
         public int Captures { get; private set; }
         public int Audits { get; private set; }
         public int Retentions { get; private set; }

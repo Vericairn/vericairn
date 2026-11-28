@@ -10,7 +10,8 @@ using static Vericairn.Runtime.Workers.RunExposure;
 namespace Vericairn.Runtime.Workers;
 
 /// <summary>Derives the origin of records independently of their authors' stated times or labels.</summary>
-internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, long?> observed)
+internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, long?> observed,
+    Func<RecordEnvelope, RecordReference?>? supervisedExit = null, Func<RecordEnvelope, string?>? reportedPresence = null)
 {
     internal sealed record Origin(string Source, bool Holds, bool Reads, bool Unknown, AgentRuns.Run? Run = null);
 
@@ -27,9 +28,13 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             && (Legacy || signers.Overlaps(Devices) || Run.Principal == author && RunDevice is not null && signers.Contains(RunDevice));
     }
 
-    private readonly Interval[] intervals = Intervals(model);
+    private readonly Interval[] intervals = Intervals(model, supervisedExit, reportedPresence);
 
-    private static Interval[] Intervals(EstateModel model)
+    internal bool IsOpenReadingRun(string run) => intervals.Any(interval =>
+        interval.Run.Id == run && interval.Settlement is null && (interval.Reads || interval.Legacy));
+
+    private static Interval[] Intervals(EstateModel model, Func<RecordEnvelope, RecordReference?>? supervisedExit,
+        Func<RecordEnvelope, string?>? reportedPresence)
     {
         var qualifications = new Dictionary<(string?, string?), bool>();
         return AgentRuns.All(model).Select(run =>
@@ -46,13 +51,29 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             }
             JsonElement devices = Child(exposure, unverified ? "machineDevices" : "listedDevices");
             if (devices.ValueKind != JsonValueKind.Array) devices = Child(exposure, "listedDevices");
-            RecordEnvelope? settlement = run.Revisions.FirstOrDefault(revision =>
-                EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled");
-            return new Interval(run, settlement, Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
-                .Select(device => device.GetString()!).ToHashSet(StringComparer.Ordinal), Text(exposure, "runDevice"),
+            HashSet<string> listed = Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
+                .Select(device => Identity(model, device.GetString()!)).ToHashSet(StringComparer.Ordinal);
+            RecordEnvelope? settlement = run.Revisions.FirstOrDefault(revision => Closes(model, run, revision, listed, supervisedExit, reportedPresence));
+            return new Interval(run, settlement, listed, Text(exposure, "runDevice"),
                 exposure.ValueKind != JsonValueKind.Object || unverified && devices.ValueKind != JsonValueKind.Array,
                 unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"));
         }).ToArray();
+    }
+
+    private static bool Closes(EstateModel model, AgentRuns.Run run, RecordEnvelope revision, HashSet<string> listed,
+        Func<RecordEnvelope, RecordReference?>? supervisedExit, Func<RecordEnvelope, string?>? reportedPresence)
+    {
+        if (EstateModel.BodyString(revision, "status") is not ("observed-success" or "known-failure" or "canceled")
+            || revision.By == run.Principal || revision.Signatures.Count == 0) return false;
+
+        HashSet<string> signers = revision.Signatures.Select(signature => Identity(model, signature.Device)).ToHashSet(StringComparer.Ordinal);
+        if (signers.Overlaps(listed)) return false;
+        bool worker = revision.By == run.Intent.By && supervisedExit?.Invoke(revision) == run.Intent.Reference
+            && signers.SetEquals(run.Intent.Signatures.Select(signature => Identity(model, signature.Device)));
+        return worker
+            ? SignatureChecks.IsAuthentic(model, revision)
+            : !string.IsNullOrWhiteSpace(EstateModel.BodyString(revision, "reconciliation"))
+                && SignatureChecks.IsAuthentic(model, revision) && SignedWithHumanPresence(model, revision, reportedPresence);
     }
 
     private readonly Dictionary<RecordEnvelope, long?> stamps = new();
@@ -96,7 +117,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         return evidence.Distinct().ToArray();
     }
 
-    // A terminal revision already present can bound a local write even if it predates local write tracking or was synced.
+    // A trusted closure already present can bound a local write even without a comparable local stamp.
     internal IReadOnlyList<RecordReference> SettlementsAtWrite(RecordEnvelope record, long? stamp) =>
         SettlementsAtWrite(record.By, record.Signatures.Select(signature => signature.Device), stamp);
 
@@ -128,7 +149,9 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         }
     }
 
-    private string Identity(string device) => SignatureChecks.IdentityOf(model, device) ?? device;
+    private static string Identity(EstateModel model, string device) => SignatureChecks.IdentityOf(model, device) ?? device;
+
+    private string Identity(string device) => Identity(model, device);
 
     private string[] Signers(RecordEnvelope record) => record.Signatures.Select(signature => Identity(signature.Device)).ToArray();
 
@@ -194,9 +217,14 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     public bool CanCut(RecordEnvelope record)
     {
-        if (Observed(record) is null || Of(record).Any() || !SignatureChecks.IsAuthentic(model, record)
-            || model.CurrentPrincipal(record.By) is not { } principal || EstateModel.BodyString(principal, "kind") != "human") return false;
+        return Observed(record) is not null && !Of(record).Any() && SignatureChecks.IsAuthentic(model, record)
+            && SignedWithHumanPresence(model, record, reportedPresence);
+    }
 
+    private static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence)
+    {
+        if (reportedPresence is null || model.CurrentPrincipal(record.By) is not { } principal
+            || EstateModel.BodyString(principal, "kind") != "human") return false;
         return record.Signatures.Count > 0 && record.Signatures.All(signature =>
         {
             if (!model.ById.TryGetValue(signature.Device, out var device)) return false;
@@ -205,7 +233,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             RecordEnvelope[] verifying = model.Chain(model.Latest(device)).Select(id => model.ById[id])
                 .Where(revision => EstateModel.BodyString(revision, "publicKey") is string key
                     && RecordSigning.Verify(key, digest, signature.Signature)).ToArray();
-            return verifying.Length != 0 && verifying.All(revision => EstateModel.BodyString(revision, "presence") == "required"
+            return verifying.Length != 0 && verifying.All(revision => reportedPresence(revision) == "required"
                 && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(revision, "custody") ?? ""));
         });
     }

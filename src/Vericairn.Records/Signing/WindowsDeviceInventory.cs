@@ -7,7 +7,6 @@ using System.Runtime.Versioning;
 namespace Vericairn.Records.Signing;
 
 /// <summary>Queries key names from CNG providers without opening a key or requesting user interaction.</summary>
-[SupportedOSPlatform("windows")]
 internal static class WindowsDeviceInventory
 {
     private const int Silent = 0x40;
@@ -21,23 +20,24 @@ internal static class WindowsDeviceInventory
     private const uint NotSupported = 0x80090029;
     private const uint BadFlags = 0x80090009;
     private const string Kind = "windows-cng";
+    internal const string DeviceNamePrefix = "vericairn-device-";
 
+    [SupportedOSPlatform("windows")]
     internal static NativeDeviceInventory Read()
     {
-        var keys = new HashSet<LocalDeviceKey>();
-        var unavailable = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             if (NCryptEnumStorageProviders(out int count, out IntPtr providers, Silent) != 0)
                 return new([], [Kind]);
             try
             {
+                var names = new List<string?>();
                 for (int index = 0; index < count; index++)
                 {
                     // The two NCryptProviderName pointers refer to the name and its descriptive comment.
-                    string? name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(providers, index * 2 * IntPtr.Size));
-                    if (name is null || !ReadProvider(name, keys)) unavailable.Add(Kind);
+                    names.Add(Marshal.PtrToStringUni(Marshal.ReadIntPtr(providers, index * 2 * IntPtr.Size)));
                 }
+                return Inspect(names, ReadProvider);
             }
             finally
             {
@@ -46,20 +46,43 @@ internal static class WindowsDeviceInventory
         }
         catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
         {
-            unavailable.Add(Kind);
+            return new([], [Kind]);
+        }
+    }
+
+    internal static NativeDeviceInventory Inspect(IEnumerable<string?> providers, Func<string, (bool Readable, IReadOnlyList<string?> Names)> read)
+    {
+        var keys = new HashSet<LocalDeviceKey>();
+        var unavailable = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string? name in providers)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                unavailable.Add(Kind);
+                continue;
+            }
+
+            (bool readable, IReadOnlyList<string?> names) = read(name);
+            if (!readable) unavailable.Add($"{Kind} provider '{name}'");
+            foreach (string? key in names)
+            {
+                if (NativeDeviceInventory.NamedDevice(key, DeviceNamePrefix) is string device)
+                    keys.Add(new(device, Kind));
+            }
         }
         return new([.. keys], [.. unavailable]);
     }
 
-    private static bool ReadProvider(string name, HashSet<LocalDeviceKey> keys)
+    private static (bool Readable, IReadOnlyList<string?> Names) ReadProvider(string name)
     {
         uint status = NCryptOpenStorageProvider(out IntPtr provider, name, 0);
-        if (status != 0) return Absent(status, name);
+        if (status != 0) return (Absent(status, name), []);
         try
         {
+            var keys = new List<string?>();
             bool user = ReadKeys(provider, name, Silent, keys);
             bool machine = ReadKeys(provider, name, Silent | MachineKey, keys);
-            return user && machine;
+            return (user && machine, keys);
         }
         finally
         {
@@ -67,7 +90,7 @@ internal static class WindowsDeviceInventory
         }
     }
 
-    private static bool ReadKeys(IntPtr provider, string providerName, int flags, HashSet<LocalDeviceKey> keys)
+    private static bool ReadKeys(IntPtr provider, string providerName, int flags, List<string?> keys)
     {
         IntPtr state = IntPtr.Zero;
         try
@@ -83,8 +106,8 @@ internal static class WindowsDeviceInventory
 
                     // The first field of NCryptKeyName gives the name.
                     string? name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(key));
-                    if (NativeDeviceInventory.NamedDevice(name, CngKeyStore.Prefix) is string device)
-                        keys.Add(new(device, Kind));
+                    if (name is null) return false;
+                    keys.Add(name);
                 }
                 finally
                 {
