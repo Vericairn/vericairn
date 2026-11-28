@@ -637,7 +637,10 @@ public sealed partial class EstateService
                 if (!silent)
                 {
                     string change = before is null ? "raised" : before.State + ":acknowledged" == item.State ? "acknowledged" : "changed";
-                    derived.Add((projection + "\n" + key, new PendingEvent(item.Key(item.State), item.Kind, change, item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related)));
+                    derived.Add((projection + "\n" + key, new PendingEvent(item.Key(item.State), item.Kind, change, item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related)
+                    {
+                        PredecessorKey = before?.Key(before.State),
+                    }));
                 }
             }
 
@@ -648,7 +651,10 @@ public sealed partial class EstateService
                     removed.Add(key);
                     if (!silent)
                     {
-                        derived.Add((projection + "\n" + key, new PendingEvent(before.Key("cleared"), before.Kind, "cleared", before.Subject, before.Sources, before.To, before.Category, before.Private, before.Related)));
+                        derived.Add((projection + "\n" + key, new PendingEvent(before.Key("cleared"), before.Kind, "cleared", before.Subject, before.Sources, before.To, before.Category, before.Private, before.Related)
+                        {
+                            PredecessorKey = before.Key(before.State),
+                        }));
                     }
                 }
             }
@@ -725,7 +731,7 @@ public sealed partial class EstateService
         // identity, so two items on one subject (attention of two kinds about one record, say) stay two events.
         var collapsed = derived.Select((e, index) => (e, index))
             .GroupBy(x => x.e.Item, StringComparer.Ordinal)
-            .Select(g => g.Last()).OrderBy(x => x.index).Select(x => x.e.Event);
+            .Select(g => g.Last()).OrderBy(x => x.index).Select(x => x.e.Event with { ProjectionItem = x.e.Item });
         appended.AddRange(collapsed);
         events.Commit(at, appended, observedNow, updates, touched, dropped, initialize: !events.Initialized);
         reminderCommitted();

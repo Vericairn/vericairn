@@ -55,6 +55,9 @@ public sealed class EventSelector
 /// </summary>
 public sealed class EventSubscription
 {
+    private const int RemoteReadableInterval = 256;
+    private const int RemoteJournalPageSize = 1_024;
+
     private readonly EstateService service;
     private readonly EventJournal journal;
     private readonly string? device;
@@ -111,17 +114,66 @@ public sealed class EventSubscription
     /// </summary>
     public EventBatch Read(int max = 256) => Read(max, []);
 
-    /// <summary>Reads Remote delivery candidates and state changes that invalidate history. The route observes reminders when written.</summary>
-    internal EventBatch ReadForRemoteDelivery() => Read(256, [], remoteDelivery: true);
+    /// <summary>
+    /// Scans Remote delivery candidates through one journal head, in bounded pages. Delivery starts only when the interval is
+    /// complete so a later page can supersede or resolve an earlier notice. The route observes raised reminders when written.
+    /// </summary>
+    internal EventBatch ReadForRemoteDelivery()
+    {
+        if (journal.Closed)
+        {
+            return new EventBatch([], Closed: true);
+        }
+
+        long from = Interlocked.Read(ref position);
+        long through = journal.Head;
+        var delivered = new List<EventEnvelope>();
+        int readableLiveCount = 0;
+        int catchUpCount = 0;
+        do
+        {
+            // Retention drops only a prefix, so the number of remaining positions also bounds this read at the captured head.
+            int max = (int)Math.Max(0, Math.Min(through - from, RemoteJournalPageSize));
+            IReadOnlyList<JournalEntry> page = journal.After(from, max);
+            if (journal.Closed)
+            {
+                return new EventBatch([], Closed: true);
+            }
+            if (page.Count > 0 ? page[0].Position != from + 1 : from < through || !journal.Holds(from))
+            {
+                return ResetAtHead();
+            }
+            if (Refusal() is string refusal)
+            {
+                return new EventBatch([], refusal);
+            }
+            if (page.Count == 0)
+            {
+                break;
+            }
+
+            AddRemoteEntries(page, delivered, ref readableLiveCount, ref catchUpCount);
+            from = page[^1].Position;
+        }
+        while (from < through);
+
+        Interlocked.Exchange(ref position, from);
+        // For a connected device, only entries the stream could send can start a new catch-up interval.
+        if (readableLiveCount > RemoteReadableInterval)
+        {
+            remoteCatchUpThrough = through;
+            catchUpCount = delivered.Count;
+        }
+
+        return new EventBatch(delivered) { RemoteCatchUpCount = catchUpCount };
+    }
 
     /// <summary>
     /// Reads as <see cref="Read(int)"/> does and says, for each event delivered, which of <paramref name="selectors"/> it passes
     /// (<see cref="EventBatch.Selected"/>). Selectors only narrow what this subscription delivers: an event its audience check or its
     /// own filter withholds passes none, and nothing tells it from no event.
     /// </summary>
-    public EventBatch Read(int max, IReadOnlyList<EventSelector> selectors) => Read(max, selectors, remoteDelivery: false);
-
-    private EventBatch Read(int max, IReadOnlyList<EventSelector> selectors, bool remoteDelivery)
+    public EventBatch Read(int max, IReadOnlyList<EventSelector> selectors)
     {
         ArgumentNullException.ThrowIfNull(selectors);
         if (journal.Closed)
@@ -130,21 +182,16 @@ public sealed class EventSubscription
         }
 
         long from = Interlocked.Read(ref position);
-        // Take one bounded snapshot for Remote, so a later state in it can suppress an earlier one before delivery.
-        IReadOnlyList<JournalEntry> entries = journal.After(from, remoteDelivery ? EventJournal.DefaultCapacity : max);
+        IReadOnlyList<JournalEntry> entries = journal.After(from, max);
         if (entries.Count > 0 ? entries[0].Position != from + 1 : !journal.Holds(from))
         {
-            Interlocked.Exchange(ref position, journal.Head);
-            return new EventBatch([], Reset: true);
+            return ResetAtHead();
         }
 
         if (Refusal() is string refusal)
         {
             return new EventBatch([], refusal);
         }
-
-        if (remoteDelivery)
-            return ReadRemoteEntries(entries, max);
 
         var delivered = new List<EventEnvelope>();
         var selected = new List<IReadOnlyList<int>>();
@@ -174,47 +221,42 @@ public sealed class EventSubscription
         return new EventBatch(delivered) { Selected = selectors.Count > 0 ? selected : [] };
     }
 
-    private EventBatch ReadRemoteEntries(IReadOnlyList<JournalEntry> entries, int pageSize)
+    private void AddRemoteEntries(IReadOnlyList<JournalEntry> entries, List<EventEnvelope> delivered, ref int readableLiveCount, ref int catchUpCount)
     {
-        var delivered = new List<EventEnvelope>();
-        int readableLiveCount = 0;
-        int catchUpCount = 0;
         foreach (JournalEntry entry in entries)
         {
-            Interlocked.Exchange(ref position, entry.Position);
             if (entry.To != Principal || !service.EventReadable(Principal, entry))
                 continue;
 
-            EventEnvelope envelope;
-            if (matcher.Matches(entry, Principal, service))
+            // An ask leaves decision-needed when it closes. Match the closing change to that ask's waiting notice.
+            bool closesAsk = entry is { Kind: "ask", Category: null, Change: "changed" or "cleared" };
+            JournalEntry notice = closesAsk ? entry with
             {
-                // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
-                string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
-                envelope = EstateService.Envelope(journal, entry, Principal) with { Occurrence = journal.Name("remote-occurrence", identity) };
-                if (entry.Position > remoteCatchUpThrough) readableLiveCount++;
-            }
-            else if (entry.Change is "changed" or "cleared" or "acknowledged" || entry.Category is not null && entry.Change == "raised")
-            {
-                // A readable state outside the filter can invalidate queued history without becoming a delivery candidate.
-                envelope = EstateService.Envelope(journal, entry, Principal) with { Category = null };
-            }
-            else
-            {
+                Category = "decision-needed",
+                Change = "cleared",
+                Subject = entry.Related.Count > 0 ? new EventReference(entry.Subject.Type, entry.Related[0]) : entry.Subject,
+            } : entry;
+            if (!matcher.Matches(notice, Principal, service))
                 continue;
-            }
 
+            // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
+            string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
+            EventEnvelope envelope = EstateService.Envelope(journal, notice, Principal) with
+            {
+                Occurrence = journal.Name("remote-occurrence", identity),
+                ProjectionItem = notice.ProjectionItem,
+                PredecessorKey = notice.PredecessorKey,
+            };
             if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
+            else if (!closesAsk) readableLiveCount++;
             delivered.Add(envelope);
         }
+    }
 
-        // For a connected device, only entries the stream could send can start a new catch-up interval.
-        if (readableLiveCount > pageSize)
-        {
-            remoteCatchUpThrough = entries[^1].Position;
-            catchUpCount = delivered.Count;
-        }
-
-        return new EventBatch(delivered) { RemoteCatchUpCount = catchUpCount };
+    private EventBatch ResetAtHead()
+    {
+        Interlocked.Exchange(ref position, journal.Head);
+        return new EventBatch([], Reset: true);
     }
 }
 

@@ -98,14 +98,18 @@ versions show notifications is recorded per version as a qualification; none is 
 
 Remote follows the local-network stream for the signed device's principal and the categories you choose
 in **Preferences and access**. The runtime applies communication settings and quiet hours, coalesces
-by subject within two minutes, and keeps at most three asks in a delivery. The phone's system alert
+by notice subject, kind and category within two minutes, and keeps at most three asks in a delivery. The phone's system alert
 contains generic text and an opaque event key. Opening it checks your current access and reads the event.
 The app needs permission from the phone's operating system to show system alerts. Delivery depends on
 the running app and the local connection. Open Remote and refresh Attention for current state.
 
 Live notice admission is shared across a person's devices. Each device catches up independently at
-up to 32 older occurrences per second without using that shared live allowance. Live notices go first.
-Catch-up delivers the latest state for each subject and skips notices the history clears or acknowledges.
+up to 32 older occurrences per second. Live notices go first. Each device has its own catch-up allowance of
+12 ordinary and 60 breakthrough notices per rolling two minutes, with one slot in each lane kept for
+notices other than asks. Catch-up summarizes excess history by category and releases it from the stream.
+Open Attention to see the current state.
+Catch-up delivers the latest state for each notice and skips notices the history clears or acknowledges.
+Each notice keeps its journal identity when another notice on the same record shares its category.
 
 Off-network wakes are planned for `REMOTE-08`.
 

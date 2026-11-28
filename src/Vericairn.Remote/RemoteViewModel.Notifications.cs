@@ -112,6 +112,22 @@ public sealed partial class RemoteViewModel
         SignOutCommand.NotifyCanExecuteChanged();
     }
 
+    private static string FormatNotificationBacklog(RemoteNotificationBacklog backlog)
+    {
+        var counts = EventVocabulary.Categories.Where(category => backlog.CatchUp?.GetValueOrDefault(category) > 0)
+            .Select(category => (Category: category.Replace('-', ' '), Count: backlog.CatchUp![category])).ToArray();
+        long waiting = (long)backlog.Ordinary + backlog.Breakthrough - counts.Sum(item => (long)item.Count);
+        string live = waiting switch
+        {
+            <= 0 => string.Empty,
+            1 => "1 more notification was held at the delivery limit.",
+            _ => $"{waiting} more notifications were held at the delivery limit.",
+        };
+        if (counts.Length == 0) return live;
+        string details = string.Join(", ", counts.Select(item => $"{item.Count} {item.Category}"));
+        return $"Catch-up summarized {details}. Open Attention for current state. {live}".TrimEnd();
+    }
+
     private void ChangeNotificationAccount()
     {
         StopNotifications();
@@ -294,13 +310,7 @@ public sealed partial class RemoteViewModel
                     if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
                     if (item.NotificationBacklog is { } backlog)
                     {
-                        long count = (long)backlog.Ordinary + backlog.Breakthrough;
-                        backlogMessage = count switch
-                        {
-                            0 => string.Empty,
-                            1 => "1 more notification was held at the delivery limit.",
-                            _ => $"{count} more notifications were held at the delivery limit.",
-                        };
+                        backlogMessage = FormatNotificationBacklog(backlog);
                     }
 
                     ReportDelivery(deliveryUnavailable

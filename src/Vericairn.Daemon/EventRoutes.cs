@@ -381,28 +381,31 @@ internal static class EventRoutes
                     }
                 }
 
+                // All initial pages share the receipt interval of the supplied checkpoint.
+                bool drained = delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen;
+                bool advance = false;
+                if (drained)
+                {
+                    bool scannedHistory = batch.Events.Take(batch.RemoteCatchUpCount).Any(envelope => envelope.Category is not null);
+                    advance = deliveredSinceCheckpoint || wasHolding || scannedHistory;
+                    if (advance) checkpoint = subscription.Cursor;
+                    deliveredSinceCheckpoint = false;
+                }
+
                 if (backlog is not null)
                 {
                     await WriteAsync(response, Backlog(checkpoint, backlog), end.Token).ConfigureAwait(false);
-                    backlogAnnounced = true;
+                    // Catch-up summaries describe notices released at the limit, so draining doesn't clear them.
+                    backlogAnnounced = (long)backlog.Ordinary + backlog.Breakthrough > (backlog.CatchUp?.Values.Sum() ?? 0);
                 }
-
-                // All initial pages share the receipt interval of the supplied checkpoint.
-                if (delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen)
+                else if (drained && backlogAnnounced)
                 {
-                    bool scannedHistory = batch.Events.Take(batch.RemoteCatchUpCount).Any(envelope => envelope.Category is not null);
-                    bool advance = deliveredSinceCheckpoint || wasHolding || scannedHistory;
-                    if (advance) checkpoint = subscription.Cursor;
-                    if (backlogAnnounced && backlog is null)
-                    {
-                        await WriteAsync(response, Backlog(checkpoint, new(0, 0)), end.Token).ConfigureAwait(false);
-                        backlogAnnounced = false;
-                    }
-                    else if (advance)
-                    {
-                        await WriteAsync(response, "id: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
-                    }
-                    deliveredSinceCheckpoint = false;
+                    await WriteAsync(response, Backlog(checkpoint, new(0, 0)), end.Token).ConfigureAwait(false);
+                    backlogAnnounced = false;
+                }
+                else if (advance)
+                {
+                    await WriteAsync(response, "id: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
                 }
 
                 TimeSpan untilKeepAlive = nextKeepAlive - DateTimeOffset.UtcNow;

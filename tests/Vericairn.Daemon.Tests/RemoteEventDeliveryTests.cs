@@ -457,37 +457,28 @@ public sealed class RemoteEventDeliveryTests
         var catchingUp = new RemoteEventDelivery(rate, "catching-up");
         var otherCatchUp = new RemoteEventDelivery(rate, "other-catch-up");
         CommunicationProfile profile = Profile();
-        // Different subjects keep the entire history eligible for catch-up.
         EventEnvelope[] history = Enumerable.Range(0, 300)
-            .Select(i => Event("old-" + i, "information")).ToArray();
+            .Select(i => Event("old-" + i, "incident")).ToArray();
         for (int i = 0; i < history.Length; i++)
             Assert.Equal([history[i]], live.Advance([history[i]], profile, Midnight.AddMinutes(2 * i), _ => true));
 
         DateTimeOffset opened = Midnight.AddMinutes(2 * history.Length);
-        var received = new List<EventEnvelope>();
+        EventEnvelope firstLive = Event("live-first", "incident");
         int page = RemoteEventDelivery.CatchUpPerPass;
-        for (int n = 0; n < 60; n++)
-        {
-            DateTimeOffset now = opened.AddSeconds(30 * n);
-            EventEnvelope notice = Event("live-" + n, "information");
-            EventEnvelope[] arrivals = n == 0 ? [..history, notice] : [notice];
-            // Run the catching-up stream first. It must put the new notice ahead of replay on its own stream
-            // and leave the full live allowance available to the other stream.
-            var batch = catchingUp.Advance(arrivals, profile, now, _ => true, n == 0 ? history.Length : 0);
-            Assert.Equal(notice, batch[0]);
-            Assert.Equal(history.Skip(n * page).Take(page), batch.Skip(1));
-            received.AddRange(batch.Skip(1));
-            Assert.Equal([notice], live.Advance([notice], profile, now, _ => true));
-            if (n == 0)
-            {
-                Assert.Equal(history.Take(page), otherCatchUp.Advance(history, profile, now, _ => true, history.Length));
-                var reopened = new RemoteEventDelivery(rate, "catching-up");
-                Assert.Empty(reopened.Advance(history, profile, now, _ => true, history.Length));
-                Assert.Equal(now + RemoteEventDelivery.CatchUpGap, reopened.NextDelivery);
-            }
-        }
+        Assert.Equal([firstLive, ..history.Take(page)],
+            catchingUp.Advance([..history, firstLive], profile, opened, _ => true, history.Length));
+        Assert.Equal([firstLive], live.Advance([firstLive], profile, opened, _ => true));
+        Assert.Equal(history.Take(page), otherCatchUp.Advance(history, profile, opened, _ => true, history.Length));
+        var reopened = new RemoteEventDelivery(rate, "catching-up");
+        Assert.Empty(reopened.Advance(history, profile, opened, _ => true, history.Length));
+        Assert.Equal(opened + RemoteEventDelivery.CatchUpGap, reopened.NextDelivery);
 
-        Assert.Equal(history, received);
+        DateTimeOffset next = opened + RemoteEventDelivery.CatchUpGap;
+        EventEnvelope secondLive = Event("live-second", "incident");
+        int allowance = RemoteNoticeRate.BreakthroughsPerWindow;
+        Assert.Equal([secondLive, ..history[page..allowance]], catchingUp.Advance([secondLive], profile, next, _ => true));
+        Assert.Equal([secondLive], live.Advance([secondLive], profile, next, _ => true));
+        Assert.Equal(history.Length - allowance, catchingUp.Summary?.Breakthrough);
         Assert.False(catchingUp.Holding);
     }
 
@@ -548,22 +539,18 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(1_140, admitted.Count);
         var resumed = new RemoteEventDelivery(rate, device);
         DateTimeOffset reconnect = Midnight.AddMinutes(190);
-        int page = RemoteEventDelivery.CatchUpPerPass;
-        var replayed = new List<EventEnvelope>();
-        for (int offset = 0; offset < journal.Count; offset += page)
+        var replayed = resumed.Advance(journal, profile, reconnect, _ => true, journal.Count);
+        if (firstStillLive) first.Advance([], profile, reconnect, _ => true);
+        Assert.Equal(journal.Take(RemoteNoticeRate.NoticesPerWindow), replayed);
+        for (int pass = 1; resumed.Holding; pass++)
         {
-            DateTimeOffset now = reconnect.AddSeconds(offset / page);
-            IReadOnlyList<EventEnvelope> replay = resumed.Advance(offset == 0 ? journal : [], profile, now, _ => true,
-                offset == 0 ? journal.Count : 0);
-            if (firstStillLive) first.Advance([], profile, now, _ => true);
-            Assert.InRange(replay.Count, 1, page);
-            replayed.AddRange(replay);
-            if (resumed.Holding)
-                Assert.Empty(resumed.Advance([], profile, now.AddMilliseconds(999), _ => true));
+            Assert.InRange(pass, 1, 2);
+            Assert.Equal(reconnect, resumed.NextDelivery);
+            Assert.Empty(resumed.Advance([], profile, reconnect, _ => true));
         }
-        Assert.Equal(journal, replayed);
-        Assert.All(admitted, notice => Assert.Contains(notice, replayed));
+        Assert.Equal(journal.Count - replayed.Count, resumed.Summary?.Ordinary);
         Assert.False(resumed.Holding);
+        Assert.Empty(resumed.Advance([], profile, reconnect.AddMinutes(2), _ => true));
     }
 
     [Theory]
@@ -581,21 +568,24 @@ public sealed class RemoteEventDeliveryTests
         foreach (RemoteEventDelivery stream in streams)
             Assert.Equal([before], stream.Advance([before], profile, Midnight.AddSeconds(-1), _ => true));
 
+        int allowance = category == "incident" ? RemoteNoticeRate.BreakthroughsPerWindow : RemoteNoticeRate.NoticesPerWindow;
         int page = RemoteEventDelivery.CatchUpPerPass;
-        for (int offset = 0; offset < burst.Length; offset += page)
+        for (int offset = 0; offset < allowance; offset += page)
         {
-            int seconds = offset / page;
-            DateTimeOffset now = Midnight.AddSeconds(seconds);
+            DateTimeOffset now = Midnight.AddSeconds(offset / page);
             foreach (RemoteEventDelivery stream in streams)
             {
-                EventEnvelope live = Event("live-" + seconds, category);
+                EventEnvelope live = Event("live-" + offset, category);
                 EventEnvelope[] arrivals = offset == 0 ? [..burst, live] : [live];
                 var delivered = stream.Advance(arrivals, profile, now, _ => true, offset == 0 ? burst.Length : 0);
-                Assert.Equal([live, ..burst.Skip(offset).Take(page)], delivered);
-                Assert.Equal(offset + page < burst.Length, stream.Holding);
+                Assert.Equal([live, ..burst.Take(allowance).Skip(offset).Take(page)], delivered);
+                Assert.Equal(offset + page < allowance, stream.Holding);
+                if (!stream.Holding)
+                    Assert.Equal(burst.Length - allowance, stream.Summary?.CatchUp?[category]);
             }
         }
-        Assert.All(burst, item => Assert.True(rate.IsAdmitted(item)));
+        Assert.All(burst.Take(allowance), item => Assert.True(rate.IsAdmitted(item)));
+        Assert.All(burst.Skip(allowance), item => Assert.False(rate.IsAdmitted(item)));
     }
 
     [Fact]
@@ -640,8 +630,10 @@ public sealed class RemoteEventDeliveryTests
             Assert.Equal([live], incidentsOnly.Advance([live], profile, rotation.AddSeconds(-1), _ => true));
         }
 
-        int page = RemoteEventDelivery.CatchUpPerPass;
-        Assert.Equal(history.Take(page), resumed.Advance(history, profile, rotation, _ => true, history.Length));
+        int allowance = RemoteNoticeRate.NoticesPerWindow;
+        Assert.Equal(history.Take(allowance), resumed.Advance(history, profile, rotation, _ => true, history.Length));
+        Assert.Equal(history.Length - allowance, resumed.Summary?.CatchUp?["information"]);
+        Assert.False(resumed.Holding);
 
         if (narrowPeer)
         {
@@ -650,9 +642,9 @@ public sealed class RemoteEventDeliveryTests
             Assert.Equal([live], reopened.Advance([live], profile, rotation.AddSeconds(1), _ => true));
         }
 
-        Assert.Equal(history.Skip(page), resumed.Advance([], profile, rotation.AddSeconds(1), _ => true));
-        Assert.False(resumed.Holding);
-        Assert.All(history, notice => Assert.True(rate.IsAdmitted(notice)));
+        Assert.Empty(resumed.Advance([], profile, rotation.AddSeconds(1), _ => true));
+        Assert.All(history.Take(allowance), notice => Assert.True(rate.IsAdmitted(notice)));
+        Assert.All(history.Skip(allowance), notice => Assert.False(rate.IsAdmitted(notice)));
     }
 
     [Theory]
@@ -688,12 +680,62 @@ public sealed class RemoteEventDeliveryTests
         var delivery = new RemoteEventDelivery();
         var quiet = Profile() with { QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")]) };
         EventEnvelope old = Event("old", "information", "shared");
-        EventEnvelope live = Event("live", "incident", "shared");
+        EventEnvelope live = old with { Key = "live", Change = "changed" };
 
         Assert.Empty(delivery.Advance([old], quiet, Midnight, _ => true, catchUpCount: 1));
         Assert.True(delivery.Holding);
-        Assert.Equal([live], delivery.Advance([live], quiet, Midnight.AddSeconds(1), _ => true));
-        Assert.Empty(delivery.Advance([], quiet, Midnight.AddHours(1), _ => true));
+        Assert.Empty(delivery.Advance([live], quiet, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal([live], delivery.Advance([], quiet, Midnight.AddHours(1), _ => true));
+        Assert.False(delivery.Holding);
+    }
+
+    [Theory]
+    [InlineData("incident", "attention", "information", false)]
+    [InlineData("incident", "attention", "information", true)]
+    [InlineData("incident", "attention", "blocked", false)]
+    [InlineData("uncertain-effect", "attention", "blocked", false)]
+    [InlineData("decision-needed", "attention", "information", false)]
+    [InlineData("incident", "run", "incident", false)]
+    public void AReturningDeviceReceivesDistinctNoticesOnOneRecord(string first, string otherKind, string second, bool quietHours)
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        if (quietHours)
+            profile = profile with { QuietHours = new("UTC", [new(["mon"], "00:00", "08:00")]) };
+        EventEnvelope initial = Event("initial", first, "shared");
+        EventEnvelope other = Event("other", second, "shared", kind: otherKind);
+        DateTimeOffset reconnect = Midnight.AddMinutes(2);
+
+        Assert.Equal(quietHours ? [initial] : new[] { initial, other },
+            delivery.Advance([initial, other], profile, reconnect, _ => true, catchUpCount: 2));
+        Assert.Equal(quietHours, delivery.Holding);
+        if (quietHours)
+            Assert.Equal([other], delivery.Advance([], profile, Midnight.AddHours(8), _ => true));
+        Assert.False(delivery.Holding);
+    }
+
+    [Theory]
+    [InlineData("raised", "information", 1, "attention")]
+    [InlineData("cleared", "information", 1, "attention")]
+    [InlineData("cleared", null, 0, "attention")]
+    [InlineData("acknowledged", "failed-check", 1, "run")]
+    public void AWaitingLiveFailureSurvivesOtherNoticesAndTheirResolution(
+        string change, string? category, int catchUpCount, string kind)
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] fill = Enumerable.Range(0, RemoteNoticeRate.NoticesPerWindow)
+            .Select(index => Event("fill-" + index, "failed-check")).ToArray();
+        EventEnvelope waiting = Event("still-waiting", "failed-check", "shared");
+        Assert.Equal(fill, delivery.Advance(fill, profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([waiting], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.True(delivery.Holding);
+
+        EventEnvelope other = Event("other", "information", "shared", kind: kind) with { Change = change, Category = category };
+        Assert.Equal(change == "raised" ? [other] : Array.Empty<EventEnvelope>(),
+            delivery.Advance([other], profile, Midnight.AddSeconds(2), _ => true, catchUpCount));
+
+        Assert.Equal([waiting], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
         Assert.False(delivery.Holding);
     }
 
@@ -709,7 +751,7 @@ public sealed class RemoteEventDeliveryTests
         EventEnvelope admitted = Event("cond", "failed-check");
         EventEnvelope resolved = admitted with { Change = resolution };
         EventEnvelope unadmitted = Event("other", "failed-check");
-        EventEnvelope otherResolved = unadmitted with { Change = resolution, Category = null };
+        EventEnvelope otherResolved = unadmitted with { Change = resolution };
 
         Assert.Equal([admitted], live.Advance([admitted], profile, Midnight, _ => true));
         Assert.Empty(live.Advance([resolved], profile, Midnight.AddSeconds(10), _ => true));

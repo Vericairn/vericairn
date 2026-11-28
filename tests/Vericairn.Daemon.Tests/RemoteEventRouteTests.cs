@@ -240,14 +240,14 @@ public sealed class RemoteEventRouteTests
         await using var fixture = new DeliveryRoute();
         AuthenticatedDevice tablet = fixture.AddDevice();
         string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
-        PendingEvent[] neverAdmitted = Enumerable.Range(0, RemoteEventDelivery.CatchUpPerPass + 1).Select(n => fixture.Notice("failed-check", 'a') with
+        PendingEvent[] neverAdmitted = Enumerable.Range(0, RemoteEventDelivery.CatchUpPerPass + 1).Select(n => fixture.Notice("incident", 'a') with
         {
             Key = "sha256:" + n.ToString("x64", CultureInfo.InvariantCulture),
             Subject = new("notice", n.ToString(CultureInfo.InvariantCulture)),
         }).ToArray();
         fixture.Append(neverAdmitted);
 
-        await using (var live = new EventFollower(token => fixture.FollowAsync(["information"], token)))
+        await using (var live = new EventFollower(token => fixture.FollowAsync(["incident"], token)))
         {
             Assert.False((await live.NextAsync()).Reset);
             TaskCompletionSource timer = TestTiming.Signal();
@@ -256,13 +256,13 @@ public sealed class RemoteEventRouteTests
             {
                 if (due == RemoteEventDelivery.CatchUpGap && !timer.TrySetResult()) timerAfterLive.TrySetResult();
             };
-            await using var resumed = new EventFollower(token => fixture.FollowAsync(["failed-check", "information"], token, checkpoint, fromDevice: tablet));
+            await using var resumed = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint, fromDevice: tablet));
             Assert.Equal(checkpoint, (await resumed.NextAsync()).Cursor);
             foreach (PendingEvent historical in neverAdmitted.SkipLast(1))
                 Assert.Equal(historical.Key, (await resumed.NextEventAsync()).Key);
             await timer.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
 
-            PendingEvent notice = fixture.Notice("information", 'b');
+            PendingEvent notice = fixture.Notice("incident", 'b');
             fixture.Append(notice);
             Assert.Equal(notice.Key, (await live.NextEventAsync()).Key);
             Assert.Equal(notice.Key, (await resumed.NextEventAsync()).Key);
@@ -274,7 +274,7 @@ public sealed class RemoteEventRouteTests
 
         // A device following alone can still get an initial admission for older notices.
         fixture.Time.Advance(RemoteNoticeRate.Window);
-        await using var alone = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint, fromDevice: tablet));
+        await using var alone = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint, fromDevice: tablet));
         Assert.Equal(neverAdmitted[0].Key, (await alone.NextEventAsync()).Key);
     }
 
@@ -303,25 +303,73 @@ public sealed class RemoteEventRouteTests
         DateTimeOffset appendedAt = fixture.Time.GetUtcNow();
         fixture.Append(burst);
 
+        int allowance = RemoteNoticeRate.BreakthroughsPerWindow;
         int received = 0;
-        foreach (PendingEvent[] pass in burst.Chunk(RemoteEventDelivery.CatchUpPerPass))
+        foreach (PendingEvent[] pass in burst.Take(allowance).Chunk(RemoteEventDelivery.CatchUpPerPass))
         {
             foreach (EventFollower follower in followers)
                 foreach (PendingEvent notice in pass)
                     Assert.Equal(notice.Key, (await follower.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
 
             received += pass.Length;
-            if (received == burst.Length) break;
+            if (received == allowance) break;
             foreach (EventFollower _ in followers)
                 await timers.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
             fixture.Time.Advance(RemoteEventDelivery.CatchUpGap);
         }
 
-        Assert.Equal(appendedAt + TimeSpan.FromSeconds(9), fixture.Time.GetUtcNow());
+        foreach (EventFollower follower in followers)
+        {
+            EventStreamItem summary = await follower.NextAsync();
+            Assert.Equal(burst.Length - allowance, summary.NotificationBacklog?.CatchUp?["incident"]);
+            Assert.NotEqual(follower.Received[0].Cursor, summary.Cursor);
+        }
+        Assert.Equal(appendedAt + RemoteEventDelivery.CatchUpGap, fixture.Time.GetUtcNow());
         PendingEvent live = fixture.Notice("incident", 'a');
         fixture.Append(live);
         foreach (EventFollower follower in followers)
             Assert.Equal(live.Key, (await follower.NextEventAsync()).Key);
+    }
+
+    [Theory]
+    [InlineData(256, "failed-check", 12)]
+    [InlineData(257, "failed-check", 12)]
+    [InlineData(256, "incident", 60)]
+    [InlineData(257, "incident", 60)]
+    public async Task AConnectedBurstUsesTheSameAllowanceOnEitherSideOfAReadablePage(int count, string category, int allowance)
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var phone = new EventFollower(token => fixture.FollowAsync([category], token));
+        string checkpoint = (await phone.NextAsync()).Cursor;
+        Assert.False((await phone.NextAsync()).DeliveryUnavailable);
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), (await phone.NextAsync()).NotificationBacklog);
+
+        var pace = TestTiming.Signal();
+        fixture.Time.TimerCreated = due => { if (due == RemoteEventDelivery.CatchUpGap) pace.TrySetResult(); };
+        PendingEvent[] burst = fixture.Burst(category, count);
+        fixture.Append(burst);
+        for (int i = 0; i < allowance; i++)
+        {
+            if (count == 257 && i == RemoteEventDelivery.CatchUpPerPass)
+            {
+                await pace.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                fixture.Time.Advance(RemoteEventDelivery.CatchUpGap);
+            }
+            Assert.Equal(burst[i].Key, (await phone.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+        }
+
+        EventStreamItem summarized = await phone.NextAsync().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Null(summarized.Event);
+        RemoteNotificationBacklog backlog = Assert.IsType<RemoteNotificationBacklog>(summarized.NotificationBacklog);
+        Assert.Equal(category == "incident" ? 0 : count - allowance, backlog.Ordinary);
+        Assert.Equal(category == "incident" ? count - allowance : 0, backlog.Breakthrough);
+        if (count == 256)
+            Assert.Equal(checkpoint, summarized.Cursor);
+        else
+        {
+            Assert.NotEqual(checkpoint, summarized.Cursor);
+            Assert.Equal(count - allowance, backlog.CatchUp?[category]);
+        }
     }
 
     [Fact]
@@ -378,23 +426,91 @@ public sealed class RemoteEventRouteTests
         await using var fixture = new DeliveryRoute();
         string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
         PendingEvent raised = fixture.Notice("information", 'a') with { Subject = new("notice", "resolved") };
-        PendingEvent recategorized = fixture.Notice("information", 'b') with { Subject = new("notice", "recategorized") };
-        PendingEvent updated = fixture.Notice("information", 'c') with { Subject = new("notice", "updated") };
-        PendingEvent latest = updated with { Key = fixture.Notice("information", 'd').Key, Change = "changed" };
-        PendingEvent recovered = fixture.Notice("information", 'e') with { Subject = new("notice", "recovered") };
-        PendingEvent successor = recategorized with { Kind = "run", Change = "changed", Category = "incident" };
-        fixture.Append(raised, recategorized, updated, recovered);
-        fixture.Append(fixture.Burst("incident", 256));
-        await using var live = new EventFollower(token => fixture.FollowAsync(["incident"], token, kind: "run"));
-        Assert.False((await live.NextAsync()).Reset);
-        fixture.Append(raised with { Change = "acknowledged", Category = null }, successor,
-            recovered with { Change = "changed", Category = null }, hasCurrentState ? latest : latest with { Change = "cleared" });
-        Assert.Equal(successor.Key, (await live.NextEventAsync()).Key);
+        PendingEvent updated = fixture.Notice("information", 'b') with { Subject = new("notice", "updated") };
+        PendingEvent latest = updated with { Key = fixture.Notice("information", 'c').Key, Change = "changed" };
+        fixture.Append(raised, updated);
+        fixture.Append(fixture.Burst("incident", 1_024));
+        fixture.Append(raised with { Change = "acknowledged" }, hasCurrentState ? latest : latest with { Change = "cleared" });
 
         await using var resumed = new EventFollower(token => fixture.FollowAsync(["information"], token, checkpoint, kind: "attention"));
         Assert.Equal(checkpoint, (await resumed.NextAsync()).Cursor);
         Assert.False((await resumed.NextAsync()).DeliveryUnavailable);
         if (hasCurrentState) Assert.Equal(latest.Key, (await resumed.NextAsync()).Event?.Key);
+        EventStreamItem drained = await resumed.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), drained.NotificationBacklog);
+        Assert.NotEqual(checkpoint, drained.Cursor);
+    }
+
+    [Fact]
+    public async Task SameCategoryProjectionItemsOnOneRecordRemainIndependent()
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent failed = fixture.Notice("failed-check", 'a');
+        PendingEvent unknown = fixture.Notice("failed-check", 'b');
+        string projection = "attention:" + fixture.Estate.OperatorId + "\n";
+        failed = failed with { ProjectionItem = projection + "failed-check:" + failed.Subject.Type + ":" + failed.Subject.Id };
+        unknown = unknown with { ProjectionItem = projection + "unknown-check:" + unknown.Subject.Type + ":" + unknown.Subject.Id };
+        PendingEvent latest = failed with { Key = fixture.Notice("failed-check", 'c').Key, Change = "changed" };
+        fixture.Append(failed, unknown, latest);
+
+        await using var resumed = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint));
+        Assert.Equal(unknown.Key, (await resumed.NextEventAsync(timeout: TimeSpan.FromSeconds(5))).Key);
+        Assert.Equal(latest.Key, (await resumed.NextEventAsync(timeout: TimeSpan.FromSeconds(5))).Key);
+    }
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("cleared")]
+    public async Task LegacyHistoryStillRecognizesItsExactJournalSuccessor(string change)
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent legacy = fixture.Notice("failed-check", 'a');
+        PendingEvent independent = fixture.Notice("failed-check", 'b') with { ProjectionItem = "unknown-check" };
+        PendingEvent successor = fixture.Notice("failed-check", 'c') with
+        {
+            Change = change,
+            ProjectionItem = "failed-check",
+            PredecessorKey = legacy.Key,
+        };
+        fixture.Append(legacy, independent, successor);
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint));
+
+        Assert.Equal(independent.Key, (await phone.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+        if (change == "changed")
+            Assert.Equal(successor.Key, (await phone.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+        EventStreamItem next = await phone.NextAsync();
+        Assert.Null(next.Event);
+        Assert.NotEqual(checkpoint, next.Cursor);
+    }
+
+    [Theory]
+    [InlineData("blocked", "raised")]
+    [InlineData("information", "changed")]
+    [InlineData("information", "cleared")]
+    public async Task AnIncidentOnlySubscriptionCanReconnectWithoutSkippingTheIncident(string otherCategory, string change)
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent incident = fixture.Notice("incident", 'a');
+        PendingEvent other = fixture.Notice(otherCategory, 'b') with { Change = change };
+        fixture.Append(incident, other);
+
+        // A disconnect before the checkpoint advances must leave the incident available for replay.
+        await using (var first = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint)))
+        {
+            Assert.Equal(checkpoint, (await first.NextAsync()).Cursor);
+            Assert.False((await first.NextAsync()).DeliveryUnavailable);
+            EventStreamItem delivered = await first.NextAsync();
+            Assert.Equal(incident.Key, delivered.Event?.Key);
+            Assert.Equal(checkpoint, delivered.Cursor);
+        }
+
+        await using var resumed = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint));
+        Assert.Equal(checkpoint, (await resumed.NextAsync()).Cursor);
+        Assert.False((await resumed.NextAsync()).DeliveryUnavailable);
+        Assert.Equal(incident.Key, (await resumed.NextAsync()).Event?.Key);
         EventStreamItem drained = await resumed.NextAsync();
         Assert.Equal(new RemoteNotificationBacklog(0, 0), drained.NotificationBacklog);
         Assert.NotEqual(checkpoint, drained.Cursor);
