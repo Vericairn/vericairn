@@ -89,6 +89,22 @@ public sealed class TestEstate : IDisposable
         File.WriteAllBytes(path, Canonical.CanonicalJson.SerializePrettyUtf8(document.RootElement));
     }
 
+    /// <summary>Admits a fixture file key in the scratch runtime home without opening a runtime or creating a live store.</summary>
+    public StoreSigner AdmitFileSigner(string? principal = null, StoreSigner? issuer = null)
+    {
+        principal ??= OperatorId;
+        string id = Ulid.NewUlid(Clock).Value;
+        var store = new FileKeyStore(VericairnHome.Path());
+        string key = RecordSigning.EncodePublicKey(store.Create(id));
+        var signer = new StoreSigner(store, id);
+        string deviceBody = DeviceRecords.Body(principal, "Upgrade test device", VericairnHome.Platform(),
+            store.Kind, key, ["embedded"], RecordFormat).ToJsonString();
+        RecordEnvelope device = Add("device", principal, deviceBody, id: id, signer: signer);
+        string admission = JsonSerializer.Serialize(new { principal, status = "admitted", note = "The test key may sign." });
+        Add("admission", OperatorId, admission, subject: device.Reference, signer: issuer ?? signer);
+        return signer;
+    }
+
     public void WriteFile(string relativePath, string content)
     {
         string path = Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
