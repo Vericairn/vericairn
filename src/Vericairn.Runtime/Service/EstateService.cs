@@ -1700,6 +1700,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refuse("The reviewed active goal status changed. Read it again before requesting a pause.");
             }
 
+            if (request.ExpectedActiveStatusHash is not null && session.Manifest.RecordFormat < 3)
+            {
+                return WriteOutcome.Fail(new("unsupported", "A reviewed pause requires record format 3 to retain the active status it was reviewed against.", []));
+            }
+
             bool ended = status == "achieved" || GoalRules.Ended.IndexOf(status) >= 0;
             string? refusal = action switch
             {
@@ -1742,7 +1747,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 _ => ("abandoned", "Stopped by its sponsor."),
             };
             var body = new JsonObject { ["status"] = next, ["note"] = string.IsNullOrWhiteSpace(request.Note) ? note : request.Note };
-            if (request.ExpectedActiveStatusHash is { } activeStatus && session.Manifest.RecordFormat >= 3)
+            if (request.ExpectedActiveStatusHash is { } activeStatus)
                 body["activeStatusHash"] = activeStatus;
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             outcome = WriteLocked(new RecordDraft("goal-status", request.By, document.RootElement, current.Reference), model);

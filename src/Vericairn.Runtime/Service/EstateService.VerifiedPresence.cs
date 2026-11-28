@@ -15,9 +15,12 @@ public sealed partial class EstateService
     /// <summary>Whether the draft records a judgment for which the runtime checks signer presence.</summary>
     internal static bool IsPresenceJudgment(RecordDraft draft) =>
         draft.Type is "decision" or "acceptance" or "review" or "document-review" or "operator-request-close" or RunStopRecord
-        || ReviewedPause(draft)
+        || PinnedPause(draft)
         || draft.Type == "result" && draft.Body.ValueKind == JsonValueKind.Object
             && draft.Body.TryGetProperty("decision", out JsonElement decision) && decision.ValueKind == JsonValueKind.Object;
+
+    private static bool PinnedPause(RecordDraft draft) =>
+        ReviewedPause(draft) && BodyText(draft, "activeStatusHash") is not null;
 
     private Problem? RecordPresenceRefusal(EstateModel model, RecordDraft draft, string? signer)
     {
@@ -40,7 +43,7 @@ public sealed partial class EstateService
     private bool RequiresVerifiedPresence(EstateModel model, RecordDraft draft, string? signer)
     {
         if (!IsPresenceJudgment(draft)) return false;
-        if (draft.Type == RunStopRecord || ReviewedPause(draft) && BodyText(draft, "activeStatusHash") is not null) return true;
+        if (draft.Type == RunStopRecord || PinnedPause(draft)) return true;
 
         // Agents can review evidence and record their assigned flow steps under their own authority.
         if (draft.Type is not ("decision" or "acceptance") && !GoalRules.IsPerson(model, draft.By)) return false;
