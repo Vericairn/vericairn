@@ -397,7 +397,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             var rows = new List<RecordResponse>();
             if (runMcpTicket.Value is string ticket && (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound
                 || RunMcpBinding.BriefOnly(bound.Run))) return rows;
-            foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => !McpWithholds(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
+            foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => McpCanServe(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 using JsonDocument document = JsonDocument.Parse(session.LoadedFile(record.ExpectedPath)?.Bytes ?? []);
                 rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone()));
