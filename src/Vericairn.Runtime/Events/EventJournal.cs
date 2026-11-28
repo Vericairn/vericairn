@@ -46,7 +46,7 @@ internal sealed class EventJournal : IDisposable
 {
     internal const string FileName = "events.db";
     internal const string KeyFileName = "events.key";
-    internal const int DefaultCapacity = 100_000;
+    internal const int DefaultCapacity = EventVocabulary.JournalCapacity;
     internal static readonly TimeSpan DefaultRetention = TimeSpan.FromDays(7);
 
     private const string JournalFormat = "vericairn.event-journal/1";

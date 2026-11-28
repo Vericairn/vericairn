@@ -99,6 +99,16 @@ public interface IRemoteConnections
     /// <summary>Binds the system alert to its pairing and remembers which occurrences have already alerted.</summary>
     void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent) { }
 
+    /// <summary>Restores every posted journal occurrence that can still replay from the pairing's current checkpoint.</summary>
+    IReadOnlyList<RemoteNotificationReceipt> LoadPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, out bool reset)
+    {
+        reset = false;
+        return [];
+    }
+
+    /// <summary>Remembers an occurrence in the pairing's replay interval. The first receipt replaces the previous interval.</summary>
+    void RememberPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, RemoteNotificationReceipt receipt, bool first) { }
+
     /// <summary>Whether this exact pairing received the latest posted system alert.</summary>
     bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) => false;
 

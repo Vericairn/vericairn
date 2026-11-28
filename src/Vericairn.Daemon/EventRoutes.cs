@@ -234,7 +234,7 @@ internal static class EventRoutes
         host.EventStreamOpened?.Invoke();
         if (AcceptsStream(context.Request))
         {
-            await StreamAsync(context, host, subscription, signed: device is not null, remote ? device : null).ConfigureAwait(false);
+            await StreamAsync(context, host, subscription, signed: device is not null, remote ? device : null, after).ConfigureAwait(false);
             return Results.Empty;
         }
 
@@ -281,7 +281,7 @@ internal static class EventRoutes
         }
     }
 
-    private static async Task StreamAsync(HttpContext context, DaemonHost host, EventSubscription subscription, bool signed, AuthenticatedDevice? remote)
+    private static async Task StreamAsync(HttpContext context, DaemonHost host, EventSubscription subscription, bool signed, AuthenticatedDevice? remote, string? after)
     {
         HttpResponse response = context.Response;
         response.StatusCode = StatusCodes.Status200OK;
@@ -294,13 +294,15 @@ internal static class EventRoutes
         try
         {
             // The opening message carries where the stream starts, so a client that sees no event before a drop still resumes there.
-            string checkpoint = subscription.Cursor;
+            // A validated Remote resume keeps the receipt interval identified by the cursor it supplied.
+            string checkpoint = remote is not null && !subscription.Reset && after is not null ? after : subscription.Cursor;
             await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
-            RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate);
+            RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate, remote.Identity);
             QuietHoursSetting? lastQuietHours = null;
             bool? deliveryUnavailable = null;
             // A resumed client can still show a summary from its previous stream.
             bool backlogAnnounced = delivery is not null;
+            bool deliveredSinceCheckpoint = false;
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
@@ -320,8 +322,9 @@ internal static class EventRoutes
                 if (batch.Reset)
                 {
                     checkpoint = subscription.Cursor;
-                    if (remote is not null) delivery = new(host.RemoteNoticeRate);
+                    if (remote is not null) delivery = new(host.RemoteNoticeRate, remote.Identity);
                     backlogAnnounced = false;
+                    deliveredSinceCheckpoint = false;
                     await WriteAsync(response, Reset(checkpoint), end.Token).ConfigureAwait(false);
                     continue;
                 }
@@ -366,6 +369,8 @@ internal static class EventRoutes
                     await WriteAsync(response, text.ToString(), end.Token).ConfigureAwait(false);
                     if (delivery is not null)
                     {
+                        delivery.ConfirmDelivered(events);
+                        deliveredSinceCheckpoint = true;
                         foreach (EventEnvelope item in events)
                         {
                             if (item.Change == "raised")
@@ -380,18 +385,21 @@ internal static class EventRoutes
                     backlogAnnounced = true;
                 }
 
-                if (delivery is not null && !delivery.Holding)
+                // All initial pages share the receipt interval of the supplied checkpoint.
+                if (delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen)
                 {
-                    checkpoint = subscription.Cursor;
+                    bool advance = deliveredSinceCheckpoint || wasHolding;
+                    if (advance) checkpoint = subscription.Cursor;
                     if (backlogAnnounced && backlog is null)
                     {
                         await WriteAsync(response, Backlog(checkpoint, new(0, 0)), end.Token).ConfigureAwait(false);
                         backlogAnnounced = false;
                     }
-                    else if (events.Count > 0 || wasHolding)
+                    else if (advance)
                     {
                         await WriteAsync(response, "id: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
                     }
+                    deliveredSinceCheckpoint = false;
                 }
 
                 TimeSpan untilKeepAlive = nextKeepAlive - DateTimeOffset.UtcNow;
@@ -426,7 +434,8 @@ internal static class EventRoutes
                     return;
                 }
 
-                // An id-only message dispatches no event; its cursor is sealed afresh, so it says nothing about what was withheld.
+                // An idle cursor is sealed afresh, so it says nothing about what was withheld.
+                if (delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen) checkpoint = subscription.Cursor;
                 await WriteAsync(response, ": keep-alive\nid: " + (delivery is null ? subscription.Cursor : checkpoint) + "\n\n", end.Token).ConfigureAwait(false);
                 nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             }

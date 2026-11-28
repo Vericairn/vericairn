@@ -66,10 +66,13 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     private readonly Dictionary<string, IReadOnlyList<RemoteNotificationReceipt>> recentNotifications = [];
 
     public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
-        notificationCheckpoints.GetValueOrDefault(connection.Id);
+        PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
 
-    public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) =>
+    public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor)
+    {
+        PhoneNotifications?.SaveNotificationCheckpoint(connection, cursor);
         notificationCheckpoints[connection.Id] = cursor;
+    }
 
     public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
         PhoneNotifications?.LoadRecentPhoneNotifications(connection) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
@@ -86,6 +89,15 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
         postedNotification = (connection.Id, tap);
         recentNotifications[connection.Id] = recent.ToArray();
     }
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, out bool reset)
+    {
+        reset = false;
+        return PhoneNotifications?.LoadPhoneNotificationReplay(connection, checkpoint, out reset) ?? [];
+    }
+
+    public void RememberPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, RemoteNotificationReceipt receipt, bool first) =>
+        PhoneNotifications?.RememberPhoneNotificationReplay(connection, checkpoint, receipt, first);
 
     public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
         postedNotification == (connection.Id, tap);

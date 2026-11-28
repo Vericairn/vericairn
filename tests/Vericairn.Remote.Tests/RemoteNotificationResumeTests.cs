@@ -152,6 +152,66 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
         });
     }
 
+    [Fact]
+    public async Task FifteenHundredReplaysAtTheHeldCheckpointDoNotAlertOnANewFollow()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-phone-replay-");
+        try
+        {
+            var keys = new FileKeyStore(home.FullName);
+            connections.PhoneNotifications = new LocalNetworkConnections(home.FullName, keys);
+            connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+            var opened = Channel.CreateUnbounded<OpenedWatch>();
+            connections.NotificationStream = (connection, after, _, token) =>
+            {
+                var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+                opened.Writer.TryWrite(new(connection.Id, after, arrivals.Writer));
+                return arrivals.Reader.ReadAllAsync(token);
+            };
+            const string checkpoint = "held-checkpoint";
+            var notices = Enumerable.Range(0, 1500).Select(index => Notice($"sha256:{index:x64}", account) with
+            {
+                Occurrence = $"hmac-sha256:{index:x64}",
+            }).ToArray();
+
+            await fixture.UiAsync(async () =>
+            {
+                var originalPresenter = new TestPresenter();
+                var original = new RemoteViewModel(connections, presenter: originalPresenter);
+                await original.RefreshCommand.ExecuteAsync();
+                OpenedWatch first = await OpenedAsync(opened);
+                await first.Arrivals.WriteAsync(new(checkpoint));
+                foreach (EventEnvelope notice in notices)
+                {
+                    await first.Arrivals.WriteAsync(new(checkpoint, notice));
+                    Assert.Equal(notice.Key, (await PostedAsync(originalPresenter)).Key);
+                }
+                original.Selected = null;
+
+                connections.PhoneNotifications = new LocalNetworkConnections(home.FullName, keys);
+                var presenter = new TestPresenter();
+                var restarted = new RemoteViewModel(connections, presenter: presenter);
+                await restarted.RefreshCommand.ExecuteAsync();
+                OpenedWatch next = await OpenedAsync(opened);
+                Assert.Equal(checkpoint, next.After);
+                await next.Arrivals.WriteAsync(new(checkpoint));
+                foreach (EventEnvelope notice in notices)
+                    await next.Arrivals.WriteAsync(new(checkpoint, notice));
+
+                EventEnvelope fresh = Notice($"sha256:{notices.Length:x64}", account);
+                await next.Arrivals.WriteAsync(new(checkpoint, fresh));
+                Assert.Equal(fresh.Key, (await PostedAsync(presenter)).Key);
+                Assert.Equal(fresh.Key, Assert.Single(restarted.Notifications).Key);
+                restarted.Selected = null;
+                return true;
+            });
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

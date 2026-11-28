@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -135,6 +136,64 @@ public sealed class RemoteEventRouteTests
         Assert.NotEqual(first.Occurrence, raised[1].Occurrence);
     }
 
+    [Fact]
+    public async Task AResumedRemoteStreamKeepsItsSuppliedCursorUntilItReadsPastIt()
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["information"], token, checkpoint));
+
+        EventStreamItem opening = await follower.NextAsync();
+        Assert.False(opening.Reset);
+        Assert.Equal(checkpoint, opening.Cursor);
+        EventStreamItem delivery = await follower.NextAsync();
+        Assert.False(delivery.DeliveryUnavailable);
+        Assert.Equal(checkpoint, delivery.Cursor);
+        EventStreamItem initialClear = await follower.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), initialClear.NotificationBacklog);
+        Assert.Equal(checkpoint, initialClear.Cursor);
+
+        PendingEvent first = fixture.Notice("information", 'a');
+        PendingEvent second = fixture.Notice("information", 'b') with { Subject = new("notice", "two") };
+        fixture.Append(first, second);
+        foreach (PendingEvent notice in new[] { first, second })
+        {
+            EventEnvelope delivered = await follower.NextEventAsync();
+            Assert.Equal(notice.Key, delivered.Key);
+            Assert.Equal(checkpoint, delivered.Cursor);
+        }
+
+        string advanced = (await follower.NextAsync()).Cursor;
+        Assert.NotEqual(checkpoint, advanced);
+        var filter = new EventFilter(Categories: ["information"]);
+        Assert.Equal(new[] { first.Key, second.Key },
+            fixture.Service.Events(after: checkpoint, filter: filter, principal: fixture.Estate.OperatorId).Events.Select(e => e.Key));
+        Assert.Empty(fixture.Service.Events(after: advanced, filter: filter, principal: fixture.Estate.OperatorId).Events);
+    }
+
+    [Fact]
+    public async Task AResumedRemoteStreamKeepsItsCursorAcrossAFilteredJournalPage()
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent[] filtered = Enumerable.Range(0, 256)
+            .Select(n => fixture.Notice("incident", 'a') with { Key = "sha256:" + n.ToString("x64", CultureInfo.InvariantCulture) })
+            .ToArray();
+        PendingEvent visible = fixture.Notice("information", 'f');
+        fixture.Append([.. filtered, visible]);
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["information"], token, checkpoint));
+
+        Assert.Equal(checkpoint, (await follower.NextAsync()).Cursor);
+        Assert.False((await follower.NextAsync()).DeliveryUnavailable);
+        EventStreamItem delivered = await follower.NextAsync();
+        Assert.Equal(visible.Key, delivered.Event?.Key);
+        Assert.Equal(checkpoint, delivered.Cursor);
+
+        EventStreamItem drained = await follower.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), drained.NotificationBacklog);
+        Assert.NotEqual(checkpoint, drained.Cursor);
+    }
+
     [Theory]
     [InlineData("answered")]
     [InlineData("withdrawn")]
@@ -168,6 +227,22 @@ public sealed class RemoteEventRouteTests
         PendingEvent incident = fixture.Notice("incident", 'a');
         fixture.Append(incident);
         Assert.Equal(incident.Key, (await follower.NextEventAsync()).Key);
+    }
+
+    [Fact]
+    public async Task AStreamWithNoBacklogStartsWithAZeroCountFrame()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["information"], token));
+
+        EventStreamItem opening = await follower.NextAsync();
+        Assert.Null(opening.NotificationBacklog);
+        Assert.False(opening.Reset);
+        Assert.False((await follower.NextAsync()).DeliveryUnavailable);
+
+        EventStreamItem cleared = await follower.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), cleared.NotificationBacklog);
+        Assert.NotEmpty(cleared.Cursor);
     }
 
     [Fact]

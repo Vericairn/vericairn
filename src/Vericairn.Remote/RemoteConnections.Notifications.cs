@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
@@ -80,8 +81,7 @@ public sealed partial class LocalNetworkConnections
                     using JsonDocument entry = JsonDocument.ParseValue(ref reader);
                     try
                     {
-                        if (entry.RootElement.Deserialize<RemoteNotificationReceipt>(ProtocolJson.Options) is not { } receipt ||
-                            string.IsNullOrWhiteSpace(receipt.Key) || string.IsNullOrWhiteSpace(receipt.Occurrence) || receipt.ExpiresAt == default)
+                        if (entry.RootElement.Deserialize<RemoteNotificationReceipt>(ProtocolJson.Options) is not { } receipt || !ValidReceipt(receipt))
                         {
                             reset = true;
                             continue;
@@ -114,6 +114,68 @@ public sealed partial class LocalNetworkConnections
         SaveNotificationFile(PhoneNotificationPath, JsonSerializer.Serialize(new PhoneNotification(Binding(connection), tap), ProtocolJson.Options));
         SaveNotificationFile(NotificationHistoryPath(connection), JsonSerializer.Serialize(recent, ProtocolJson.Options));
     }
+
+    /// <inheritdoc />
+    public IReadOnlyList<RemoteNotificationReceipt> LoadPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, out bool reset)
+    {
+        string path = NotificationReplayPath(connection);
+        reset = false;
+        if (!File.Exists(path)) return [];
+
+        var replay = new Dictionary<(string Key, string Occurrence), RemoteNotificationReceipt>();
+        using (StreamReader reader = File.OpenText(path))
+        {
+            try
+            {
+                string? stored = JsonSerializer.Deserialize<string>(reader.ReadLine() ?? string.Empty, ProtocolJson.Options);
+                if (string.IsNullOrWhiteSpace(stored)) reset = true;
+                else if (stored != checkpoint) return [];
+            }
+            catch (JsonException) { reset = true; }
+
+            if (!reset)
+            {
+                while (reader.ReadLine() is { } line)
+                {
+                    if (replay.Count == EventVocabulary.JournalCapacity)
+                    {
+                        reset = true;
+                        break;
+                    }
+
+                    try
+                    {
+                        if (JsonSerializer.Deserialize<RemoteNotificationReceipt>(line, ProtocolJson.Options) is not { } receipt ||
+                            !ValidReceipt(receipt) || !replay.TryAdd((receipt.Key, receipt.Occurrence), receipt))
+                            reset = true;
+                    }
+                    catch (JsonException) { reset = true; }
+                }
+            }
+        }
+
+        if (reset)
+        {
+            var repaired = new StringBuilder().AppendLine(JsonSerializer.Serialize(checkpoint, ProtocolJson.Options));
+            foreach (RemoteNotificationReceipt receipt in replay.Values)
+                repaired.AppendLine(JsonSerializer.Serialize(receipt, ProtocolJson.Options));
+            SaveNotificationFile(path, repaired.ToString());
+        }
+
+        return replay.Values.ToArray();
+    }
+
+    /// <inheritdoc />
+    public void RememberPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, RemoteNotificationReceipt receipt, bool first)
+    {
+        string path = NotificationReplayPath(connection);
+        string line = JsonSerializer.Serialize(receipt, ProtocolJson.Options) + "\n";
+        if (first) SaveNotificationFile(path, JsonSerializer.Serialize(checkpoint, ProtocolJson.Options) + "\n" + line);
+        else File.AppendAllText(path, line);
+    }
+
+    private static bool ValidReceipt(RemoteNotificationReceipt receipt) =>
+        !string.IsNullOrWhiteSpace(receipt.Key) && !string.IsNullOrWhiteSpace(receipt.Occurrence) && receipt.ExpiresAt != default;
 
     /// <inheritdoc />
     public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
@@ -251,6 +313,7 @@ public sealed partial class LocalNetworkConnections
     private string NotificationDirectory => Path.Combine(HomeStorage, "remote-notifications");
     private string PhoneNotificationPath => Path.Combine(NotificationDirectory, "phone-alert.json");
     private string NotificationHistoryPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".history");
+    private string NotificationReplayPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".replay");
     private string NotificationCheckpointPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory, Binding(connection) + ".cursor");
     private sealed record PhoneNotification(string Binding, RemoteNotificationTap Tap);
 
