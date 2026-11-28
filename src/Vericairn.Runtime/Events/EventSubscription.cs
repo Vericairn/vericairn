@@ -184,25 +184,22 @@ public sealed class EventSubscription
             if (entry.To != Principal || !service.EventReadable(Principal, entry))
                 continue;
 
-            EventEnvelope envelope;
-            if (matcher.Matches(entry, Principal, service))
+            // An ask leaves decision-needed when it closes. Match the closing change to that ask's waiting notice.
+            bool closesAsk = entry is { Kind: "ask", Category: null, Change: "changed" or "cleared" };
+            JournalEntry notice = closesAsk ? entry with
             {
-                // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
-                string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
-                envelope = EstateService.Envelope(journal, entry, Principal) with { Occurrence = journal.Name("remote-occurrence", identity) };
-                if (entry.Position > remoteCatchUpThrough) readableLiveCount++;
-            }
-            else if (entry.Change is "changed" or "cleared" or "acknowledged" || entry.Category is not null && entry.Change == "raised")
-            {
-                // A readable state outside the filter can invalidate queued history without becoming a delivery candidate.
-                envelope = EstateService.Envelope(journal, entry, Principal) with { Category = null };
-            }
-            else
-            {
+                Category = "decision-needed",
+                Change = "cleared",
+                Subject = entry.Related.Count > 0 ? new EventReference(entry.Subject.Type, entry.Related[0]) : entry.Subject,
+            } : entry;
+            if (!matcher.Matches(notice, Principal, service))
                 continue;
-            }
 
+            // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
+            string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
+            EventEnvelope envelope = EstateService.Envelope(journal, notice, Principal) with { Occurrence = journal.Name("remote-occurrence", identity) };
             if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
+            else if (!closesAsk) readableLiveCount++;
             delivered.Add(envelope);
         }
 

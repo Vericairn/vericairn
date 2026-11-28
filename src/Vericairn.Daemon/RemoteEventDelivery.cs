@@ -6,6 +6,14 @@ using Vericairn.Runtime.Events;
 
 namespace Vericairn.Daemon;
 
+/// <summary>The journal notice that a later occurrence can update or resolve.</summary>
+internal readonly record struct RemoteNoticeIdentity(string Kind, string Type, string Id, string Category)
+{
+    internal static RemoteNoticeIdentity Of(EventEnvelope envelope) => envelope.Kind == "due"
+        ? new(envelope.Kind, envelope.Subject.Type, envelope.Key, envelope.Category!)
+        : new(envelope.Kind, envelope.Subject.Type, envelope.Subject.Id, envelope.Category!);
+}
+
 /// <summary>The runtime's bounded notification projection of one authenticated Remote event subscription.</summary>
 internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, string device = "")
 {
@@ -15,9 +23,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     internal const int CatchUpPerPass = 32;
     internal static readonly TimeSpan CatchUpGap = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan AskDeliveryGap = TimeSpan.FromSeconds(1);
-    private readonly Dictionary<(string Type, string Id, string Category), PendingNotice> waiting = [];
+    private readonly Dictionary<RemoteNoticeIdentity, PendingNotice> waiting = [];
     private readonly LinkedList<EventEnvelope> catchUp = new();
-    private readonly Dictionary<(string Type, string Id), LinkedListNode<EventEnvelope>> catchUpBySubject = [];
+    private readonly Dictionary<RemoteNoticeIdentity, LinkedListNode<EventEnvelope>> catchUpByNotice = [];
     private readonly RemoteNoticeRate rate = sharedRate ?? new();
 
     private DateTimeOffset nextAskDelivery;
@@ -41,64 +49,46 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         {
             EventEnvelope envelope = arrivals[i];
             bool historical = i < catchUpCount;
-            if (envelope.To != profile.Recipient)
+            if (envelope.To != profile.Recipient || envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
                 continue;
 
-            var currentSubject = CatchUpSubject(envelope);
             bool update = envelope.Change is "raised" or "changed";
             bool resolved = envelope.Change is "cleared" or "acknowledged";
-            if ((update || resolved) && catchUpBySubject.TryGetValue(currentSubject, out var superseded))
+            if (!update && !resolved)
+                continue;
+
+            var notice = RemoteNoticeIdentity.Of(envelope);
+            if (catchUpByNotice.TryGetValue(notice, out var superseded))
                 RemoveCatchUp(superseded);
 
-            if (resolved && envelope.Category is null)
-            {
-                foreach (string previousCategory in EventVocabulary.Categories)
-                    waiting.Remove((currentSubject.Type, currentSubject.Id, previousCategory));
-            }
-
-            if (envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
-                continue;
-
-            var subject = (currentSubject.Type, currentSubject.Id, category);
             if (resolved)
             {
-                waiting.Remove(subject);
+                waiting.Remove(notice);
                 continue;
             }
-
-            if (!update)
-                continue;
 
             if (historical || rate.IsAdmitted(envelope, now - CatchUpGap))
             {
-                foreach (string previousCategory in EventVocabulary.Categories)
-                    waiting.Remove((currentSubject.Type, currentSubject.Id, previousCategory));
+                waiting.Remove(notice);
 
                 // A history interval is read in journal order before delivery starts.
                 if (catchUp.Count == EventJournal.DefaultCapacity) RemoveCatchUp(catchUp.First!);
-                catchUpBySubject.Add(currentSubject, catchUp.AddLast(envelope));
+                catchUpByNotice.Add(notice, catchUp.AddLast(envelope));
                 continue;
             }
 
-            // Two projections of the same ask concern the same subject. The ask and request projections preserve the cap even
-            // when an attention item for that subject arrives in the same pass.
-            bool hasDeliveredState = rate.HasDeliveredState(profile.Recipient!, subject, now);
-            if (waiting.TryGetValue(subject, out PendingNotice? earlier))
-            {
-                if (!IsAsk(earlier.Envelope) || IsAsk(envelope))
-                    waiting[subject] = new(envelope, earlier.HasDeliveredState || hasDeliveredState, earlier.Sequence);
-            }
+            bool hasDeliveredState = rate.HasDeliveredState(profile.Recipient!, notice, now);
+            if (waiting.TryGetValue(notice, out PendingNotice? earlier))
+                waiting[notice] = new(envelope, earlier.HasDeliveredState || hasDeliveredState, earlier.Sequence);
             else
-            {
-                waiting.Add(subject, new(envelope, hasDeliveredState, sequence++));
-            }
+                waiting.Add(notice, new(envelope, hasDeliveredState, sequence++));
         }
 
         var due = new List<EventEnvelope>();
         NextDelivery = null;
         Summary = null;
-        var limitedBreakthroughs = new List<(string Type, string Id, string Category)>();
-        var limitedOrdinary = new List<(string Type, string Id, string Category)>();
+        var limitedBreakthroughs = new List<RemoteNoticeIdentity>();
+        var limitedOrdinary = new List<RemoteNoticeIdentity>();
         int asks = 0;
         var pendingNotices = waiting.OrderByDescending(p => IsBreakthrough(profile, p.Key.Category))
             .ThenBy(p => IsBreakthrough(profile, p.Key.Category) ? 0 : CategoryPriority(p.Value.Envelope))
@@ -172,7 +162,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             due.Add(item);
         }
 
-        void DeliverPending(KeyValuePair<(string Type, string Id, string Category), PendingNotice> pending)
+        void DeliverPending(KeyValuePair<RemoteNoticeIdentity, PendingNotice> pending)
         {
             EventEnvelope item = pending.Value.Envelope;
             bool breakthrough = IsBreakthrough(profile, item.Category!);
@@ -211,12 +201,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         }
     }
 
-    private static (string Type, string Id) CatchUpSubject(EventEnvelope item) =>
-        item.Kind == "due" ? ("due", item.Key) : (item.Subject.Type, item.Subject.Id);
-
     private void RemoveCatchUp(LinkedListNode<EventEnvelope> node)
     {
-        catchUpBySubject.Remove(CatchUpSubject(node.Value));
+        catchUpByNotice.Remove(RemoteNoticeIdentity.Of(node.Value));
         catchUp.Remove(node);
     }
 
@@ -241,7 +228,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         }
     }
 
-    private int Summarize(List<(string Type, string Id, string Category)> limited, DateTimeOffset now,
+    private int Summarize(List<RemoteNoticeIdentity> limited, DateTimeOffset now,
         ref DateTimeOffset nextSummary, ref int overflowedAsks, bool includeOverflow)
     {
         if (now < nextSummary) return 0;
@@ -352,7 +339,7 @@ internal sealed class RemoteNoticeRate
         catchUpPasses[key] = (now + RemoteEventDelivery.CatchUpGap, 1);
     }
 
-    internal bool HasDeliveredState(string person, (string Type, string Id, string Category) subject, DateTimeOffset now)
+    internal bool HasDeliveredState(string person, RemoteNoticeIdentity subject, DateTimeOffset now)
     {
         lock (people)
         {
@@ -361,7 +348,7 @@ internal sealed class RemoteNoticeRate
         }
     }
 
-    internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, EventEnvelope occurrence,
+    internal DateTimeOffset? Admit(string person, RemoteNoticeIdentity subject, EventEnvelope occurrence,
         bool breakthrough, bool ask, DateTimeOffset now, out bool rateLimited)
     {
         rateLimited = false;
@@ -422,5 +409,5 @@ internal sealed class RemoteNoticeRate
             admittedOccurrences.Remove(admittedOrder.Dequeue());
     }
 
-    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, bool Breakthrough, bool Ask, DateTimeOffset Until);
+    private sealed record DeliveredNotice(RemoteNoticeIdentity Subject, bool Breakthrough, bool Ask, DateTimeOffset Until);
 }

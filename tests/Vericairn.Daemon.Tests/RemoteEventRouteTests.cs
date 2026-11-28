@@ -377,23 +377,47 @@ public sealed class RemoteEventRouteTests
         await using var fixture = new DeliveryRoute();
         string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
         PendingEvent raised = fixture.Notice("information", 'a') with { Subject = new("notice", "resolved") };
-        PendingEvent recategorized = fixture.Notice("information", 'b') with { Subject = new("notice", "recategorized") };
-        PendingEvent updated = fixture.Notice("information", 'c') with { Subject = new("notice", "updated") };
-        PendingEvent latest = updated with { Key = fixture.Notice("information", 'd').Key, Change = "changed" };
-        PendingEvent recovered = fixture.Notice("information", 'e') with { Subject = new("notice", "recovered") };
-        PendingEvent successor = recategorized with { Kind = "run", Change = "changed", Category = "incident" };
-        fixture.Append(raised, recategorized, updated, recovered);
-        fixture.Append(fixture.Burst("incident", 256));
-        await using var live = new EventFollower(token => fixture.FollowAsync(["incident"], token, kind: "run"));
-        Assert.False((await live.NextAsync()).Reset);
-        fixture.Append(raised with { Change = "acknowledged", Category = null }, successor,
-            recovered with { Change = "changed", Category = null }, hasCurrentState ? latest : latest with { Change = "cleared" });
-        Assert.Equal(successor.Key, (await live.NextEventAsync()).Key);
+        PendingEvent updated = fixture.Notice("information", 'b') with { Subject = new("notice", "updated") };
+        PendingEvent latest = updated with { Key = fixture.Notice("information", 'c').Key, Change = "changed" };
+        fixture.Append(raised, updated);
+        fixture.Append(fixture.Burst("incident", 1_024));
+        fixture.Append(raised with { Change = "acknowledged" }, hasCurrentState ? latest : latest with { Change = "cleared" });
 
         await using var resumed = new EventFollower(token => fixture.FollowAsync(["information"], token, checkpoint, kind: "attention"));
         Assert.Equal(checkpoint, (await resumed.NextAsync()).Cursor);
         Assert.False((await resumed.NextAsync()).DeliveryUnavailable);
         if (hasCurrentState) Assert.Equal(latest.Key, (await resumed.NextAsync()).Event?.Key);
+        EventStreamItem drained = await resumed.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), drained.NotificationBacklog);
+        Assert.NotEqual(checkpoint, drained.Cursor);
+    }
+
+    [Theory]
+    [InlineData("blocked", "raised")]
+    [InlineData("information", "changed")]
+    [InlineData("information", "cleared")]
+    public async Task AnIncidentOnlySubscriptionCanReconnectWithoutSkippingTheIncident(string otherCategory, string change)
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent incident = fixture.Notice("incident", 'a');
+        PendingEvent other = fixture.Notice(otherCategory, 'b') with { Change = change };
+        fixture.Append(incident, other);
+
+        // A disconnect before the checkpoint advances must leave the incident available for replay.
+        await using (var first = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint)))
+        {
+            Assert.Equal(checkpoint, (await first.NextAsync()).Cursor);
+            Assert.False((await first.NextAsync()).DeliveryUnavailable);
+            EventStreamItem delivered = await first.NextAsync();
+            Assert.Equal(incident.Key, delivered.Event?.Key);
+            Assert.Equal(checkpoint, delivered.Cursor);
+        }
+
+        await using var resumed = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint));
+        Assert.Equal(checkpoint, (await resumed.NextAsync()).Cursor);
+        Assert.False((await resumed.NextAsync()).DeliveryUnavailable);
+        Assert.Equal(incident.Key, (await resumed.NextAsync()).Event?.Key);
         EventStreamItem drained = await resumed.NextAsync();
         Assert.Equal(new RemoteNotificationBacklog(0, 0), drained.NotificationBacklog);
         Assert.NotEqual(checkpoint, drained.Cursor);

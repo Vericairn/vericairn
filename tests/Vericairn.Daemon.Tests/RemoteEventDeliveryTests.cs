@@ -605,12 +605,62 @@ public sealed class RemoteEventDeliveryTests
         var delivery = new RemoteEventDelivery();
         var quiet = Profile() with { QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")]) };
         EventEnvelope old = Event("old", "information", "shared");
-        EventEnvelope live = Event("live", "incident", "shared");
+        EventEnvelope live = old with { Key = "live", Change = "changed" };
 
         Assert.Empty(delivery.Advance([old], quiet, Midnight, _ => true, catchUpCount: 1));
         Assert.True(delivery.Holding);
-        Assert.Equal([live], delivery.Advance([live], quiet, Midnight.AddSeconds(1), _ => true));
-        Assert.Empty(delivery.Advance([], quiet, Midnight.AddHours(1), _ => true));
+        Assert.Empty(delivery.Advance([live], quiet, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal([live], delivery.Advance([], quiet, Midnight.AddHours(1), _ => true));
+        Assert.False(delivery.Holding);
+    }
+
+    [Theory]
+    [InlineData("incident", "attention", "information", false)]
+    [InlineData("incident", "attention", "information", true)]
+    [InlineData("incident", "attention", "blocked", false)]
+    [InlineData("uncertain-effect", "attention", "blocked", false)]
+    [InlineData("decision-needed", "attention", "information", false)]
+    [InlineData("incident", "run", "incident", false)]
+    public void AReturningDeviceReceivesDistinctNoticesOnOneRecord(string first, string otherKind, string second, bool quietHours)
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        if (quietHours)
+            profile = profile with { QuietHours = new("UTC", [new(["mon"], "00:00", "08:00")]) };
+        EventEnvelope initial = Event("initial", first, "shared");
+        EventEnvelope other = Event("other", second, "shared", kind: otherKind);
+        DateTimeOffset reconnect = Midnight.AddMinutes(2);
+
+        Assert.Equal(quietHours ? [initial] : new[] { initial, other },
+            delivery.Advance([initial, other], profile, reconnect, _ => true, catchUpCount: 2));
+        Assert.Equal(quietHours, delivery.Holding);
+        if (quietHours)
+            Assert.Equal([other], delivery.Advance([], profile, Midnight.AddHours(8), _ => true));
+        Assert.False(delivery.Holding);
+    }
+
+    [Theory]
+    [InlineData("raised", "information", 1, "attention")]
+    [InlineData("cleared", "information", 1, "attention")]
+    [InlineData("cleared", null, 0, "attention")]
+    [InlineData("acknowledged", "failed-check", 1, "run")]
+    public void AWaitingLiveFailureSurvivesOtherNoticesAndTheirResolution(
+        string change, string? category, int catchUpCount, string kind)
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] fill = Enumerable.Range(0, RemoteNoticeRate.NoticesPerWindow)
+            .Select(index => Event("fill-" + index, "failed-check")).ToArray();
+        EventEnvelope waiting = Event("still-waiting", "failed-check", "shared");
+        Assert.Equal(fill, delivery.Advance(fill, profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([waiting], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.True(delivery.Holding);
+
+        EventEnvelope other = Event("other", "information", "shared", kind: kind) with { Change = change, Category = category };
+        Assert.Equal(change == "raised" ? [other] : Array.Empty<EventEnvelope>(),
+            delivery.Advance([other], profile, Midnight.AddSeconds(2), _ => true, catchUpCount));
+
+        Assert.Equal([waiting], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
         Assert.False(delivery.Holding);
     }
 
@@ -626,7 +676,7 @@ public sealed class RemoteEventDeliveryTests
         EventEnvelope admitted = Event("cond", "failed-check");
         EventEnvelope resolved = admitted with { Change = resolution };
         EventEnvelope unadmitted = Event("other", "failed-check");
-        EventEnvelope otherResolved = unadmitted with { Change = resolution, Category = null };
+        EventEnvelope otherResolved = unadmitted with { Change = resolution };
 
         Assert.Equal([admitted], live.Advance([admitted], profile, Midnight, _ => true));
         Assert.Empty(live.Advance([resolved], profile, Midnight.AddSeconds(10), _ => true));
