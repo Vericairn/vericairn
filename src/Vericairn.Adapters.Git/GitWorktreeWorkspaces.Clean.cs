@@ -112,13 +112,18 @@ public sealed partial class GitWorktreeWorkspaces
     }
 
     /// <inheritdoc />
-    public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+    public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+        CheckHistory(clone, branch, baseReference, directory, workspaceRoot, null);
+
+    /// <inheritdoc />
+    public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot,
+        IReadOnlyList<RepositoryConfigurationReview>? configurationReviews)
     {
         try
         {
             using GitHardening source = GitHardening.Create();
             using GitHardening existing = GitHardening.Create();
-            Checkout checkout = Locate(source, existing, clone, branch, baseReference, directory, workspaceRoot);
+            Checkout checkout = Locate(source, existing, clone, branch, baseReference, directory, workspaceRoot, configurationReviews);
             return ReadHistory(checkout.View, checkout.Reused ? checkout.Directory : clone, checkout.Head, checkout.Remote);
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)

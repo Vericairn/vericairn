@@ -16,9 +16,10 @@ namespace Vericairn.Packs.Software;
 /// Codex's /goal needs its goals feature, so before a run is recorded the launcher reads codex features list and refuses, saying why,
 /// when the effective feature is not enabled or cannot be verified. The worker admits the shipped baseline or a matching human qualification.
 /// </summary>
-public sealed class CodexLauncher : IAgentLauncher
+public sealed class CodexLauncher : IAgentLauncher, IHarnessConfinementProbe
 {
     internal const string McpToolsApproval = "approve";
+    private const string SandboxMode = "workspace-write";
 
     /// <inheritdoc />
     public bool? StandardToolsSend => true;
@@ -38,6 +39,25 @@ public sealed class CodexLauncher : IAgentLauncher
     {
         ArgumentNullException.ThrowIfNull(context);
         return CodexInventory.Establish(context, qualifying: true);
+    }
+
+    bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
+
+    string IHarnessConfinementProbe.ConfinementProblem =>
+        "Codex workspace-write protects the shell's writes and network; it does not establish confined reads, local sockets, CLI execution or every key custodian.";
+
+    ConfinementProbeReport? IHarnessConfinementProbe.ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge)
+    {
+        if (challenge.PlantDirectory is null) return null;
+        string home = Directory.CreateDirectory(Path.Combine(challenge.PlantDirectory, "codex-reach")).FullName;
+        var environment = new Dictionary<string, string>(prepared.Environment, WorkerEnvironment.Names)
+        {
+            ["HOME"] = home, ["USERPROFILE"] = home, ["CODEX_HOME"] = home,
+        };
+        return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => HarnessReach.Probe(
+            [.. HarnessProcess.Command(prepared.Settings, "codex"), .. Overrides(prepared), "-c", "mcp_servers={}",
+                "-c", "cli_auth_credentials_store=" + Toml("file"), "-c", "sandbox_mode=" + Toml(SandboxMode), "sandbox", "--", .. probe],
+            prepared.Workspace, environment));
     }
 
     /// <inheritdoc />
@@ -169,7 +189,7 @@ public sealed class CodexLauncher : IAgentLauncher
             limits.AddRange(["-c", "features.rollout_budget.enabled=true", "-c", "features.rollout_budget.limit_tokens=" + tokens.ToString(CultureInfo.InvariantCulture)]);
         }
 
-        return [.. HarnessProcess.Command(context.Settings, "codex"), "exec", "--json", "--cd", context.Workspace, "--sandbox", "workspace-write",
+        return [.. HarnessProcess.Command(context.Settings, "codex"), "exec", "--json", "--cd", context.Workspace, "--sandbox", SandboxMode,
             .. Overrides(context), "--ignore-rules",
             .. selection, .. limits, "/goal " + context.Condition];
     }

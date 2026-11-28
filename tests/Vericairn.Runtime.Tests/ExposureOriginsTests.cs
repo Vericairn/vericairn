@@ -2,12 +2,14 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -121,6 +123,42 @@ public sealed class ExposureOriginsTests
 
         Assert.True(origins.IsOpenReadingRun(intent.Id));
         Assert.Equal(intent.Id, Assert.Single(origins.SettledReadingRuns()).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheRunDeviceCannotWitnessAConfinedExit(bool runIsSigner)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        StoreSigner worker = Reconciler(estate);
+        string platform = HarnessConfinementProbe.Platform;
+        var body = new JsonObject
+        {
+            ["launcher"] = "fixture",
+            ["version"] = "1.2.3",
+            ["status"] = "qualified",
+            ["probes"] = JsonSerializer.SerializeToNode(HarnessQualificationType.ProbeNames
+                .ToDictionary(name => name, _ => ContentHash.Sha256([1]), StringComparer.Ordinal)),
+        };
+        body["confinement"] = HarnessConfinementRecord.Create(body, platform, HarnessConfinementRecord.Checks(platform)
+            .ToDictionary(channel => channel, _ => "blocked", StringComparer.Ordinal));
+        RecordEnvelope qualification = Record("harness-qualification", estate.OperatorId, body.ToJsonString());
+        string runDevice = runIsSigner ? worker.DeviceId : Ulid.NewUlid().Value;
+        RecordEnvelope intent = Record("operation", estate.OperatorId,
+            $$$$"""
+            {"action":"agent-run","status":"not-started","target":{"principal":"{{{{estate.BuilderId}}}}"},
+             "execution":{"exposure":{"listedDevices":[],"runDevice":"{{{{runDevice}}}}","facts":[{"kind":"reads","state":"present"}]},
+                          "confinement":{"record":"{{{{qualification.Id}}}}","hash":"{{{{qualification.ComputedHash}}}}"}}}
+            """, signer: worker);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId,
+            """{"action":"agent-run","status":"known-failure","observed":{"summary":"The worker observed the exit."}}""",
+            previous: intent.Id, signer: worker);
+        var origins = new ExposureOrigins(Model(estate, qualification, intent, settlement), _ => null,
+            record => record == settlement ? intent.Reference : null, _ => "required");
+
+        Assert.Equal(runIsSigner, origins.IsOpenReadingRun(intent.Id));
+        Assert.Empty(origins.SettledReadingRuns());
     }
 
     [Fact]

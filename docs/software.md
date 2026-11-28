@@ -1127,11 +1127,14 @@ when custody lets the agent sign for a person without presence, including on key
 unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
 this check. A key that still exists can sign records with earlier dates. The refusal names the devices, their custody
 and the discovered file paths. The worker reads the active home, the platform and XDG defaults, registered homes,
-and the platform key stores. It inventories the key directory of each known home. It can miss a non-default home
-that this release has never opened for writing, including a home underneath a linked folder. Open an estate for
-writable runtime use in each such home once to register it. Use device-identity filenames with the supported key
-extensions for file keys. If the worker names an unreadable key directory or store, restore read access to that path
-or use an operating-system account whose custody stores it can inventory.
+and the platform key stores. It inventories the key directory of each known home. A key outside the known
+locations is neither refused by the custody guard nor listed by a reading run. Open an estate for writable
+runtime use in each non-default home once to register it, including one underneath a linked folder. A deleted
+registry entry fails open when that entry was the only way the inventory knew the home. Use device-identity
+filenames with the supported key extensions for file keys. A key or registry directory with more than 4,096
+entries, or an unreadable directory, refuses launch and names the path. If the worker names an unreadable
+key directory or store, restore read access to that path or use an operating-system account whose custody
+stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
 
@@ -1141,8 +1144,9 @@ before workspace preparation, again at intent and immediately before dispatch. W
 records a cancellation before dispatch and charges no run usage.
 
 For a bound run, first create a device with `vericairn devices create --purpose run` for its agent and admit the device
-on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. Brief and triage
-runs require that binding. Estate-reach runs can still use ordinary agent signing, which carries unknown session exposure.
+on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. A launched run
+signs with its run device where one is bound. Brief and triage runs require that binding. Until RUN-09, an estate-reach run
+without a binding uses ordinary agent signing, whose signatures read as unknown session exposure.
 
 Records from before the exposure upgrade can have unknown outside-derived provenance. When a signed record lacks
 an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
@@ -1150,20 +1154,27 @@ worker counts it as a read. A step that reads it cannot route to a live session.
 a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
 repository commits. Cutting the earlier records themselves awaits GOAL-15.
 
-A confined reading run closes automatically when the worker records its observed exit using the supervising
-device from intent. The exact confinement qualification pinned at intent must show that the harness cannot reach
-the machine's keys. The worker excludes that supervising device from the run's listed devices.
+A confined reading run lists no devices. It closes automatically when the worker settles it using the supervising
+device from intent and records its observed exit receipt. A reading run with a shell that can reach local sockets
+or the CLI lists the machine's devices even when the qualification shows key custody blocked. Revoking the pinned
+qualification reopens a reading interval that closed on the worker's settlement and restores the device inventory
+from intent.
 
 An unconfined reading run stays open after settlement. Signatures from its listed devices count as outside-derived
-during that interval. On a device that none of the runs listed, run `vericairn run reconcile --settled` to review
-each run's recorded exit observation and close them together with one verified presence check. The command defaults
-to the estate's root operator. Use `--by <person>` to select another person or `--check` to see the list without
-signing. The signed observation pins each settlement at its exact hash.
+during that interval. Use `vericairn run reconcile --settled --check` to preview each eligible exit observation and its
+author. The batch includes only terminal revisions from the supervising worker's unlisted device with the worker's
+observed exit receipt. Confirm each harness exited before using `vericairn run reconcile --settled` to attest to the
+batch under one verified presence check. The signing device must be unlisted by every open unconfined reading run.
+The command defaults to the estate's root operator, and `--by <person>` selects another person. The signed observation
+pins each settlement at its exact hash. A paired phone can preview through the API and sign with a verified presence
+device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`.
 
-For a run with no recorded exit, confirm that the harness ended and use a presence-verified, unlisted device to
-revise the operation and explain how its end was confirmed in `reconciliation`. Use
+For a run where the worker's signing device was listed or the exit receipt is unavailable, confirm that the harness
+ended and use an unlisted presence device to revise the operation. Explain how you confirmed its end in
+`reconciliation`. Use
 `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Keep the original subject and any facts already recorded.
+Keep the original subject and any facts already recorded. If every computer key was listed, a paired phone can sign
+the revision through the SDK's `DeviceSignedRecords.WriteWithPresenceAsync`.
 
 A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
 including writes by a person. The refusal names the attempted record. Stop the estate's daemon with

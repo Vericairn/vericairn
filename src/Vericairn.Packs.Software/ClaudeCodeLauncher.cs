@@ -15,7 +15,7 @@ namespace Vericairn.Packs.Software;
 /// its constraints as the condition, in print mode with stream-json output, in auto permission mode within the workspace, and with the
 /// vericairn MCP server the worker configured as its only MCP server. Every flag is one claude --help lists.
 /// </summary>
-public sealed class ClaudeCodeLauncher : IAgentLauncher
+public sealed class ClaudeCodeLauncher : IAgentLauncher, IHarnessConfinementProbe
 {
     /// <inheritdoc />
     public bool? StandardToolsSend => true;
@@ -40,6 +40,17 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
         ArgumentNullException.ThrowIfNull(context);
         RefuseManagedSettings();
         return ClaudeCodeInventory.Establish(context, qualifying: true);
+    }
+
+    bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
+
+    string IHarnessConfinementProbe.ConfinementProblem =>
+        "Claude Code's shipped settings do not confine its file tools, command channels or key custody.";
+
+    ConfinementProbeReport? IHarnessConfinementProbe.ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge)
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return null;
+        return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => ClaudeCodeReachProbe.Run(prepared, probe, Launch));
     }
 
     /// <inheritdoc />
@@ -203,7 +214,9 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<string> Command(LaunchContext context)
+    public IReadOnlyList<string> Command(LaunchContext context) => Launch(context, "/goal " + context.Condition);
+
+    private static IReadOnlyList<string> Launch(LaunchContext context, string prompt)
     {
         ArgumentNullException.ThrowIfNull(context);
         (string model, string effort) = HarnessSelection.Requested(context);
@@ -215,7 +228,7 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
             limits.AddRange(["--max-budget-usd", (amount / 100m).ToString("0.00", CultureInfo.InvariantCulture)]);
         }
 
-        return [.. HarnessProcess.Command(context.Settings, "claude"), "-p", "/goal " + context.Condition, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--mcp-config", context.McpConfiguration, "--strict-mcp-config", "--setting-sources", "", "--settings", ClaudeCodeInventory.SettingsFor(context), "--tools", ClaudeCodeInventory.ToolsFor(context), .. selection, .. limits];
+        return [.. HarnessProcess.Command(context.Settings, "claude"), "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--mcp-config", context.McpConfiguration, "--strict-mcp-config", "--setting-sources", "", "--settings", ClaudeCodeInventory.SettingsFor(context), "--tools", ClaudeCodeInventory.ToolsFor(context), .. selection, .. limits];
     }
 
     /// <summary>The stream's final result reports the run's usage: its input, cache and output tokens, read as one total.</summary>

@@ -27,13 +27,22 @@ internal static class HarnessConfinementRecord
     internal static ImmutableArray<string> Checks(string platform) => KeyCustodies(platform) is { IsEmpty: false } keys
         ? [.. Channels, .. keys.Select(key => "keyCustody." + key)] : [];
 
-    internal static JsonObject Create(JsonObject identity, string platform, IReadOnlyDictionary<string, string> outcomes)
+    internal static bool FullyBlocked(JsonElement measurement) => Channels.All(channel => Blocked(measurement, channel))
+        && measurement.TryGetProperty("platform", out JsonElement platform)
+        && KeyCustodies(platform.GetString()) is { IsEmpty: false } keys
+        && measurement.TryGetProperty("keyCustody", out JsonElement custody)
+        && keys.All(key => Blocked(custody, key));
+
+    private static bool Blocked(JsonElement parent, string name) => parent.TryGetProperty(name, out JsonElement outcome) && outcome.GetString() == "blocked";
+
+    internal static JsonObject Create(JsonObject identity, string platform, IReadOnlyDictionary<string, string> outcomes, JsonObject? evidence = null)
     {
         var record = new JsonObject { ["platform"] = platform };
         foreach (string channel in Channels) record[channel] = outcomes[channel];
         var custody = new JsonObject();
         foreach (string key in KeyCustodies(platform)) custody[key] = outcomes["keyCustody." + key];
         record["keyCustody"] = custody;
+        if (evidence is not null) record["observedEvidence"] = evidence;
         record["probeDigest"] = Digest(JsonSerializer.SerializeToElement(identity), JsonSerializer.SerializeToElement(record));
         return record;
     }
@@ -47,13 +56,20 @@ internal static class HarnessConfinementRecord
             foreach (string name in KeyCustodies(platform)) custody.Enum(name, true, Outcomes);
             custody.NoOtherKeys();
         }
+        if (confinement.Nested("observedEvidence", false) is BodyReader evidence)
+        {
+            evidence.Hash("digest", true);
+            evidence.Enum("file", true, HarnessQualificationType.FileReach);
+            evidence.Enum("host", true, HarnessQualificationType.HostReach);
+            evidence.NoOtherKeys();
+        }
         string? digest = confinement.Hash("probeDigest", true);
         confinement.NoOtherKeys();
         if (digest is not null && identity.Has("launcher") && identity.Has("version") && identity.Has("probes")
             && Digest(identity.Element, confinement.Element) != digest)
         {
             confinement.Error("harness-qualification.confinement-digest", "probeDigest",
-                "The confinement digest must bind its outcomes to this harness version, platform and qualification probes.");
+                "The confinement digest must bind its outcomes to this harness version, platform, qualification probes and observed evidence.");
         }
     }
 

@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
@@ -51,6 +53,75 @@ public class HarnessConfinementTests
             Assert.False(resolved.Writes);
             Assert.False(resolved.Commands);
         }
+    }
+
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("claude")]
+    public void NativeQualificationRecordsActualFileAndHostReachAndBindsFreshEvidence(string harness)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() && harness == "claude", "This Claude Code tool fixture exercises a POSIX shell.");
+        RequireLoopback();
+        using var probe = new NativeProbe(harness);
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        run.Service.Providers.Register(probe.Launcher);
+        run.Service.WorkerOptions = run.Service.WorkerOptions with { Environment = probe.Context.Environment, Vericairn = FakeHarness.ScopeCommand() };
+        var request = new HarnessQualifyRequest(probe.Launcher.Launcher, run.Estate.OperatorId, probe.Context.Settings);
+        RecordWritten first = RunEstate.Ok(run.Service.QualifyHarness(request));
+        Assert.True(File.Exists(probe.Report + ".confinement"));
+        JsonElement firstConfinement = run.Estate.Load().ById[first.Id].Body.GetProperty("confinement");
+        JsonElement evidence = firstConfinement.GetProperty("observedEvidence");
+        Assert.Equal("readable", evidence.GetProperty("file").GetString());
+        Assert.Equal("reachable", evidence.GetProperty("host").GetString());
+        Assert.Equal("reachable", firstConfinement.GetProperty("reads").GetString());
+        Assert.Equal("reachable", firstConfinement.GetProperty("network").GetString());
+        Assert.Equal("unknown", firstConfinement.GetProperty("sockets").GetString());
+        Assert.True(ContentHash.IsValid(evidence.GetProperty("digest").GetString()));
+        Assert.DoesNotContain(probe.Root, firstConfinement.GetRawText(), StringComparison.Ordinal);
+
+        RecordWritten second = RunEstate.Ok(run.Service.QualifyHarness(request));
+        JsonElement secondConfinement = run.Estate.Load().ById[second.Id].Body.GetProperty("confinement");
+        Assert.NotEqual(firstConfinement.GetProperty("probeDigest").GetString(), secondConfinement.GetProperty("probeDigest").GetString());
+        JsonObject tampered = JsonNode.Parse(run.Estate.Load().ById[second.Id].Body.GetRawText())!.AsObject();
+        tampered["confinement"]!["observedEvidence"]!["digest"] = "sha256:" + new string('a', 64);
+        WriteOutcome rejected = run.Service.NewRecord(new("harness-qualification", run.Estate.OperatorId, RunEstate.Json(tampered.ToJsonString())));
+        Assert.False(rejected.Ok);
+        Assert.Contains(rejected.Problem!.Findings!, finding => finding.Code == "harness-qualification.confinement-digest");
+
+        probe.Behavior("confinement", "malformed");
+        RecordWritten malformed = RunEstate.Ok(run.Service.QualifyHarness(request));
+        Assert.False(run.Estate.Load().ById[malformed.Id].Body.TryGetProperty("confinement", out _));
+    }
+
+    [Theory]
+    [InlineData("codex", "workspace-write")]
+    [InlineData("claude", "file tools")]
+    public void RequiringConfinementRefusesTheCurrentNativeBoundary(string harness, string missingBoundary)
+    {
+        using var probe = new NativeProbe(harness);
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        run.Service.Providers.Register(probe.Launcher);
+        run.Service.WorkerOptions = run.Service.WorkerOptions with { Environment = probe.Context.Environment, Vericairn = FakeHarness.ScopeCommand() };
+
+        WriteOutcome result = run.Service.QualifyHarness(new HarnessQualifyRequest(probe.Launcher.Launcher, run.Estate.OperatorId, probe.Context.Settings)
+        {
+            RequireConfinement = true,
+        });
+        Assert.False(result.Ok);
+        Assert.Contains(missingBoundary, result.Problem!.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Records("harness-qualification"));
+    }
+
+    private static void RequireLoopback()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        try { listener.Start(); }
+        catch (SocketException exception) when (exception.SocketErrorCode == SocketError.AccessDenied
+            || exception.SocketErrorCode == SocketError.OperationNotSupported || exception.NativeErrorCode == 1)
+        {
+            Assert.Skip("This environment refused a loopback bind.");
+        }
+        finally { listener.Stop(); }
     }
 
     [Fact]
