@@ -25,17 +25,18 @@ Git objects in reach. The worker starts each launch from its branch's committed 
 runs the configured setup again. Preserve earlier uncommitted work before restarting. Estate-source folder
 snapshots and separate operating-system identities for reading runs are **planned**.
 
-A reading run stays open from intent until a trusted settlement or reconciliation. With unconfined custody the
-intent lists device identities from the machine's inventory, including people's keys and keys of other estates.
+An unconfined reading run stays open from intent until a person reconciles it, even after worker settlement.
+Its intent lists device identities from the machine's inventory, including people's keys and keys of other estates.
 A write observed from a listed device during that interval is outside-derived and cannot cut a hand-off. A
 qualification later judged unverified counts the affected run's machine reach from intent. The runtime keeps
 positive write-time evidence by exact record hash and derives it again on reads.
 
-The inventory checks the active and default homes, homes found inside or linked into the user profile, and homes
-registered at their first writable runtime opening. Open a previously used external home once for writable runtime
-use to register it. An unknown unattended key from another estate needs classification through a device rotation in
-its owning estate. An unreadable store or exceeded discovery bound refuses launch and names the path or store.
-Restore access or use a separate operating-system account whose custody the worker can inventory.
+The inventory checks the active home, platform and XDG defaults, registered homes and native key stores.
+It can miss a non-default home that this release has never opened for writing, including one beneath a linked
+folder. Open an estate for writable runtime use in each such home once to register it. An unknown unattended key
+from another estate needs classification through a device rotation there. An unreadable known key directory or
+native store refuses launch and names the path or store. Restore access or use an operating-system account whose
+custody the worker can inventory.
 
 Any session the runtime did not launch, including ordinary stdio and signed MCP sessions, has unknown exposure.
 Its MCP writes and an agent's writes outside a bound run count as outside-derived. MCP withholds outside text and
@@ -127,14 +128,14 @@ a person with an admitted device that verifies presence. The runtime that uses t
 for the exact signed record. Exact record references and local write order can show that the review fell outside
 a reading run's open interval. The receipt works with the embedded runtime and outlives the event journal.
 Imported reviews without local write evidence, agent reviews and reviews signed with unattended keys cannot cut.
-Changing the reviewed bytes or range requires a new review. If a clock or receipt write fails, the runtime names
-the refused record. Restore writable, undamaged exposure-write state before retrying.
+Changing the reviewed bytes or range requires a new review. A damaged receipt clock blocks all estate record
+writes. Stop writers and follow the [receipt-clock repair procedure](software.md#coding-agents-the-worker-and-its-launchers)
+before retrying. The refusal identifies the attempted record.
 
-The worker closes a reading interval when its settlement uses the intent's worker signing device and the exact
-local receipt witnesses that the worker observed the harness exit. A terminal revision written by the run's
-principal or signed by a listed device leaves the interval open. An ordinary pre-upgrade terminal revision stays
-valid as history and has no exit witness. A human reconciliation signed with verified presence from an unlisted
-device can close the interval, including on a runtime reading a synced settlement without a local exit receipt.
+A reading interval closes automatically only when the qualification pinned at intent keeps machine keys out of
+reach, and the worker's settlement uses its original signing device with the local receipt of the observed exit.
+The worker omits the protected supervising device from the listed devices. A person can reconcile unconfined runs
+from an unlisted device with verified presence, including on a runtime that reads synced terminal operations.
 
 A legacy run recorded without exposure has unknown device reach. When the order of an earlier signed record
 cannot be established against its possible open interval, the record is unknown outside-derived. A step that reads
@@ -142,13 +143,17 @@ it cannot route to a live session. Assign the step to a person or launch it with
 Range reviews and a baseline are available for repository commit coverage. Individual record cuts are planned in
 GOAL-15.
 
-On a Mac with a Secure Enclave device that requires presence, use `worker runs` to check for open reading intervals.
-If the harness is still active, use `worker stop <run> --by <principal>` and wait for settlement. `worker settle
-<run> --by <principal>` can recover a missing settlement from a retained exit observation. If exposure remains
-open after a terminal revision, confirm that the harness exited and use a verified presence device that the run did
-not list. Keep the terminal status and original subject, add a `reconciliation` field explaining the confirmed end,
-and use `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Then render the exact repository subject through the runtime that will use the cut and sign the review with presence.
+Use `worker runs` to check for open reading intervals. If the harness is still active, use
+`worker stop <run> --by <principal>` and wait for settlement. `worker settle <run> --by <principal>` can recover
+an unrecorded settlement from a retained exit observation.
+
+For settled runs, use `vericairn run reconcile --settled` on an unlisted device with verified presence, such as a
+Mac Secure Enclave device. Review the exit observations and reconcile the complete list with one presence check.
+Add `--check` to preview. For a run with no recorded exit, confirm that the harness ended and use
+`records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`
+from an unlisted verified-presence device. Keep the original subject and recorded facts, and explain the
+confirmation in `reconciliation`. Then render the exact repository subject through the runtime that will use
+the cut and sign the review with presence.
 
 A phone's [Remote presence key](remote.md#keys-and-custody) can sign rendered actions that Remote supports. Phone
 rendering and signing of exposure cuts, including repository ranges and stop approvals, are **planned**. An

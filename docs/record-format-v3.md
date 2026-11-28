@@ -647,6 +647,7 @@ These additions keep the existing record types and format number. The operating 
 | --- | --- |
 | `operation` (agent-run intent) | `execution.exposure` holds each fact's kind, name, source, state (`present`, `unknown` or `absent`) and `unprobed` flag. It pins the hand-offs used, workspace base and device identities, gives labels, and records a `pass` verdict. A refused preview writes no intent. `listedDevices` names keys in reach for an unconfined reading run. `machineDevices` lets the runtime assess a later invalidated qualification. `runDevice` names the bound agent's device when there is one. |
 | `operation` (agent-run scope and settlement) | Intent may record `execution.toolSet`, `recordReach`, `triage` and an exact `confinement` qualification reference. The settled run may give `commits: {base, head}` for an audited workspace, and `writtenObserved: {count, records}` for bound MCP writes, with at most 1,000 distinct exact references. Commits in the interval do not automatically gain a review. |
+| `observation` (run reconciliation) | Kind `run-reconciliation` pins the estate charter. `facts.settlements` lists the distinct exact terminal revisions of the runs in the batch, in `operation:<id>@<hash>` form. One human signature covers the batch. |
 | `review` of a repository `resource` | `range` names the reviewed `base` and `head`. The one baseline omits `base`, supplies `root` and names `remote` where applicable. `renderedHash` pins the runtime's canonical range or baseline rendering. Coverage separately requires a qualifying signature and observation. |
 | `review` of repository instruction files | `files` holds each relative `path`, content `hash` and exact `commit`. `independent-person` applies only to this review, for a human who is neither the resource author nor an operator. It contributes no flow, path-review or release-gate independence. |
 | `assignment` | `brief.credentials` pins exact credential references. A flow step input can name a typed `projection` in place of the original record reference. Values are derived and served for that step. |
@@ -659,11 +660,12 @@ commit attribution. A legacy review supplies no range coverage. Earlier format-3
 a record carrying a new field or value, so update participating readers before writing them.
 `records describe <type>` reports the installed registry.
 
-For exposure, an ordinary terminal operation closes the interval only with the runtime's local receipt
-of a supervised exit and the intent's worker signing device. An authentic human reconciliation with
-verified presence can also close it. The run principal and devices listed by the run cannot close it.
-Older ordinary terminal records remain valid history. Unknown ordering relative to an open legacy
-interval can keep earlier signed records outside-derived.
+For exposure, worker settlement closes a reading interval when the intent pins verified key confinement,
+the runtime has a local receipt of the supervised exit, and the same unlisted worker device signs both
+intent and settlement. An unconfined run remains open until a person reconciles it. The runtime verifies
+the person's signature and presence and checks the device against the run's listed devices. A valid
+reconciliation observation can close intervals across synced copies. Older terminal records remain valid
+history. Unknown ordering relative to an open legacy interval can keep earlier records outside-derived.
 
 Generalized `renderedHash` is **planned in GOAL-15** for cutting reviews of ordinary records,
 acceptances, decisions, adopting possibilities and operator-request closures. The format accepts `renderedHash`
