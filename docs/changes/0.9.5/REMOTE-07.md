@@ -15,6 +15,7 @@
 > `connections list` shows the path of its check. On Workbench's opening screen, choose a connection already paired on this
 > machine to reach its estate.
 > Remote checks the paired runtime before reading a policy or preparing its read-only desktop handoff on either path.
+> If Remote cannot open the checked connection, it shows the runtime as unavailable and keeps any earlier observation marked as cached.
 
 ## docs/limitations-and-platforms.md
 

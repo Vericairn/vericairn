@@ -429,13 +429,16 @@ public sealed partial class RemoteViewModel : Observable
         if (CompanionsOpen) ShowCompanion(null);
         ConnectionState = ConnectionStates.Connecting;
         ConnectionMessage = "Checking the runtime's identity and this phone's access.";
+        bool openingClient = false;
         try
         {
             ConnectionStatus status = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
             estate.Connection = status.Connection;
             if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
             {
+                openingClient = true;
                 IEstateApi api = OpenClient(estate);
+                openingClient = false;
                 string observedAt = Now;
                 StatusResponse response = await api.StatusAsync(CancellationToken.None).ConfigureAwait(true);
                 IReadOnlyList<ProductItem> observedProducts = await ProductsAsync(api).ConfigureAwait(true);
@@ -459,15 +462,21 @@ public sealed partial class RemoteViewModel : Observable
                 ShowNode(estate, status.State, status.Message);
             }
         }
-        catch (Exception exception) when (ClientFailure.FromException(exception) is not null || exception is NotSupportedException or JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (openingClient || ClientFailure.FromException(exception) is not null ||
+            exception is ObjectDisposedException or NotSupportedException or JsonException or IOException or UnauthorizedAccessException)
         {
             estate.Current = false;
             if (Selected == estate)
             {
                 Show(estate);
-                ShowNode(estate, ClientFailure.FromException(exception)?.Code == "refused" ? ConnectionStates.Denied :
-                    estate.Observation is null || PathOf(estate) == ConnectionPaths.Relayed ? ConnectionStates.Unavailable : ConnectionStates.Cached,
-                    ClientFailure.FromException(exception)?.Message ?? "The runtime did not provide a complete readable observation. Update the runtime if needed and refresh.");
+                ClientFailure? failure = ClientFailure.FromException(exception);
+                bool clientUnavailable = openingClient || exception is ObjectDisposedException;
+                string state = clientUnavailable ? ConnectionStates.Unavailable :
+                    failure?.Code == "refused" ? ConnectionStates.Denied :
+                    estate.Observation is null || PathOf(estate) == ConnectionPaths.Relayed ? ConnectionStates.Unavailable : ConnectionStates.Cached;
+                string message = failure?.Message ?? (clientUnavailable ? "The runtime connection could not be opened. Refresh to try again." :
+                    "The runtime did not provide a complete readable observation. Update the runtime if needed and refresh.");
+                ShowNode(estate, state, message);
             }
         }
         finally
