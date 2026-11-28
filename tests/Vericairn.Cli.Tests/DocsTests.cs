@@ -18,6 +18,21 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public class DocsTests
 {
+    [Theory]
+    [InlineData("required-attention.md")]
+    [InlineData("cli.md")]
+    [InlineData("observers.md")]
+    public void StatusGuidesDescribeMachineLocalExposure(string name)
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        string guide = File.ReadAllText(Path.Combine(root, "docs", name));
+        Assert.Contains("machine-local exposure", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("identical on every machine", string.Join(' ', guide.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)),
+            StringComparison.Ordinal);
+    }
+
     [Fact]
     public void GeneratedReferencesIncludePublicationPassSelectionAssignmentAndPatchOutput()
     {

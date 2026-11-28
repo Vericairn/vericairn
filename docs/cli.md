@@ -704,7 +704,7 @@ when it kept none before the upgrade.
 differ, a `mismatch:` line with the commands that settle it. Its `--json` adds `servingRelease`, `pin` (the manifest's pin as
 `estate upgrade` describes it), `pinnedRelease` (null for a source pin) and `mismatch` (null when they agree or no daemon
 serves). Human `vericairn status` ends, when a daemon served it, with `Serving runtime (this machine):` and any `Mismatch:`
-line. `status --json` stays the canonical document, identical on every machine, and a mismatch goes to stderr.
+line. `status --json` includes machine-local exposure. A serving release mismatch goes to stderr.
 
 ```sh
 vericairn estate upgrade --to <published-version> --by <principal id>

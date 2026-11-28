@@ -39,7 +39,8 @@
 > with `exposureStep` and `exposureOffset`. Status JSON adds `agentRuns`, `readingRunsByMachine` and `exposureStops`.
 > The status and runs responses include recent machine-local `exposureRefusals`. `RunsResponse` also carries
 > `readingRunsByMachine` and `exposureStops`, `RunRow` adds `machine`, and `LedgerRow` adds coded `refusals`.
-> Interval membership uses this runtime's local evidence. `statusHash` continues to hash the record-derived status.
+> Interval membership and the exposure stop view use this runtime's local evidence. Attention and `statusHash` continue to
+> derive from the records.
 
 ## docs/api-compatibility-0.9.5.md
 
