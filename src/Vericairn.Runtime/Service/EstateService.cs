@@ -1605,7 +1605,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
             // The closing and the acceptance are judged together and stored as one batch, both announced before the first presence prompt.
             var closingDraft = new RecordDraft("goal-status", request.By, JsonSerializer.SerializeToElement(closing.Body()), current.Reference);
-            using IDisposable counted = presence.Action("goal accept " + current.Id, SignsWithPresence(model, request.By) ? [DescribeRecord(closingDraft, model), DescribeRecord(accepting, model)] : null);
+            using IDisposable counted = presence.Action("goal accept " + current.Id,
+                new[] { closingDraft, accepting }.Where(draft => SignsWithPresence(model, draft)).Select(draft => DescribeRecord(draft, model)));
             (AuthoredRecord? closed, Problem? refusal) = AuthorLocked(closingDraft, model);
             if (closed is null)
             {
@@ -3018,8 +3019,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         if (signers is null)
         {
-            string? refusal = ResolveSigner(current, draft, out IRecordSigner? signer);
-            if (RecordPresenceRefusal(current, draft, signer?.DeviceId) is Problem presenceRequired)
+            string? refusal = ResolveSigner(current, draft, out IRecordSigner? signer, out Problem? presenceRequired);
+            if (presenceRequired is not null)
             {
                 return (null, presenceRequired);
             }
@@ -3552,11 +3553,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Chooses the device that signs a record for its author on this machine, or explains why none can.</summary>
-    private string? ResolveSigner(EstateModel model, RecordDraft draft, out IRecordSigner? signer)
+    private string? ResolveSigner(EstateModel model, RecordDraft draft, out IRecordSigner? signer) =>
+        ResolveSigner(model, draft, out signer, out _);
+
+    private string? ResolveSigner(EstateModel model, RecordDraft draft, out IRecordSigner? signer, out Problem? presenceRefusal)
     {
         signer = null;
+        presenceRefusal = null;
         IReadOnlyList<IDeviceKeyStore> stores = HeldKeyStores();
-        bool requiresPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
+        bool requiresGitPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
+        List<string> held = [];
+        bool? requiresVerifiedPresence = null;
         List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
         foreach (string identity in devices.Where(d => SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
@@ -3565,13 +3572,24 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             if (store is not null)
             {
                 var candidate = new StoreSigner(store, identity);
-                if (requiresPresence && !NeedsPresence(candidate, draft, model)) continue;
+                if (requiresGitPresence && !NeedsPresence(candidate, draft, model)) continue;
+                requiresVerifiedPresence ??= RequiresVerifiedPresence(model, draft, identity);
+                if (requiresVerifiedPresence.Value && !IsVerifiedPresenceSigner(model, identity, draft.By))
+                {
+                    held.Add(identity);
+                    continue;
+                }
                 signer = candidate;
                 return null;
             }
         }
 
-        if (requiresPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
+        if (requiresGitPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
+        if (requiresVerifiedPresence ?? RequiresVerifiedPresence(model, draft, null))
+        {
+            presenceRefusal = LocalPresenceRefusal(draft, held);
+            return presenceRefusal.Message;
+        }
 
         RecordEnvelope? estate = model.CurrentEstate;
         string? rootOperator = estate is null ? null : EstateModel.BodyString(estate, "operator");

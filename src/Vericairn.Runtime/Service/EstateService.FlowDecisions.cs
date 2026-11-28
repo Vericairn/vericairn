@@ -68,18 +68,22 @@ public sealed partial class EstateService
                 ? new RecordDraft("attempt", request.By, JsonSerializer.SerializeToElement(plan.AttemptBody(now)), new RecordReference(assignment.Type, assignment.Id, assignment.ComputedHash))
                 : null;
             List<PresenceSignature> announced = [];
-            if (kinding is not null)
+            if (kinding is not null && SignsWithPresence(model, kinding))
             {
                 announced.Add(DescribeRecord(kinding, model));
             }
 
-            if (attempting is not null)
+            if (attempting is not null && SignsWithPresence(model, attempting))
             {
                 announced.Add(DescribeRecord(attempting, model));
             }
 
-            announced.Add(new("result", "the decision of step " + plan.Step, "records the decision of a run's step"));
-            using IDisposable counted = presence.Action("goal decide " + current.Id, SignsWithPresence(model, request.By) ? announced : null);
+            if (SignsWithPresence(model, deciding))
+            {
+                announced.Add(new("result", "the decision of step " + plan.Step, "records the decision of a run's step"));
+            }
+
+            using IDisposable counted = presence.Action("goal decide " + current.Id, announced);
             var authored = new List<AuthoredRecord>();
             foreach (RecordDraft draft in new[] { kinding, attempting }.OfType<RecordDraft>())
             {

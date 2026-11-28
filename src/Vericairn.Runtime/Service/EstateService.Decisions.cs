@@ -186,8 +186,8 @@ public sealed partial class EstateService
             if (LocalRecordPresenceRefusal(model, deciding) is Problem presenceRequired) return new(null, [], presenceRequired);
             drafts.Add(deciding);
             // Every document pin and the decision are announced before the first presence prompt (FIX-124).
-            using IDisposable counted = SessionAction("decision from ask " + ask.Id, SignsWithPresence(model, request.By)
-                ? [.. change.Documents.OrderBy(d => d.Path, StringComparer.Ordinal).Select(d => PinSignature(d.Path)), DescribeRecord(deciding, model)] : null,
+            using IDisposable counted = SessionAction("decision from ask " + ask.Id,
+                drafts.Where(draft => SignsWithPresence(model, draft)).Select(draft => DescribeRecord(draft, model)),
                 ExactSession("decision from ask", "decision from ask:" + ask.Id + ":" + ask.ComputedHash, drafts, redatable: false));
             foreach (RecordDraft planned in drafts)
             {
