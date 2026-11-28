@@ -36,7 +36,8 @@ internal static class RepositoryCommitCoverage
             if (EstateModel.BodyString(review, "outcome") != "pass" || RepositoryReviewRange.Of(review) is not { } range
                 || !history.Parents.ContainsKey(range.Head) || review.Subject is not { } subject
                 || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? reviewedRepository) || subject != reviewedRepository.Reference
-                || RepositoryReviewRange.RemoteOf(reviewedRepository) != remote)
+                || RepositoryReviewRange.RemoteOf(reviewedRepository) != remote
+                || !RangeReviewer(model, review, reviewedRepository))
                 continue;
             HashSet<string> commits = Ancestry(range.Head, history);
             if (range.Base is string @base)
@@ -71,6 +72,14 @@ internal static class RepositoryCommitCoverage
             }
         }
         return new([.. history.Commits.Where(c => !covered.Contains(c))], reviews, null) { Observations = observations };
+    }
+
+    private static bool RangeReviewer(EstateModel model, RecordEnvelope review, RecordEnvelope repository)
+    {
+        if (!GoalRules.IsPerson(model, review.By)) return false;
+        string? independence = EstateModel.BodyString(review, "independence");
+        return review.By == repository.By ? independence == "self"
+            : independence == "operator" && model.HasRoleAt(review.By, Roles.Operator, review);
     }
 
     internal static bool MatchesRepository(RecordEnvelope repository, WorkspaceHistory history) =>

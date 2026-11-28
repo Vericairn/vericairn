@@ -14,7 +14,7 @@ public sealed class ReviewType : IRecordType
     public string Name => "review";
 
     /// <inheritdoc />
-    public string Summary => "A review of an exact subject revision. Independence is checked against who authored the subject: self, independent-agent or operator. A review of a goal is its evaluation: a verdict on each completion condition with the records it read, by a principal who authored none of the goal's steps. A review of a result with duties is signed duty evidence: it needs the expected current result hash and an admitted device whose key the runtime holds; a review of any other result needs neither, read list or not.";
+    public string Summary => "A review of an exact subject revision. Independence is checked against who authored the subject: self, independent-agent, operator, or independent-person for repository instruction files without a commit range. A review of a goal is its evaluation: a verdict on each completion condition with the records it read, by a principal who authored none of the goal's steps. A review of a result with duties is signed duty evidence: it needs the expected current result hash and an admitted device whose key the runtime holds; a review of any other result needs neither, read list or not.";
 
     /// <inheritdoc />
     public string? SubjectType => null;
@@ -25,7 +25,7 @@ public sealed class ReviewType : IRecordType
     /// <inheritdoc />
     public IReadOnlyList<FieldDescription> Fields { get; } =
     [
-        new("independence", "self|independent-agent|operator|independent-person", true, "self when the reviewer authored the subject; independent-agent for a different agent principal; operator for the operator."),
+        new("independence", "self|independent-agent|operator|independent-person", true, "self when the reviewer authored the subject; independent-agent for a different agent principal; operator for an operator; independent-person for a person who is neither an operator nor the resource author, on an instruction-file review without a commit range."),
         new("outcome", "pass|findings|fail", true, "The verdict."),
         new("summary", "string", true, "What was reviewed and how."),
         new("findings", "object[]", true, "severity (error|warning|info), summary, optional location; may be empty."),
@@ -33,7 +33,7 @@ public sealed class ReviewType : IRecordType
         new("repositoryConfiguration", "object", false, "A human operator's signed review of the exact Git configuration of a repository resource, with the SHA-256 config and optional worktreeConfig hashes.", 3),
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
         new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
-        new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. The independence label independent-person belongs only to these reviews.", 3),
+        new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. Only reviews without a commit range may use independent-person.", 3),
         new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges.", 3),
     ];
 

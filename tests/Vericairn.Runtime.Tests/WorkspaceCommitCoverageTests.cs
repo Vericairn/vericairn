@@ -124,6 +124,64 @@ public sealed class WorkspaceCommitCoverageTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstructionReviewCannotGiveAContributorCommitCoverage(bool stored)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        RecordEnvelope repository = run.Estate.Load().ById[run.Resource];
+        string root = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+        const string text = "Run the repository tests.\n";
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", text);
+        var git = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        WorkspaceHistory history = git.CheckCommitHistory(run.Clone, commit);
+        var range = new RepositoryReviewRange(root, commit, null, null);
+        string renderedHash = Assert.IsType<string>(RepositoryCommitCoverage.RenderedHash(repository, range, history));
+        string person = run.Estate.Add("principal", run.Estate.OperatorId,
+            """{"kind":"human","name":"Reviewing contributor","roles":["contributor"]}""").Id;
+        using var device = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave", person);
+        var body = JsonSerializer.SerializeToElement(new
+        {
+            independence = "independent-person",
+            outcome = "pass",
+            summary = "Reviewed the repository files and commits.",
+            findings = Array.Empty<string>(),
+            range = new { @base = root, head = commit },
+            renderedHash,
+            files = new[] { new { path = "AGENTS.md", hash = RepositoryInstructionAdmissionTests.Hash(text), commit } },
+        });
+
+        var request = new NewRecordRequest("review", person, body, $"resource:{repository.Id}:{repository.ComputedHash}");
+        if (!stored)
+        {
+            string fileDevice = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(person, "Contributor fixture", "file"))).Id;
+            RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(fileDevice, run.Estate.OperatorId, "Admit the contributor's fixture device.")));
+            var refusal = run.Service.NewRecord(request);
+            Assert.False(refusal.Ok);
+            Assert.Contains(refusal.Problem!.Findings, finding => finding.Code == "review.independence");
+            return;
+        }
+
+        string allowed = RunEstate.Ok(run.Service.NewRecord(request with
+        {
+            By = run.Estate.OperatorId,
+            Body = RunEstate.Json(body.GetRawText().Replace("independent-person", "self", StringComparison.Ordinal)),
+        })).Id;
+        RepositoryCommitCoverage.Coverage covered = RepositoryCommitCoverage.Check(run.Estate.Load(), repository, history, _ => true);
+        Assert.Equal([root], covered.Uncovered);
+        Assert.Equal(allowed, Assert.Single(covered.Reviews).Id);
+
+        // Isolate the reader from authoring checks using a signed combination from an older runtime.
+        RecordEnvelope saved = run.Estate.Add("review", person, body.GetRawText(), repository.Reference, signer: device);
+        EstateModel model = run.Estate.Load();
+        Assert.True(SignatureChecks.IsAuthentic(model, model.ById[saved.Id]));
+        Assert.Contains(saved.Id, model.Current("review").Select(record => record.Id));
+        RepositoryCommitCoverage.Coverage rejected = RepositoryCommitCoverage.Check(model, repository, history, review => review.Id == saved.Id);
+        Assert.Equal([commit, root], rejected.Uncovered);
+        Assert.Empty(rejected.Reviews);
+    }
+
     [Fact]
     public void WorkerCreatedCommitContainsOnlyObservedPermittedChanges()
     {

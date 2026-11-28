@@ -43,6 +43,7 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
                 || Label(model, review, repository) is not string label || label != EstateModel.BodyString(review, "independence")
                 || label == "independent-person" && review.Body.TryGetProperty("range", out _)
                 || !SignatureChecks.IsAuthentic(model, review)) continue;
+                || label == "independent-person" && review.Body.TryGetProperty("range", out _)
             if (!SignatureChecks.IsAuthentic(model, review)) continue;
 
             foreach (RepositoryInstructionReview pin in Of(review)) yield return (review, pin);
@@ -85,8 +86,8 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     {
         BodyReader body = context.Body;
         bool hasFiles = body.Element.TryGetProperty("files", out _);
-        if (independence == "independent-person" && (!hasFiles || context.Format < 3))
-            context.Error("review.independence", "Independent-person is reserved for format-3 repository instruction-file reviews.");
+        if (independence == "independent-person" && (!hasFiles || context.Format < 3 || body.Element.TryGetProperty("range", out _)))
+            context.Error("review.independence", "Independent-person is reserved for format-3 repository instruction-file reviews without a commit range.");
         if (!body.Since(3, "files") || !hasFiles) return false;
         IReadOnlyList<BodyReader>? files = body.NestedArray("files", false, allowEmpty: false);
         if (files?.Count > MaximumFiles) context.Error("review.files", "Review at most 128 instruction files together.");
