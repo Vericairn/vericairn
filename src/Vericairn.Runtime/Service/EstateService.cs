@@ -2079,11 +2079,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             AuthoredRecord[] proposed = dependency is null ? [migration] : [dependency, migration];
             if (instructionRequestNeeded)
             {
-                (AuthoredRecord? instruction, string? refusal) = InstructionRequest(model, migration.Envelope);
+                (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, migration.Envelope);
                 if (instruction is null)
                 {
                     UpgradeReturns.Discard(restore.Directory);
-                    return (null, new Problem("refused", refusal!, []));
+                    return (null, refusal);
                 }
                 proposed = [.. proposed, instruction];
             }
