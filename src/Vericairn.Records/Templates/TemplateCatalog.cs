@@ -42,9 +42,9 @@ public static class TemplateCatalog
 
     /// <summary>Available versions, in identity and version order. Reading never upgrades an instance.</summary>
     public static IReadOnlyList<TemplateDefinition> All(EstateModel model, bool includeRetired = false) =>
-        All(model, includeRetired, null);
+        All(model, includeRetired, new FindingList());
 
-    private static TemplateDefinition[] All(EstateModel model, bool includeRetired, FindingList? linkFindings)
+    internal static TemplateDefinition[] All(EstateModel model, bool includeRetired, FindingList linkFindings)
     {
         ArgumentNullException.ThrowIfNull(model);
         Dictionary<(string Id, string Version), TemplateDefinition> definitions;
@@ -53,6 +53,7 @@ public static class TemplateCatalog
         // process's working directory.
         if (!string.IsNullOrEmpty(model.Root))
         {
+            using IDisposable pin = EstateFiles.Pin(model.Root);
             StringComparison extensionComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             foreach (string relative in EstateFiles.EnumerateFiles(model.Root, "docs/templates", exactCase: true, reportLink: ReportLink))
             {
@@ -80,19 +81,46 @@ public static class TemplateCatalog
                 .OrderBy(d => d.Id, StringComparer.Ordinal).ThenBy(d => d.Version, StringComparer.Ordinal).ToArray();
 
         bool ReportLink(EstatePathRefusedException refused) =>
-            linkFindings is not null && EstateFiles.ReportInCloneLoadLink(model.Root, refused, linkFindings);
+            EstateFiles.ReportInCloneLoadLink(model.Root, refused, linkFindings);
     }
 
     /// <summary>Resolves an exact retained pin, including a retired version, or refuses a missing or changed contract.</summary>
-    public static TemplateDefinition Resolve(EstateModel model, TemplatePin pin) => Resolve(model, pin, null);
+    public static TemplateDefinition Resolve(EstateModel model, TemplatePin pin) => Resolve(model, pin, new FindingList());
 
-    internal static TemplateDefinition Resolve(EstateModel model, TemplatePin pin, FindingList? linkFindings)
+    internal static TemplateDefinition Resolve(EstateModel model, TemplatePin pin, FindingList linkFindings)
     {
         ArgumentNullException.ThrowIfNull(pin);
-        TemplateDefinition? definition = All(model, includeRetired: true, linkFindings).SingleOrDefault(d => d.Id == pin.Id && d.Version == pin.Version);
-        if (definition is null || definition.Hash != pin.Hash)
-            throw new InvalidOperationException("The exact pinned template content is unavailable or has changed.");
-        return definition;
+        var links = new FindingList();
+        try
+        {
+            return ResolveRetained(pin, All(model, includeRetired: true, links), links);
+        }
+        finally
+        {
+            ReportLinks(links, linkFindings);
+        }
+    }
+
+    internal static TemplateDefinition ResolveRetained(TemplatePin pin, IReadOnlyList<TemplateDefinition> definitions, FindingList links)
+    {
+        ArgumentNullException.ThrowIfNull(pin);
+        TemplateDefinition? definition = definitions.SingleOrDefault(d => d.Id == pin.Id && d.Version == pin.Version && d.Hash == pin.Hash);
+        if (definition is not null) return definition;
+
+        const string missing = "The exact pinned template content is unavailable or has changed.";
+        if (links.Count == 0) throw new InvalidOperationException(missing);
+
+        // Pins have no file path. Report the skipped entries without attributing a particular pin to unread bytes.
+        string paths = string.Join(", ", links.Sorted().Select(link => JsonSerializer.Serialize(link.Location)));
+        throw new TemplateLinksUnavailableException($"{missing} Skipped template links: {paths}.");
+    }
+
+    internal static void ReportLinks(FindingList links, FindingList findings)
+    {
+        foreach (Finding link in links)
+        {
+            if (!findings.Contains(link)) findings.Add(link);
+        }
     }
 
     /// <summary>
@@ -120,3 +148,7 @@ public static class TemplateCatalog
             ? new(id, version, hash) : null;
     }
 }
+
+// An exact pin was unavailable in a catalog with unread links. A load can show the goal as unavailable, but its
+// dependent records cannot be admitted without their rules.
+internal sealed class TemplateLinksUnavailableException(string message) : InvalidOperationException(message);

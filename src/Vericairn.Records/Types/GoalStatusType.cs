@@ -166,7 +166,7 @@ public sealed class GoalStatusType : IRecordType
             return;
         }
 
-        if (FlowRuns.Resolve(context.Model, revision).Flow is not { } flow)
+        if (FlowRuns.Resolve(context.Model, revision, context).Flow is not { } flow)
         {
             return;
         }

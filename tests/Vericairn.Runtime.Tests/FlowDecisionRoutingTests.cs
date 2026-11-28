@@ -19,6 +19,87 @@ namespace Vericairn.Runtime.Tests;
 [Collection("home")]
 public class FlowDecisionRoutingTests
 {
+    [Theory]
+    [InlineData("none", "result.decision")]
+    [InlineData("inside", "result.decision")]
+    [InlineData("definition", "flow.template-link")]
+    [InlineData("outside", "refused")]
+    [InlineData("outside-at-admission", "refused")]
+    public void AnExclusiveDecisionCannotBeStoredBesideATemplateLink(string linkTarget, string expected)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string goal = FlowStepRoutingTests.Run(run, Gate(), body => Roles(body, op, op));
+        GoalStepResponse drafting = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
+        Assert.True(drafting.Ok, drafting.Message);
+        FlowStepRoutingTests.Done(run, drafting.Assignment!.Id, ("lyrics", FlowFixture.Hash('a'), null), op);
+        GoalStepResponse asked = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
+        Assert.True(asked.Ok, asked.Message);
+        string attempt = RunEstate.Ok(run.Service.Attempt(new AttemptRequest(asked.Assignment!.Id, op, "the run's decision", "Decide."))).Id;
+        int before = EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count;
+        var request = new ResultRequest(attempt, op, RunEstate.Json("""
+            {"outcome":"completed","summary":"Decided.","outputs":[],"evidence":[],"checks":[],
+             "limitations":[],"unresolvedEffects":[],"nextStep":"none",
+             "decision":{"paths":["ship","drop"],"reasons":"Both paths.","evidence":[]}}
+            """));
+
+        using var outside = new TestEstate();
+        outside.WriteFile("note.txt", "External fixture contents.");
+        run.Estate.WriteFile("docs/note.txt", "An estate note.");
+        const string path = "docs/templates/zz.json";
+        string link = Path.Combine(run.Estate.Root, path);
+        string refused = $"Refusing estate path \"{path}\": symbolic links and reparse points are not permitted.";
+        switch (linkTarget)
+        {
+            case "inside":
+                Link(link, "../note.txt");
+                break;
+            case "definition":
+                link = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(link)!));
+                File.Move(link, Path.Combine(run.Estate.Root, "docs", "retained.json"));
+                Link(link, "../retained.json");
+                break;
+            case "outside":
+                Link(link, Path.Combine(outside.Root, "note.txt"));
+                Assert.Equal(refused, Assert.Throws<EstatePathRefusedException>(() => run.Service.Result(request)).Message);
+                Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+                File.Delete(link);
+                // Once the load can proceed, the same submission still fails the transition rule.
+                expected = "result.decision";
+                break;
+            case "outside-at-admission":
+                run.Service.BeforeValidatingRecords = _ => Link(link, Path.Combine(outside.Root, "note.txt"));
+                break;
+        }
+
+        WriteOutcome written = run.Service.Result(request);
+        Assert.False(written.Ok, "The invalid decision was stored.");
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+        if (expected == "refused")
+        {
+            Assert.Equal(expected, written.Problem!.Code);
+            Assert.Equal("Not written: " + refused, written.Problem.Message);
+            Assert.Empty(written.Problem.Findings);
+        }
+        else
+        {
+            Assert.Equal("rejected", written.Problem!.Code);
+            FindingDto finding = Assert.Single(written.Problem.Findings, f => f.Code == expected);
+            string message = linkTarget == "definition" ? "docs/templates/" + Path.GetFileName(link) : "takes one path";
+            Assert.Contains(message, finding.Message, StringComparison.Ordinal);
+        }
+    }
+
+    private static void Link(string path, string target)
+    {
+        try { File.CreateSymbolicLink(path, target); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a file symlink needs Windows Developer Mode or the symbolic-link privilege.");
+        }
+    }
+
     [Fact]
     public void GoalStepAsksThePersonInTheRoleAndGoalDecideRecordsTheirDecisionBeforeGoalStepTakesThePath()
     {

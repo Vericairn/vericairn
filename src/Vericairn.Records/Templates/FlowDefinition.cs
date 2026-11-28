@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Templates;
 
@@ -290,7 +293,54 @@ public sealed class FlowDefinition
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(pin);
-        return Resolve(TemplateCatalog.Resolve(model, pin), p => TemplateCatalog.Resolve(model, p));
+        return Resolve(model, pin, new FindingList());
+    }
+
+    private static FlowDefinition Resolve(EstateModel model, TemplatePin pin, FindingList links)
+    {
+        TemplateDefinition[] definitions = TemplateCatalog.All(model, includeRetired: true, links);
+        return Resolve(Exact(pin), Exact);
+
+        TemplateDefinition Exact(TemplatePin requested) => TemplateCatalog.ResolveRetained(requested, definitions, links);
+    }
+
+    internal const string UnavailableWithLinksCode = "flow.template-link";
+
+    private sealed record Resolution(FlowDefinition? Flow, string? Unavailable, FindingList Links, bool UnresolvedWithLinks);
+
+    // A loaded model reads each exact flow once, including every base and any skipped template paths.
+    private static readonly ConditionalWeakTable<EstateModel, Dictionary<TemplatePin, Resolution>> Resolved = [];
+
+    internal static (FlowDefinition? Flow, string? Unavailable) ResolveForGoal(EstateModel model, TemplatePin pin, ValidationContext? context)
+    {
+        Dictionary<TemplatePin, Resolution> flows = Resolved.GetValue(model, _ => []);
+        Resolution resolution;
+        lock (flows)
+        {
+            if (!flows.TryGetValue(pin, out resolution!))
+            {
+                var links = new FindingList();
+                try
+                {
+                    resolution = new(Resolve(model, pin, links), null, links, false);
+                }
+                catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+                {
+                    resolution = new(null, $"flow {pin.Id} {pin.Version} at {pin.Hash} does not resolve here: {error.Message}", links, error is TemplateLinksUnavailableException);
+                }
+
+                flows.Add(pin, resolution);
+            }
+        }
+
+        if (context is not null)
+        {
+            TemplateCatalog.ReportLinks(resolution.Links, context.Findings);
+            if (resolution.UnresolvedWithLinks)
+                context.Warning(UnavailableWithLinksCode, $"The {resolution.Unavailable} Its rules could not be checked for this record.");
+        }
+
+        return (resolution.Flow, resolution.Unavailable);
     }
 
     /// <summary>Resolves a flow's content with every base it extends, read through a resolver of exact pins.</summary>

@@ -3,7 +3,6 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Canonical;
@@ -179,44 +178,17 @@ internal static partial class StandingAgents
         return Routing.GoalsOf(model, order, before).FirstOrDefault(IsStanding);
     }
 
-    /// <summary>Each loaded model's resolved standing flows, by exact pin.</summary>
-    private static readonly ConditionalWeakTable<EstateModel, Dictionary<TemplatePin, (FlowDefinition? Flow, string? Unavailable)>> Resolved = [];
-
     /// <summary>The flow a standing plan names, resolved with its bases, or why it cannot be here; a reader without it shows the goal and dispatches none of it.</summary>
-    public static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal)
+    public static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal) =>
+        Resolve(model, goal, null);
+
+    internal static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal, ValidationContext? context)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
-        if (Pin(goal) is not TemplatePin pin)
-        {
-            return (null, "the goal's plan names no standing flow");
-        }
-
-        Dictionary<TemplatePin, (FlowDefinition? Flow, string? Unavailable)> flows = Resolved.GetValue(model, _ => []);
-        lock (flows)
-        {
-            if (flows.TryGetValue(pin, out (FlowDefinition? Flow, string? Unavailable) known))
-            {
-                return known;
-            }
-        }
-
-        (FlowDefinition? Flow, string? Unavailable) resolved;
-        try
-        {
-            resolved = (FlowDefinition.Resolve(model, pin), null);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-        {
-            resolved = (null, $"flow {pin.Id} {pin.Version} at {pin.Hash} does not resolve here: {error.Message}");
-        }
-
-        lock (flows)
-        {
-            flows[pin] = resolved;
-        }
-
-        return resolved;
+        return Pin(goal) is TemplatePin pin
+            ? FlowDefinition.ResolveForGoal(model, pin, context)
+            : (null, "the goal's plan names no standing flow");
     }
 
     /// <summary>
@@ -1432,7 +1404,7 @@ internal static partial class StandingAgents
             return;
         }
 
-        (FlowDefinition? resolved, string? unavailable) = Resolve(context.Model, context.Record);
+        (FlowDefinition? resolved, string? unavailable) = Resolve(context.Model, context.Record, context);
         if (resolved is null)
         {
             context.Warning("standing.unavailable", $"The standing agent's {unavailable}. The goal is shown, and none of its occurrences is dispatched on this machine.");
@@ -1718,7 +1690,7 @@ internal static partial class StandingAgents
                 {
                     context.Error("assignment.occurrence", $"The event's record is not a {type} record of trigger {trigger.Key}'s filters, at its exact hash, recorded after the trigger was activated and before this assignment.");
                 }
-                else if (named!.By is string author && (OwnAuthors(context.Model, goal, Routing.Assignments(context.Model, FlowRuns.Work(context.Model, goal)!).Where(a => KeyOf(a) is not null).ToList(), Resolve(context.Model, goal).Flow is FlowDefinition flow ? WorkStep(flow) : null).Contains(author)
+                else if (named!.By is string author && (OwnAuthors(context.Model, goal, Routing.Assignments(context.Model, FlowRuns.Work(context.Model, goal)!).Where(a => KeyOf(a) is not null).ToList(), Resolve(context.Model, goal, context).Flow is FlowDefinition flow ? WorkStep(flow) : null).Contains(author)
                     || !Admitted(context.Model, named, [.. TJson.Strings(trigger.Declaration, "roles")])))
                 {
                     // Who counts as the agent's own, and which agents' records trigger it, are read as the records stand: the write boundary refuses

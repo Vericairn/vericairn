@@ -3452,6 +3452,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             relevant.Add(finding);
         }
 
+        // A linked catalog can leave a historical flow unavailable. A new record must still be checked by its flow.
+        foreach (Finding finding in model.Findings.Where(f => f.Code == FlowDefinition.UnavailableWithLinksCode
+            && records.Any(r => f.Location == r.RelativePath)))
+        {
+            relevant.Add(finding with { Severity = Severity.Error });
+        }
+
         foreach (Finding finding in model.Findings.Where(f => f.Code == "result.output-changed" && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
         {
             relevant.Add(new Finding(Severity.Error, "result.output-hash", finding.Location, "The file present does not have the hash or size this result claims; name the bytes actually produced."));
