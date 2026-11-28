@@ -734,15 +734,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 if (RunMcpBinding.BriefOnly(bound.Run)) boundDevice = bound.Binding.Device;
             }
 
-            return model.Current("device").Where(record => boundDevice is null || model.Chain(record)[0] == boundDevice).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
+            return model.Current("device").Where(record => (boundDevice is null || model.Chain(record)[0] == boundDevice)
+                && McpCanServe(model, record)).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
             {
                 RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
+                if (admission is not null && !McpCanServe(model, admission)) admission = null;
                 string principal = EstateModel.BodyString(device, "principal") ?? "?";
                 string identity = model.Chain(device)[0];
                 return new DeviceRow(
                     identity,
                     principal,
-                    model.CurrentPrincipal(principal) is RecordEnvelope p ? EstateModel.BodyString(p, "name") : null,
+                    model.CurrentPrincipal(principal) is RecordEnvelope p && McpCanServe(model, p) ? EstateModel.BodyString(p, "name") : null,
                     EstateModel.BodyString(device, "name"),
                     EstateModel.BodyString(device, "platform"),
                     EstateModel.BodyString(device, "custody"),
@@ -1821,7 +1823,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<ReleaseRow> Releases() => releaseCoordination.Releases();
+    public IReadOnlyList<ReleaseRow> Releases() => releaseCoordination.Releases(McpActive ? McpCanServe : null);
 
     /// <inheritdoc />
     IReadOnlyList<ProviderRow> IEstateApi.Providers() => ProviderRows();

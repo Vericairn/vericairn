@@ -3,6 +3,7 @@
 
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Reading;
 
 namespace Vericairn.Runtime.Service;
@@ -17,7 +18,7 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             return RequestDeviceRefusal(model) is not null || model.Findings.HasErrors
                 ? new(1, "unavailable", null, [], [], [], "The complete permitted reader basis is unavailable.")
-                : CompanionReader.Coverage(model, ReadCompanionManifest());
+                : CompanionReader.Coverage(McpReadView(model), ReadCompanionManifest());
         }
     }
 
@@ -33,10 +34,23 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            return RequestDeviceRefusal(model) is not null || model.Findings.HasErrors
-                ? CompanionResponse.Unavailable("The complete permitted reader basis is unavailable.")
-                : CompanionReader.Read(model, request, render, ReadCompanionManifest);
+            if (RequestDeviceRefusal(model) is not null || model.Findings.HasErrors)
+                return CompanionResponse.Unavailable("The complete permitted reader basis is unavailable.");
+            if (McpActive && (request.Revision ?? request.Declaration) is { } selected
+                && model.ById.TryGetValue(selected, out RecordEnvelope? record) && McpRecordProblem(model, record) is { } exposure)
+                return CompanionResponse.Unavailable(exposure.Message);
+            return CompanionReader.Read(McpReadView(model), request, render, ReadCompanionManifest,
+                McpActive ? source => McpCompanionSource(model, source) : null);
         }
+    }
+
+    private bool McpCompanionSource(EstateModel model, DocumentSourceSnapshot source)
+    {
+        if (source.Kind == "record")
+            return model.ById.TryGetValue(source.Identity, out RecordEnvelope? record) && McpCanServe(model, record);
+        if (source.Path is not { } path) return true;
+        return model.Current("document-revision").Where(revision =>
+            EstateModel.BodyString(revision, "path") == path).All(revision => McpCanServe(model, revision));
     }
 
     private byte[] ReadCompanionManifest() => File.ReadAllBytes(GeneratedDocumentVerification.SafeFile(session.Root, EstateLayout.ManifestPath));
@@ -49,7 +63,7 @@ public sealed partial class EstateService
         {
             EstateModel model = session.Load();
             return RequestDeviceRefusal(model) is not null || model.Findings.HasErrors
-                ? CompanionReader.UnavailableComparison() : CompanionReader.Compare(model, request);
+                ? CompanionReader.UnavailableComparison() : CompanionReader.Compare(McpReadView(model), request);
         }
     }
 }
