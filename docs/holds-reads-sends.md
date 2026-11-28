@@ -181,8 +181,10 @@ Changing the reviewed bytes or range requires a new review. A damaged receipt cl
 writes. Stop writers and follow the [receipt-clock repair procedure](software.md#coding-agents-the-worker-and-its-launchers)
 before retrying. The refusal identifies the attempted record.
 
-A reading interval closes automatically only when the qualification pinned at intent keeps machine keys and
-local signing out of reach and the runtime has the worker's local receipt of the observed exit for that intent.
+A reading interval closes automatically only when the pinned qualification verifies blocked machine key custody
+and the intent establishes that local signing is out of reach. Local signing is blocked when the qualification
+blocks sockets and the CLI, or the admission facts from that qualification show same-user file reach absent
+under the admitted tools. The runtime also needs the worker's local receipt of the observed exit for that intent.
 The terminal revision must use the same authentic supervising device signatures as the intent. Those devices
 must be unlisted and distinct from the run device. A terminal revision alone leaves an unconfined reading
 interval open.

@@ -661,10 +661,12 @@ a record carrying a new field or value. Readers before 0.9.5 refuse the `outside
 `private-read` signal codes. Update participating readers before writing the additions.
 `records describe <type>` reports the installed registry.
 
-For exposure, worker settlement closes a reading interval when the intent's qualification demonstrates blocked
-key custody and local signing, and local evidence identifies the supervised exit for that intent. The terminal
-revision must bear the intent's authentic supervising signature set, excluding listed devices and the run
-device. Revocation of the qualification can reopen the interval from intent and restore its machine inventory.
+For exposure, worker settlement closes a reading interval when the intent's qualification verifies blocked key
+custody and either the qualification blocks local sockets and the CLI or the admission facts cite that same
+qualification for absent same-user file reach. The runtime needs local evidence of the supervised exit for that
+intent. The terminal revision must bear the intent's authentic supervising signature set, excluding listed devices
+and the run device. Revocation of the qualification can reopen the interval from intent and restore its machine
+inventory.
 
 An unconfined interval stays open after terminal settlement until a person reconciles it. Batch reconciliation
 requires the worker's authentic terminal revisions and local exit receipts, and rejects a signer listed by
