@@ -54,24 +54,23 @@ public sealed partial class LocalNetworkConnections
         SaveNotificationFile(NotificationCheckpointPath(connection), cursor);
 
     /// <inheritdoc />
-    public IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection)
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection)
     {
         string path = NotificationHistoryPath(connection);
-        return File.Exists(path) ? File.ReadLines(path).TakeLast(RemoteNotification.RecentSystemKeyLimit).ToArray() : [];
+        if (!File.Exists(path)) return [];
+        using StreamReader history = File.OpenText(path);
+        // A key-only history cannot distinguish a replay from a recurrence.
+        if (history.Peek() != '[') return [];
+        return JsonSerializer.Deserialize<RemoteNotificationReceipt[]>(history.ReadToEnd(), ProtocolJson.Options) is
+            { Length: <= RemoteNotificationReceipt.Limit } recent
+            ? recent : throw new InvalidDataException("The phone's notification history could not be read.");
     }
 
     /// <inheritdoc />
-    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap)
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent)
     {
         SaveNotificationFile(PhoneNotificationPath, JsonSerializer.Serialize(new PhoneNotification(Binding(connection), tap), ProtocolJson.Options));
-        string path = NotificationHistoryPath(connection);
-        var history = new FileInfo(path);
-        // System keys are fixed-length SHA-256 identifiers. Compact in one atomic write when the file reaches its allowance.
-        if (history.Exists && history.Length >= RemoteNotification.RecentSystemKeyLimit * 72)
-            SaveNotificationFile(path, string.Join('\n', LoadRecentPhoneNotificationKeys(connection)
-                .TakeLast(RemoteNotification.RecentSystemKeyLimit / 2).Append(tap.Key)) + "\n");
-        else
-            File.AppendAllText(path, tap.Key + "\n");
+        SaveNotificationFile(NotificationHistoryPath(connection), JsonSerializer.Serialize(recent, ProtocolJson.Options));
     }
 
     /// <inheritdoc />
@@ -115,21 +114,25 @@ public sealed partial class LocalNetworkConnections
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection)
+    public IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection, bool breakthrough = false)
     {
-        string path = PhoneAlertTimesPath(connection);
+        string path = PhoneAlertTimesPath(connection, breakthrough);
         if (!File.Exists(path)) return [];
-        return JsonSerializer.Deserialize<DateTimeOffset[]>(File.ReadAllText(path), ProtocolJson.Options) is { } times &&
-            times.Length <= EventVocabulary.RemoteNoticesPerWindow
+        int limit = breakthrough ? EventVocabulary.RemoteBreakthroughNoticesPerWindow : EventVocabulary.RemoteNoticesPerWindow;
+        return JsonSerializer.Deserialize<DateTimeOffset[]>(File.ReadAllText(path), ProtocolJson.Options) is { } times && times.Length <= limit
             ? times : throw new InvalidDataException("The phone's notification allowance could not be read.");
     }
 
     /// <inheritdoc />
-    public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times) =>
-        SaveNotificationFile(PhoneAlertTimesPath(connection), JsonSerializer.Serialize(times, ProtocolJson.Options));
+    public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times, bool breakthrough = false) =>
+        SaveNotificationFile(PhoneAlertTimesPath(connection, breakthrough), JsonSerializer.Serialize(times, ProtocolJson.Options));
 
-    private string PhoneAlertTimesPath(RuntimeConnection connection) => Path.Combine(NotificationDirectory,
-        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { connection.Estate, connection.Principal }, ProtocolJson.Options))) + ".allowance");
+    private string PhoneAlertTimesPath(RuntimeConnection connection, bool breakthrough)
+    {
+        byte[] account = JsonSerializer.SerializeToUtf8Bytes(new { connection.Estate, connection.Principal }, ProtocolJson.Options);
+        string suffix = breakthrough ? ".breakthrough-allowance" : ".allowance";
+        return Path.Combine(NotificationDirectory, Convert.ToHexStringLower(SHA256.HashData(account)) + suffix);
+    }
 
     /// <inheritdoc />
     public void SignOut()

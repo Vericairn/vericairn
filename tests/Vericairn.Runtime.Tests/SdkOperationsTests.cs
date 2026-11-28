@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
@@ -50,6 +51,34 @@ public sealed class SdkOperationsTests
         Assert.Null(client.Attempt(new("assignment", "contributor", "workspace", "note")));
         Assert.True((await Assert.ThrowsAsync<ClientUnavailableException>(() =>
             client.AttemptAsync(new("assignment", "contributor", "workspace", "note"), TestContext.Current.CancellationToken))).OutcomeUnknown);
+    }
+
+    [Fact]
+    public async Task ARemoteBacklogFrameCarriesCountsAndTheSafeResumeCursor()
+    {
+        const string frames = "id: held-cursor\nevent: remote-backlog\ndata: {\"ordinary\":7,\"breakthrough\":512}\n\nid: next-cursor\n\n";
+        using var client = Client((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(frames, Encoding.UTF8, EventVocabulary.StreamMediaType),
+            };
+            response.Headers.Add("Vericairn-Event-Delivery", "remote");
+            return Task.FromResult(response);
+        });
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TestTiming.HangTimeout);
+        await using IAsyncEnumerator<EventStreamItem> stream = client.WatchRemoteNotificationsAsync(null, "person", ["incident", "information"], deadline.Token)
+            .GetAsyncEnumerator(deadline.Token);
+
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("held-cursor", stream.Current.Cursor);
+        Assert.Equal(new RemoteNotificationBacklog(7, 512), stream.Current.NotificationBacklog);
+        Assert.Null(stream.Current.Event);
+        Assert.False(stream.Current.Reset);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("next-cursor", stream.Current.Cursor);
+        Assert.Null(stream.Current.NotificationBacklog);
     }
 
     [Fact]

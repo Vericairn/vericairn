@@ -27,12 +27,18 @@ public sealed class AnsweredAskViewsTests
         Assert.Null(problem);
         Assert.NotNull(subscription);
         using IDisposable listening = subscription.Listen();
+        var (decisions, filterProblem) = fixture.Service.OpenEvents(null,
+            new EventFilter(Kinds: ["ask"], Categories: ["decision-needed"]), principal);
+        Assert.Null(filterProblem);
+        Assert.NotNull(decisions);
+        using IDisposable listeningForDecisions = decisions.Listen();
 
         JsonObject body = JsonNode.Parse(fixture.Notified.Body.GetRawText())!.AsObject();
         RecordEnvelope waiting = fixture.Estate.Add("ask", fixture.Notified.By, body.ToJsonString(), supersedes: fixture.Notified.Id);
         fixture.Service.DeriveEvents();
         EventEnvelope held = Assert.Single(subscription.Read().Events);
         Assert.Equal("decision-needed", held.Category);
+        Assert.Equal(held.Key, Assert.Single(decisions.Read().Events).Key);
         Assert.True(fixture.Service.RemoteNotificationReadable(held, principal));
 
         if (state == "answered")
@@ -45,6 +51,7 @@ public sealed class AnsweredAskViewsTests
 
         Assert.Equal(state, Asks.State(fixture.Estate.Load(), fixture.Original).State);
         fixture.Service.DeriveEvents();
+        Assert.Empty(decisions.Read().Events);
         EventEnvelope change = Assert.Single(subscription.Read().Events);
         Assert.Equal(("ask", "changed", principal), (change.Kind, change.Change, change.To));
         Assert.Null(change.Category);

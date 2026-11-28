@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -100,17 +101,17 @@ public sealed class EventSubscription
     /// </summary>
     public EventBatch Read(int max = 256) => Read(max, []);
 
-    /// <summary>Reads candidates for Remote delivery, which records observation only when the stream writes an admitted notice.</summary>
-    internal EventBatch ReadForRemoteDelivery() => Read(256, [], observeReminders: false);
+    /// <summary>Reads Remote delivery candidates with stable identities. Remote records observation when the stream writes an admitted reminder.</summary>
+    internal EventBatch ReadForRemoteDelivery() => Read(256, [], remoteDelivery: true);
 
     /// <summary>
     /// Reads as <see cref="Read(int)"/> does and says, for each event delivered, which of <paramref name="selectors"/> it passes
     /// (<see cref="EventBatch.Selected"/>). Selectors only narrow what this subscription delivers: an event its audience check or its
     /// own filter withholds passes none, and nothing tells it from no event.
     /// </summary>
-    public EventBatch Read(int max, IReadOnlyList<EventSelector> selectors) => Read(max, selectors, observeReminders: true);
+    public EventBatch Read(int max, IReadOnlyList<EventSelector> selectors) => Read(max, selectors, remoteDelivery: false);
 
-    private EventBatch Read(int max, IReadOnlyList<EventSelector> selectors, bool observeReminders)
+    private EventBatch Read(int max, IReadOnlyList<EventSelector> selectors, bool remoteDelivery)
     {
         ArgumentNullException.ThrowIfNull(selectors);
         if (journal.Closed)
@@ -138,8 +139,15 @@ public sealed class EventSubscription
             Interlocked.Exchange(ref position, entry.Position);
             if (service.EventReadable(Principal, entry) && matcher.Matches(entry, Principal, service))
             {
-                delivered.Add(EstateService.Envelope(journal, entry, Principal));
-                if (observeReminders) service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
+                EventEnvelope envelope = EstateService.Envelope(journal, entry, Principal);
+                if (remoteDelivery)
+                {
+                    // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
+                    string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
+                    envelope = envelope with { Occurrence = journal.Name("remote-occurrence", identity) };
+                }
+                delivered.Add(envelope);
+                if (!remoteDelivery) service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();

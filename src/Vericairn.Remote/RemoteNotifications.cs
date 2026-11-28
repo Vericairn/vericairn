@@ -21,7 +21,14 @@ public sealed record RemoteNotificationPreferences(string Privacy, IReadOnlyList
 /// <summary>A phone notice holds an opaque event key and presentation text. It never holds an estate subject or authority.</summary>
 public sealed record RemoteNotification(string Key, string Text)
 {
-    internal const int RecentSystemKeyLimit = 1024;
+    internal string? Occurrence { get; init; }
+}
+
+/// <summary>The occurrence of a posted system alert and when the phone stops suppressing its replay.</summary>
+public sealed record RemoteNotificationReceipt(string Key, string Occurrence, DateTimeOffset ExpiresAt)
+{
+    internal const int Limit = 1024;
+    internal static readonly TimeSpan Retention = TimeSpan.FromHours(24);
 }
 
 /// <summary>The opaque event key and local tap identity of a content-free system alert.</summary>

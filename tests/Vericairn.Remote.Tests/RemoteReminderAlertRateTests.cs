@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Threading.Channels;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
@@ -79,6 +80,46 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ReminderCatchUpIsBoundedWhenAllCategoriesBreakThrough()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        var quiet = new QuietHoursSetting("UTC", [new(["mon"], "18:00", "22:00")], EventVocabulary.Categories);
+        estate.Add("communication-setting", estate.OperatorId, JsonSerializer.Serialize(new
+        {
+            scope = "person",
+            recipient = estate.OperatorId,
+            values = new { quietHours = quiet },
+        }, ProtocolJson.Options));
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        var clock = new TestClock();
+        var watchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            watchStarted.TrySetResult();
+            return stream.Reader.ReadAllAsync(token);
+        };
+
+        int limit = EventVocabulary.RemoteBreakthroughNoticesPerWindow;
+        AttentionNotice[] due = Enumerable.Range(1, limit + 1).Select(Due).ToArray();
+        connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", due) { EventsCursor = "current" };
+
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var view = new RemoteViewModel(connections, clock, presenter);
+            await view.RefreshCommand.ExecuteAsync();
+            await watchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(limit, presenter.Posted.Reader.Count);
+            Assert.Contains(view.Attention, row => row.Notice?.Reminder?.EventKey == due[^1].Reminder!.EventKey);
+            view.Selected = null;
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task PhoneAllowanceStorageIsScopedToTheEstateAndPersonAndClearedOnSignOut()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -91,15 +132,19 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
             var original = new LocalNetworkConnections(home.FullName, keys);
             DateTimeOffset sent = new TestClock().Now;
             original.SavePhoneAlertTimes(connection, [sent]);
+            original.SavePhoneAlertTimes(connection, [sent.AddSeconds(1)], breakthrough: true);
 
             var restarted = new LocalNetworkConnections(home.FullName, keys);
             Assert.Equal([sent], restarted.LoadPhoneAlertTimes(connection));
             RuntimeConnection replaced = connection with { Id = Ulid.NewUlid().Value, Device = Ulid.NewUlid().Value };
             Assert.Equal([sent], restarted.LoadPhoneAlertTimes(replaced));
+            Assert.Equal([sent.AddSeconds(1)], restarted.LoadPhoneAlertTimes(replaced, breakthrough: true));
+            Assert.Empty(restarted.LoadPhoneAlertTimes(connection with { Principal = estate.BuilderId }, breakthrough: true));
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection with { Principal = estate.BuilderId }));
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection with { Estate = Ulid.NewUlid().Value }));
             restarted.SignOut();
             Assert.Empty(restarted.LoadPhoneAlertTimes(connection));
+            Assert.Empty(restarted.LoadPhoneAlertTimes(connection, breakthrough: true));
         }
         finally { home.Delete(recursive: true); }
     }

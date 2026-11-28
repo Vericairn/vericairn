@@ -363,6 +363,12 @@ internal static class EventRoutes
                     }
                 }
 
+                if (delivery?.Summary is { } summary)
+                {
+                    await WriteAsync(response, "id: " + checkpoint + "\nevent: remote-backlog\ndata: " +
+                        JsonSerializer.Serialize(summary, ProtocolJson.Options) + "\n\n", end.Token).ConfigureAwait(false);
+                }
+
                 if (delivery is not null && !delivery.Holding)
                 {
                     checkpoint = subscription.Cursor;

@@ -121,26 +121,109 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
         var arrivals = Channel.CreateUnbounded<EventStreamItem>();
         connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
         string[] keys = Enumerable.Range(0, 401).Select(i => $"sha256:{i:x64}").ToArray();
+        var clock = new InspectionClock();
         await fixture.UiAsync(async () =>
         {
             var firstPresenter = new TestPresenter();
-            var original = new RemoteViewModel(connections, presenter: firstPresenter);
+            var original = new RemoteViewModel(connections, clock, firstPresenter);
             await original.RefreshCommand.ExecuteAsync();
-            foreach (string key in keys.Take(400))
+            foreach (string[] window in keys.Take(400).Chunk(EventVocabulary.RemoteBreakthroughNoticesPerWindow))
             {
-                await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(key, account) with { Category = "incident" }));
-                Assert.Equal(key, (await PostedAsync(firstPresenter)).Key);
+                foreach (string key in window)
+                {
+                    await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(key, account) with { Category = "incident" }));
+                    Assert.Equal(key, (await PostedAsync(firstPresenter)).Key);
+                }
+
+                clock.Advance(EventVocabulary.RemoteNoticeWindow);
             }
 
             original.Selected = null;
             var newPresenter = new TestPresenter();
-            var restarted = new RemoteViewModel(connections, presenter: newPresenter);
+            var restarted = new RemoteViewModel(connections, clock, newPresenter);
             await restarted.RefreshCommand.ExecuteAsync();
             await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(keys[0], account) with { Category = "incident" }));
             await arrivals.Writer.WriteAsync(new("held-checkpoint", Notice(keys[400], account) with { Category = "incident" }));
             Assert.Equal(keys[400], (await PostedAsync(newPresenter)).Key);
             Assert.Equal(keys[400], Assert.Single(restarted.Notifications).Key);
             restarted.Selected = null;
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnIncidentThatClearsAndReturnsWithTheSameKeyAlertsAgain(bool hasOpaqueOccurrence)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["incident"]));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
+        string key = "sha256:" + new string('e', 64);
+        EventEnvelope raised = Notice(key, account) with { Category = "incident", Occurrence = hasOpaqueOccurrence ? "first" : null };
+        EventEnvelope recurring = hasOpaqueOccurrence
+            ? raised with { Occurrence = "second" }
+            : raised with { At = "2026-11-23T00:00:02Z" };
+        await fixture.UiAsync(async () =>
+        {
+            var firstPresenter = new TestPresenter();
+            var original = new RemoteViewModel(connections, presenter: firstPresenter);
+            await original.RefreshCommand.ExecuteAsync();
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised));
+            Assert.Equal(key, (await PostedAsync(firstPresenter)).Key);
+            original.Selected = null;
+
+            var presenter = new TestPresenter();
+            var restarted = new RemoteViewModel(connections, presenter: presenter);
+            await restarted.RefreshCommand.ExecuteAsync();
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised with { Cursor = "replay" }));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised with { Change = "cleared", Category = null, At = "2026-11-23T00:00:01Z" }));
+            await arrivals.Writer.WriteAsync(new("after-clear"));
+            await arrivals.Writer.WriteAsync(new("after-clear", recurring));
+            string marker = "sha256:" + new string('f', 64);
+            await arrivals.Writer.WriteAsync(new("after-clear", raised with { Key = marker }));
+            Assert.Equal(key, (await PostedAsync(presenter)).Key);
+            Assert.Equal(marker, (await PostedAsync(presenter)).Key);
+            Assert.Equal([marker, key], restarted.Notifications.Select(notice => notice.Key));
+            restarted.Selected = null;
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ARememberedOccurrenceExpiresWhileTheStreamIsHeld()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["incident"]));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
+        string key = "sha256:" + new string('e', 64);
+        string marker = "sha256:" + new string('f', 64);
+        EventEnvelope raised = Notice(key, account) with { Category = "incident" };
+        var clock = new InspectionClock();
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised));
+            Assert.Equal(key, (await PostedAsync(presenter)).Key);
+
+            clock.Advance(TimeSpan.FromHours(23));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised with { Key = marker }));
+            Assert.Equal(marker, (await PostedAsync(presenter)).Key);
+
+            clock.Advance(TimeSpan.FromHours(1));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised));
+            await arrivals.Writer.WriteAsync(new("held-checkpoint", raised with { Key = "sha256:" + new string('d', 64) }));
+            Assert.Equal(key, (await PostedAsync(presenter)).Key);
+            model.Selected = null;
             return true;
         });
     }
@@ -159,19 +242,26 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
             string key = "sha256:" + new string('e', 64);
             phone.SaveNotificationCheckpoint(account, "held-checkpoint");
             var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
-            phone.RememberPhoneNotification(account, tap);
+            var receipt = new RemoteNotificationReceipt(key, "opaque-occurrence", new InspectionClock().GetUtcNow().AddHours(24));
+            phone.RememberPhoneNotification(account, tap, [receipt]);
 
             var restarted = new LocalNetworkConnections(home.FullName, keys);
             Assert.Equal("held-checkpoint", restarted.LoadNotificationCheckpoint(account));
             Assert.True(restarted.ReceivedPhoneNotification(account, tap));
-            Assert.Equal(key, Assert.Single(restarted.LoadRecentPhoneNotificationKeys(account)));
+            Assert.Equal(receipt, Assert.Single(restarted.LoadRecentPhoneNotifications(account)));
             RuntimeConnection other = account with { Principal = estate.BuilderId };
             Assert.Null(restarted.LoadNotificationCheckpoint(other));
             Assert.False(restarted.ReceivedPhoneNotification(other, tap));
+            Assert.Empty(restarted.LoadRecentPhoneNotifications(other));
+            string history = Assert.Single(Directory.GetFiles(Path.Combine(home.FullName, "remote-notifications"), "*.history"));
+            File.WriteAllText(history, key + "\n");
+            Assert.Empty(restarted.LoadRecentPhoneNotifications(account));
+            Assert.True(restarted.ReceivedPhoneNotification(account, tap));
+            phone.RememberPhoneNotification(account, tap, [receipt]);
             restarted.SignOut();
             Assert.Null(restarted.LoadNotificationCheckpoint(account));
             Assert.False(restarted.ReceivedPhoneNotification(account, tap));
-            Assert.Empty(restarted.LoadRecentPhoneNotificationKeys(account));
+            Assert.Empty(restarted.LoadRecentPhoneNotifications(account));
         }
         finally { home.Delete(recursive: true); }
     }

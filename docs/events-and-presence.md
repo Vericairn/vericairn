@@ -121,9 +121,11 @@ The daemon's live UTC clock (`TimeProvider.System` in production) drives deliver
 when nobody is connected. It keeps each due reminder and its delivery attempts in owner-only
 runtime state. Remote follows the recipient's private `due` events and checks current attention
 after reconnecting or resetting its cursor. The phone keeps the event keys it has already
-presented for this account. A reminder that falls
-inside a quiet window can arrive at the start of quiet hours. A missed-window alert is eligible
-only once the actual window closes and follows the recipient's quiet hours for its category.
+presented for this account. A reminder that falls inside a quiet window is eligible at the
+start of quiet hours. Reminders share the allowance for their category, and the delivery
+summary includes reminders held by that allowance. The runtime trims routine information
+before pending reminders. Remote applies both allowances to phone alerts after a reset. A
+missed-window alert is eligible only once the actual window closes and follows the recipient's quiet hours for its category.
 The person can see the original UTC window, scheduled zone, attempts and acknowledgement
 in their attention and human status. Work completion still uses the step or duty's own evidence.
 

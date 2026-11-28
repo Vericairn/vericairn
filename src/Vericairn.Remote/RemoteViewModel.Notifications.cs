@@ -187,14 +187,14 @@ public sealed partial class RemoteViewModel
         // Let the caller install the task before a synchronously refused subscription completes.
         await Task.Yield();
         CancellationToken cancellationToken = watch.Token;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new Dictionary<(string Key, string Occurrence), DateTimeOffset>();
         bool deliveryUnavailable = false;
+        string backlogMessage = string.Empty;
         try
         {
-            IReadOnlyList<string> recentKeys = connections.LoadRecentPhoneNotificationKeys(estate.Connection);
-            var recent = new HashSet<string>(recentKeys, StringComparer.Ordinal);
-            var recentOrder = new Queue<string>(recentKeys);
+            List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection).ToList();
             List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection).ToList();
+            List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection, breakthrough: true).ToList();
             string? cursor = savedCursor;
             if (cursor is null)
             {
@@ -213,28 +213,35 @@ public sealed partial class RemoteViewModel
                 {
                     if (!IsCurrentWatch()) return;
                     if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
+                    if (item.NotificationBacklog is { } backlog)
+                    {
+                        long count = (long)backlog.Ordinary + backlog.Breakthrough;
+                        backlogMessage = count == 1 ? "1 more notification was held at the delivery limit."
+                            : $"{count} more notifications were held at the delivery limit.";
+                    }
+
                     NotificationMessage = deliveryUnavailable
-                        ? "The runtime cannot judge notification delivery. Breakthrough notices can still arrive."
-                        : "Following local-network notifications.";
+                        ? ("The runtime cannot judge notification delivery. Breakthrough notices can still arrive. " + backlogMessage).TrimEnd()
+                        : string.IsNullOrEmpty(backlogMessage) ? "Following local-network notifications." : backlogMessage;
                     if (item.Reset)
                     {
                         NotificationMessage = "Notification history could not be resumed. Reading current attention.";
                         ClearNotifications();
                         AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
-                        if (notificationWatch != watch || Selected != estate) return;
+                        if (!IsCurrentWatch()) return;
                         if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
                             throw new InvalidOperationException("No current notification cursor was returned.");
                         ShowReminders(attention);
                         cursor = savedCursor = attention.EventsCursor;
                         connections.SaveNotificationCheckpoint(estate.Connection, cursor);
                         seen.Clear();
+                        backlogMessage = string.Empty;
                         reset = true;
                         break;
                     }
 
                     if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
-                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
-                        !recent.Contains(notice.Key) && !seen.Contains(notice.Key))
+                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal))
                     {
                         if (notice.Kind == "due")
                         {
@@ -245,13 +252,13 @@ public sealed partial class RemoteViewModel
                         }
                         else
                         {
-                            ShowNotification(notice.Key, category);
+                            ShowNotification(notice.Key, notice.Occurrence ?? notice.At, category);
                         }
                     }
 
                     if (savedCursor != item.Cursor)
                     {
-                        // An id-only checkpoint closes the replay interval. Until then breakthrough keys can repeat on reconnect.
+                        // An id-only checkpoint closes the replay interval. Until then events can repeat on reconnect.
                         if (item.Event is null) seen.Clear();
                         connections.SaveNotificationCheckpoint(estate.Connection, item.Cursor);
                         savedCursor = item.Cursor;
@@ -272,38 +279,51 @@ public sealed partial class RemoteViewModel
                     WindowReminder reminder = item.Reminder!;
                     string category = ReminderCategory(reminder);
                     if ((key is null || reminder.EventKey == key) && preferences.Categories.Contains(category, StringComparer.Ordinal) &&
-                        !recent.Contains(reminder.EventKey) && !seen.Contains(reminder.EventKey) &&
+                        !WasSeen(reminder.EventKey, reminder.Occurrence, clock.GetUtcNow()) &&
                         connections.RememberReminder(estate.Connection, reminder.EventKey))
-                        ShowNotification(reminder.EventKey, category);
+                        ShowNotification(reminder.EventKey, reminder.Occurrence, category);
                 }
             }
 
-            void ShowNotification(string key, string category)
+            void ShowNotification(string key, string occurrence, string category)
             {
-                if (!seen.Add(key)) return;
+                DateTimeOffset now = clock.GetUtcNow();
+                if (WasSeen(key, occurrence, now)) return;
+
+                DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
+                seen[(key, occurrence)] = expiresAt;
                 if (seen.Count > ReplayKeyLimit)
-                    throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                {
+                    foreach (var expired in seen.Where(entry => entry.Value <= now).ToArray()) seen.Remove(expired.Key);
+                    if (seen.Count > ReplayKeyLimit)
+                        throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                }
+
                 string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-                Notifications = new[] { new RemoteNotification(key, text) }.Concat(Notifications).Take(NoticeLimit).ToArray();
-                if (presenter is null || !ReservePhoneAlert(category)) return;
+                Notifications = new[] { new RemoteNotification(key, text) { Occurrence = occurrence } }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                if (presenter is null || !ReservePhoneAlert(category, now)) return;
+                recent.RemoveAll(receipt => receipt.ExpiresAt <= now);
+                if (recent.Count == RemoteNotificationReceipt.Limit) recent.RemoveAt(0);
+                recent.Add(new(key, occurrence, expiresAt));
                 var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
-                connections.RememberPhoneNotification(estate.Connection, tap);
+                connections.RememberPhoneNotification(estate.Connection, tap, recent);
                 presenter.Show(tap);
-                recentOrder.Enqueue(key);
-                recent.Add(key);
-                if (recentOrder.Count > RemoteNotification.RecentSystemKeyLimit)
-                    recent.Remove(recentOrder.Dequeue());
             }
 
-            bool ReservePhoneAlert(string category)
+            bool WasSeen(string key, string occurrence, DateTimeOffset now) =>
+                (seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now) ||
+                recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now);
+
+            bool ReservePhoneAlert(string category, DateTimeOffset now)
             {
-                IReadOnlyList<string> breakthrough = estate.Observation?.Communication.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough;
-                if (breakthrough.Contains(category, StringComparer.Ordinal)) return true;
-                DateTimeOffset now = clock.GetUtcNow();
-                ordinaryAlerts.RemoveAll(at => now - at >= EventVocabulary.RemoteNoticeWindow);
-                if (ordinaryAlerts.Count >= EventVocabulary.RemoteNoticesPerWindow) return false;
-                ordinaryAlerts.Add(now);
-                connections.SavePhoneAlertTimes(estate.Connection, ordinaryAlerts);
+                IReadOnlyList<string> categories = estate.Observation?.Communication.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough;
+                bool breakthrough = categories.Contains(category, StringComparer.Ordinal);
+                List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
+                int limit = breakthrough ? EventVocabulary.RemoteBreakthroughNoticesPerWindow : EventVocabulary.RemoteNoticesPerWindow;
+                alerts.RemoveAll(at => now - at >= EventVocabulary.RemoteNoticeWindow);
+                if (alerts.Count >= limit) return false;
+                alerts.Add(now);
+                connections.SavePhoneAlertTimes(estate.Connection, alerts, breakthrough);
                 return true;
             }
         }

@@ -81,19 +81,19 @@ public interface IRemoteConnections
     void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) { }
 
     /// <summary>Restores a bounded history of recently posted alerts for this exact pairing.</summary>
-    IReadOnlyList<string> LoadRecentPhoneNotificationKeys(RuntimeConnection connection) => [];
+    IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) => [];
 
-    /// <summary>Binds the system alert's opaque key to the pairing whose stream received it.</summary>
-    void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) { }
+    /// <summary>Binds the system alert to its pairing and remembers which occurrences have already alerted.</summary>
+    void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent) { }
 
     /// <summary>Whether this exact pairing received the latest posted system alert.</summary>
     bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) => false;
 
-    /// <summary>Restores recent ordinary system alerts for this estate and person on this phone.</summary>
-    IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection) => [];
+    /// <summary>Restores recent system alerts against the ordinary or breakthrough allowance for this estate and person.</summary>
+    IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection, bool breakthrough = false) => [];
 
-    /// <summary>Keeps the ordinary system alerts that still count against this person's local delivery allowance.</summary>
-    void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times) { }
+    /// <summary>Keeps recent alerts against the ordinary or breakthrough allowance for this estate and person.</summary>
+    void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times, bool breakthrough = false) { }
 
     /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
     void SignOut() => throw new NotSupportedException("This host cannot sign out.");

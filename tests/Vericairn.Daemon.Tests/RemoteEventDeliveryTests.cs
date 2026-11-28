@@ -144,6 +144,111 @@ public sealed class RemoteEventDeliveryTests
     }
 
     [Fact]
+    public void TwentyBreakthroughChangesDeliverTheFirstAndThenTheLatest()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] updates = Enumerable.Range(0, 20)
+            .Select(n => Event("incident-" + n, "incident", "same-incident")).ToArray();
+
+        Assert.Equal([updates[0]], delivery.Advance([updates[0]], profile, Midnight, _ => true));
+        for (int i = 1; i < updates.Length; i++)
+            Assert.Empty(delivery.Advance([updates[i]], profile, Midnight.AddSeconds(i), _ => true));
+
+        Assert.Equal(Midnight.AddMinutes(2), delivery.NextDelivery);
+        Assert.Equal([updates[^1]], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Empty(delivery.Advance([], profile, Midnight.AddMinutes(2).AddSeconds(1), _ => true));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SixHundredBreakthroughSubjectsShareABoundAcrossDevices(bool allCategories)
+    {
+        var rate = new RemoteNoticeRate();
+        var phone = new RemoteEventDelivery(rate);
+        var tablet = new RemoteEventDelivery(rate);
+        CommunicationProfile profile = allCategories
+            ? Profile() with { QuietHours = new("UTC", [], EventVocabulary.Categories) }
+            : Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, 600)
+            .Select(n => Event("subject-" + n, allCategories ? EventVocabulary.Categories[n % EventVocabulary.Categories.Length] : "incident"))
+            .ToArray();
+
+        const int breakthroughAllowance = 60;
+        Assert.Equal(flood.Take(breakthroughAllowance), phone.Advance(flood, profile, Midnight, _ => true));
+        Assert.True(phone.Holding);
+        Assert.Equal(Midnight.AddMinutes(2), phone.NextDelivery);
+        Assert.Equal(new RemoteNotificationBacklog(0, 512), phone.Summary);
+        Assert.Empty(phone.Advance([], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Null(phone.Summary);
+        Assert.Equal([flood[0]], tablet.Advance([flood[0], flood[^1]], profile, Midnight.AddSeconds(1), _ => true));
+        if (!allCategories)
+        {
+            EventEnvelope ordinary = Event("ordinary", "information");
+            Assert.Equal([ordinary], tablet.Advance([ordinary], profile, Midnight.AddSeconds(2), _ => true));
+        }
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(600)]
+    public void DecisionsAndFailuresOvertakeInformationWhenTheOrdinaryAllowanceRenews(int count)
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, count).Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope ask = Event("ask", "decision-needed", kind: "ask");
+        EventEnvelope failure = Event("failure", "failed-check");
+        EventEnvelope hidden = Event("unreadable", "decision-needed", kind: "ask");
+
+        Assert.Equal(flood.Take(12), delivery.Advance(flood, profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([failure, hidden, ask], profile, Midnight.AddSeconds(5), e => e != hidden));
+
+        IReadOnlyList<EventEnvelope> next = delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true);
+        Assert.Equal([ask, failure], next.Take(2));
+        Assert.Equal(flood.Skip(12).Take(10), next.Skip(2));
+    }
+
+    [Fact]
+    public void OrdinaryBacklogSummarizesOnceAndCountsOnlyReadableWaitingNotices()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, 30).Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope hidden = Event("unreadable", "decision-needed", kind: "ask");
+
+        Assert.Equal(flood.Take(12), delivery.Advance([.. flood, hidden], profile, Midnight, e => e != hidden));
+        Assert.Equal(new RemoteNotificationBacklog(18, 0), delivery.Summary);
+        Assert.Empty(delivery.Advance([], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Null(delivery.Summary);
+        Assert.Equal(flood.Skip(12).Take(12), delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Equal(new RemoteNotificationBacklog(6, 0), delivery.Summary);
+    }
+
+    [Fact]
+    public void FiftyRaiseAndClearCyclesSpendTheAllowanceAndCoalesceEvenWithTheSameKey()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope raised = Event("repeat", "information");
+
+        Assert.Equal([raised], delivery.Advance([raised], profile, Midnight, _ => true));
+        for (int cycle = 0; cycle < 50; cycle++)
+        {
+            Assert.Empty(delivery.Advance([raised with { Change = "cleared" }], profile, Midnight.AddSeconds(cycle * 2 + 1), _ => true));
+            raised = raised with { At = Midnight.AddSeconds(cycle * 2 + 2).ToString("O", System.Globalization.CultureInfo.InvariantCulture) };
+            Assert.Empty(delivery.Advance([raised], profile, Midnight.AddSeconds(cycle * 2 + 2), _ => true));
+        }
+
+        EventEnvelope[] other = Enumerable.Range(0, 11).Select(n => Event("other-" + n, "information")).ToArray();
+        Assert.Equal(other, delivery.Advance(other, profile, Midnight.AddSeconds(101), _ => true));
+        Assert.Equal([raised], delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Empty(delivery.Advance([Event("beyond-allowance", "information")], profile, Midnight.AddSeconds(121), _ => true));
+        Assert.Equal(new RemoteNotificationBacklog(1, 0), delivery.Summary);
+    }
+
+    [Fact]
     public void DueOccurrencesHaveTheirOwnKeysAndUseTheOrdinaryDeliveryBudget()
     {
         var delivery = new RemoteEventDelivery();
@@ -160,6 +265,36 @@ public sealed class RemoteEventDeliveryTests
             delivery.Advance([.. burst, incident], profile, Midnight.AddSeconds(1), _ => true));
         Assert.Equal(burst.TakeLast(2), delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
         Assert.Equal([information], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
+    }
+
+    [Fact]
+    public void TheDeliverySummaryCountsAReminderHeldBehindTheOrdinaryAllowance()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] information = Enumerable.Range(0, RemoteNoticeRate.NoticesPerWindow + 30)
+            .Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope reminder = Event("reminder-start", "information", "window", kind: "due");
+
+        Assert.Equal(information.Take(RemoteNoticeRate.NoticesPerWindow), delivery.Advance(
+            information.Take(RemoteNoticeRate.NoticesPerWindow).ToArray(), profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([.. information.Skip(RemoteNoticeRate.NoticesPerWindow), reminder],
+            profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(31, delivery.Summary?.Ordinary);
+        Assert.Equal(reminder, delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true)[0]);
+    }
+
+    [Fact]
+    public void AnOpeningReminderSurvivesAFullInformationQueue()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, 600).Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope reminder = Event("reminder-start", "information", "window", kind: "due");
+
+        Assert.Equal(flood.Take(RemoteNoticeRate.NoticesPerWindow), delivery.Advance(flood, profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([reminder], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(reminder, delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true)[0]);
     }
 
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);

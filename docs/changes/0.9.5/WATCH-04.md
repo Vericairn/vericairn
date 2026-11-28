@@ -9,9 +9,10 @@
 > revision, time zone, original UTC window, and the attempted deliveries. Acknowledgement marks
 > the reminder for that principal. Completion still requires the work's normal evidence. A
 > scheduled reminder due during quiet hours is raised at the start of that window. Each reminder
-> keeps its own occurrence key and category. Due reminders share the ordinary Remote delivery
-> budget, with the person's breakthrough categories exempt. Current reminders remain visible in
-> Attention when phone alerts reach the limit.
+> keeps its own occurrence key and category. Reminders share the ordinary or breakthrough
+> allowance for their category. Pending reminders are kept ahead of other information, and
+> Remote's delivery summary counts reminders held by either allowance. Current reminders
+> remain visible in Attention when phone alerts reach the limit.
 > [Events and presence](events-and-presence.md#persistent-reminders) explains the schedule and
 > walks through reconciliation after an uncertain delivery and a missed window.
 
