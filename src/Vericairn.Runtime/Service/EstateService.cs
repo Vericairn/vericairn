@@ -3453,6 +3453,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 foreach (AuthoredRecord record in records)
                 {
+                    if (record.Envelope.Type == "operator-request-close" && EstateModel.BodyString(record.Envelope, "outcome") == "done"
+                        && record.Envelope.Subject is { } subject && proposed.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
+                        && InstructionReviewUpgrade.IsRequest(request)
+                        && !InstructionReviewUpgrade.Settled(proposed, request, record.Envelope, runAdmission.Origins(proposed).CanCut))
+                        relevant.Error("operator-request.instructions", record.RelativePath, InstructionReviewUpgrade.IncompleteMessage);
                     if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
                         && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
                         relevant.Error("review.range-baseline", record.RelativePath,

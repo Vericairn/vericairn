@@ -48,15 +48,24 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         }
     }
 
+    internal static bool HasRecordedPresence(EstateModel model, RecordEnvelope review) =>
+        SignatureChecks.SignedWithHumanPresence(model, review, device => DevicePresence.Historical(model, device));
+
+    internal static bool HasReviewForCheck(EstateModel model, RecordEnvelope review) =>
+        HasRecordedPresence(model, review) && ReadReceipt(model.Manifest?.Estate, review) is not { Evidence.Count: > 0 };
+
     private sealed record Receipt(long Stamp, IReadOnlyList<RecordReference>? Settlements, IReadOnlyList<JsonElement>? Evidence);
+
+    private static Receipt? ReadReceipt(string? estate, RecordEnvelope record) => estate is null ? null :
+        ExposureReceiptFiles.Read<Receipt>(VericairnHome.Path(), estate, record)
+        is { Stamp: > 0, Settlements: not null, Evidence: not null } receipt ? receipt : null;
 
     private static bool PortableCut(EstateModel model, RecordEnvelope review)
     {
-        if (!SignatureChecks.SignedWithHumanPresence(model, review, device => DevicePresence.Historical(model, device))) return false;
+        if (!HasRecordedPresence(model, review)) return false;
 
-        string home = VericairnHome.Path();
         string? estate = model.Manifest?.Estate;
-        Receipt? receipt = Read(review);
+        Receipt? receipt = ReadReceipt(estate, review);
         if (receipt is { Evidence.Count: > 0 }) return false;
         var signers = review.Signatures.Select(signature => SignatureChecks.IdentityOf(model, signature.Device) ?? signature.Device)
             .ToHashSet(StringComparer.Ordinal);
@@ -64,20 +73,17 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
             && EstateModel.BodyString(intent, "action") == OperationType.AgentRun && CouldHaveRead(model, review, intent, signers)
             && !ClearedLocally(intent));
 
-        Receipt? Read(RecordEnvelope record) => estate is null ? null :
-            ExposureReceiptFiles.Read<Receipt>(home, estate, record) is { Stamp: > 0, Settlements: not null, Evidence: not null } seen ? seen : null;
-
         bool ClearedLocally(RecordEnvelope intent)
         {
             if (receipt is not { Evidence.Count: 0 }) return false;
             if (receipt.Settlements!.Any(settlement => BoundsRun(settlement, intent))) return true;
-            if (Read(intent) is not { } start) return false;
+            if (ReadReceipt(estate, intent) is not { } start) return false;
             if (start.Stamp > receipt.Stamp) return true;
             // When the intent and a terminal revision were both observed locally, the write receipt also
             // proves the runtime found no exposure from the run. Terminal status by itself cannot close it.
             RecordEnvelope end = model.Latest(intent);
             return EstateModel.BodyString(end, "status") is "observed-success" or "known-failure" or "canceled"
-                && Read(end) is { } stop && start.Stamp < stop.Stamp && stop.Stamp < receipt.Stamp;
+                && ReadReceipt(estate, end) is { } stop && start.Stamp < stop.Stamp && stop.Stamp < receipt.Stamp;
         }
 
         bool BoundsRun(RecordReference pin, RecordEnvelope intent)
@@ -101,7 +107,7 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         if (exposure.ValueKind != JsonValueKind.Object) return true;
         if (Items(Child(exposure, "handoffs")).Any(pin => String(pin, "type") == review.Type
             && String(pin, "id") == review.Id && String(pin, "hash") == review.ComputedHash)
-            && SignatureChecks.IsAuthentic(model, intent)) return false;
+            && model.Counts(intent)) return false;
 
         return Items(Child(exposure, "listedDevices")).Concat(Items(Child(exposure, "machineDevices")))
             .Any(device => device.ValueKind == JsonValueKind.String && device.GetString() is string id

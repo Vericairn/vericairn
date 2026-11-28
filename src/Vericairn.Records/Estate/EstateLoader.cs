@@ -221,6 +221,7 @@ public static class EstateLoader
         // read, and then the model's lookups keep only the records that count, before any rule reads them (design/signed-history.md § 6).
         var manifestFindings = new FindingList();
         EstateManifest? manifest = manifestBytes is null ? EstateManifest.Load(root, manifestFindings) : EstateManifest.Parse(manifestBytes, manifestFindings);
+        model.Manifest = manifest;
         EstateTrust trust = EstateTrust.Build(model, manifest, model.ObjectReader, model.FilePaths);
         IReadOnlySet<string> excluded = trust.NotCounting();
         // From 0.9.4 (FIX-159): while records are unread, a record counts only when every reading of them counts it, so no record counts
@@ -288,7 +289,6 @@ public static class EstateLoader
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
 
-        model.Manifest = manifest;
         SignatureChecks.Run(model, findings);
         foreach (Finding finding in trust.History.Findings.Concat(trust.ClosingFindings))
         {
@@ -514,6 +514,7 @@ public static class EstateLoader
         var reading = new EstateModel(model.Root, records, byId, Successors(records, byId, new FindingList()), new FindingList())
         {
             ObjectReader = model.ObjectReader,
+            AndroidAttestation = model.AndroidAttestation,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
             Signatures = model.Signatures,

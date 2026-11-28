@@ -14,6 +14,8 @@ public static class InstructionReviewUpgrade
     /// <summary>The request's destination, fixed to distinguish this migration request from other operator requests.</summary>
     public const string Destination = "registered repository instruction files";
 
+    internal const string IncompleteMessage = "The upgrade instruction inventory must be complete and every listed file needs its exact review before marking the request done.";
+
     private const string Empty = "No repository instruction files were found.";
     private const string Unavailable = "Instruction inventory unavailable for resource ";
 
@@ -49,7 +51,10 @@ public static class InstructionReviewUpgrade
     public static string UnavailableText(string repository, string problem) => $"{Unavailable}{repository}. {problem}";
 
     /// <summary>Whether every inventory item has a passing review of its exact pin.</summary>
-    public static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before = null)
+    public static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before = null) =>
+        Settled(model, request, before, null);
+
+    internal static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before, Func<RecordEnvelope, bool>? canCut)
     {
         if (!IsRequest(request)) return false;
         var passing = new Dictionary<RecordReference, HashSet<RepositoryInstructionReview>>();
@@ -60,7 +65,7 @@ public static class InstructionReviewUpgrade
                 || item.Repository != repository.Reference) return false;
             if (!passing.TryGetValue(item.Repository, out HashSet<RepositoryInstructionReview>? pins))
             {
-                pins = RepositoryInstructionReview.Passing(model, repository, before).Select(review => review.File).ToHashSet();
+                pins = RepositoryInstructionReview.Passing(model, repository, before, canCut).Select(review => review.File).ToHashSet();
                 passing.Add(item.Repository, pins);
             }
             return pins.Contains(item.Pin);
