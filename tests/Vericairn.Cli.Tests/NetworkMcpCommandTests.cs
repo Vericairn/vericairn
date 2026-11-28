@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
 
 namespace Vericairn.Cli.Tests;
 
@@ -18,6 +19,40 @@ namespace Vericairn.Cli.Tests;
 public class NetworkMcpCommandTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    [Fact]
+    public async Task RuntimeStatusReportsWhyAConfiguredPublicListenerIsUnavailable()
+    {
+        CliHarness.RequireDaemonTransport(tls: false);
+        using var estate = new TestEstate(3);
+        // An older or locally edited setting can disagree with its published endpoint at startup.
+        var endpoint = new McpPublicEndpoint("localhost:8443", Path.Combine(estate.Root, "public.pem"),
+            Path.Combine(estate.Root, "key.pem"), "127.0.0.1:8444");
+        var settings = new RuntimeSettings { Mcp = true, PublicEndpoint = endpoint };
+        settings.Save(Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!);
+        await using DaemonHost host = await DaemonHost.StartAsync(estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
+
+        string status = CliHarness.Ok("--estate", estate.Root, "runtime", "status").Out;
+        Assert.Contains("public MCP  unavailable", status, StringComparison.Ordinal);
+        Assert.Contains("public bind port must match the published port", status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("runtime stop", status, StringComparison.Ordinal);
+        Assert.Contains("runtime start", status, StringComparison.Ordinal);
+
+        JsonElement json = CliHarness.Ok("--estate", estate.Root, "--json", "runtime", "status").Json;
+        Assert.Equal("daemon", json.GetProperty("mode").GetString());
+        JsonElement daemon = json.GetProperty("daemon");
+        Assert.Equal("https://localhost:8443", json.GetProperty("publicEndpoint").GetString());
+        JsonElement failure = daemon.GetProperty("publicMcpFailure");
+        Assert.Contains("public bind port must match the published port", failure.GetProperty("reason").GetString(), StringComparison.OrdinalIgnoreCase);
+        string remedy = failure.GetProperty("remedy").GetString()!;
+        Assert.Contains("runtime configure", remedy, StringComparison.Ordinal);
+        Assert.Contains("runtime stop", remedy, StringComparison.Ordinal);
+        Assert.Contains("runtime start", remedy, StringComparison.Ordinal);
+
+        Assert.Contains("stopped", CliHarness.Ok("--estate", estate.Root, "runtime", "stop").Out, StringComparison.Ordinal);
+        await host.StopAsync();
+        Assert.Null(DaemonHost.Discover(estate.Root));
+    }
 
     [Fact]
     public async Task TheOperatorTurnsMcpOnAndAnAgentElsewhereBridgesAStdioClientToIt()

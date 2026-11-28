@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Vericairn.Protocol;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
 
@@ -33,6 +35,117 @@ public sealed class McpPublicCertificateTests
         Assert.NotNull(await local.HealthAsync(Stop));
         Assert.Equal("unavailable", Assert.Single(local.AttentionGet(estate.OperatorId).Items,
             item => item.SubjectId == "public-mcp-certificate").State);
+    }
+
+    [Fact]
+    public async Task APrivilegedPublicPortLeavesLocalAndSignedMcpRunning()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            Assert.Skip("This test needs a non-root Unix user subject to privileged port restrictions.");
+            return;
+        }
+
+        TestPrerequisites.RequireLoopback();
+        const int port = 1023;
+        using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            try
+            {
+                probe.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                Assert.Skip("This platform permits the test user to bind the privileged port.");
+            }
+            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.AccessDenied)
+            {
+                // The platform enforces the restriction that this test exercises.
+            }
+        }
+
+        using var estate = new TestEstate(3);
+        McpPublicEndpoint endpoint = Endpoint(estate, port);
+        WriteCurrentCertificate(endpoint);
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, options: PublicOptions(endpoint), cancellationToken: Stop);
+        await AssertUnavailableAsync(host, estate, "public-mcp-listener", "permission to bind", "port the runtime user can bind");
+    }
+
+    [Fact]
+    public async Task AnUnassignedPublicAddressLeavesLocalAndSignedMcpRunning()
+    {
+        TestPrerequisites.RequireLoopback();
+        using var estate = new TestEstate(3);
+        // TEST-NET-1 is reserved for documentation and should not be assigned to a local interface.
+        McpPublicEndpoint endpoint = Endpoint(estate, 8443) with { Bind = "192.0.2.1:8443" };
+        using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            SocketException refusal = Assert.Throws<SocketException>(() => probe.Bind(endpoint.BindAddress()));
+            Assert.Equal(SocketError.AddressNotAvailable, refusal.SocketErrorCode);
+        }
+
+        WriteCurrentCertificate(endpoint);
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, options: PublicOptions(endpoint), cancellationToken: Stop);
+        await AssertUnavailableAsync(host, estate, "public-mcp-listener", "not assigned to this machine", "Bring up the interface");
+    }
+
+    [Fact]
+    public async Task AnOccupiedPublicPortLeavesLocalAndSignedMcpRunningAndWorksAfterRestart()
+    {
+        TestPrerequisites.RequireLoopback();
+        using var estate = new TestEstate(3);
+        using var reservation = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        McpPublicEndpoint endpoint = Endpoint(estate, port);
+        string fingerprint = WriteCurrentCertificate(endpoint);
+        DaemonOptions options = PublicOptions(endpoint);
+
+        await using (DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, options: options, cancellationToken: Stop))
+        {
+            await AssertUnavailableAsync(host, estate, "public-mcp-listener", "already in use", "Free the address and port");
+            reservation.Stop();
+            using var local = new VericairnClient(host.Endpoint);
+            await local.ShutdownAsync(Stop);
+            await host.StopAsync();
+        }
+
+        await using DaemonHost restarted = await DaemonTestHome.StartAsync(estate.Root, options: options, cancellationToken: Stop);
+        Assert.Equal(endpoint.Issuer + "/mcp", DaemonHost.Discover(estate.Root)?.PublicMcp?.Url);
+        using var socket = new VericairnClient(restarted.Endpoint);
+        Assert.DoesNotContain(socket.AttentionGet(estate.OperatorId).Items, item => item.SubjectId == "public-mcp-listener");
+        using var http = new HttpClient(new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                certificate is not null && RuntimeCertificate.Fingerprint(certificate) == fingerprint,
+        }) { BaseAddress = new Uri(endpoint.Issuer) };
+        using HttpResponseMessage answer = await http.GetAsync("/.well-known/oauth-authorization-server", Stop);
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+    }
+
+    [Fact]
+    public async Task ACertificateForAnotherNameLeavesLocalAndSignedMcpRunning()
+    {
+        TestPrerequisites.RequireLocalIpc();
+        TestPrerequisites.RequireLoopback();
+        TestPrerequisites.RequireTlsCertificates();
+        using var estate = new TestEstate(3);
+        McpPublicEndpoint endpoint = Endpoint(estate, 8443) with { Authority = "other.example:8443" };
+        WriteCurrentCertificate(endpoint);
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, options: PublicOptions(endpoint), cancellationToken: Stop);
+        await AssertUnavailableAsync(host, estate, "public-mcp-certificate", "does not name the published host 'other.example'",
+            "certificate and key for the published host");
+    }
+
+    [Fact]
+    public void InvalidPublicBindPortDoesNotPreventTheRuntimeSettingsFromLoading()
+    {
+        using var estate = new TestEstate(3);
+        McpPublicEndpoint endpoint = Endpoint(estate, 8443) with { Bind = "127.0.0.1:8444" };
+        var settings = new RuntimeSettings("127.0.0.1:0") { Mcp = true, PublicEndpoint = endpoint };
+        settings.Save(estate.Root);
+
+        RuntimeSettings loaded = RuntimeSettings.Load(estate.Root);
+        Assert.True(loaded.Mcp);
+        Assert.Equal(settings.LocalNetwork, loaded.LocalNetwork);
+        Assert.Equal(endpoint, loaded.PublicEndpoint);
     }
 
     [Fact]
@@ -109,6 +222,48 @@ public sealed class McpPublicCertificateTests
 
     private static McpPublicEndpoint Endpoint(TestEstate estate, int port) =>
         new("localhost:" + port, Path.Combine(estate.Root, "public.pem"), Path.Combine(estate.Root, "key.pem"), "127.0.0.1:" + port);
+
+    private static DaemonOptions PublicOptions(McpPublicEndpoint endpoint)
+    {
+        DaemonTestHome.Ensure();
+        return new DaemonOptions { Mcp = true, PublicMcp = endpoint, McpTokenStore = new FileKeyStore(VericairnHome.Path()) };
+    }
+
+    private static async Task AssertUnavailableAsync(DaemonHost host, TestEstate estate, string subject, string reason, string remedy)
+    {
+        DaemonEndpoint? published = DaemonHost.Discover(estate.Root);
+        Assert.NotNull(published);
+        Assert.Null(published.PublicMcp);
+        Assert.Equal("/mcp", published.Mcp);
+        Assert.Null(host.OAuth);
+
+        using var local = new VericairnClient(published);
+        Assert.Equal(estate.Estate.Id, (await local.HealthAsync(Stop)).Estate);
+        AttentionNotice notice = Assert.Single(local.AttentionGet(estate.OperatorId).Items, item => item.SubjectId == subject);
+        Assert.Equal("unavailable", notice.State);
+        Assert.Contains(reason, notice.Why, StringComparison.Ordinal);
+        Assert.Contains(remedy, notice.NextAction, StringComparison.Ordinal);
+        Assert.Contains("runtime stop", notice.NextAction, StringComparison.Ordinal);
+        Assert.Contains("runtime start", notice.NextAction, StringComparison.Ordinal);
+
+        WriteOutcome authority = local.DeviceCreate(new DeviceCreateRequest(estate.OperatorId, "Fixture operator's device", "file"));
+        Assert.True(authority.Ok, authority.Problem?.Message);
+        WriteOutcome admitted = local.DeviceAdmit(new AdmitRequest(authority.Written!.Id, estate.OperatorId, "The first authority."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        WriteOutcome agent = local.DeviceCreate(new DeviceCreateRequest(estate.BuilderId, "Fixture signed MCP device", "file", ["embedded", "loopback"]));
+        Assert.True(agent.Ok, agent.Problem?.Message);
+        admitted = local.DeviceAdmit(new AdmitRequest(agent.Written!.Id, estate.OperatorId, "The agent's device here."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        using var signed = new McpWire(VericairnClient.SignedHttp(published, DeviceRequestSigner.Find(agent.Written.Id)!));
+        await signed.InitializeAsync();
+        Assert.False((await signed.CallAsync("estate_status"))["isError"]!.GetValue<bool>());
+    }
+
+    private static string WriteCurrentCertificate(McpPublicEndpoint endpoint)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return WriteCertificate(endpoint, now.AddDays(-1), now.AddDays(30));
+    }
 
     private static string WriteCertificate(McpPublicEndpoint endpoint, DateTimeOffset start, DateTimeOffset end)
     {

@@ -7,10 +7,13 @@
 > From 0.9.5, an OAuth-only client can work as an admitted agent or service over a separate HTTPS MCP listener. Configure it
 > with `vericairn runtime configure --mcp on --public-endpoint <host:port> --public-certificate <pem> --public-key <pem>`,
 > then restart the runtime. Supply a certificate chain the client trusts and set the Unix key file mode to `600` or `400`.
-> To listen on a private overlay, name its interface's address and matching port with `--public-bind`. `runtime status` shows the endpoint and its certificate's expiry.
-> Attention alerts the operator in the last 14 days. An expired or unreadable certificate takes only the public HTTPS
-> endpoint out of service. Keep the renewed certificate and key at the configured paths and run
-> `vericairn runtime stop` followed by `vericairn runtime start` to load them.
+> To listen on a private overlay, name its interface's address and matching port with `--public-bind`. `runtime status` shows
+> the endpoint and its certificate's expiry. Attention alerts the operator in the last 14 days before expiry.
+> If the public listener cannot bind, or its certificate is expired, unreadable or mismatched to the configured host, the
+> local runtime and signed MCP keep serving. `runtime status` and Attention show why the public HTTPS listener is unavailable
+> and how to fix it. Use a port the runtime user can bind, bring up the configured address, or free an occupied address and
+> port. For certificate problems, supply a current, readable certificate and key for the configured host. After fixing the
+> cause, run `vericairn runtime stop` followed by `vericairn runtime start` to bring the public listener back into service.
 >
 > On the runtime's machine, `vericairn mcp authorize --principal <agent> --by <administrator> --scope read|contribute` shows a
 > one-time approval code valid for ten minutes. In the client's browser authorization, enter that code and confirm the exact
@@ -51,6 +54,7 @@
 
 ### In the additive API changes
 
-> MCP-04 adds the local-socket authorization operation `POST /v1/runtime/mcp/authorize` and the optional `publicMcp` member on
-> the daemon's published endpoint. The OAuth listener is a separate surface. Record format 3 gains the exclusive, unattended
-> `token` device profile for an agent or service. No records carry an approval code, authorization code or bearer credential.
+> MCP-04 adds the local-socket authorization operation `POST /v1/runtime/mcp/authorize`. The daemon's published endpoint
+> includes `publicMcp` when serving the listener and `publicMcpFailure` with a reason and remedy when startup fails.
+> The OAuth listener is a separate surface. Record format 3 gains the exclusive, unattended `token` device profile for an
+> agent or service. No records carry an approval code, authorization code or bearer credential.

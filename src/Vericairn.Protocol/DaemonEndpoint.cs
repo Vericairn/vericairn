@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json.Serialization;
+
 namespace Vericairn.Protocol;
 
 /// <summary>The loopback profile of a daemon: TLS on the loopback interface pinned to the runtime certificate; requests are device-signed.</summary>
@@ -36,10 +38,16 @@ public sealed record DaemonEndpoint(string Kind, string Address, int ProcessId, 
     /// </summary>
     public string? Mcp { get; init; }
 
-    /// <summary>The live public token listener and its certificate's expiry, when configured.</summary>
+    /// <summary>The public token listener and its certificate's expiry, when startup succeeded.</summary>
     public PublicMcpEndpoint? PublicMcp { get; init; }
-}
 
+    /// <summary>Why the configured public token listener could not start, when startup failed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublicMcpFailure? PublicMcpFailure { get; init; }
+}
 
 /// <summary>The HTTPS MCP URL and its certificate's expiry.</summary>
 public sealed record PublicMcpEndpoint(string Url, string CertificateExpiresAt);
+
+/// <summary>The startup failure of the public MCP listener and the action the operator can take.</summary>
+public sealed record PublicMcpFailure(string Reason, string Remedy);

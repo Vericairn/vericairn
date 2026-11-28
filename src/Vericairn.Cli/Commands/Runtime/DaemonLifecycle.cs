@@ -321,6 +321,8 @@ internal sealed class DaemonLifecycle(CommandContext context)
 
             if (endpoint.PublicMcp is { } token)
                 context.Output.WriteLine($"  public MCP  {token.Url}; certificate expires {token.CertificateExpiresAt}");
+            if (endpoint.PublicMcpFailure is { } unavailable)
+                context.Output.WriteLine($"  public MCP  unavailable: {unavailable.Reason} {unavailable.Remedy}");
 
             if (serving is not null)
             {
