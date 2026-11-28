@@ -2,11 +2,16 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
+using Vericairn.Cli;
+using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
@@ -56,6 +61,54 @@ public sealed class BoundMcpStdioTests
         finally
         {
             CliHarness.Delete(scratch);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StdioRefusesWhenTheServingRuntimeDoesNotAuthenticateTheRun(bool namesAnotherRun)
+    {
+        string scratch = CliHarness.TempDirectory("mcp-run-handshake");
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            using var fixture = new RunMcpTransportFixture();
+            using var reader = Runtime.Service.EstateService.OpenReadOnly(fixture.Root);
+            HealthResponse health = reader.Health() with { BoundRun = namesAnotherRun ? Ulid.NewUlid().Value : null };
+            string ticket = File.ReadAllText(fixture.TicketPath);
+            using var daemon = new UnboundHealthTransport(health, ticket);
+            using var http = new HttpClient(daemon, disposeHandler: false) { BaseAddress = new Uri("http://fixture.invalid") };
+            http.DefaultRequestHeaders.Add(RunMcpBinding.Header, ticket);
+            using var client = new VericairnClient(http);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            using var input = new StringReader("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
+            var context = new CommandContext(output, error, TestContext.Current.CancellationToken);
+
+            int code = McpServeCommand.Serve(context, client, input, fixture.Root, fixture.Principal, fixture.Run, ticket);
+
+            Assert.Equal(1, daemon.Requests);
+            Assert.NotEqual(0, code);
+            Assert.Contains("The serving runtime did not authenticate this run's MCP binding.", error.ToString(), StringComparison.Ordinal);
+            Assert.Empty(output.ToString());
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    private sealed class UnboundHealthTransport(HealthResponse health, string ticket) : HttpMessageHandler
+    {
+        internal int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            Assert.Equal("/v1/health", request.RequestUri!.AbsolutePath);
+            Assert.Equal(ticket, Assert.Single(request.Headers.GetValues(RunMcpBinding.Header)));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(health, options: ProtocolJson.Options) });
         }
     }
 
