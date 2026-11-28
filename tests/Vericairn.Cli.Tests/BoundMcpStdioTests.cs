@@ -24,7 +24,8 @@ public sealed class BoundMcpStdioTests
             CliHarness.Outcome bound = await Serve(fixture, fixture.Run, fixture.TicketPath);
             Assert.True(bound.Code == 0, bound.Err);
             var replies = bound.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .OrderBy(reply => reply.GetProperty("id").GetInt32()).ToArray();
             Assert.Equal(2, replies.Length);
             JsonElement tools = replies[0].GetProperty("result").GetProperty("tools");
             Assert.Contains(tools.EnumerateArray(), tool => tool.GetProperty("name").GetString() == "work_brief");
