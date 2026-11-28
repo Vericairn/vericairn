@@ -123,7 +123,7 @@ internal sealed class RuntimeRelay : IDisposable
             Issuance? previous = state.Devices.GetValueOrDefault(device);
             long windowStarted = previous?.IssueWindowStarted ?? now;
             int issuedInWindow = previous?.IssuedInWindow ?? 0;
-            if (issuedInWindow == 0 || now - windowStarted >= TicketIssueWindowSeconds)
+            if (issuedInWindow == 0 || windowStarted > now || now - windowStarted >= TicketIssueWindowSeconds)
             {
                 windowStarted = now;
                 issuedInWindow = 0;

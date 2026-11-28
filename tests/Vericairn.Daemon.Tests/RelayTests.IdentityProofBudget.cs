@@ -100,14 +100,17 @@ public partial class RelayTests
         return request.Create(name, X509SignatureGenerator.CreateForECDsa(key), now.AddMinutes(-5), now.AddDays(1), [1]);
     }
 
-    [Fact]
-    public void RefusalProofBurstsAreLimitedAcrossAddressesAndDevices()
+    [Theory]
+    [InlineData("192.0.2.1", "::ffff:192.0.2.1", "192.0.2.2")]
+    [InlineData("2001:db8:1::1", "2001:db8:1::2", "2001:db8:2::1")]
+    [InlineData(null, null, "192.0.2.2")]
+    public void RefusalProofBurstsAreLimitedAcrossAddressesAndDevices(string? first, string? shared, string separate)
     {
         var time = new ManualTime(DateTimeOffset.UtcNow);
         var proofs = new IdentityProofBudget(time);
-        IPAddress address = IPAddress.Parse("2001:db8:1::1");
-        IPAddress samePeer = IPAddress.Parse("2001:db8:1::2");
-        IPAddress otherPeer = IPAddress.Parse("2001:db8:2::1");
+        IPAddress? address = first is null ? null : IPAddress.Parse(first);
+        IPAddress? samePeer = shared is null ? null : IPAddress.Parse(shared);
+        IPAddress otherPeer = IPAddress.Parse(separate);
         string[] devices = Enumerable.Range(0, 5).Select(_ => Ulid.NewUlid().Value).ToArray();
 
         Assert.Equal(8, Enumerable.Range(0, 20).Count(i => proofs.Take(devices[0], i % 2 == 0 ? address : otherPeer, refused: true)));

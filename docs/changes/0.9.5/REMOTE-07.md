@@ -31,7 +31,8 @@
 > shows the path beside the state, and its JSON output gives `path` as `direct` or `relayed` when known. A relay check is
 > `unavailable` when it cannot authenticate the paired runtime. Only an authenticated refusal from that runtime is `denied`.
 > The runtime signs a refusal proof only for a client certificate issued by a recorded device key, including a revoked device's
-> key. It limits identity proofs per device and peer address.
+> key. It limits identity proofs per device, per peer address and across the runtime. One peer allowance covers one IPv4 address
+> (including its IPv4-mapped form), one IPv6 `/64`, or all relayed streams together.
 > If a peer answers the proof request with HTTP 429, the connection check reports the rate limit and says to wait a few
 > seconds and retry.
 > An unproven 401 on the direct path appears as `unavailable`, or `cached` when a prior check was current. The message says

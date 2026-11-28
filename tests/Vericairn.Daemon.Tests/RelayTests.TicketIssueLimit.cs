@@ -16,13 +16,12 @@ public partial class RelayTests
         DaemonTestHome.Ensure();
         using var estate = new TestEstate(2);
         using EstateService service = EstateService.Open(estate.Root);
-        string fast = Admit("Fast phone");
-        string other = Admit("Other phone");
+        string fast = AdmitRelayDevice(service, estate.OperatorId, "Fast phone");
+        string other = AdmitRelayDevice(service, estate.OperatorId, "Other phone");
         var runtimeClock = new ManualTime(DateTimeOffset.UtcNow);
         var deviceClock = new ManualTime(runtimeClock.GetUtcNow().AddHours(25));
         string state = Directory.CreateDirectory(Path.Combine(estate.Root, "local", "relay")).FullName;
-        var url = new Uri("https://relay.invalid");
-        await WithRegistration(async runtime =>
+        await WithTicketRegistration(service, state, runtimeClock, async runtime =>
         {
             RelayRoute first = Assert.IsType<RelayRoute>(runtime.Issue(fast));
             var connection = new RuntimeConnection(fast, "runtime.invalid:7443", "estate", null, "pin", fast, "key",
@@ -44,41 +43,74 @@ public partial class RelayTests
             Assert.IsType<RelayRoute>(runtime.Issue(other));
         });
 
-        await WithRegistration(runtime =>
+        await WithTicketRegistration(service, state, runtimeClock, runtime =>
         {
             Assert.Null(runtime.Issue(fast));
             runtimeClock.Advance(TimeSpan.FromHours(1));
             Assert.IsType<RelayRoute>(runtime.Issue(fast));
             return Task.CompletedTask;
         });
+    }
 
-        string Admit(string name)
+    [Fact]
+    public async Task SettingTheRuntimeClockBackStartsANewTicketWindow()
+    {
+        DaemonTestHome.Ensure();
+        using var estate = new TestEstate(2);
+        using EstateService service = EstateService.Open(estate.Root);
+        string device = AdmitRelayDevice(service, estate.OperatorId, "Phone");
+        string state = Directory.CreateDirectory(Path.Combine(estate.Root, "local", "relay")).FullName;
+        var originalClock = new ManualTime(DateTimeOffset.UtcNow);
+        await WithTicketRegistration(service, state, originalClock, runtime =>
         {
-            WriteOutcome created = service.DeviceCreate(new DeviceCreateRequest(estate.OperatorId, name, "file", ["relay"]));
-            Assert.True(created.Ok, created.Problem?.Message);
-            string device = created.Written!.Id;
-            Assert.True(service.DeviceAdmit(new AdmitRequest(device, estate.OperatorId, "Fixture.")).Ok);
-            return device;
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            Assert.Null(runtime.Issue(device));
+            return Task.CompletedTask;
+        });
+
+        var correctedClock = new ManualTime(originalClock.GetUtcNow().AddHours(-2));
+        await WithTicketRegistration(service, state, correctedClock, runtime =>
+        {
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            correctedClock.Advance(TimeSpan.FromMinutes(59));
+            Assert.Null(runtime.Issue(device));
+            correctedClock.Advance(TimeSpan.FromMinutes(1));
+            Assert.IsType<RelayRoute>(runtime.Issue(device));
+            return Task.CompletedTask;
+        });
+    }
+
+    private static string AdmitRelayDevice(EstateService service, string principal, string name)
+    {
+        WriteOutcome created = service.DeviceCreate(new DeviceCreateRequest(principal, name, "file", ["relay"]));
+        Assert.True(created.Ok, created.Problem?.Message);
+        string device = created.Written!.Id;
+        WriteOutcome admitted = service.DeviceAdmit(new AdmitRequest(device, principal, "Fixture."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        return device;
+    }
+
+    private static async Task WithTicketRegistration(EstateService service, string state, ManualTime clock, Func<RuntimeRelay, Task> check)
+    {
+        await using var relay = new InProcessRelay(clock);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        using var runtime = new RuntimeRelay(state, new Uri("https://relay.invalid"), service, clock,
+            message => { if (message == "relay registration current") ready.TrySetResult(); }, (_, _) => Task.FromResult(relay.Connect()));
+        Task running = runtime.RunAsync(stop.Token);
+        try
+        {
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), TestStop);
+            await check(runtime);
         }
-
-        async Task WithRegistration(Func<RuntimeRelay, Task> check)
+        finally
         {
-            await using var relay = new InProcessRelay(runtimeClock);
-            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
-            using var runtime = new RuntimeRelay(state, url, service, runtimeClock,
-                message => { if (message == "relay registration current") ready.TrySetResult(); }, (_, _) => Task.FromResult(relay.Connect()));
-            Task running = runtime.RunAsync(stop.Token);
-            try
-            {
-                await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), TestStop);
-                await check(runtime);
-            }
-            finally
-            {
-                await stop.CancelAsync();
-                await running;
-            }
+            await stop.CancelAsync();
+            await running;
         }
     }
 }
