@@ -5,8 +5,9 @@
 ### In "14. Agents through the MCP server", after the description of record and resource reads
 
 > From 0.9.5, MCP lists and derived views continue with the records the caller can read. Status, check, progress, policies,
-> documents, events, goal detail, goal progress, goal due, release submission checks, release bases, asks, decisions and
-> assignment overlap checks and previews omit or mark withheld records. Work briefs and context packages identify
+> documents, events, goal lists and details, goal progress, goal due, release submission checks, release bases, asks, decisions
+> and assignment overlap checks and previews omit or mark withheld records. Goal lists derive statuses from the visible
+> records. The goal and saved-prompt lists account for bound runs' private reads. Work briefs and context packages identify
 > withheld mandatory dependencies, including devices named by prepared runs, by exact reference and context pin and mark the
 > selection incomplete. Template rendering omits withheld reachable originals and names them as withheld. A release basis
 > with withheld evidence marks the response with `withheld: true`.

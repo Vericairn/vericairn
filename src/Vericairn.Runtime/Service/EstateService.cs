@@ -1392,8 +1392,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            return GoalView.Rows(model).Where(row => !model.ById.TryGetValue(row.Id, out RecordEnvelope? record) || !McpWithholds(model, record))
+            EstateModel model = McpReadView(session.Load());
+            return GoalView.Rows(model)
                 .Select(r => new GoalRow(r.Id, r.Hash, r.Title, r.Status, r.Sponsor, r.SponsorName)).ToList();
         }
     }
