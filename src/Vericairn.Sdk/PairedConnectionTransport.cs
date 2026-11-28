@@ -72,7 +72,7 @@ internal sealed class PairedConnectionTransport(RuntimeConnection connection, Ti
                 candidate = Route;
                 if (!Usable(candidate, clock.GetUtcNow().ToUnixTimeSeconds()))
                 {
-                    if (IsLocalNetworkProfileRefusal(exception)) throw;
+                    if (IsLocalNetworkProfileRefusal(exception) || exception is RuntimeConnectionException { ProofRateLimited: true }) throw;
 
                     Volatile.Write(ref path, ConnectionPaths.Relayed);
                     throw new IOException("The kept relay ticket is unavailable or expired. Connect directly to renew it.");

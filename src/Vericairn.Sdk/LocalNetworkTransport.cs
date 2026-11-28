@@ -3,6 +3,7 @@
 
 using System.Buffers.Text;
 using System.Globalization;
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -75,7 +76,8 @@ internal static class LocalNetworkTransport
             }
 
             // The peer had not proven its identity. Do not pass relay-supplied errors or HTTP text to the caller.
-            if (route is not null && exception is (IOException or SocketException or WebSocketException or HttpRequestException
+            if (route is not null && exception is not RuntimeConnectionException { ProofRateLimited: true } &&
+                exception is (IOException or SocketException or WebSocketException or HttpRequestException
                 or AuthenticationException or RuntimeConnectionException or JsonException))
             {
                 throw new RuntimeConnectionException(ConnectionStates.Unavailable, RelayedUnavailable);
@@ -142,6 +144,14 @@ internal static class LocalNetworkTransport
         await tls.WriteAsync(Encoding.ASCII.GetBytes(request), cancellationToken).ConfigureAwait(false);
         await tls.FlushAsync(cancellationToken).ConfigureAwait(false);
         (int status, byte[] body, string? refusalProof) = await RawHttp.ReadResponseAsync(tls, cancellationToken).ConfigureAwait(false);
+        if (status == (int)HttpStatusCode.TooManyRequests)
+        {
+            throw new RuntimeConnectionException(ConnectionStates.Unavailable, "The peer answered the identity proof request with a rate limit (HTTP 429). Wait a few seconds and retry.")
+            {
+                ProofRateLimited = true,
+            };
+        }
+
         RuntimeIdentityProof? proof = null;
         try
         {

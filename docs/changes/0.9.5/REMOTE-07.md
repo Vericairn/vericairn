@@ -32,6 +32,8 @@
 > `unavailable` when it cannot authenticate the paired runtime. Only an authenticated refusal from that runtime is `denied`.
 > The runtime signs a refusal proof only for a client certificate issued by a recorded device key, including a revoked device's
 > key. It limits identity proofs per device and peer address.
+> If a peer answers the proof request with HTTP 429, the connection check reports the rate limit and says to wait a few
+> seconds and retry.
 > An unproven 401 on the direct path appears as `unavailable`, or `cached` when a prior check was current. The message says
 > the device may be revoked or the runtime may need an upgrade to 0.9.5 or later. The local-network authorization rules apply
 > to relayed requests. An SDK client opened for a local-network connection keeps `Transport` as `local-network` throughout

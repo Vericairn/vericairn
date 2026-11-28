@@ -193,4 +193,6 @@ public sealed class RuntimeConnectionException : Exception
     public string State { get; }
 
     internal bool LocalNetworkProfileRefused { get; init; }
+
+    internal bool ProofRateLimited { get; init; }
 }

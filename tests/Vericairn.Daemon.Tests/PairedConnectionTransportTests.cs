@@ -93,6 +93,30 @@ public sealed class PairedConnectionTransportTests
     }
 
     [Fact]
+    public async Task ADirectProofRateLimitUsesTheRelayOnlyWhenItsTicketIsUsable()
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        RuntimeConnection connection = Paired(clock.GetUtcNow());
+        var transport = new PairedConnectionTransport(connection, clock, TimeSpan.FromSeconds(5));
+        var limited = new RuntimeConnectionException(ConnectionStates.Unavailable, "The peer answered the identity proof request with a rate limit.")
+        {
+            ProofRateLimited = true,
+        };
+        CancellationToken stop = TestContext.Current.CancellationToken;
+
+        await using Stream relayed = await transport.ConnectAsync(Dial, stop);
+        Assert.Equal(ConnectionPaths.Relayed, transport.Path);
+
+        clock.Advance(TimeSpan.FromHours(24));
+        RuntimeConnectionException expired = await Assert.ThrowsAsync<RuntimeConnectionException>(async () => await transport.ConnectAsync(Dial, stop));
+        Assert.Same(limited, expired);
+        Assert.Equal(ConnectionPaths.Direct, transport.Path);
+
+        ValueTask<Stream> Dial(RelayRoute? route, CancellationToken _) =>
+            route is null ? ValueTask.FromException<Stream>(limited) : ValueTask.FromResult(Stream.Null);
+    }
+
+    [Fact]
     public async Task RenewalIsDueBeforeExpiryAndAcceptsOnlyAValidRouteForThePairedDevice()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
