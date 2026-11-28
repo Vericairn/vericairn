@@ -110,6 +110,55 @@ public sealed class McpReadViewTests
     }
 
     [Fact]
+    public void TheGoalListAndDetailAgreeWhenTheStatusIsWithheld()
+    {
+        using var fixture = new FlowFixture();
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        RecordEnvelope status = fixture.Estate.Load().Current("goal-status").Single(record => record.Subject?.Id == fixture.Goal.Id);
+        Assert.Equal("active", Assert.Single(service.Goals()).Status);
+        service.Session.Live.SetMeta(ExposureOrigins.SessionWriteKey(status), "fixture");
+
+        using IDisposable mcp = service.ForMcpRequest();
+        Assert.Throws<McpExposureRefusal>(() => service.Record(status.Id));
+        GoalResponse detail = Assert.IsType<GoalResponse>(service.Goal(fixture.Goal.Id));
+        Assert.Equal("proposed", detail.Json.GetProperty("status").GetString());
+        Assert.Equal("proposed", Assert.Single(service.Goals()).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThePromptListAccountsForAPrivateSourceBeforeOfferingIt(bool alreadyReads)
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        EstateService service = estate.Service;
+        string device = RunEstate.Ok(service.DeviceCreate(new(estate.Estate.BuilderId, "Fixture run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(service.DeviceAdmit(new(device, estate.Estate.OperatorId, "Admit the fixture run device.")));
+        var admitted = RunEstate.WithFixtureKeysOffWorker(
+            () => RunAdmissionServiceTests.Prepare(estate, RunAdmissionServiceTests.Admission(estate, new object())), estate.OperatorDevice);
+        SetFixtureExposure(estate, admitted.Run, holds: false);
+        if (alreadyReads) ObservedMcpWrites.MarkRead(admitted.Directory);
+
+        // Format 3 does not allow a visibility field on saved prompts. Use an in-memory source to exercise the
+        // serving boundary for a definition classified private without changing the saved-prompt schema.
+        JsonObject definition = PromptRecordsTests.Definition();
+        definition["visibility"] = "private";
+        AuthoredRecord authored = RecordAuthor.Create(new("saved-prompt", estate.Estate.OperatorId, Element(definition), Format: 3));
+        EstateModel judged = service.Session.Load();
+        RecordEnvelope[] records = [.. judged.CountingRecords, authored.Envelope];
+        var model = new EstateModel(judged.Root, records, records.ToDictionary(record => record.Id, StringComparer.Ordinal),
+            judged.SupersededBy, judged.Findings);
+
+        Assert.False(ObservedMcpWrites.HasHeld(admitted.Directory));
+        using IDisposable binding = Assert.IsAssignableFrom<IDisposable>(
+            service.ForRunMcp(File.ReadAllText(RunMcpBinding.TicketFile(admitted.Directory))));
+        PromptsResponse response = service.PromptsLocked(model, new());
+        Assert.Null(response.Problem);
+        Assert.Equal(!alreadyReads, response.Prompts.Any(prompt => prompt.Version == authored.Envelope.Id));
+        Assert.Equal(!alreadyReads, ObservedMcpWrites.HasHeld(admitted.Directory));
+    }
+
+    [Fact]
     public void LocalSessionUsesOnlyItsAdmittedHeldOrdinaryDeviceControlMetadata()
     {
         using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);

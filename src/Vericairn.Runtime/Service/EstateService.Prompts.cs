@@ -21,7 +21,7 @@ public sealed partial class EstateService
         lock (gate) return PromptsLocked(session.Load(), query);
     }
 
-    private PromptsResponse PromptsLocked(EstateModel model, PromptQuery query)
+    internal PromptsResponse PromptsLocked(EstateModel model, PromptQuery query)
     {
         if (RequestDeviceRefusal(model) is { } denied) return new([], denied);
         if (query.Person is not null && model.CurrentPrincipal(query.Person) is null)
@@ -32,7 +32,7 @@ public sealed partial class EstateService
             return new([], new("invalid-estate", "Reconcile invalid or divergent estate records before using the prompt library.", []));
 
         var rows = Providers.Prompts.All.ToList();
-        rows.AddRange(model.Current("saved-prompt").Where(record => !McpWithholds(model, record)).Select(r => new PromptRow("estate:" + EstateModel.BodyString(r, "key"), "estate",
+        rows.AddRange(model.Current("saved-prompt").Where(record => McpCanServe(model, record)).Select(r => new PromptRow("estate:" + EstateModel.BodyString(r, "key"), "estate",
             EstateModel.BodyString(r, "key")!, r.Id, r.ComputedHash, r.Body.Clone(), Retired: EstateModel.BodyString(r, "state") == "retired")));
         RecordEnvelope[] preferences = model.Current("prompt-preference").ToArray();
         IEnumerable<PromptRow> selected = rows.Select(row =>

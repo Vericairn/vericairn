@@ -1413,8 +1413,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            return GoalView.Rows(model).Where(row => !model.ById.TryGetValue(row.Id, out RecordEnvelope? record) || !McpWithholds(model, record))
+            EstateModel model = McpReadView(session.Load());
+            return GoalView.Rows(model)
                 .Select(r => new GoalRow(r.Id, r.Hash, r.Title, r.Status, r.Sponsor, r.SponsorName)).ToList();
         }
     }
@@ -3003,6 +3003,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
+        if (record.Envelope is { Type: "goal", Signatures.Count: > 0 } goal && HasFlowInstanceNames(goal))
+        {
+            // Exposure may change between preparing and storing a record, or the submitting device may differ from the signer.
+            current = session.Load();
+            if (runAdmission.Origins(current).AtWrite(goal).Any(evidence => evidence.Reads)
+                && !JsonElement.DeepEquals(goal.Body, OrdinalGoalInstanceNames(current, goal)))
+                return Refuse("This outside-derived goal now needs ordinal instance names. Prepare or propose it again.");
+        }
+
         if (IsPerRunReconciliation(current, record.Envelope.Type, record.Envelope.By, record.Envelope.Body, record.Envelope.Supersedes)
             && PerRunReconciliationSignerProblem(session.Load(), record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
             return WriteOutcome.Fail(listed);

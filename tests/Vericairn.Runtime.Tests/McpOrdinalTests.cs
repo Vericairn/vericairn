@@ -53,6 +53,89 @@ public sealed class McpOrdinalTests
         Assert.Equal(["intro", "item-1"], FlowRuns.Items(model, model.ById[written.Id], "tracks"));
     }
 
+    [Theory]
+    [InlineData("propose")]
+    [InlineData("new-record")]
+    [InlineData("prepare")]
+    public void APersonsGoalWrittenBesideAnOpenReadingRunGetsOrdinalNames(string path)
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        string person = estate.Estate.OperatorId;
+        string key = EstateModel.BodyString(estate.Estate.Load().ById[estate.OperatorDevice], "publicKey")!;
+        JsonObject body = PolicyFixture.Body(estate.Estate.Load().ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", "caller-selected-track");
+        OpenLegacyReadingRun(estate);
+        Assert.Null(Environment.GetEnvironmentVariable("VERICAIRN_RUN"));
+
+        JsonElement proposal = JsonSerializer.SerializeToElement(body);
+        RecordWritten written;
+        if (path == "prepare")
+        {
+            using EstateService.RequestDeviceScope scope = estate.Service.ForDeviceRequest(estate.OperatorDevice, key);
+            RecordPrepareResponse prepared = estate.Service.PrepareRecord(new("goal", person, proposal, Supersedes: original));
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            RecordPrepared plan = prepared.Prepared!;
+            var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), estate.OperatorDevice);
+            written = RunEstate.Ok(estate.Service.NewSignedRecord(new(plan.Plan, signer.Sign(RecordSigning.Digest(plan.Hash)).Signature)));
+        }
+        else
+        {
+            written = RunEstate.Ok(path == "propose"
+                ? estate.Service.GoalPropose(new(person, proposal, original))
+                : estate.Service.NewRecord(new("goal", person, proposal, Supersedes: original)));
+        }
+
+        using IDisposable mcp = estate.Service.ForMcpRequest();
+        Assert.Throws<McpExposureRefusal>(() => estate.Service.Record(written.Id));
+        EstateModel model = estate.Estate.Load();
+        Assert.Equal(["intro", "item-1"], FlowRuns.Items(model, model.ById[written.Id], "tracks"));
+    }
+
+    [Fact]
+    public void AGoalPreparedBeforeAReadingRunMustBePreparedAgainIfItNowNeedsOrdinals()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        string key = EstateModel.BodyString(estate.Estate.Load().ById[estate.OperatorDevice], "publicKey")!;
+        JsonObject body = PolicyFixture.Body(estate.Estate.Load().ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", "caller-selected-track");
+        RecordPrepared plan;
+        using (estate.Service.ForDeviceRequest(estate.OperatorDevice, key))
+        {
+            RecordPrepareResponse prepared = estate.Service.PrepareRecord(new("goal", estate.Estate.OperatorId,
+                PolicyFixture.Element(body), Supersedes: original));
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            plan = prepared.Prepared!;
+        }
+
+        OpenLegacyReadingRun(estate);
+        using EstateService.RequestDeviceScope scope = estate.Service.ForDeviceRequest(estate.OperatorDevice, key);
+        var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), estate.OperatorDevice);
+        WriteOutcome written = estate.Service.NewSignedRecord(new(plan.Plan, signer.Sign(RecordSigning.Digest(plan.Hash)).Signature));
+        Assert.False(written.Ok);
+        Assert.Contains("ordinal", written.Problem?.Message);
+        EstateModel model = estate.Estate.Load();
+        Assert.True(model.IsCurrent(model.ById[original]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewLongInstanceNameIsRejectedEvenWhenOrdinalsWouldBeAllocated(bool fromMcp)
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string original = FlowStepRoutingTests.Run(estate);
+        JsonObject body = PolicyFixture.Body(estate.Estate.Load().ById[original]);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray("intro", new string('a', 25));
+        using IDisposable? scope = fromMcp ? estate.Service.ForMcpRequest() : null;
+
+        WriteOutcome outcome = estate.Service.GoalPropose(new(estate.Estate.OperatorId, PolicyFixture.Element(body), original));
+
+        Assert.False(outcome.Ok);
+        Assert.Contains(outcome.Problem!.Findings, finding => finding.Code == "body.length");
+    }
+
     [Fact]
     public void AGoalPreparedForAnAgentSignatureGetsOrdinalNamesBeforeItIsSigned()
     {
@@ -105,5 +188,22 @@ public sealed class McpOrdinalTests
         Assert.Equal(expected, FlowRuns.Items(model, model.ById[written.Id], "tracks"));
         Assert.Equal(expected, model.ById[written.Id].Body.GetProperty("plan").GetProperty("flow").GetProperty("subject")
             .GetProperty("tracks").EnumerateArray().Select(item => item.GetString()));
+    }
+
+    private static void OpenLegacyReadingRun(RunEstate estate)
+    {
+        RecordEnvelope assignment = estate.Estate.Load().ById[estate.Assignment];
+        var operation = new JsonObject
+        {
+            ["action"] = "agent-run", ["provider"] = "fixture", ["identity"] = "agent-run:legacy-flow",
+            ["intent"] = "An open run from before recorded exposure.", ["status"] = "not-started", ["evidence"] = new JsonArray(),
+            ["cap"] = new JsonObject { ["wallMinutes"] = 1 },
+            ["target"] = new JsonObject
+            {
+                ["assignment"] = assignment.Id, ["principal"] = estate.Estate.BuilderId, ["workspace"] = "Fixture workspace",
+            },
+        };
+        string subject = $"{assignment.Type}:{assignment.Id}:{assignment.ComputedHash}";
+        RunEstate.Ok(estate.Service.NewRecord(new("operation", estate.Estate.OperatorId, PolicyFixture.Element(operation), subject)));
     }
 }

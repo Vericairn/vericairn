@@ -250,9 +250,12 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     }
 
     // The model immediately before a local write tells which known runs are still open, without comparing clocks.
-    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, RunMcpBinding? binding = null)
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, RunMcpBinding? binding = null) =>
+        AtWrite(record, record.Signatures.Select(signature => signature.Device), binding);
+
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, IEnumerable<string> devices, RunMcpBinding? binding = null)
     {
-        string[] signers = Signers(record);
+        string[] signers = devices.Select(Identity).ToArray();
         var evidence = Listed(signers, interval => interval.Run.Id != record.Id && interval.Settlement is null)
             .Select(origin => new Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
         if (IsAgent(record.By))

@@ -52,7 +52,7 @@ public sealed partial class EstateService
             var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, now, Ulid.NewUlid(now).Value,
                 Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current));
             (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device,
-                WithGoalInstanceNames(model, draft, request.FromRun), now);
+                WithGoalInstanceNames(model, draft, request.FromRun, device.Device), now);
             return prepared is null ? new(false, Problem: problem) : new(true, prepared);
         }
     }

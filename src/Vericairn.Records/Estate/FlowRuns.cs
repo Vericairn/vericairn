@@ -18,6 +18,9 @@ namespace Vericairn.Records.Estate;
 /// </summary>
 public static class FlowRuns
 {
+    internal const int MaxInstanceNameLength = 24;
+    private const int LegacyInstanceNameLength = 100;
+
     /// <summary>The policy rule kind by which an estate policy requires named steps of a flow (design/flow.md § 5).</summary>
     public const string PolicyKind = "vericairn.estate/flow-steps";
 
@@ -662,7 +665,16 @@ public static class FlowRuns
         }
         else
         {
-            IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: 100, itemPattern: Patterns.Slug, patternHint: "an instance name");
+            // Stored signed goals have no version marker for the former length limit. A draft can retain, but cannot add, a long name.
+            bool storedSigned = !context.CheckingBody && context.Record.Signatures.Count > 0;
+            IReadOnlyList<string> retained = context.Find(context.Record.Supersedes) is { Type: "goal", Signatures.Count: > 0 } previous
+                ? Items(context.Model, previous, name) : [];
+            int limit = storedSigned || retained.Any(item => item.Length > MaxInstanceNameLength)
+                ? LegacyInstanceNameLength : MaxInstanceNameLength;
+            IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: limit,
+                itemPattern: Patterns.Slug, patternHint: "an instance name");
+            if (!storedSigned && names?.Any(item => item.Length > MaxInstanceNameLength && !retained.Contains(item, StringComparer.Ordinal)) == true)
+                subject.Error("body.length", name, $"New instance names must be 1 to {MaxInstanceNameLength} characters.");
             if (names is not null && names.Distinct(StringComparer.Ordinal).Count() != names.Count)
             {
                 subject.Error("flow.subject", name, "Each instance of a list field is named once.");
