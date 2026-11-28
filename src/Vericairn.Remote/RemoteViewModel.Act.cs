@@ -196,10 +196,8 @@ public sealed partial class RemoteViewModel
                 };
                 // Checked again before the presence key asks and once more before its signature leaves: the exact prepared record and the item
                 // as shown. The runtime checks the record against the estate again when it writes.
-                bool StillCurrent(RecordPrepared prepared) => PreparedMatches(prepared, request) && PreparedAtOrAfter(prepared, runtimeAt) &&
-                    Unchanged(api.OperatorActItemsAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item);
-                WriteOutcome outcome = await Task.Run(() => connections.WriteSignedAsync(estate.Connection, request, StillCurrent,
-                    prepared => StillCurrent(prepared) && PreparedTimeIsCurrent(api, principal, prepared) && Selected == estate)).ConfigureAwait(true);
+                WriteOutcome outcome = await Task.Run(() => WriteWithReviewedTimeAsync(estate, api, request, runtimeAt,
+                    () => Unchanged(api.OperatorActItemsAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item))).ConfigureAwait(true);
                 if (outcome.Written is { } written && outcome.Problem is null)
                 {
                     receipts.Add((choice.Choice == "dismiss" ? "Dismissed " : "Signed ") + item.Id + " as " + written.Id + " at " + written.Hash);
