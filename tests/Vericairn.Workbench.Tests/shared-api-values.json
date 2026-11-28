@@ -1,6 +1,7 @@
 {
   "Vericairn.Mcp.McpServer.SupportedProtocolVersions": [
     "2025-06-18",
+    "2025-11-25",
     "2025-03-26",
     "2024-11-05"
   ],
@@ -516,7 +517,8 @@
     "vericairn-release",
     "operator-request",
     "security-triage",
-    "flow-decision"
+    "flow-decision",
+    "run-reconciliation"
   ],
   "Vericairn.Records.Types.OperationType.Statuses": [
     "not-started",

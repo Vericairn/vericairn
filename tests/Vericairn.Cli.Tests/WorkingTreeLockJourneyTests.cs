@@ -48,6 +48,32 @@ public sealed class WorkingTreeLockJourneyTests
         }
     }
 
+    [Fact]
+    public async Task AChildWritesInItsScratchHomeWithoutRegisteringUnderTheDefaultHome()
+    {
+        using var estate = new TestEstate(3);
+        string scratch = CliHarness.TempDirectory("cli-child-custody");
+        try
+        {
+            string profile = Directory.CreateDirectory(Path.Combine(scratch, "profile")).FullName;
+            string home = Path.Combine(scratch, "active");
+            string body = Body(scratch, "operation.json", "synthetic:custody-isolation");
+
+            CliHarness.Outcome written = await Write(estate, home, body, profile);
+
+            Assert.True(written.Code == 0, written.Out + written.Err);
+            Assert.Contains(estate.Load().OfType("operation"), operation => operation.Id == written.Id);
+            string defaultHome = OperatingSystem.IsWindows() ? Path.Combine(profile, "AppData", "Local", "Vericairn")
+                : OperatingSystem.IsMacOS() ? Path.Combine(profile, "Library", "Application Support", "Vericairn")
+                : Path.Combine(profile, ".config", "vericairn");
+            Assert.False(Directory.Exists(Path.Combine(defaultHome, "device-inventory", "homes")));
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
+    }
+
     private static string Body(string directory, string name, string identity) => CliHarness.WriteJson(directory, name, JsonSerializer.Serialize(new
     {
         provider = "github-releases", action = "dispatch-release-workflow", identity,
@@ -56,7 +82,7 @@ public sealed class WorkingTreeLockJourneyTests
         status = "not-started", evidence = Array.Empty<object>(),
     }));
 
-    private static async Task<CliHarness.Outcome> Write(TestEstate estate, string home, string body)
+    private static async Task<CliHarness.Outcome> Write(TestEstate estate, string home, string body, string? profile = null)
     {
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
         {
@@ -65,6 +91,7 @@ public sealed class WorkingTreeLockJourneyTests
         foreach (string argument in new[] { "--estate", estate.Root, "--json", "records", "new", "operation", "--by", estate.OperatorId, "--body", body })
             info.ArgumentList.Add(argument);
         info.Environment[VericairnHome.EnvironmentVariable] = home;
+        CliChildCustody.Isolate(info, profile);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

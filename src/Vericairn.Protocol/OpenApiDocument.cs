@@ -157,6 +157,7 @@ public static class OpenApiDocument
         ("POST", "/v1/runs/drill"),
         ("POST", "/v1/runs/{id}/stop"),
         ("POST", "/v1/runs/{id}/settle"),
+        ("POST", "/v1/runs/reconcile"),
         ("POST", "/v1/work/{key}/move-plan"),
         ("POST", "/v1/releases/withdraw"),
         ("GET", "/v1/releases/{version}/review-brief"),
@@ -759,11 +760,14 @@ public static class OpenApiDocument
             {
                 "/v1/runs/prepare" => "RunResponse: status prepared and the workspace's location on the runtime's machine, with no operation and no cap; a problem inside when it was refused.",
                 "/v1/runs" => "RunResponse: what was recorded and launched; a problem inside when nothing was launched.",
+                "/v1/runs/reconcile" => "RunReconcileResponse: the open settled reading runs and their observations, or the single record that reconciles the exact preview.",
                 "/v1/runs/{id}/settle" => "RunSettleResponse: the recorded settlement, or a problem explaining why recovery was refused or remains unresolved.",
                 _ => "RunStopResponse: the stop's facts as observed; a problem inside when no stop was asked.",
             } };
             if (path == "/v1/runs/{id}/settle")
                 responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/RunSettleResponse" } } };
+            if (path == "/v1/runs/reconcile")
+                responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("RunReconcileResponse") } };
             responses.Remove("404");
         }
         else if (method == "POST" && path == "/v1/goals/{id}/step/check")
@@ -960,6 +964,11 @@ public static class OpenApiDocument
         actReceipt["properties"]!["record"] = Object(("path", "string"), ("id", "string"), ("hash", "string"));
         JsonObject actResponse = Object(("act", "string"), ("written", "array"), ("ok", "boolean"), ("problem", "object"));
         actResponse["properties"]!["written"]!["items"] = SchemaReference("OperatorActReceipt");
+        JsonObject reconcileRequest = Object(("by", "string"), ("settlements", "array"));
+        reconcileRequest["properties"]!["settlements"]!["items"] = new JsonObject { ["type"] = "string" };
+        JsonObject reconcileResponse = Object(("by", "string"), ("runs", "array"), ("written", "object"), ("problem", "object"), ("ok", "boolean"));
+        reconcileResponse["properties"]!["runs"]!["items"] = SchemaReference("RunReconcileItem");
+
 
         JsonObject requestWrite = Object(("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("expected", "string"));
         requestWrite["required"] = new JsonArray("by", "body", "subject");
@@ -1250,6 +1259,9 @@ public static class OpenApiDocument
             ["ContextResponse"] = Required(Object(("text", "string"), ("package", "object"), ("problem", "object")), "text"),
             ["BriefResponse"] = Required(Object(("markdown", "string"), ("json", "object"), ("markdownMeasurement", "object"), ("problem", "object"), ("jsonMeasurement", "object")), "markdown", "json"),
             ["RunStopRequest"] = Object(("by", "string"), ("reason", "string"), ("graceSeconds", "integer")),
+            ["RunReconcileRequest"] = reconcileRequest,
+            ["RunReconcileItem"] = Object(("run", "string"), ("status", "string"), ("settlement", "string"), ("observedAt", "string"), ("observation", "string")),
+            ["RunReconcileResponse"] = reconcileResponse,
             ["RunSettleRequest"] = Object(("by", "string"), ("recordsChecked", "boolean")),
             ["RunSettleResponse"] = Object(("run", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("problem", "object")),
             ["HarnessQualifyRequest"] = Object(("launcher", "string"), ("by", "string"), ("settings", "object")),
@@ -1364,6 +1376,7 @@ public static class OpenApiDocument
         "/v1/harness-qualifications" => "HarnessQualifyRequest",
         "/v1/runs/{id}/stop" => "RunStopRequest",
         "/v1/runs/{id}/settle" => "RunSettleRequest",
+        "/v1/runs/reconcile" => "RunReconcileRequest",
         "/v1/work/{key}/move-plan" => "WorkMovePlanRequest",
         "/v1/releases/withdraw" => "ReleaseWithdrawRequest",
         "/v1/releases/{version}/review-brief" => "ReleaseReviewAssignRequest",
@@ -1538,6 +1551,7 @@ public static class OpenApiDocument
         ("POST", "/v1/runs/prepare") => "Prepare a run's workspace alone, on the runtime's machine, so that a person can install dependencies before the agent starts: the same refusals as a run's start before anything is recorded, then the workspace prepared and registered with the brief exported, and nothing more: no harness probe, no setup command, no record, no dispatch. A later run of the same assignment and branch takes the workspace up and refuses before its intent when something changed there outside the assignment's permitted changes or a new link appeared. Refused over the local network.",
         ("POST", "/v1/runs") => "Start a coding agent's run on an assignment (vericairn.worker/1): refused while the goal is not active or its budget is spent, while a device of an operator or of the goal's sponsor signs without presence on the runtime's machine and the sponsor recorded no custody exception in force for the goal, and before anything is recorded when the launcher cannot run; otherwise the workspace is prepared, the intent recorded with the cap, and the harness launched, then observed and settled. The principal recording the run (by) is the operator, the goal's sponsor when the sponsor is a person, or a principal with the local-engineering scope. Nothing is accepted.",
         ("POST", "/v1/runs/{id}/stop") => "Ask a run to stop: the request, its transmission to the harness, the harness's acknowledgment, an escalation after the grace period and the observed containment are separate facts; a stop that is not observed is reported as requested.",
+        ("POST", "/v1/runs/reconcile") => "Omit settlements to list all settled open reading runs and their exit observations. Supply the complete exact list to reconcile it under one verified presence check on a device no listed run could reach.",
         ("POST", "/v1/runs/{id}/settle") => "Settle an exited run from the worker's retained local observation, by whoever may stop it. Records observed usage and releases the branch. In-flight and already-settled runs are refused; missing, unreadable or insufficient observations remain unresolved with a reason.",
         ("POST", "/v1/releases/check") => "Evaluate every submission objection and its next action at the exact commit and product hash. Signs, records, retains and dispatches nothing, and requires no presence. A check grants no submission authority.",
         ("POST", "/v1/releases/submit") => "Submit a release as intent before effect: the operation record is written, then the build is dispatched through the provider the request names or the product declares; nothing is published, and a provider with no implementation here is refused.",

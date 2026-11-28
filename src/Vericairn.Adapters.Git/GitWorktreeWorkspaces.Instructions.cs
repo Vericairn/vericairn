@@ -16,9 +16,11 @@ public sealed partial class GitWorktreeWorkspaces
     {
         try
         {
-            if (Git(clone, out string resolved, "rev-parse", "--verify", "HEAD^{commit}") == 0
+            using GitHardening scope = GitHardening.Create();
+            (AcquisitionGitView view, AcquisitionConfiguration settings) = new GitCommandAdapter().Acquire(scope, clone, null);
+            if (Git(view.Directory, out string resolved, "rev-parse", "--verify", "HEAD^{commit}") == 0
                 && WorkspaceGitScope.ObjectId(resolved.Trim()))
-                return ReadHistory(clone, Path.Combine(Common(clone), "objects"), resolved.Trim());
+                return ReadHistory(view.Directory, clone, resolved.Trim(), settings.Remote);
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
         {
@@ -27,16 +29,16 @@ public sealed partial class GitWorktreeWorkspaces
         return new(null, [], [], "The registered clone's exact head could not be verified.");
     }
 
-    private static WorkspaceInstructions ReadInstructions(string objects, string commit)
+    private static WorkspaceInstructions ReadInstructions(string repository, string commit)
     {
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var error = new WorkspaceInstructions(files, "The commit's instruction files could not be completely inspected.");
         try
         {
             if (!Patterns.GitObjectId.IsMatch(commit)) return error;
-            using var view = new WorkspaceGitView(objects, commit);
+            using GitHardening view = GitHardening.Create();
             var clock = Stopwatch.StartNew();
-            if (GitFileSource.RunIsolated(view.Path, out byte[] tree, "ls-tree", "-r", "-t", "-z", "--full-tree", commit) != 0)
+            if (GitFileSource.RunIsolated(view, repository, out byte[] tree, "ls-tree", "-r", "-t", "-z", "--full-tree", commit) != 0)
                 return error;
             string[] entries = new UTF8Encoding(false, true).GetString(tree).Split('\0', StringSplitOptions.RemoveEmptyEntries);
             if (entries.Length > 100000) return error;
@@ -56,7 +58,7 @@ public sealed partial class GitWorktreeWorkspaces
             }
             if (objectsByPath.Count == 0) return new(files, null);
 
-            using GitBlobBatch? reader = GitBlobBatch.Start(view.Path);
+            using GitBlobBatch? reader = GitBlobBatch.Start(repository, view);
             if (reader is null) return error;
             long remaining = 8 * 1024 * 1024;
             foreach ((string path, string id) in objectsByPath.OrderBy(item => item.Key, StringComparer.Ordinal))
