@@ -1179,10 +1179,12 @@ that pin or trustworthy write order treat the two records as possibly overlappin
 
 From a paired CLI connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as
 the paired principal. A CLI connection's device has declared presence and cannot sign a reconciliation batch.
-For 0.9.5, use a separately enrolled presence device that no open run lists and sign through the SDK's
-`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can sign once REMOTE-13 pairs it
-with verified presence. Reading runs stay open until a batch can be signed from one of those devices or the runs
-are reconciled individually.
+On the runtime's machine, run `vericairn run reconcile --settled` with an admitted device that verifies presence,
+created there without pairing using `vericairn devices create` after the runs started and unlisted by every open unconfined run.
+For the SDK, authenticate as a paired request device for the same person and sign with that locally enrolled
+presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can
+sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. Reading runs stay open
+until a batch is signed or the runs are reconciled individually.
 
 To reconcile a run outside the batch, confirm that its harness ended, then revise the operation from a verified
 presence device unlisted by every open unconfined run. Explain how you confirmed the end in `reconciliation`.
