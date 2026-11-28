@@ -30,14 +30,16 @@ internal sealed class CompanionWriteFixture : IAsyncDisposable
     public string Author => Estate.OperatorId;
     public int Publications { get; private set; }
 
-    public static async Task<CompanionWriteFixture> StartAsync(bool daemon)
+    public static async Task<CompanionWriteFixture> StartAsync(bool daemon, Func<string, Task<DaemonHost>>? startDaemon = null)
     {
         var fixture = new CompanionWriteFixture();
         try
         {
             if (daemon)
             {
-                fixture.host = await DaemonHost.StartAsync(fixture.Estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
+                TestPrerequisites.RequireLocalIpc();
+                fixture.host = await (startDaemon?.Invoke(fixture.Estate.Root)
+                    ?? DaemonHost.StartAsync(fixture.Estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken));
                 fixture.Service = fixture.host.Service;
                 fixture.Api = fixture.client = new VericairnClient(fixture.host.Endpoint);
             }
