@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -56,7 +57,7 @@ internal sealed partial class RunAdmissionService
 
         foreach ((string path, string hash) in hashes)
         {
-            string evidence = $"{source} {path} {hash} at {head}";
+            string evidence = $"{source} {JsonSerializer.Serialize(path)} {hash} at {head}";
             if (approvals.TryGetValue(path, out RecordEnvelope? review))
             {
                 exposure.Absent("reads", "unreviewed instruction file", evidence);

@@ -117,8 +117,9 @@ internal sealed class SourcesRenderReviewCommand : Command
 
     private static int RenderInstructions(CommandContext context, RecordEnvelope repository, WorkspaceHistory history, string head, bool json)
     {
-        if (history.ReadInstructionFiles?.Invoke(head) is not { Problem: null } inventory)
-            return context.Fail("The commit's instruction files could not be safely inventoried.");
+        if (history.ReadInstructionFiles?.Invoke(head) is not { } inventory)
+            return context.Fail("The workspace provider cannot inventory committed instruction files. Select the built-in Git workspace provider.");
+        if (inventory.Problem is string problem) return context.Fail(problem);
         var files = inventory.Files.OrderBy(file => file.Key, StringComparer.Ordinal)
             .Select(file => new { path = file.Key, hash = ContentHash.Sha256(file.Value), commit = head }).ToArray();
         string subject = $"resource:{repository.Id}:{repository.ComputedHash}";
@@ -132,7 +133,7 @@ internal sealed class SourcesRenderReviewCommand : Command
             context.Output.WriteLine("Repository " + subject);
             foreach (var file in files)
             {
-                context.Output.WriteLine($"{file.path} {file.hash} at {file.commit}");
+                context.Output.WriteLine($"{JsonSerializer.Serialize(file.path)} {file.hash} at {file.commit}");
                 // JSON quoting keeps control characters in repository text out of the terminal.
                 foreach (string line in Encoding.UTF8.GetString(inventory.Files[file.path]).Split('\n'))
                     context.Output.WriteLine(JsonSerializer.Serialize(line));

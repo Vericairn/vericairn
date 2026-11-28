@@ -110,6 +110,21 @@ public sealed class InstructionInventoryTests
     }
 
     [Fact]
+    public void AnInstructionRefusalQuotesTheExactNestedPath()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        const string path = "deep/sample \u202E/claude.MD";
+        RepositoryInstructionAdmissionTests.Commit(run, path, Instruction);
+
+        RunResponse refusal = run.Start("generic", "generic", run.Report("nested-path"));
+        Assert.Equal("operation.exposure", refusal.Problem?.Code);
+        string quoted = JsonSerializer.Serialize(path);
+        Assert.Contains(quoted, refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(path, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(refusal.Problem!.Findings, finding => finding.Location.Contains(quoted, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void RemovingTheCheckoutConversionLetsTheSameReviewedBytesBePrepared()
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);

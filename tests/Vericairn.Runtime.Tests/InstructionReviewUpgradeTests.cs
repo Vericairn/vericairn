@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Providers.GitHub.Releases;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -18,7 +19,8 @@ public sealed class InstructionReviewUpgradeTests
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
         const string instruction = "Review the submission locally.\n";
         const string release = "0.9.5";
-        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", instruction);
+        const string path = "deep/example \u202E/claude.MD";
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, path, instruction);
         string hash = RepositoryInstructionAdmissionTests.Hash(instruction);
         using var fixture = new PublishedReleaseFixture(release);
         using var client = new HttpClient(fixture);
@@ -40,11 +42,12 @@ public sealed class InstructionReviewUpgradeTests
         Assert.Equal(plan.Migration!.Id, request.Subject?.Id);
         Assert.Contains(request.Body.GetProperty("content").EnumerateArray(), item =>
             item.GetProperty("text").GetString() is string text && text.Contains(commit, StringComparison.Ordinal)
-                && text.Contains(hash, StringComparison.Ordinal) && text.EndsWith("AGENTS.md", StringComparison.Ordinal));
+                && text.Contains(hash, StringComparison.Ordinal) && text.EndsWith(JsonSerializer.Serialize(path), StringComparison.Ordinal)
+                && !text.Contains(path, StringComparison.Ordinal));
         Assert.Single(OperatorRequests.Open(model));
         Assert.False(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)).Ok);
 
-        RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", "AGENTS.md", commit, hash);
+        RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", path, commit, hash);
         model = run.Estate.Load();
         OperatorRequests.Waiting queue = OperatorRequests.WaitingOf(model, run.Estate.OperatorId, DateTimeOffset.UtcNow);
         Assert.Empty(queue.Open);

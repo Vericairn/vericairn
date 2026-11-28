@@ -39,8 +39,8 @@ public static class InstructionReviewUpgrade
     /// <summary>An exact repository revision, path, commit and content digest for which upgrade asks for a review.</summary>
     public sealed record File(RecordReference Repository, RepositoryInstructionReview Pin);
 
-    /// <summary>Formats the operator request's individual inventory items without including repository text.</summary>
-    public static string Text(File file) => $"resource:{file.Repository.Id}:{file.Repository.Hash} {file.Pin.Commit} {file.Pin.Hash} {file.Pin.Path}";
+    /// <summary>Formats an exact pin with the repository path quoted as a JSON string.</summary>
+    public static string Text(File file) => $"resource:{file.Repository.Id}:{file.Repository.Hash} {file.Pin.Commit} {file.Pin.Hash} {JsonSerializer.Serialize(file.Pin.Path)}";
 
     /// <summary>The plain-text item used when the inventory finds no files.</summary>
     public static string EmptyText => Empty;
@@ -104,7 +104,15 @@ public static class InstructionReviewUpgrade
         if (parts.Length != 4) return null;
         string[] resource = parts[0].Split(':', 3);
         if (resource.Length != 3 || resource[0] != "resource" || !Ulid.IsValid(resource[1]) || !Hashing.ContentHash.IsValid(resource[2])
-            || !Patterns.GitObjectId.IsMatch(parts[1]) || !Hashing.ContentHash.IsValid(parts[2]) || !RepositoryInstructionReview.ValidPath(parts[3])) return null;
-        return new(new RecordReference("resource", resource[1], resource[2]), new(parts[3], parts[2], parts[1]));
+            || !Patterns.GitObjectId.IsMatch(parts[1]) || !Hashing.ContentHash.IsValid(parts[2])) return null;
+        string? path = parts[3];
+        // Existing request records may have unquoted paths. A valid unquoted path ends in the instruction file name.
+        if (path.EndsWith('"'))
+        {
+            try { path = JsonSerializer.Deserialize<string>(path); }
+            catch (JsonException) { return null; }
+        }
+        return path is not null && RepositoryInstructionReview.ValidPath(path)
+            ? new(new RecordReference("resource", resource[1], resource[2]), new(path, parts[2], parts[1])) : null;
     }
 }
