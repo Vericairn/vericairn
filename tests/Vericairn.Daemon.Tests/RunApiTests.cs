@@ -223,5 +223,12 @@ public class RunApiTests
             Directory.CreateDirectory(directory);
             return new PreparedWorkspace(directory, branch, "0123456789abcdef0123456789abcdef01234567", false);
         }
+
+        // Each branch in this stand-in starts in a fresh empty directory, with no prior checkout or Git objects.
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+        {
+            if (Directory.Exists(directory)) throw new ProviderRefusedException("The fixture requires a fresh branch directory.");
+            return Prepare(clone, branch, baseReference, directory);
+        }
     }
 }

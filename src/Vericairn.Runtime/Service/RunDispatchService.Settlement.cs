@@ -128,7 +128,8 @@ internal sealed partial class RunDispatchService
             if (recoveryNote is not null) body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = recoveryNote });
             if (unrecordedMarker is not null)
                 body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = $"The retained observation was marked settled as {unrecordedMarker}, but the records held no settlement; the requester confirmed that no branch or copy of the estate holds one, and the settlement is recorded from the retained facts." });
-        }, status => $"Run {run.Id} settled as {status} from its retained observation; its branch is released and its observed usage is charged.");
+        }, status => $"Run {run.Id} settled as {status} from its retained observation; its branch is released and its observed usage is charged.",
+            observedExit: true);
 
         RunSettleResponse Unresolved(string reason, IReadOnlyList<FindingDto>? findings = null) => UnresolvedSettlement(run, reason, findings);
     }
@@ -136,7 +137,7 @@ internal sealed partial class RunDispatchService
     // Caller holds the service gate. Records the settlement exactly once, through the ordinary writer under the run's latest
     // revision, then marks the retained observation settled and the goal budget-limited when a cap is crossed.
     private RunSettleResponse RecordSettlement(AgentRuns.Run run, string by, RunDirectory directory, RunObservedState observed, DateTimeOffset launchedAt,
-        Action<JsonObject> settle, Func<string, string> settledMessage)
+        Action<JsonObject> settle, Func<string, string> settledMessage, bool observedExit = false)
     {
         WriteOutcome settled;
         string? status = null;
@@ -151,7 +152,7 @@ internal sealed partial class RunDispatchService
             {
                 settle(previous);
                 status = previous["status"]!.GetValue<string>();
-            });
+            }, observedExit);
             if (!settled.Ok) return UnresolvedSettlement(run, "The observed settlement could not be recorded: " + settled.Problem?.Message, settled.Problem?.Findings);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)

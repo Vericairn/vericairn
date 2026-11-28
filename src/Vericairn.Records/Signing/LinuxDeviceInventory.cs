@@ -84,7 +84,10 @@ internal static partial class LinuxDeviceInventory
         return (process.ExitCode, (process.ExitCode == 0 ? output.Result : error.Result).Trim());
     }
 
-    [GeneratedRegex(@"^\((?:@ao )?\[[^\]]*\], (?:@ao )?\[[^\]]*\]\)$", RegexOptions.CultureInvariant)]
+    private const string PathValue = @"(?:objectpath )?'/[A-Za-z0-9_/]+'";
+    private const string PathArray = @"(?:@ao )?\[(?:" + PathValue + "(?:, " + PathValue + @")*)?\]";
+
+    [GeneratedRegex(@"^\(" + PathArray + ", " + PathArray + @"\)$", RegexOptions.CultureInvariant)]
     private static partial Regex SearchResult();
 
     [GeneratedRegex(@"'(/[A-Za-z0-9_/]+)'", RegexOptions.CultureInvariant)]
