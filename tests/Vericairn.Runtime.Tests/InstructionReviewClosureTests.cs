@@ -121,6 +121,7 @@ public sealed class InstructionReviewClosureTests
                 Assert.False(reader.Findings.HasErrors);
                 Assert.Single(OperatorRequests.Closures(reader, request));
                 Assert.Empty(OperatorRequests.Open(reader));
+                Assert.DoesNotContain(EstateChecks.Run(reader), finding => finding.Code == "instructions.repository");
                 Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(reader).CanCut(reader.ById[review]));
             }
             finally { Directory.Move(hidden, receipts); }
