@@ -287,15 +287,18 @@ public sealed class RunExposureJourneyTests
         Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(response.Run));
     }
 
-    [Fact]
-    public void ConfinedReadingRunClosesOnTheWorkersObservedSettlement()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConfinedReadingRunClosesOnTheWorkersObservedSettlement(bool sharedPrincipal)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
-        (string dispatcher, string device) = Dispatcher(run);
+        (string dispatcher, string device) = sharedPrincipal ? (run.Estate.BuilderId, run.BuilderDevice) : Dispatcher(run);
+        if (sharedPrincipal) AllowLocalEngineering(run, dispatcher);
         var launcher = new JourneyLauncher();
         run.Service.Providers.Register(launcher);
         ConfigureBriefReach(run, launcher, "read-only");
-        CreateRunDevice(run);
+        string runDevice = CreateRunDevice(run);
         launcher.Qualify(run);
         RemoveOperatorKey(run);
 
@@ -307,6 +310,8 @@ public sealed class RunExposureJourneyTests
         JsonElement exposure = Execution(run, response.Run).GetProperty("exposure");
         Assert.True(ExposureOrigins.Counted(exposure, "reads"));
         Assert.Empty(exposure.GetProperty("listedDevices").EnumerateArray());
+        Assert.Equal(runDevice, exposure.GetProperty("runDevice").GetString());
+        Assert.NotEqual(runDevice, device);
         Assert.Contains(exposure.GetProperty("machineDevices").EnumerateArray(), held => held.GetString() == device);
         Assert.Equal(device, Assert.Single(settled.Latest.Signatures).Device);
         Assert.Equal(settled.Intent.Reference, ExitReceipt(run, settled));
@@ -360,6 +365,7 @@ public sealed class RunExposureJourneyTests
             Assert.True(reconciled.Ok, reconciled.Problem?.Message);
             RecordWritten written = Assert.IsType<RecordWritten>(reconciled.Written);
             Assert.Equal(externalChecks + 1, externalStore.Reasons.Count);
+            Assert.Contains("reconciles 3 settled reading runs", externalStore.Reasons[^1], StringComparison.Ordinal);
             Assert.Equal(listedChecks, listedStore.Reasons.Count);
             EstateModel model = run.Service.Session.Load();
             Assert.Equal(external, Assert.Single(model.ById[written.Id].Signatures).Device);
@@ -394,14 +400,20 @@ public sealed class RunExposureJourneyTests
             """{"kind":"agent","name":"Dispatcher","roles":["contributor"],"agent":{"vendor":"Example","product":"Other"}}""").Id;
         string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(dispatcher, "Dispatcher device", "file"))).Id;
         RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, op, "The dispatcher signs intents and settlements.")));
+        AllowLocalEngineering(run, dispatcher);
+        return (dispatcher, device);
+    }
+
+    private static void AllowLocalEngineering(RunEstate run, string principal)
+    {
+        string op = run.Estate.OperatorId;
         string decision = RunEstate.Ok(run.Service.NewRecord(new("decision", op, RunEstate.Json($$"""
             {"title":"A grant","statement":"Grant local-engineering.","summary":"A grant.","synthesis":"A grant of local-engineering.",
              "effects":["local-engineering"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-15T12:00:00Z","stake":"medium","notAuthorized":[]}
             """)))).Id;
         RunEstate.Ok(run.Service.NewRecord(new("authority", op, RunEstate.Json($$"""
-            {"grantee":"{{dispatcher}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{decision}}"}
+            {"grantee":"{{principal}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{decision}}"}
             """))));
-        return (dispatcher, device);
     }
 
     [Trait("Journey", "J140")]
