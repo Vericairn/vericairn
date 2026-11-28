@@ -651,8 +651,8 @@ public sealed partial class VericairnClient
         try
         {
             Problem? problem = await response.Content.ReadFromJsonAsync<Problem>(ProtocolJson.Options, cancellationToken).ConfigureAwait(false);
-            if (problem is { Code: "refused" or "denied", Message: not null })
-                throw new ClientRefusedException(problem.Message, statusCode: response.StatusCode);
+            if (problem is { Code: "refused" or "denied" or "mcp.exposure", Message: not null })
+                throw new ClientRefusedException(problem.Message, statusCode: response.StatusCode) { Problem = problem };
         }
         catch (Exception exception) when (IsRejection(response) && exception is (IOException or JsonException or OperationCanceledException))
         {

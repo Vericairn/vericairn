@@ -1074,7 +1074,7 @@ public static class OpenApiDocument
             ["PromptSelection"] = Object(("prompt", "string"), ("expected", "string"), ("values", "object")),
             ["PromptUseRequest"] = Object(("by", "string"), ("selection", "object"), ("assignment", "object"), ("run", "object"), ("ask", "string"), ("favor", "boolean")),
             ["PromptsResponse"] = Object(("prompts", "array"), ("problem", "object")),
-            ["ResourceRequest"] = Object(("kind", "string"), ("key", "string"), ("maxBytes", "integer"), ("recipient", "string"), ("assignment", "string"), ("form", "string"), ("estate", "string")),
+            ["ResourceRequest"] = Object(("kind", "string"), ("key", "string"), ("maxBytes", "integer"), ("recipient", "string"), ("assignment", "string"), ("form", "string"), ("estate", "string"), ("forSubscription", "boolean")),
             ["ResourceEntry"] = Object(("name", "string"), ("description", "string"), ("mimeType", "string"), ("request", "object")),
             ["ResourcesResponse"] = Object(("estate", "string"), ("resources", "array"), ("problem", "object")),
             ["ResourceResponse"] = Object(("content", "string"), ("mimeType", "string"), ("hash", "string"), ("sourceHash", "string"), ("problem", "object")),
