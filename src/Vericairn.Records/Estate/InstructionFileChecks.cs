@@ -193,6 +193,13 @@ internal static class InstructionFileChecks
             return;
         }
 
+        RecordEnvelope[] openInventories = [.. model.Current("operator-request").Where(request =>
+            InstructionReviewUpgrade.IsRequest(request) && !OperatorRequests.Closures(model, request).Any())];
+        foreach (RecordEnvelope request in openInventories)
+            if (InstructionReviewUpgrade.LocalClosureProblem(model, request) == InstructionReviewUpgrade.WaitingForReceiptMessage)
+                findings.Warning(InstructionReviewUpgrade.WaitingForReceiptCode, $"operator-request:{request.Id}",
+                    InstructionReviewUpgrade.WaitingForReceiptMessage);
+
         IReadOnlyDictionary<string, string> clones;
         try
         {
@@ -230,9 +237,10 @@ internal static class InstructionFileChecks
                 continue;
             }
 
-            // A clone can report recorded reviews without the worker's machine-local origin evidence.
+            // An open inventory still needs local origin. A recorded closure can be read without its original receipts.
             ILookup<string, string> reviews = RepositoryInstructionReview.Passing(model, resource, before: null,
-                canCut: review => RepositoryInstructionReview.HasReviewForCheck(model, review))
+                canCut: review => openInventories.Length > 0 ? RepositoryInstructionReview.PortableCut(model, review)
+                    : RepositoryInstructionReview.HasReviewForCheck(model, review))
                 .ToLookup(item => item.File.Path, item => item.File.Hash, StringComparer.Ordinal);
             foreach (string name in names)
             {

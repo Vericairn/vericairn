@@ -98,7 +98,9 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         ExposureReceiptFiles.Read<Receipt>(VericairnHome.Path(), estate, record)
         is { Stamp: > 0, Settlements: not null, Evidence: not null } receipt ? receipt : null;
 
-    private static bool PortableCut(EstateModel model, RecordEnvelope review)
+    internal static bool HasWriteReceipt(EstateModel model, RecordEnvelope review) => ReadReceipt(model.Manifest?.Estate, review) is not null;
+
+    internal static bool PortableCut(EstateModel model, RecordEnvelope review)
     {
         if (!HasRecordedPresence(model, review)) return false;
 

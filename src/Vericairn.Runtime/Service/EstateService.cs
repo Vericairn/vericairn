@@ -3467,15 +3467,29 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList relevant = Invalid(proposed, records);
             AttemptWaits(proposed, records, relevant);
             ConcurrentPathsStart(proposed, records, relevant);
+            foreach (AuthoredRecord record in records)
+            {
+                if (record.Envelope.Type == "operator-request-close" && EstateModel.BodyString(record.Envelope, "outcome") == "done"
+                    && record.Envelope.Subject is { } subject && proposed.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
+                    && InstructionReviewUpgrade.IsRequest(request))
+                {
+                    ExposureOrigins origins = runAdmission.Origins(proposed);
+                    string? problem = InstructionReviewUpgrade.ClosureProblem(proposed, request, record.Envelope, review =>
+                        origins.CanCut(review) ? null : RepositoryInstructionReview.HasRecordedPresence(proposed, review)
+                            && !RepositoryInstructionReview.HasWriteReceipt(proposed, review)
+                            ? InstructionReviewUpgrade.WaitingForReceiptMessage : InstructionReviewUpgrade.IncompleteMessage);
+                    if (problem is not null && problem != InstructionReviewUpgrade.IncompleteMessage)
+                        return new Problem("rejected", problem,
+                            [new("error", "operator-request.instructions", record.RelativePath, problem)]);
+                    if (problem is not null && !relevant.HasErrors)
+                        relevant.Error("operator-request.instructions", record.RelativePath, problem);
+                }
+            }
+
             if (!relevant.HasErrors)
             {
                 foreach (AuthoredRecord record in records)
                 {
-                    if (record.Envelope.Type == "operator-request-close" && EstateModel.BodyString(record.Envelope, "outcome") == "done"
-                        && record.Envelope.Subject is { } subject && proposed.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
-                        && InstructionReviewUpgrade.IsRequest(request)
-                        && !InstructionReviewUpgrade.Settled(proposed, request, record.Envelope, runAdmission.Origins(proposed).CanCut))
-                        relevant.Error("operator-request.instructions", record.RelativePath, InstructionReviewUpgrade.IncompleteMessage);
                     if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
                         && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
                         relevant.Error("review.range-baseline", record.RelativePath,

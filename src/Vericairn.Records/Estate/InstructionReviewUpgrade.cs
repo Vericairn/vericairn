@@ -16,6 +16,9 @@ public static class InstructionReviewUpgrade
 
     internal const string IncompleteMessage = "The upgrade instruction inventory must be complete and every listed file needs its exact review before marking the request done.";
 
+    internal const string WaitingForReceiptMessage = "Waiting on a local write receipt for an instruction-file review. Close on the machine that stored the review, or sign the review again here.";
+    internal const string WaitingForReceiptCode = "instructions.upgrade-receipt";
+
     internal const string RevisionPresenceCode = "operator-request.inventory-presence";
     internal const string RevisionPresenceMessage = "The migration author signs an inventory revision with an admitted device that requires their presence.";
 
@@ -53,33 +56,60 @@ public static class InstructionReviewUpgrade
     /// <summary>Names a repository for which this machine cannot establish the instruction inventory.</summary>
     public static string UnavailableText(string repository, string problem) => $"{Unavailable}{repository}. {problem}";
 
-    /// <summary>Whether every inventory item has a passing review of its exact pin.</summary>
+    /// <summary>Whether every inventory item has a passing review that can be used to close this request on this machine.</summary>
     public static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before = null) =>
-        Settled(model, request, before, null);
+        LocalClosureProblem(model, request, before) is null;
 
-    internal static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before, Func<RecordEnvelope, bool>? canCut)
-    {
-        if (!IsRequest(request)) return false;
-        var passing = new Dictionary<RecordReference, HashSet<RepositoryInstructionReview>>();
-        return Content(request).All(text =>
+    internal static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before, Func<RecordEnvelope, bool> canCut) =>
+        ClosureProblem(model, request, before, review => canCut(review) ? null : IncompleteMessage) is null;
+
+    internal static string? LocalClosureProblem(EstateModel model, RecordEnvelope request, RecordEnvelope? before = null) =>
+        ClosureProblem(model, request, before, review =>
         {
-            if (text == Empty) return true;
-            if (Parse(text) is not { } item || !model.ById.TryGetValue(item.Repository.Id, out RecordEnvelope? repository)
-                || item.Repository != repository.Reference) return false;
-            // The request pins the reviewed bytes, while a review pins the resource revision.
-            // Follow a re-saved resource only within the same repository identity and still
-            // require a passing review of the original path, hash and commit.
-            repository = model.Chain(model.Latest(repository)).Reverse().Select(id => model.ById[id])
-                .FirstOrDefault(revision => RepositoryInstructionReview.CurrentAt(model, revision, before));
-            if (repository is null || EstateModel.BodyString(repository, "kind") != "repository"
-                || !SameRepository(model.ById[item.Repository.Id], repository)) return false;
-            if (!passing.TryGetValue(repository.Reference, out HashSet<RepositoryInstructionReview>? pins))
-            {
-                pins = RepositoryInstructionReview.Passing(model, repository, before, canCut).Select(review => review.File).ToHashSet();
-                passing.Add(repository.Reference, pins);
-            }
-            return pins.Contains(item.Pin);
+            if (!RepositoryInstructionReview.HasRecordedPresence(model, review)) return IncompleteMessage;
+            if (!RepositoryInstructionReview.HasWriteReceipt(model, review)) return WaitingForReceiptMessage;
+            return RepositoryInstructionReview.PortableCut(model, review) ? null : IncompleteMessage;
         });
+
+    internal static string? ClosureProblem(EstateModel model, RecordEnvelope request, RecordEnvelope? before,
+        Func<RecordEnvelope, string?> reviewProblem)
+    {
+        if (!IsRequest(request)) return IncompleteMessage;
+        var reviews = new Dictionary<RecordReference, ILookup<RepositoryInstructionReview, string?>>();
+        string? problem = null;
+        foreach (string text in Content(request))
+        {
+            if (text == Empty) continue;
+            if (Parse(text) is not { } item || !model.ById.TryGetValue(item.Repository.Id, out RecordEnvelope? pinned)
+                || item.Repository != pinned.Reference)
+            {
+                problem ??= IncompleteMessage;
+                continue;
+            }
+
+            // The request pins the reviewed bytes, while a review pins the resource revision.
+            // Follow a re-saved resource only within the same repository identity.
+            RecordEnvelope? repository = model.Chain(model.Latest(pinned)).Reverse().Select(id => model.ById[id])
+                .FirstOrDefault(revision => RepositoryInstructionReview.CurrentAt(model, revision, before));
+            if (repository is null || EstateModel.BodyString(repository, "kind") != "repository" || !SameRepository(pinned, repository))
+            {
+                problem ??= IncompleteMessage;
+                continue;
+            }
+
+            if (!reviews.TryGetValue(repository.Reference, out ILookup<RepositoryInstructionReview, string?>? pins))
+            {
+                pins = RepositoryInstructionReview.Passing(model, repository, before, _ => true)
+                    .ToLookup(review => review.File, review => reviewProblem(review.Review));
+                reviews.Add(repository.Reference, pins);
+            }
+
+            IEnumerable<string?> candidates = pins[item.Pin];
+            if (candidates.Contains(null)) continue;
+            string? detail = candidates.FirstOrDefault(reason => reason != IncompleteMessage);
+            if (problem is null or IncompleteMessage) problem = detail ?? IncompleteMessage;
+        }
+        return problem;
     }
 
     private static bool SameRepository(RecordEnvelope first, RecordEnvelope current) =>
