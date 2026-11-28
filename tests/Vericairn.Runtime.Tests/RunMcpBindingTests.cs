@@ -112,6 +112,15 @@ public sealed class RunMcpBindingTests
         using (IDisposable? binding = estate.Service.ForRunMcp(ticket))
         {
             Assert.NotNull(binding);
+            DeviceRow localAuthority = Assert.Single(estate.Service.Devices());
+            Assert.Equal((runDevice, agent, "admitted", "run"), (localAuthority.Id, localAuthority.Principal, localAuthority.Admission, localAuthority.Purpose));
+            Assert.True(localAuthority.HeldHere);
+            Assert.Null(localAuthority.PrincipalName);
+            Assert.Null(localAuthority.Name);
+            Assert.Null(localAuthority.Platform);
+            Assert.Null(localAuthority.Custody);
+            Assert.Null(localAuthority.Presence);
+            Assert.Null(localAuthority.Profiles);
             Assert.NotNull(estate.Service.Record(estate.Assignment));
             Assert.Null(estate.Service.Record(previous));
             Assert.Equal("mcp.record-reach", estate.Service.ContextRead("not-a-brief-pin").Problem?.Code);
