@@ -154,8 +154,11 @@ internal sealed partial class RunAdmissionService
             exposure.WorkspaceBase = history.Head;
             exposure.CheckoutProblem = history.CheckoutProblem;
             if (history.MissingCheckHistory)
-                exposure.WorkspaceContractProblem = new("operation.workspace-contract",
-                    $"Workspace provider '{workspace.Descriptor.Id}' declares {workspace.Descriptor.Contract} but does not implement CheckHistory. Upgrade the provider or select the built-in Git workspace provider.", []);
+                exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckHistory));
+            else if (history is { Problem: null, Head: not null, ReadInstructionFiles: null })
+                exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(WorkspaceHistory.ReadInstructionFiles));
+            else if (UsesDefaultInstructionCheck(workspace))
+                exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckPreparedInstructions));
             else
                 CheckInstructions(model, resource, history, exposure);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);

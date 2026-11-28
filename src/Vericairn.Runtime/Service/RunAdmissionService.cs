@@ -137,8 +137,8 @@ internal sealed partial class RunAdmissionService(
 
             plan = planned;
             RunExposure exposure = Exposure(model, plan, launcher, request.Base, custody: custody?.Value);
-            if (!prepareOnly && exposure.WorkspaceContractProblem is Problem missingHistory)
-                return ExposureResponse(pending, missingHistory);
+            if (!prepareOnly && exposure.WorkspaceContractProblem is Problem missingInventory)
+                return ExposureResponse(pending, missingInventory);
             if (exposure.CheckoutProblem is string checkoutProblem)
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
@@ -403,8 +403,8 @@ internal sealed partial class RunAdmissionService(
             intentCustody.Refresh();
             RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: intentCustody);
             RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, intentCustody);
-            if (currentExposure.WorkspaceContractProblem is Problem missingHistory)
-                return Refused(ExposureResponse(pending, missingHistory));
+            if (currentExposure.WorkspaceContractProblem is Problem missingInventory)
+                return Refused(ExposureResponse(pending, missingInventory));
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
@@ -538,6 +538,18 @@ internal sealed partial class RunAdmissionService(
         provider.Descriptor.Contract == IWorkspaceProvider.Contract ? null : new Problem("operation.workspace-contract",
             $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract}. Launch requires a clean checkout: upgrade the provider to {IWorkspaceProvider.Contract} or select the built-in Git workspace provider. Nothing was recorded.", []);
 
+    private static bool UsesDefaultInstructionCheck(IWorkspaceProvider provider)
+    {
+        // Detect the interface fallback without preparing a workspace. Explicit implementations also satisfy the contract.
+        var methods = provider.GetType().GetInterfaceMap(typeof(IWorkspaceProvider));
+        int implementation = Array.FindIndex(methods.InterfaceMethods, member => member.Name == nameof(IWorkspaceProvider.CheckPreparedInstructions));
+        return methods.TargetMethods[implementation].DeclaringType == typeof(IWorkspaceProvider);
+    }
+
+    private static Problem WorkspaceContractMissing(IWorkspaceProvider provider, string member) =>
+        new("operation.workspace-contract",
+            $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract} but does not implement {member}. Upgrade the provider or select the built-in Git workspace provider.", []);
+
     private static List<RepositoryConfigurationReview> ConfigurationReviews(EstateModel model, string resourceId)
     {
         if (!model.ById.TryGetValue(resourceId, out RecordEnvelope? resource)) return [];
@@ -660,7 +672,7 @@ internal sealed partial class RunAdmissionService(
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
             RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components, plan.Exposure?.Custody);
-            if (dispatchExposure.Refusal is Problem refused) throw new ProviderRefusedException(refused.Message);
+            if ((dispatchExposure.WorkspaceContractProblem ?? dispatchExposure.Refusal) is Problem refused) throw new ProviderRefusedException(refused.Message);
             if (session.Manifest.RecordFormat >= 3 && dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
                 throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");
