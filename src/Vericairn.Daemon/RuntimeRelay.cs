@@ -36,7 +36,7 @@ internal sealed class RuntimeRelay : IDisposable
     private const int GatewayStreamLimit = McpPublicConnections.TotalLimit;
 
     internal RuntimeRelay(string directory, Uri url, EstateService service, TimeProvider clock, Action<string> log, Func<Uri, CancellationToken, Task<WebSocket>>? connect,
-        string? gatewayDomain = null, int? gatewayAcmePort = null, bool gatewayMcp = false)
+        string? gatewayDomain = null, int? gatewayAcmePort = null)
     {
         path = Path.Combine(directory, "relay-registration.json");
         this.url = url;
@@ -96,7 +96,6 @@ internal sealed class RuntimeRelay : IDisposable
             }
 
             GatewayName = gatewayDomain is null ? null : RelayProtocol.GatewayName(publicKey, gatewayDomain);
-            GatewayListener = gatewayMcp && GatewayName is not null ? new RelayListener("relay-mcp-gateway") : null;
             service.DeviceAdmissionRevoked += RevokeAfterWrite;
         }
         catch
@@ -107,8 +106,10 @@ internal sealed class RuntimeRelay : IDisposable
     }
 
     internal RelayListener Listener { get; } = new();
-    internal RelayListener? GatewayListener { get; }
+    internal RelayListener? GatewayListener { get; private set; }
     internal string? GatewayName { get; }
+
+    internal void EnableGatewayMcp() => GatewayListener = new RelayListener("relay-mcp-gateway");
 
     internal RelayRoute? Issue(string device)
     {

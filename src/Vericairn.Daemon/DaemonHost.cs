@@ -309,17 +309,17 @@ public sealed class DaemonHost : IAsyncDisposable
         service.DesktopHandoffNode = identity?.Fingerprint;
         var host = new DaemonHost(service, file, directory, options, certificates, identity);
         host.Mcp = new McpEndpoint(host, options.Mcp ?? settings.Mcp, options.McpAllowedOrigins ?? settings.AllowedOrigins);
-        IPEndPoint? publicBind = publicMcp is null ? null : host.ConfigurePublicMcp(publicMcp, gatewayDomain is not null);
+        IPEndPoint? publicBind;
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
             service.EnableEvents(directory, host.Time, options.EventCapacity);
             host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay,
-                gatewayDomain, gatewayAcme, gatewayMcp: host.OAuth is not null);
-            if (host.Relay?.GatewayName is { } name && publicMcp is not null
-                && (publicMcp.Bind is not null || !new Uri(publicMcp.Issuer).IdnHost.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                gatewayDomain, gatewayAcme);
+            publicBind = publicMcp is null ? null : host.ConfigurePublicMcp(publicMcp, host.Relay?.GatewayName);
+            if (host.Relay is { GatewayName: not null } gatewayRelay && host.OAuth is not null)
             {
-                throw new InvalidOperationException($"The MCP gateway endpoint must use {name} and have no direct public bind address.");
+                gatewayRelay.EnableGatewayMcp();
             }
         }
         catch
@@ -1007,11 +1007,20 @@ public sealed class DaemonHost : IAsyncDisposable
         }
     };
 
-    private IPEndPoint? ConfigurePublicMcp(McpPublicEndpoint endpoint, bool throughGateway)
+    private IPEndPoint? ConfigurePublicMcp(McpPublicEndpoint endpoint, string? gatewayName)
     {
         try
         {
-            IPEndPoint? bind = throughGateway ? null : endpoint.BindAddress();
+            if (gatewayName is not null && (endpoint.Bind is not null
+                || !new Uri(endpoint.Issuer).IdnHost.Equals(gatewayName, StringComparison.OrdinalIgnoreCase)))
+            {
+                string problem = $"The MCP gateway endpoint must use {gatewayName} and have no direct public bind address.";
+                Log(problem);
+                Service.McpGatewayAttention = problem;
+                return null;
+            }
+
+            IPEndPoint? bind = gatewayName is null ? endpoint.BindAddress() : null;
             publicMcpCertificate = endpoint.LoadCertificate(Time.GetUtcNow());
             publicMcpChain = endpoint.LoadChain(publicMcpCertificate);
             DateTimeOffset expires = publicMcpCertificate.NotAfter.ToUniversalTime();

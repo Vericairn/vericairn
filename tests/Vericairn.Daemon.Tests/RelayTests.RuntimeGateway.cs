@@ -69,7 +69,8 @@ public partial class RelayTests
         int? port = (responder?.LocalEndpoint as IPEndPoint)?.Port;
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var runtime = new RuntimeRelay(RelayStateDirectory(estate), new Uri("https://relay.invalid"), service, TimeProvider.System,
-            message => { if (message == "relay registration current") registered.TrySetResult(); }, relay.ConnectAsync, GatewayDomain, port, gatewayMcp: !acme);
+            message => { if (message == "relay registration current") registered.TrySetResult(); }, relay.ConnectAsync, GatewayDomain, port);
+        if (!acme) runtime.EnableGatewayMcp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;

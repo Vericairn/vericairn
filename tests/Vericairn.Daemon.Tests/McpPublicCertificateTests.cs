@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
 
@@ -33,6 +34,80 @@ public sealed class McpPublicCertificateTests
         Assert.NotNull(await local.HealthAsync(Stop));
         Assert.Equal("unavailable", Assert.Single(local.AttentionGet(estate.OperatorId).Items,
             item => item.SubjectId == "public-mcp-certificate").State);
+    }
+
+    [Theory]
+    [InlineData("wrong-name")]
+    [InlineData("direct-bind")]
+    [InlineData("no-endpoint")]
+    [InlineData("acme")]
+    public async Task GatewayConfigurationLeavesTheLocalRuntimeAndRelayAvailable(string configuration)
+    {
+        TestPrerequisites.RequireLocalIpc();
+        if (configuration != "no-endpoint") TestPrerequisites.RequireTlsCertificates();
+        DaemonTestHome.Ensure();
+        using var estate = new TestEstate(3);
+        await using var relay = new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain);
+        var relayUrl = new Uri("https://relay.invalid");
+        var options = new DaemonOptions
+        {
+            Mcp = true,
+            McpGatewayDomain = RelayTests.GatewayDomain,
+            RelayUrl = relayUrl,
+            ConnectRelay = (_, _) => Task.FromResult(relay.Connect()),
+            IdentityStore = new FileKeyStore(VericairnHome.Path()),
+            McpTokenStore = new FileKeyStore(VericairnHome.Path()),
+        };
+
+        string assigned;
+        await using (DaemonHost registration = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: options, cancellationToken: Stop))
+        {
+            assigned = Assert.IsType<string>(registration.Endpoint.McpGateway);
+        }
+
+        McpPublicEndpoint? endpoint = null;
+        if (configuration != "no-endpoint")
+        {
+            string publishedName = configuration == "wrong-name" ? "old." + RelayTests.GatewayDomain : assigned;
+            string? bind = configuration == "direct-bind" ? "127.0.0.1:443" : null;
+            endpoint = new McpPublicEndpoint(publishedName + ":443", Path.Combine(estate.Root, "public.pem"), Path.Combine(estate.Root, "key.pem"), bind);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            WriteCertificate(endpoint, now.AddDays(-1), now.AddDays(30));
+        }
+
+        new RuntimeSettings
+        {
+            Mcp = true,
+            Relay = relayUrl.AbsoluteUri,
+            McpGatewayDomain = RelayTests.GatewayDomain,
+            PublicEndpoint = endpoint,
+            McpGatewayAcmePort = configuration == "acme" ? 8443 : null,
+        }.Save(Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!);
+        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: options with
+        {
+            Log = message => { if (message == "relay registration current") registered.TrySetResult(); },
+        }, cancellationToken: Stop);
+
+        await registered.Task.WaitAsync(TimeSpan.FromSeconds(10), Stop);
+        using var local = new VericairnClient(host.Endpoint);
+        Assert.NotNull(await local.HealthAsync(Stop));
+        Assert.Equal(assigned, host.Endpoint.McpGateway);
+        Assert.Null(host.Endpoint.PublicMcp);
+        Assert.Null(host.Relay!.GatewayListener);
+        Assert.Null(host.OAuth);
+        var attention = local.AttentionGet(estate.OperatorId).Items.Where(item => item.SubjectId == "public-mcp-gateway");
+        if (configuration is "no-endpoint" or "acme")
+        {
+            Assert.Empty(attention);
+        }
+        else
+        {
+            var refusal = Assert.Single(attention);
+            Assert.Equal("unavailable", refusal.State);
+            Assert.Contains(assigned, refusal.Why, StringComparison.Ordinal);
+            Assert.Contains("no direct public bind address", refusal.Why, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -113,9 +188,10 @@ public sealed class McpPublicCertificateTests
     private static string WriteCertificate(McpPublicEndpoint endpoint, DateTimeOffset start, DateTimeOffset end)
     {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
+        string name = new Uri(endpoint.Issuer).IdnHost;
+        var request = new CertificateRequest("CN=" + name, key, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
-        names.AddDnsName("localhost");
+        names.AddDnsName(name);
         request.CertificateExtensions.Add(names.Build());
         using X509Certificate2 certificate = request.CreateSelfSigned(start, end);
         File.WriteAllText(endpoint.CertificatePath, certificate.ExportCertificatePem());
