@@ -258,12 +258,16 @@ public static class EstateLoader
         IReadOnlyDictionary<string, IReadOnlyList<RecordEnvelope>> removedBeforeHistory = Types.PolicyAuthority.RemovedBeforeHistory(model);
         // From 0.9.4 (ID-07) a dispatcher's assignment outside its dispatch grant counts for nothing, and so does any step's work it records.
         IReadOnlySet<string> dispatched = Types.DispatchAuthority.Withheld(model);
-        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0)
+        // An inventory revision without the author's presence does not replace the upgrade's review requirements.
+        string[] withheldInventoryRevisions = model.OfType("operator-request")
+            .Where(request => InstructionReviewUpgrade.UnauthorizedRevision(model, request)).Select(request => request.Id).ToArray();
+        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0 || withheldInventoryRevisions.Length > 0)
         {
             var withheld = new HashSet<string>(excluded, StringComparer.Ordinal);
             withheld.UnionWith(unauthorized);
             withheld.UnionWith(dispatched);
             withheld.UnionWith(removedBeforeHistory.Keys);
+            withheld.UnionWith(withheldInventoryRevisions);
             model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
         }
 

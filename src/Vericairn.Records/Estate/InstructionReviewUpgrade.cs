@@ -16,6 +16,9 @@ public static class InstructionReviewUpgrade
 
     internal const string IncompleteMessage = "The upgrade instruction inventory must be complete and every listed file needs its exact review before marking the request done.";
 
+    internal const string RevisionPresenceCode = "operator-request.inventory-presence";
+    internal const string RevisionPresenceMessage = "The migration author signs an inventory revision with an admitted device that requires their presence.";
+
     private const string Empty = "No repository instruction files were found.";
     private const string Unavailable = "Instruction inventory unavailable for resource ";
 
@@ -72,6 +75,13 @@ public static class InstructionReviewUpgrade
         });
     }
 
+    // An inventory revision can remove review work. An unattended migration key cannot make that decision.
+    internal static bool UnauthorizedRevision(EstateModel model, RecordEnvelope request) =>
+        request.Supersedes is not null && IsRequest(request)
+        && (!model.ById.TryGetValue(request.Subject!.Id, out RecordEnvelope? migration)
+            || migration.Type != "migration" || migration.Reference != request.Subject || migration.By != request.By
+            || !SignatureChecks.SignedWithHumanPresence(model, request, device => DevicePresence.Historical(model, device)));
+
     internal static void Validate(ValidationContext context, string? to)
     {
         RecordEnvelope request = context.Record;
@@ -85,6 +95,11 @@ public static class InstructionReviewUpgrade
             context.Error("operator-request.instructions", "This request pins the upgrade that introduced instruction-file reviews and addresses the root operator.");
             return;
         }
+
+        // An unsigned draft is validated before signature or device selection. The estate trust layer
+        // separately rejects unsigned records when they are proposed for storage or read from disk.
+        if (request.Signatures.Count > 0 && UnauthorizedRevision(context.Model, request))
+            context.Error(RevisionPresenceCode, RevisionPresenceMessage);
 
         string root = context.Model.Chain(request)[0];
         if (context.Model.OfType("operator-request").Any(other => IsRequest(other) && context.Model.Chain(other)[0] != root))

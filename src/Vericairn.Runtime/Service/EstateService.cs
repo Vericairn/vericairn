@@ -3072,6 +3072,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refused(refusal);
             }
 
+            if (signer is null && RevisesInstructionInventory(draft))
+                return (null, InstructionInventoryPresenceRefusal());
+
             signers = signer is null ? [] : [signer];
         }
 
@@ -3100,7 +3103,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         try
         {
-            return (RecordAuthor.Create(draft, watched), null);
+            AuthoredRecord authored = RecordAuthor.Create(draft, watched);
+            if (RevisesInstructionInventory(draft)
+                && !SignatureChecks.SignedWithHumanPresence(current, authored.Envelope, device => ReportedPresence(current, device)))
+                return (null, InstructionInventoryPresenceRefusal());
+
+            return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {
@@ -3615,7 +3623,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By
             && (bound is null ? EstateModel.BodyString(d, "purpose") != "run" : model.Chain(d)[0] == bound.Device)).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
-        bool requiresPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
+        bool revisesInventory = RevisesInstructionInventory(draft);
+        bool requiresPresence = revisesInventory || draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
         foreach (string identity in devices.Where(d => SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
         {
@@ -3630,6 +3639,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (bound is not null) return "The bound run device is not available to sign this record.";
+        if (revisesInventory) return null;
         if (requiresPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
 
         RecordEnvelope? estate = model.CurrentEstate;

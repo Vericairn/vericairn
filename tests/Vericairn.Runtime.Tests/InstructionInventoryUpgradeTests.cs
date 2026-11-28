@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Providers.GitHub.Releases;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 
@@ -81,6 +82,9 @@ public sealed class InstructionInventoryUpgradeTests
         JsonObject body = JsonNode.Parse(request.Body.GetRawText())!.AsObject();
         body["content"] = JsonSerializer.SerializeToNode(new[] { new { kind = "text", hash = RepositoryInstructionAdmissionTests.Hash(line), text = line } });
         RecordEnvelope migration = model.ById[request.Subject!.Id];
+        var presence = new RecordingCustody(Path.Combine(run.Scratch, "inventory-presence"));
+        string presenceDevice = RunExposureJourneyTests.AddPresenceDevice(run, presence);
+        service.KeyStores = [new FileKeyStore(VericairnHome.Path()), presence];
         var revised = RunEstate.Ok(service.NewRecord(new("operator-request", migration.By, JsonSerializer.SerializeToElement(body),
             $"migration:{migration.Id}:{migration.ComputedHash}", request.Id)));
         RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", path, history.Head!, hash);
@@ -88,6 +92,7 @@ public sealed class InstructionInventoryUpgradeTests
         queue = OperatorRequests.WaitingOf(model, run.Estate.OperatorId, DateTimeOffset.UtcNow);
         Assert.Empty(queue.Open);
         Assert.Equal("settled", Assert.Single(queue.Withdrawn).State);
+        Assert.Equal(presenceDevice, Assert.Single(model.ById[revised.Id].Signatures).Device);
         RunEstate.Ok(service.OperatorRequestDone(revised.Id, new(run.Estate.OperatorId, revised.Hash)));
     }
 }

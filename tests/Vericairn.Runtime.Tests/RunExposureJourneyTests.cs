@@ -476,8 +476,8 @@ public sealed class RunExposureJourneyTests
         string dispatcher = UnlistedDispatcher(run);
         var listedStore = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
         var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
-        string listed = AddReconciliationDevice(run, listedStore);
-        string external = AddReconciliationDevice(run, externalStore);
+        string listed = AddPresenceDevice(run, listedStore);
+        string external = AddPresenceDevice(run, externalStore);
         RemoveOperatorKey(run);
         var previousInventory = MachineDeviceInventory.NativeSource.Value;
         MachineDeviceInventory.NativeSource.Value = () => new([new(listed, "macos-secure-enclave")], []);
@@ -532,7 +532,7 @@ public sealed class RunExposureJourneyTests
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
-        AddReconciliationDevice(run, externalStore);
+        AddPresenceDevice(run, externalStore);
         AllowLocalEngineering(run, run.Estate.BuilderId);
         RemoveOperatorKey(run);
         var admission = RunAdmissionServiceTests.Admission(run, new object());
@@ -574,7 +574,7 @@ public sealed class RunExposureJourneyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string dispatcher = UnlistedDispatcher(run);
         var store = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
-        string device = AddReconciliationDevice(run, store);
+        string device = AddPresenceDevice(run, store);
         Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
         var previousInventory = MachineDeviceInventory.NativeSource.Value;
         MachineDeviceInventory.NativeSource.Value = () => new([new(device, "macos-secure-enclave")], []);
@@ -608,7 +608,7 @@ public sealed class RunExposureJourneyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string dispatcher = UnlistedDispatcher(run);
         var store = new RecordingCustody(Path.Combine(run.Scratch, "second-device"));
-        string device = AddReconciliationDevice(run, store);
+        string device = AddPresenceDevice(run, store);
         RemoveOperatorKey(run);
         var previousInventory = MachineDeviceInventory.NativeSource.Value;
         try
@@ -649,7 +649,7 @@ public sealed class RunExposureJourneyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string dispatcher = UnlistedDispatcher(run);
         var presence = new RecordingCustody(Path.Combine(run.Scratch, "presence-device"));
-        string presenceDevice = AddReconciliationDevice(run, presence);
+        string presenceDevice = AddPresenceDevice(run, presence);
         string requestKey = EstateModel.BodyString(run.Service.Session.Load().ById[run.OperatorDevice], "publicKey")!;
         RemoveOperatorKey(run);
 
@@ -689,7 +689,7 @@ public sealed class RunExposureJourneyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         (string dispatcher, _) = Dispatcher(run);
         var presence = new RecordingCustody(Path.Combine(run.Scratch, "portable-presence"));
-        string signer = AddReconciliationDevice(run, presence);
+        string signer = AddPresenceDevice(run, presence);
         RemoveOperatorKey(run);
         var previousInventory = MachineDeviceInventory.NativeSource.Value;
         var stores = run.Service.KeyStores;
@@ -734,7 +734,7 @@ public sealed class RunExposureJourneyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         (string dispatcher, _) = Dispatcher(run);
         var presence = new RecordingCustody(Path.Combine(run.Scratch, "signing-presence"));
-        string signer = AddReconciliationDevice(run, presence);
+        string signer = AddPresenceDevice(run, presence);
         string requestKey = EstateModel.BodyString(run.Service.Session.Load().ById[run.OperatorDevice], "publicKey")!;
         RemoveOperatorKey(run);
 
@@ -812,7 +812,7 @@ public sealed class RunExposureJourneyTests
     private static RecordReference? ExitReceipt(RunEstate run, AgentRuns.Run settled) =>
         ExposureWriteReceipts.Read(run.Service.Session.Home, run.Service.Session.Manifest.Estate, settled.Latest)?.SupervisedExit;
 
-    private static string AddReconciliationDevice(RunEstate run, RecordingCustody store)
+    internal static string AddPresenceDevice(RunEstate run, RecordingCustody store)
     {
         string id = Ulid.NewUlid().Value;
         string publicKey = RecordSigning.EncodePublicKey(store.Create(id));
