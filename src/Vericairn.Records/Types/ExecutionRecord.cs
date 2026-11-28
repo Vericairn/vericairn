@@ -355,6 +355,7 @@ internal static class ExecutionRecord
             && (EstateModel.BodyString(runDevice, "purpose") != "run"
                 || EstateModel.BodyString(runDevice, "principal") != (context.Record.Body.TryGetProperty("target", out JsonElement target) && target.ValueKind == JsonValueKind.Object && target.TryGetProperty("principal", out JsonElement owner) && owner.ValueKind == JsonValueKind.String ? owner.GetString() : null)))
             context.Error("operation.exposure", "The named run device belongs to the agent launched.");
+        ObservationType.ValidateRunClosurePins(context, exposure, "priorReconciliations");
         exposure.StringArray("labels", true, allowEmpty: true, maxItemLength: 200);
         exposure.Enum("verdict", true, "pass");
         exposure.NoOtherKeys();

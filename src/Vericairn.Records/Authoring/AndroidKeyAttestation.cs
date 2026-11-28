@@ -6,10 +6,9 @@ using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using Vericairn.Records.Authoring;
 using Vericairn.Records.Hashing;
 
-namespace Vericairn.Runtime.Service;
+namespace Vericairn.Records.Authoring;
 
 /// <summary>Verifies a key's Android Keystore attestation against the pinned Google trust anchors.</summary>
 internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, TimeProvider clock, Func<IReadOnlySet<string>?> revokedSerials)
@@ -20,7 +19,7 @@ internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, Ti
     private static readonly int[] DirectDeviceIdentifiers = [713, 714, 715, 720, 723];
     private static readonly byte[] RemotePackageUtf8 = Encoding.UTF8.GetBytes(AndroidAttestationEvidence.RemotePackage);
 
-    internal static AndroidKeyAttestation Google { get; } = new(AndroidAttestationRoots.Load(), TimeProvider.System, AndroidAttestationStatus.Get);
+    internal static AndroidKeyAttestation Historical { get; } = new(AndroidAttestationRoots.Load(), TimeProvider.System, () => new HashSet<string>());
 
     internal AndroidAttestationEvidence? Verify(IReadOnlyList<string> certificates, string challenge, string publicKey, DateTimeOffset? at = null)
     {

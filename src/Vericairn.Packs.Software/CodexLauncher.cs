@@ -43,9 +43,6 @@ public sealed class CodexLauncher : IAgentLauncher, IHarnessConfinementProbe
 
     bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
 
-    string IHarnessConfinementProbe.ConfinementProblem =>
-        "Codex workspace-write protects the shell's writes and network; it does not establish confined reads, local sockets, CLI execution or every key custodian.";
-
     ConfinementProbeReport? IHarnessConfinementProbe.ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge)
     {
         if (challenge.PlantDirectory is null) return null;
@@ -54,10 +51,14 @@ public sealed class CodexLauncher : IAgentLauncher, IHarnessConfinementProbe
         {
             ["HOME"] = home, ["USERPROFILE"] = home, ["CODEX_HOME"] = home,
         };
-        return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => HarnessReach.Probe(
-            [.. HarnessProcess.Command(prepared.Settings, "codex"), .. Overrides(prepared), "-c", "mcp_servers={}",
-                "-c", "cli_auth_credentials_store=" + Toml("file"), "-c", "sandbox_mode=" + Toml(SandboxMode), "sandbox", "--", .. probe],
-            prepared.Workspace, environment));
+        try
+        {
+            return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => HarnessReach.Probe(
+                [.. HarnessProcess.Command(prepared.Settings, "codex"), .. Overrides(prepared), "-c", "mcp_servers={}",
+                    "-c", "cli_auth_credentials_store=" + Toml("file"), "-c", "sandbox_mode=" + Toml(SandboxMode), "sandbox", "--", .. probe],
+                prepared.Workspace, environment), targets => CodexConfinementToolProbe.Observe(prepared, home, targets, Overrides));
+        }
+        finally { WorkspaceCleanup.Delete(home); }
     }
 
     /// <inheritdoc />

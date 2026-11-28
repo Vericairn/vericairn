@@ -3,7 +3,7 @@
 
 using System.Security.Cryptography.X509Certificates;
 
-namespace Vericairn.Runtime.Service;
+namespace Vericairn.Records.Authoring;
 
 internal static class AndroidAttestationRoots
 {

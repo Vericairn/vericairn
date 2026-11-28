@@ -32,7 +32,7 @@ public sealed class ObservationType : IRecordType
     /// <inheritdoc />
     public IReadOnlyList<FieldDescription> Fields { get; } =
     [
-        new("kind", string.Join('|', Kinds), true, "What was observed; estate requires record format 2, a human author and an exact estate subject. Run-reconciliation requires format 3, a person and an exact estate subject. Its settlements fact pins each terminal agent-run revision."),
+        new("kind", string.Join('|', Kinds), true, "What was observed; estate requires record format 2, a human author and an exact estate subject. Run-reconciliation requires format 3, a person and an exact estate subject. Its settlements fact pins each terminal agent-run revision, processesGone records the process liveness check, and priorClosures pins previous reconciliation records."),
         new("asOf", FieldKinds.Timestamp, true, "When the observation was made."),
         new("summary", "string", true, "The observation in a sentence."),
         new("facts", "object", true, "Flat facts: strings, numbers, booleans or arrays of strings; never machine paths. An estate observation requires records (count), recordSetHash, pinHash and statusHash. An operator-request observation requires outcome (done), destination, location and evidenceHash, and its signed exact request subject. Format-3 package facts pin provider, product, productHash, package and version, with either release and releaseHash or reserved (the same version declared reserved in that exact product, with no release pins). The subject is the exact release, reserved product declaration or original account-holder intent. A format-3 security-triage, by the operator only, pins the exact GitHub repository resource and carries exactly advisory (GHSA identifier), repository (owner/name), contentHash (the provider response's hash), disposition (security, duplicate or no-action) and reason (at most 500 characters, required for no-action); never the advisory's text. From 0.9.4 a format-3 flow-decision records a run's rule decision, or the default its deadline takes, as the runtime evaluated it: its subject is the exact goal revision, its author takes the run's steps, and its facts are step, paths (the one path the rule takes), rule (the rule's number from 1, default or deadline; or none, with no path, recording under rule-then-role that no rule held, so the role decides the round, by who takes the run's steps or the principal holding the step's assignment) and read (each record the rule read as its type, id and hash separated by spaces); asOf is when the rule read the records, the round's start, and only the first for a round counts."),
@@ -131,8 +131,27 @@ public sealed class ObservationType : IRecordType
                 || !operation.Body.TryGetProperty("observed", out JsonElement observation) || observation.ValueKind != JsonValueKind.Object)
                 facts.Error(code, "settlements", "Each settlement pins a distinct terminal agent-run revision with an observation.");
         }
-        if (facts.Element.EnumerateObject().Any(property => property.Name != "settlements"))
-            facts.Error(code, "settlements", "A run reconciliation records only the exact settlement pins.");
+        if (facts.Flag("processesGone", false) is false)
+            facts.Error(code, "processesGone", "A batch reconciliation records that its process boundaries were observed gone.");
+        ValidateRunClosurePins(context, facts, "priorClosures");
+        if (facts.Element.EnumerateObject().Any(property => property.Name is not ("settlements" or "processesGone" or "priorClosures")))
+            facts.Error(code, "settlements", "A run reconciliation records the exact settlement pins, process liveness and prior closures.");
+    }
+
+    internal static void ValidateRunClosurePins(ValidationContext context, BodyReader body, string field)
+    {
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string pin in body.StringArray(field, false, allowEmpty: true) ?? [])
+        {
+            int colon = pin.IndexOf(':', StringComparison.Ordinal);
+            int at = pin.IndexOf('@', StringComparison.Ordinal);
+            if (colon < 0 || at <= colon || !unique.Add(pin)
+                || context.Find(pin[(colon + 1)..at]) is not { } record || record.Reference.ToString() != pin
+                || !(record.Type == "observation" && EstateModel.BodyString(record, "kind") == RunReconciliation
+                    || record.Type == "operation" && EstateModel.BodyString(record, "action") == OperationType.AgentRun
+                        && !string.IsNullOrWhiteSpace(EstateModel.BodyString(record, "reconciliation"))))
+                body.Error("observation.run-reconciliation", field, "Each prior closure pins a distinct reconciliation record.");
+        }
     }
 
 }

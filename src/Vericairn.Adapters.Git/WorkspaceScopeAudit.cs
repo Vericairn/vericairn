@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
@@ -29,6 +30,7 @@ internal static class WorkspaceScopeAudit
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         string? problem = null;
+        string? instructionProblem = null;
         string? identity = null;
         string? head = null;
         var watch = Stopwatch.StartNew();
@@ -100,7 +102,7 @@ internal static class WorkspaceScopeAudit
 
         return new WorkspaceSnapshot(files, problem, identity, gitDirectory, committed.Order(StringComparer.Ordinal).ToArray())
         {
-            Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
+            InstructionProblem = instructionProblem, Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
             IgnoreChanges = branch is null ? null : exclusions?.Changed,
         };
 
@@ -128,6 +130,8 @@ internal static class WorkspaceScopeAudit
         void Visit(string directory, string prefix)
         {
             CheckDeadline();
+            bool checkAliases = includeGit && !prefix.StartsWith(".git/", StringComparison.OrdinalIgnoreCase);
+            Dictionary<string, string>? instructions = null;
             foreach (string path in Directory.EnumerateFileSystemEntries(directory))
             {
                 CheckDeadline();
@@ -153,6 +157,13 @@ internal static class WorkspaceScopeAudit
                     continue;
                 }
 
+                string? instruction = checkAliases ? RepositoryInstructionReview.CanonicalName(leaf) : null;
+                if (instruction is not null)
+                {
+                    instructions ??= new(StringComparer.Ordinal);
+                    if (!instructions.TryAdd(instruction, path)) InstructionMismatch(name);
+                }
+
                 try
                 {
                     FileAttributes attributes = File.GetAttributes(path);
@@ -167,7 +178,7 @@ internal static class WorkspaceScopeAudit
                     }
                     else
                     {
-                        using SafeFileHandle handle = RegularFileHandle.Open(path, singleLink: includeGit && RepositoryInstructionReview.IsInstruction(name) && !name.StartsWith(".git/", StringComparison.OrdinalIgnoreCase));
+                        using SafeFileHandle handle = RegularFileHandle.Open(path, singleLink: instruction is not null);
                         using var stream = new FileStream(handle, FileAccess.Read);
                         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         byte[] buffer = new byte[64 * 1024];
@@ -192,7 +203,37 @@ internal static class WorkspaceScopeAudit
                     // Deletions are represented by absence.
                 }
             }
+
+            if (!checkAliases) return;
+            foreach (string canonical in RepositoryInstructionReview.CanonicalNames)
+            {
+                CheckDeadline();
+                string lookup = Path.Combine(directory, canonical);
+                string? enumerated = instructions?.GetValueOrDefault(canonical);
+                if (lookup == enumerated || !Path.Exists(lookup)) continue;
+
+                // Ask the actual volume, whose case table and aliases can differ from our portable key.
+                // A harness opening the canonical spelling must reach the enumerated instruction file.
+                try
+                {
+                    if (enumerated is not null)
+                    {
+                        using SafeFileHandle opened = RegularFileHandle.Open(lookup, singleLink: true);
+                        using SafeFileHandle initial = RegularFileHandle.Open(enumerated, singleLink: true);
+                        if (RegularFileHandle.SameFile(opened, initial)) continue;
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // A lookup that could not be verified remains a mismatch.
+                }
+                InstructionMismatch(prefix + canonical);
+            }
         }
+
+        void InstructionMismatch(string name) => instructionProblem ??=
+            $"The prepared workspace's instruction files differ from the reviewed commit at {JsonSerializer.Serialize(name)}. "
+            + "Rename or remove the conflicting file and commit the fix. Correct any setup command that creates the conflicting name.";
     }
 
     private static string DirectoryIdentity(string path)

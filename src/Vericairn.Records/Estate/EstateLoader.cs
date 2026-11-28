@@ -201,6 +201,7 @@ public static class EstateLoader
         var model = new EstateModel(root, records, byId, supersededBy, findings)
         {
             ObjectReader = objects ?? FileObjects(root),
+            AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
             AuthorityAtRecordTime = authorityAtRecordTime,
             Signatures = signatures,
@@ -220,6 +221,7 @@ public static class EstateLoader
         // read, and then the model's lookups keep only the records that count, before any rule reads them (design/signed-history.md § 6).
         var manifestFindings = new FindingList();
         EstateManifest? manifest = manifestBytes is null ? EstateManifest.Load(root, manifestFindings) : EstateManifest.Parse(manifestBytes, manifestFindings);
+        model.Manifest = manifest;
         EstateTrust trust = EstateTrust.Build(model, manifest, model.ObjectReader, model.FilePaths);
         IReadOnlySet<string> excluded = trust.NotCounting();
         // From 0.9.4 (FIX-159): while records are unread, a record counts only when every reading of them counts it, so no record counts
@@ -256,12 +258,16 @@ public static class EstateLoader
         IReadOnlyDictionary<string, IReadOnlyList<RecordEnvelope>> removedBeforeHistory = Types.PolicyAuthority.RemovedBeforeHistory(model);
         // From 0.9.4 (ID-07) a dispatcher's assignment outside its dispatch grant counts for nothing, and so does any step's work it records.
         IReadOnlySet<string> dispatched = Types.DispatchAuthority.Withheld(model);
-        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0)
+        // An inventory revision without the author's presence does not replace the upgrade's review requirements.
+        string[] withheldInventoryRevisions = model.OfType("operator-request")
+            .Where(request => InstructionReviewUpgrade.UnauthorizedRevision(model, request)).Select(request => request.Id).ToArray();
+        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0 || withheldInventoryRevisions.Length > 0)
         {
             var withheld = new HashSet<string>(excluded, StringComparer.Ordinal);
             withheld.UnionWith(unauthorized);
             withheld.UnionWith(dispatched);
             withheld.UnionWith(removedBeforeHistory.Keys);
+            withheld.UnionWith(withheldInventoryRevisions);
             model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
         }
 
@@ -287,7 +293,6 @@ public static class EstateLoader
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
 
-        model.Manifest = manifest;
         SignatureChecks.Run(model, findings);
         foreach (Finding finding in trust.History.Findings.Concat(trust.ClosingFindings))
         {
@@ -513,6 +518,7 @@ public static class EstateLoader
         var reading = new EstateModel(model.Root, records, byId, Successors(records, byId, new FindingList()), new FindingList())
         {
             ObjectReader = model.ObjectReader,
+            AndroidAttestation = model.AndroidAttestation,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
             Signatures = model.Signatures,

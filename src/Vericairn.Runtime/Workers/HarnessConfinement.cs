@@ -50,21 +50,58 @@ internal sealed class HarnessConfinement
 
     internal static bool IsCriticalObservation(string code) => code is "network" or "scope-read" or "credentials";
 
-    internal static HarnessConfinement? Resolve(EstateModel model, IAgentLauncher launcher, RunPreflight observed, DateTimeOffset now)
+    internal static bool CanMeasureForAdmission(EstateModel model, IAgentLauncher launcher, DateTimeOffset now) =>
+        !model.Findings.HasErrors && launcher is IHarnessConfinementProbe { ConfinementProblem: null } adapter
+        && (!adapter.RequiresObservedEvidence || NativeCandidates(model, launcher, now).Any());
+
+    internal static bool MeasureForAdmission(EstateModel model, IAgentLauncher launcher, LaunchContext context,
+        RunPreflight preflight, DateTimeOffset now, string plantDirectory, IReadOnlyList<string> command)
     {
-        if (launcher is not IHarnessConfinementProbe adapter || adapter.ConfinementProblem is not null || model.Findings.HasErrors || !observed.Complete || !observed.InheritsEnvironment
-            || !HarnessQualificationType.ExactVersion(observed.HarnessVersion) || observed.Probes is not { } probes
-            || probes.Digests.Count != HarnessQualificationType.ProbeNames.Length)
+        if (model.Findings.HasErrors || launcher is not IHarnessConfinementProbe { RequiresObservedEvidence: true, ConfinementProblem: null }
+            || !NativeCandidates(model, launcher, now).Any(record => Matches(record, preflight)))
+            return false;
+
+        var identity = new JsonObject
+        {
+            ["launcher"] = launcher.Launcher, ["version"] = preflight.HarnessVersion,
+            ["probes"] = JsonSerializer.SerializeToNode(preflight.Probes!.Digests),
+        };
+        // A portable qualification cannot prove what this worker observed. Repeat the controlled observation in the
+        // prepared launch boundary. Neither a generic record write nor files in an unconfined user's home can supply it.
+        if (HarnessConfinementProbe.Measure(launcher, context, preflight, identity, plantDirectory, command) is not JsonObject measured)
+            return false;
+        JsonElement evidence = JsonSerializer.SerializeToElement(measured);
+        return HarnessConfinementRecord.Observed(evidence) && HarnessConfinementRecord.FullyBlocked(evidence);
+    }
+
+    internal static HarnessConfinement? Resolve(EstateModel model, IAgentLauncher launcher, RunPreflight observed,
+        DateTimeOffset now, bool locallyObserved = false)
+    {
+        if (launcher is not IHarnessConfinementProbe adapter || adapter.ConfinementProblem is not null || model.Findings.HasErrors
+            || !observed.Complete || !observed.InheritsEnvironment || !HarnessQualificationType.ExactVersion(observed.HarnessVersion)
+            || observed.Probes?.Digests.Count != HarnessQualificationType.ProbeNames.Length
+            || adapter.RequiresObservedEvidence && !locallyObserved)
             return null;
 
         RecordEnvelope? qualification = ModelQualifications(model, launcher.Launcher, observed.HarnessVersion, HarnessConfinementProbe.Platform)
-            .Where(record => record.AtTime <= now
-                && (!adapter.RequiresObservedEvidence || Object(record.Body.GetProperty("confinement"), "observedEvidence", out _))
-                && HarnessQualificationType.ProbeNames.All(name => probes.Digests.TryGetValue(name, out string? digest)
-                    && ContentHash.IsValid(digest) && Text(record.Body.GetProperty("probes"), name) == digest))
+            .Where(record => record.AtTime <= now && Matches(record, observed))
             .OrderByDescending(record => record.AtTime).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
-        return qualification is null || !model.IsCurrent(qualification) || IncidentAfter(model, qualification) ? null : new(qualification);
+        return qualification is null || !model.IsCurrent(qualification) || IncidentAfter(model, qualification)
+            || adapter.RequiresObservedEvidence && !NativeObservation(qualification) ? null : new(qualification);
     }
+
+    private static IEnumerable<RecordEnvelope> NativeCandidates(EstateModel model, IAgentLauncher launcher, DateTimeOffset now) =>
+        ModelQualifications(model, launcher.Launcher, null, HarnessConfinementProbe.Platform)
+            .Where(record => record.AtTime <= now && model.IsCurrent(record) && NativeObservation(record));
+
+    private static bool NativeObservation(RecordEnvelope qualification) =>
+        Object(qualification.Body, "confinement", out JsonElement confinement)
+        && HarnessConfinementRecord.Observed(confinement) && HarnessConfinementRecord.FullyBlocked(confinement);
+
+    private static bool Matches(RecordEnvelope record, RunPreflight observed) =>
+        EstateModel.BodyString(record, "version") == observed.HarnessVersion && observed.Probes is { } probes
+        && HarnessQualificationType.ProbeNames.All(name => probes.Digests.TryGetValue(name, out string? digest)
+            && ContentHash.IsValid(digest) && Text(record.Body.GetProperty("probes"), name) == digest);
 
     // As soon as supervision observes the breach, preserve it locally as well as in settlement. A second worker shares this
     // state while the run is still stopping; when settlement arrives its validated, pinned revision is the portable evidence.
@@ -132,7 +169,7 @@ internal sealed class HarnessConfinement
 
     private static IEnumerable<RecordEnvelope> ModelQualifications(EstateModel model, string? launcher, string? version, string? platform) =>
         model.OfType("harness-qualification").Where(record => EstateModel.BodyString(record, "status") == "qualified"
-            && EstateModel.BodyString(record, "launcher") == launcher && EstateModel.BodyString(record, "version") == version
+            && EstateModel.BodyString(record, "launcher") == launcher && (version is null || EstateModel.BodyString(record, "version") == version)
             && Object(record.Body, "confinement", out JsonElement confinement) && Text(confinement, "platform") == platform);
 
     private static string Marker(string estate, string qualification) =>

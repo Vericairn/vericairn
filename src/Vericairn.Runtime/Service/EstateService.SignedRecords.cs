@@ -97,7 +97,7 @@ public sealed partial class EstateService
             {
                 if (!string.Equals(signer, presenceDevice, StringComparison.Ordinal))
                     return WriteOutcome.Fail(ReconciliationDeviceProblem());
-                return StoreReconciliationLocked(plan.Draft, model, new PresignedSigner(signer, plan.Hash, request.Signature));
+                return StoreReconciliationLocked(plan.Draft, new PresignedSigner(signer, plan.Hash, request.Signature));
             }
 
             // The basis a decision states is observed again: the repository may have moved while the person reviewed and signed.
