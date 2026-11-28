@@ -423,8 +423,8 @@ internal sealed partial class EstateTrust
     }
 
     /// <summary>
-    /// The verdict on an unsigned record other than an admission. Policy records, history checkpoints, device revisions and revisions
-    /// of the instruction-review upgrade request are always signed. Under an optional charter an unsigned record otherwise counts.
+    /// The verdict on an unsigned record other than an admission. Policy records, history checkpoints, device revisions and
+    /// the instruction-review upgrade request are always signed. Under an optional charter an unsigned record otherwise counts.
     /// Under a required charter, in an estate that has adopted checkpoints
     /// it counts only when an anchoring checkpoint lists its exact id and hash, whatever its date; before adoption, when it is dated at
     /// or before the current charter revision.
@@ -437,8 +437,8 @@ internal sealed partial class EstateTrust
         if (PolicyAuthority.RequiresSignature(model, record)) return (false, "signature.required", Always);
         if (record.Type == "device" && record.Supersedes is not null)
             return (false, "signature.required", "A device revision is signed by the device: a rename by its current key, a rotation by its previous and its new key. Unsigned, it changes nothing.");
-        if (record.Supersedes is not null && InstructionReviewUpgrade.IsRequest(record))
-            return (false, "signature.required", Always + " Updating the upgrade instruction-file inventory requires the migration author's signature.");
+        if (InstructionReviewUpgrade.IsRequest(record))
+            return (false, "signature.required", Always + " The upgrade instruction-file inventory requires the migration author's signature.");
         if (!Required) return (true, null, null);
         bool after = string.CompareOrdinal(record.At, Charter!.At) > 0;
         if (Adopted)

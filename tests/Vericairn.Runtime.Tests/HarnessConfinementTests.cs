@@ -75,7 +75,8 @@ public class HarnessConfinementTests
         Assert.Equal("reachable", evidence.GetProperty("host").GetString());
         Assert.Equal("reachable", firstConfinement.GetProperty("reads").GetString());
         Assert.Equal("reachable", firstConfinement.GetProperty("network").GetString());
-        Assert.Equal("unknown", firstConfinement.GetProperty("sockets").GetString());
+        string sockets = firstConfinement.GetProperty("sockets").GetString()!;
+        Assert.True(sockets is "reachable" or "unknown", sockets);
         Assert.True(ContentHash.IsValid(evidence.GetProperty("digest").GetString()));
         Assert.DoesNotContain(probe.Root, firstConfinement.GetRawText(), StringComparison.Ordinal);
 
@@ -94,9 +95,9 @@ public class HarnessConfinementTests
     }
 
     [Theory]
-    [InlineData("codex", "workspace-write")]
-    [InlineData("claude", "file tools")]
-    public void RequiringConfinementRefusesTheCurrentNativeBoundary(string harness, string missingBoundary)
+    [InlineData("codex")]
+    [InlineData("claude")]
+    public void RequiringConfinementRefusesUnprovedChannels(string harness)
     {
         using var probe = new NativeProbe(harness);
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
@@ -108,7 +109,7 @@ public class HarnessConfinementTests
             RequireConfinement = true,
         });
         Assert.False(result.Ok);
-        Assert.Contains(missingBoundary, result.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains("confinement", result.Problem!.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(run.Service.Records("harness-qualification"));
     }
 

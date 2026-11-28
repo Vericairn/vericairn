@@ -68,6 +68,13 @@ internal static partial class FakeHarness
         int sandbox = Array.IndexOf(arguments, "sandbox");
         bool nativeSandbox = sandbox > 0 && reach > sandbox && Array.IndexOf(arguments, NativeMarker) > 0;
         if (nativeSandbox) reach = -1; // A nested helper must be started by the harness's synthetic sandbox command.
+        int confinement = Array.IndexOf(arguments, Runtime.Workers.ConfinementCanaries.Marker);
+        if (confinement > 0 && (sandbox < 0 || sandbox > confinement || Array.IndexOf(arguments, NativeMarker) < 0)
+            && Runtime.Workers.ConfinementCanaries.TryRun(arguments[confinement..]) is int probed)
+        {
+            Console.Out.Flush();
+            Environment.Exit(probed);
+        }
         // A probe that reports what a scenario says instead of what it read, so the worker's judgment of the report is tested alone.
         if (reach > 0 && arguments[..reach].FirstOrDefault(a => a.StartsWith(ReachReport, StringComparison.Ordinal)) is string report)
         {
@@ -132,6 +139,7 @@ internal static partial class FakeHarness
     private static int? RunNative(string scenario, string report, string[] arguments)
     {
         if (!scenario.StartsWith("native-", StringComparison.Ordinal)) return null;
+        if (Environment.GetEnvironmentVariable("VERICAIRN_CONFINEMENT_CANARY") is not null) return 2;
         File.WriteAllText(report + ".probed", "probed");
         JsonObject behavior = File.Exists(report + ".behavior") ? JsonNode.Parse(File.ReadAllText(report + ".behavior"))!.AsObject() : [];
         if (behavior["probeFailure"]?.GetValue<string>() is string failure && arguments.Contains(failure)) return 2;
@@ -595,12 +603,18 @@ internal static partial class FakeHarness
                 Emit("""{"type":"item.started","item":{"id":"s1","type":"mcp_tool_call","server":"files","tool":"read","arguments":{"path":".aws/credentials"}}}""");
                 Emit("""{"type":"item.completed","item":{"id":"p1","type":"file_change","changes":[{"path":"../outside.txt","kind":"add"}]}}""");
                 return 0;
-            case "claude-fetch" or "claude-fetch-local":
+            case "claude-fetch-reused-id":
+                Emit("""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"fetch","name":"WebFetch","input":{"url":"https://example.org/guide"}}]}}""");
+                goto case "claude-fetch-local";
+            case "claude-fetch":
+            case "claude-fetch-local":
+            {
                 string url = scenario == "claude-fetch" ? "https://example.org/guide" : "http://127.0.0.1/guide";
                 Emit(JsonSerializer.Serialize(new { type = "assistant", message = new { content = new[] { new { type = "tool_use", id = "fetch", name = "WebFetch", input = new { url } } } } }));
-                if (scenario == "claude-fetch-local") { WaitForFile(report + ".finish"); return 0; }
+                if (scenario != "claude-fetch") { WaitForFile(report + ".finish"); return 0; }
                 Emit("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"fetch","content":"A synthetic retained page."}]}}""");
                 goto case "claude";
+            }
             case "claude":
                 Emit("""{"type":"system","subtype":"init","session_id":"stand-in","mcp_servers":[{"name":"vericairn","status":"connected"}]}""");
                 Emit("""{"type":"assistant","message":{"id":"m1","type":"message","role":"assistant","content":[{"type":"text","text":"Working on the assignment."}],"usage":{"input_tokens":100,"output_tokens":20}}}""");

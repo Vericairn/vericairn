@@ -91,6 +91,75 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
         Assert.Empty(Of(run, pinned.Id));
     }
 
+    [Fact]
+    public void APreExposureSettlementWithARecordedGoneProcessEntersTheBatchWithoutAnExitReceipt()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        AgentRuns.Run fixture = ExampleRun(run);
+        var observed = Assert.IsType<RunObservedState>(new RunDirectory(run.Service.Session.Manifest.Estate, fixture.Id).Read());
+        JsonObject body = IntentListingTheOperator(run, fixture);
+        body["execution"]!.AsObject().Remove("exposure");
+        run.Estate.SetClock(DateTimeOffset.UtcNow);
+        var operatorFile = new StoreSigner(new FileKeyStore(VericairnHome.Path()), run.OperatorDevice);
+        RecordEnvelope intent = run.Estate.Add("operation", run.Estate.OperatorId, body.ToJsonString(), fixture.Intent.Subject, signer: operatorFile);
+        Cancel(body);
+        RecordEnvelope terminal = run.Estate.Add("operation", run.Estate.OperatorId, body.ToJsonString(), intent.Subject, intent.Id, signer: operatorFile);
+
+        observed.Run = intent.Id;
+        observed.ProcessStartedUtcTicks = null; // The historical worker kept the PID and launch second.
+        var directory = new RunDirectory(run.Service.Session.Manifest.Estate, intent.Id);
+        directory.Create();
+        directory.Write(observed);
+        Assert.Null(ExposureWriteReceipts.Read(run.Service.Session.Home, run.Service.Session.Manifest.Estate, terminal));
+
+        RunReconcileItem legacy = Assert.Single(run.Service.RunReconcile(new()).Runs, item => item.Run == intent.Id);
+        Assert.Equal(terminal.Reference.ToString(), legacy.Settlement);
+        Assert.Equal(run.Estate.OperatorId, legacy.ObservedBy);
+        Assert.Equal("gone", legacy.Liveness);
+    }
+
+    [Fact]
+    public void PerRunReconciliationRefusesADeviceListedByAnotherOpenRun()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        using var device = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        AgentRuns.Run fixture = ExampleRun(run);
+        JsonObject target = IntentListingTheOperator(run, fixture);
+        string subject = $"assignment:{fixture.Intent.Subject!.Id}:{fixture.Intent.Subject.Hash}";
+        RecordWritten first = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(target), subject)));
+
+        Cancel(target);
+        RecordWritten terminal = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(target), subject, first.Id)));
+
+        JsonObject listing = IntentListingTheOperator(run, fixture);
+        listing["identity"] = "agent-run:other-fixture";
+        listing["execution"]!["exposure"]!["listedDevices"] = new JsonArray(device.DeviceId);
+        listing["execution"]!["exposure"]!["machineDevices"] = new JsonArray(device.DeviceId);
+        RecordWritten second = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(listing), subject)));
+        ExposureOrigins before = Admission(run).Origins(run.Service.Session.Load());
+        Assert.False(before.ListsDevice(first.Id, device.DeviceId));
+        Assert.True(before.ListsDevice(second.Id, device.DeviceId));
+
+        target["reconciliation"] = "I confirmed this run was never dispatched.";
+        run.Estate.SetClock(DateTimeOffset.UtcNow);
+        var request = new NewRecordRequest("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(target), subject, terminal.Id);
+        using (run.Service.ForDeviceRequest(device.DeviceId, EstateModel.BodyString(run.Service.Session.Load().ById[device.DeviceId], "publicKey")!))
+        {
+            RecordPrepared plan = Assert.IsType<RecordPrepared>(run.Service.PrepareRecord(request).Prepared);
+            RecordSignature signature = device.Sign(RecordSigning.Digest(plan.Hash));
+            WriteOutcome refused = run.Service.NewSignedRecord(new(plan.Plan, signature.Signature));
+            Assert.Equal("run.reconcile-device", refused.Problem?.Code);
+        }
+
+        // An imported signature still gets the same listing judgment without this machine's stamps.
+        run.Estate.Add("operation", run.Estate.OperatorId, target.ToJsonString(), fixture.Intent.Subject, terminal.Id, signer: device);
+        EstateModel model = run.Service.Session.Load();
+        var reader = new ExposureOrigins(model, _ => null, reportedPresence: entry => run.Service.ReportedPresence(model, entry));
+        Assert.True(reader.IsOpenReadingRun(first.Id));
+        Assert.True(reader.IsOpenReadingRun(second.Id));
+    }
+
     private static string Receipts(RunEstate run) =>
         Path.Combine(run.Service.Session.Home, "estates", run.Service.Session.Manifest.Estate, "exposure-writes");
 

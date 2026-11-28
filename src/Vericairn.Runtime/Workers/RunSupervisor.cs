@@ -80,8 +80,8 @@ public sealed class RunSupervisor
     private readonly Func<RunSignal, string?>? signalAttention;
     private long? failedStateWriteHeartbeat;
     private readonly HashSet<string> retrievalTools;
-    private readonly HashSet<string> invokedSources = new(StringComparer.Ordinal);
-    private readonly HashSet<string> pendingSources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> sourceResults = new(StringComparer.Ordinal);
+    private long sourceInvocations;
 
     private RunSupervisor(ContainedProcess process, IAgentLauncher launcher, RunDirectory directory, WorkerOptions options, RunObservedState state, DateTimeOffset launchedAt, long wallMinutes, long? tokenCap, RunLimits? limits, TimeSpan stallLimit, Func<RunLiveness, string?>? attention, string workspace, IReadOnlyList<string> permitted, RunWatchSettings watchSettings, decimal? historyRate, Func<RunSignal, string?>? signalAttention, JsonElement? execution, IReadOnlyDictionary<string, string> environment)
     {
@@ -187,9 +187,11 @@ public sealed class RunSupervisor
         {
             Run = run,
             Supervisor = Environment.ProcessId,
+            SupervisorStartedUtcTicks = RunProcesses.StartedUtcTicks(Environment.ProcessId),
             HeartbeatSeconds = options.Heartbeat.TotalSeconds,
             MinuteTicks = options.Minute.Ticks,
             ProcessId = process.Id,
+            ProcessStartedUtcTicks = RunProcesses.StartedUtcTicks(process.Id),
             LaunchedAt = RecordParser.FormatTimestamp(launchedAt),
             Heartbeat = RecordParser.FormatTimestamp(launchedAt),
         };
@@ -536,7 +538,7 @@ public sealed class RunSupervisor
                                 AddSignal(observation);
                             }
 
-                            if (retrieving && invokedSources.Add(action.Id))
+                            if (retrieving)
                             {
                                 DateTimeOffset now = options.Clock.GetUtcNow();
                                 if (RunSources.Address(action) is string address && !RetrievalAdmission.PublicAddress(address))
@@ -544,8 +546,11 @@ public sealed class RunSupervisor
                                     AddSignal(new RunSignal("network", "critical", RecordParser.FormatTimestamp(now), "A web tool was asked for an address that is not public (this machine, a private, link-local or local-only host, user information, or a scheme other than http or https); the address stays in the run's custody."));
                                 }
 
-                                pendingSources.Add(action.Id);
-                                if (!RunSources.Invoked(directory, action, now)) SourcesIncomplete();
+                                string source = (++sourceInvocations).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                // The harness can reuse its id; log each invocation, but do not attribute an ambiguous result.
+                                bool unique = sourceResults.TryAdd(action.Id, source);
+                                if (!unique) sourceResults[action.Id] = null;
+                                if (!RunSources.Invoked(directory, action with { Id = source }, now) || !unique) SourcesIncomplete();
                             }
                         }
                     }
@@ -554,7 +559,11 @@ public sealed class RunSupervisor
                     {
                         lock (gate)
                         {
-                            if (pendingSources.Remove(result.Id) && !RunSources.Retrieved(directory, result, options.Clock.GetUtcNow())) SourcesIncomplete();
+                            if (sourceResults.GetValueOrDefault(result.Id) is string source)
+                            {
+                                sourceResults[result.Id] = null;
+                                if (!RunSources.Retrieved(directory, result with { Id = source }, options.Clock.GetUtcNow())) SourcesIncomplete();
+                            }
                         }
                     }
                     if (launcher.ReadExecution(line) is HarnessExecution reported)
@@ -660,7 +669,7 @@ public sealed class RunSupervisor
     private void SourcesIncomplete()
     {
         RunSources.MarkIncomplete(directory);
-        AddSignal(new RunSignal("audit-unverified", "warning", RecordParser.FormatTimestamp(options.Clock.GetUtcNow()), "The worker could not retain a retrieved source in the run's custody; the run's recorded sources are incomplete."));
+        AddSignal(new RunSignal("audit-unverified", "warning", RecordParser.FormatTimestamp(options.Clock.GetUtcNow()), "The worker could not log, retain or attribute a retrieved source in the run's custody; the run's recorded sources are incomplete."));
     }
 
     private void Log(string line)

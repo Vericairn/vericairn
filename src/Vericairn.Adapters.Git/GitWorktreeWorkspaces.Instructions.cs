@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Vericairn.Records.Text;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -44,11 +45,13 @@ public sealed partial class GitWorktreeWorkspaces
             var clock = Stopwatch.StartNew();
             if (GitFileSource.RunIsolated(view, repository, out byte[] tree, "ls-tree", "-r", "-t", "-z", "--full-tree", commit) != 0)
                 return error;
-            var objectsByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var objectsByPath = new Dictionary<string, string>(StringComparer.Ordinal);
+            var foldedPaths = new HashSet<string>(StringComparer.Ordinal);
             ReadOnlySpan<byte> treeBytes = tree;
             int count = 0;
             foreach (Range record in treeBytes.Split((byte)0))
             {
+                if (clock.Elapsed >= TimeSpan.FromSeconds(30)) return error;
                 ReadOnlySpan<byte> entry = treeBytes[record];
                 if (entry.IsEmpty) continue;
                 if (++count > treeLimit)
@@ -69,8 +72,9 @@ public sealed partial class GitWorktreeWorkspaces
                 if (metadata.Length != 3 || !Patterns.GitObjectId.IsMatch(metadata[2])) return error;
                 if (metadata[0] is not ("100644" or "100755") || metadata[1] != "blob")
                     return new(files, $"The committed instruction path {quotedPath} is not a regular file. Replace it with a regular file or remove it, and commit the fix.");
-                if (!objectsByPath.TryAdd(path, metadata[2]))
-                    return new(files, $"The committed instruction path {quotedPath} collides with another instruction path when compared without case. Rename or remove a conflicting file and commit the fix.");
+                if (!foldedPaths.Add(RepositoryInstructionReview.FoldedPath(path)))
+                    return new(files, $"The committed instruction path {quotedPath} collides with another instruction path when compared without case using Unicode filename folding. Rename or remove a conflicting file and commit the fix.");
+                objectsByPath.Add(path, metadata[2]);
                 if (objectsByPath.Count > RepositoryInstructionReview.MaximumFiles)
                     return new(files, $"The commit exceeds the {RepositoryInstructionReview.MaximumFiles}-instruction-file limit. Consolidate or remove instruction files and commit the fix.");
             }
@@ -101,17 +105,26 @@ public sealed partial class GitWorktreeWorkspaces
 
     private static string? PreparedInstructionProblem(WorkspaceSnapshot snapshot, IReadOnlyDictionary<string, string> expected)
     {
+        if (snapshot.InstructionProblem is string problem) return problem;
+
+        // Some volumes enumerate a canonically decomposed spelling of the checked-out name.
+        var normalized = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach ((string path, string hash) in expected)
+            if (!normalized.TryAdd(UnicodeFolding.Nfd(path), hash))
+                return "The reviewed commit has conflicting Unicode spellings of an instruction path.";
+
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string path, string fingerprint) in snapshot.Files)
         {
             if (path.StartsWith(".git/", StringComparison.OrdinalIgnoreCase) || !RepositoryInstructionReview.IsInstruction(path)) continue;
             // The inventory marks directories and supplies link fingerprints without following them.
             int delimiter = fingerprint.IndexOf(':', StringComparison.Ordinal);
+            string name = UnicodeFolding.Nfd(path);
             if (delimiter < 0 || fingerprint.StartsWith("link:", StringComparison.Ordinal)
-                || !expected.TryGetValue(path, out string? hash) || !hash.Equals("sha256:" + fingerprint[(delimiter + 1)..], StringComparison.OrdinalIgnoreCase))
+                || !normalized.TryGetValue(name, out string? hash)
+                || !hash.Equals("sha256:" + fingerprint[(delimiter + 1)..], StringComparison.OrdinalIgnoreCase) || !seen.Add(name))
                 return $"The prepared workspace's instruction files differ from the reviewed commit at {JsonSerializer.Serialize(path)}. "
                     + "Remove any checkout conversion of that file from .gitattributes and commit the fix. Correct any setup command that changes instruction files, then prepare a fresh checkout.";
-            seen.Add(path);
         }
         return seen.Count == expected.Count ? null : "The prepared workspace is missing instruction files from the reviewed commit. Correct any setup command that removes them, then prepare a fresh checkout.";
     }
