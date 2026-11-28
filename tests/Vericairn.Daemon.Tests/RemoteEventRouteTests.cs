@@ -56,6 +56,28 @@ public sealed class RemoteEventRouteTests
     }
 
     [Fact]
+    public async Task AQueuedPhoneNoticeCheckRejectsAnEarlierOccurrenceOfARecurringKey()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["incident"], token));
+        Assert.False((await phone.NextAsync()).Reset);
+        PendingEvent raised = fixture.Notice("incident", 'a') with { ProjectionItem = "incident" };
+        fixture.Append(raised);
+        EventEnvelope first = await phone.NextEventAsync();
+        string earlierOccurrence = Assert.IsType<string>(first.Occurrence);
+        Assert.Equal(StatusCodes.Status200OK, await fixture.NoticeStatusAsync(first.Key, earlierOccurrence));
+
+        fixture.Time.Advance(RemoteNoticeRate.Window);
+        fixture.Append(raised);
+        EventEnvelope recurring = await phone.NextEventAsync();
+        string currentOccurrence = Assert.IsType<string>(recurring.Occurrence);
+        Assert.Equal(first.Key, recurring.Key);
+        Assert.NotEqual(earlierOccurrence, currentOccurrence);
+        Assert.Equal(StatusCodes.Status404NotFound, await fixture.NoticeStatusAsync(first.Key, earlierOccurrence));
+        Assert.Equal(StatusCodes.Status200OK, await fixture.NoticeStatusAsync(recurring.Key, currentOccurrence));
+    }
+
+    [Fact]
     public async Task RemoteDeliveryBindsToTheAuthenticatedRecipientEvenWhenTheQuerySaysOtherwise()
     {
         await using var fixture = new DeliveryRoute();
