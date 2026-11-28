@@ -44,8 +44,12 @@ internal sealed class RunCommand : Command
                 return context.Fail($"No connection {id} on this machine. 'vericairn connections list' shows the paired connection ids.");
             if (!check)
                 return context.Fail("A CLI connection's device has declared presence and cannot sign a reconciliation batch. "
-                    + "Use a separately enrolled presence device that no open run lists and sign through DeviceSignedRecords.ReconcileRunsWithPresenceAsync, "
-                    + "or use the Android phone once REMOTE-13 pairs it with verified presence. Reading runs stay open until reconciled.");
+                    + "On the runtime's machine, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+                    + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run. "
+                    + "For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
+                    + "to sign with that same locally enrolled presence device. "
+                    + "The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. "
+                    + "Reading runs stay open until reconciled.");
             using VericairnClient client = connections.Connect(connection);
             return Reconcile(context, new CancellationBoundApi(client, context.CancellationToken), by, check: true, json);
         }
