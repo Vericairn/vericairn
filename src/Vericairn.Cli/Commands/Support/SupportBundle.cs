@@ -242,7 +242,8 @@ internal static partial class SupportBundle
                 }
             }
 
-            result = PathTail().Replace(result, match => SecretShapes.AbsolutePath().IsMatch(match.Value) || TempPath().IsMatch(match.Value) ? Count(match) : match.Value);
+            result = PathTail().Replace(result, match => match.Groups["unc"].Success
+                || SecretShapes.AbsolutePath().IsMatch(match.Value) || TempPath().IsMatch(match.Value) ? Count(match) : match.Value);
             return result;
         }
 
@@ -252,8 +253,8 @@ internal static partial class SupportBundle
             return "<path>";
         }
 
-        // A whole path token: from its start to the next space or quote.
-        [GeneratedRegex(@"(?:[A-Za-z]:\\|/)[^\s""'`<>|]*")]
+        // A whole path token: from its start to the next space or quote. A UNC root includes a host and share.
+        [GeneratedRegex(@"(?:(?<unc>\\\\[^\\/\s""'`<>|]+\\(?=[^\\/\s""'`<>|]))|[A-Za-z]:\\|/)[^\s""'`<>|]*")]
         private static partial Regex PathTail();
 
         [GeneratedRegex(@"^/(?:tmp|var/folders|private/tmp)/")]

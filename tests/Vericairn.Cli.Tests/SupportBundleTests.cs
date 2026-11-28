@@ -152,6 +152,21 @@ public sealed class SupportBundleTests
         finally { CliHarness.Delete(scratch); }
     }
 
+    [Theory]
+    [InlineData(@"\\buildhost\share\records\x.json")]
+    [InlineData(@"\\?\UNC\buildhost\share\records\x.json")]
+    public void WindowsNetworkPathsAreMaskedAndKnownSharesAreNamed(string path)
+    {
+        const string temp = @"\\otherhost\builds\Temp";
+        var redactor = new SupportBundle.Redactor([(temp, "<temp>")]);
+
+        string result = redactor.Text($@"error: failed to copy {path} to {temp}\reports");
+
+        Assert.Equal(@"error: failed to copy <path> to <temp>\reports", result);
+        Assert.Equal(0, redactor.Secrets);
+        Assert.Equal(2, redactor.Paths);
+    }
+
     [Fact]
     public void AnExistingFileIsNeverReplacedAndOutsideAnEstateOnlyTheVersionAndPlatformAreGathered()
     {
