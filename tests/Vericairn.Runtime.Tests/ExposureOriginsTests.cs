@@ -109,8 +109,8 @@ public sealed class ExposureOriginsTests
         using var estate = new TestEstate(recordFormat: 3);
         IRecordSigner worker = Reconciler(estate);
         RecordEnvelope intent = Record("operation", estate.OperatorId,
-            $$"""
-            {"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},
+            $$$$"""
+            {"action":"agent-run","status":"not-started","target":{"principal":"{{{{estate.BuilderId}}}}"},
              "execution":{"exposure":{"listedDevices":[],"facts":[{"kind":"reads","state":"present"}]}}}
             """, signer: worker);
         RecordEnvelope settlement = Record("operation", estate.OperatorId,
