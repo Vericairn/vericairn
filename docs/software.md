@@ -1144,8 +1144,9 @@ before workspace preparation, again at intent and immediately before dispatch. W
 records a cancellation before dispatch and charges no run usage.
 
 For a bound run, first create a device with `vericairn devices create --purpose run` for its agent and admit the device
-on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. Brief and triage
-runs require that binding. Estate-reach runs can still use ordinary agent signing, which carries unknown session exposure.
+on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. A launched run
+signs with its run device where one is bound. Brief and triage runs require that binding. Until RUN-09, an estate-reach run
+without a binding uses ordinary agent signing, whose signatures read as unknown session exposure.
 
 Records from before the exposure upgrade can have unknown outside-derived provenance. When a signed record lacks
 an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
