@@ -115,6 +115,21 @@ public sealed class InstructionAdmissionGuardTests
         Assert.Empty(run.Service.Runs().Runs);
     }
 
+    [Fact]
+    public void AFormatTwoEstateGetsAFormatThreeUpgradeRemedy()
+    {
+        using var run = new RunEstate(recordFormat: 2);
+        RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instructions);
+
+        RunResponse response = run.Start("generic", "generic", run.Report("instructions"));
+
+        Assert.Equal("operation.exposure", response.Problem?.Code);
+        Assert.Contains("record format 3", response.Message, StringComparison.Ordinal);
+        Assert.Contains("vericairn estate upgrade --to 0.9.5 --check", response.Message, StringComparison.Ordinal);
+        Assert.Contains("--by <operator-id>", response.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+    }
+
     private static void CommitReview(RunEstate run, string path)
     {
         string commit = RepositoryInstructionAdmissionTests.Commit(run, path, Instructions);

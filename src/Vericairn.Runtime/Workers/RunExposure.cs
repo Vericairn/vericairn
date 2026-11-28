@@ -26,6 +26,8 @@ internal sealed class RunExposure
 
     public IReadOnlyDictionary<string, string> InstructionFiles { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
+    public string? InstructionReviewUnavailable { get; set; }
+
     public bool HasInstructionRefusal => instructionsUnknown || instructionsUnreviewed;
 
     public bool ProbeCanResolveRestriction { get; set; }
@@ -51,7 +53,7 @@ internal sealed class RunExposure
             string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
             string reason = combined ? "Run admission refuses a run that holds private material, reads outside text and can send outward. " : "";
             if (HasInstructionRefusal)
-                reason += "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. ";
+                reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run.") + " ";
             string message = reason + DescribeFacts() + (combined ? " " + Remedies : "");
             return new Problem(code, message, Findings(code));
         }

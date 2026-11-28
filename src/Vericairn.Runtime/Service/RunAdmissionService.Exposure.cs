@@ -71,6 +71,11 @@ internal sealed partial class RunAdmissionService
         }
         if (!launches) return exposure;
 
+        if (model.Manifest!.RecordFormat < 3)
+            exposure.InstructionReviewUnavailable = "Repository instruction reviews require record format 3. Use the target release's command line to preview vericairn estate upgrade --to 0.9.5 --check, then apply the upgrade as the operator with --by <operator-id> and --one-way if the plan requires it. Record the instruction reviews after upgrading.";
+
+
+
         string? agent = model.Manifest!.RecordFormat >= 3 ? EstateModel.BodyString(assignment, "contributor") : null;
         exposure.RunDevice = agent is null ? null : RunMcpBinding.SelectDevice(model, agent);
         if (exposure.RunDevice is null && (boundaries.RecordReach == "brief" || boundaries.Triage))
