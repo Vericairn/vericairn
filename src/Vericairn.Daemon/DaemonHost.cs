@@ -75,6 +75,9 @@ public sealed record DaemonOptions
 
     /// <summary>How soon after starting the daemon first reads declared security reports, so a daemon that was not running catches up.</summary>
     internal TimeSpan SecurityReportsFirstRead { get; init; } = TimeSpan.FromSeconds(30);
+
+    // In-process hosts can run side by side with independent scratch homes in daemon tests.
+    internal Func<IDisposable>? EnterRequestScope { get; init; }
 }
 
 /// <summary>
@@ -366,6 +369,14 @@ public sealed class DaemonHost : IAsyncDisposable
         });
         WebApplication app = builder.Build();
         host.app = app;
+        if (options.EnterRequestScope is { } enterRequestScope)
+        {
+            app.Use(async (context, next) =>
+            {
+                using IDisposable scope = enterRequestScope();
+                await next(context);
+            });
+        }
         app.Use(host.HandleRequestAsync);
         // Network MCP (MCP-03) is served once its request is authenticated; it runs each tool's operation through the routes below.
         app.Use(host.Mcp.InvokeAsync);

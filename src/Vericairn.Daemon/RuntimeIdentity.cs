@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Daemon;
 
@@ -58,6 +59,7 @@ public sealed class RuntimeIdentity
             RuntimeIdentity? existing = Read(path, store);
             if (existing is not null)
             {
+                MachineDeviceInventory.Remember(existing.key, person: false, presence: false, existing.store.Kind);
                 return existing;
             }
 
@@ -125,6 +127,7 @@ public sealed class RuntimeIdentity
         }
 
         File.Move(temporary, path, overwrite: true);
+        MachineDeviceInventory.Remember(id, person: false, presence: false, target.Kind);
         return new RuntimeIdentity(target, id, publicKey);
     }
 
