@@ -98,6 +98,30 @@ public sealed class ClaudeOutputRedactorTests
         Assert.True(safe.SequenceEqual(["<secret>", "<secret>", "{complete}"]));
     }
 
+    [Theory]
+    [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp")]
+    [InlineData(@"\\buildhost\share\Temp")]
+    public void WindowsPathsRemainInDiagnosticsWhenPlainCredentialsAreRemoved(string directory)
+    {
+        string path = $@"{directory}\{new string('a', 32)}\records\x.json";
+        string aws = "AKIA" + "0123456789ABCDEF";
+        string setup = Token();
+        string input = $"error: {path}; keys: {aws}; {setup}!";
+        string expected = $"error: {path}; keys: <secret>; <secret>!";
+
+        Assert.DoesNotMatch(SecretShapes.Secret(), path);
+        Assert.Equal(path, SecretShapes.RedactOutput(path));
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == expected);
+        Assert.Equal(2, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual([expected]));
+
+        string partlyEscaped = setup[..60] + @"\x41" + setup[60..];
+        Assert.True(SecretShapes.RedactOutput($"error: {path}; {partlyEscaped}!") == "<secret>");
+        string fragment = setup[50..62];
+        Assert.True(SecretShapes.RedactOutput($"error: {path}; {fragment}!",
+            containsProvision: text => SecretShapes.ContainsProvisionFragment(text, setup)) == "<secret>");
+    }
+
     [Fact]
     public void EveryTwelveCharacterWindowIsWithheldWhileElevenCharactersAlonePass()
     {

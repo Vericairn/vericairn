@@ -32,7 +32,7 @@ public sealed class SupportBundleTests
         File.WriteAllLines(log, [
             "2026-11-01T10:00:00Z served a status read",
             $"2026-11-01T10:00:01Z error: refused a request with {Token} for {Path.Combine(estate.Root, "records", "x.json")}",
-            "2026-11-01T10:00:02Z failed to open /Users/someone/Library/estate and C:\\Users\\someone\\estate",
+            $@"2026-11-01T10:00:02Z failed to open /Users/someone/Library/estate and C:\Users\someone\records with {Token}",
         ]);
         string output = Path.Combine(scratch, "bundle.json");
         try
@@ -50,11 +50,12 @@ public sealed class SupportBundleTests
             Assert.Equal(1, (int?)json["estate"]!["workOrders"]!["planned"]);
             Assert.Equal("embedded", (string?)json["estate"]!["runtime"]);
             string errors = string.Join("\n", json["recentErrors"]!.AsArray().Select(line => (string?)line));
-            Assert.Contains("<secret>", errors, StringComparison.Ordinal);
-            Assert.Contains("<path>", errors, StringComparison.Ordinal);
+            Assert.Contains("refused a request with <secret> for ", errors, StringComparison.Ordinal);
             Assert.DoesNotContain("served a status read", errors, StringComparison.Ordinal);
-            Assert.True((int?)json["redacted"]!["secrets"] >= 1);
-            Assert.True((int?)json["redacted"]!["paths"] >= 3);
+            Assert.DoesNotContain(estate.Root, errors, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("failed to open <path> and <path> with <secret>", errors, StringComparison.Ordinal);
+            Assert.True((int?)json["redacted"]!["secrets"] >= 2);
+            Assert.True((int?)json["redacted"]!["paths"] >= 3, json["redacted"]!.ToJsonString());
         }
         finally { CliHarness.Delete(scratch); }
     }
@@ -176,23 +177,40 @@ public sealed class SupportBundleTests
     [Fact]
     public void TheRedactorRemovesWhatTheEstateCheckCallsSecretAndNamesKnownDirectories()
     {
-        string home = Path.Combine(Path.GetTempPath(), "redactor-home-" + Guid.NewGuid().ToString("N"));
-        var redactor = new SupportBundle.Redactor([(home, "<home>")]);
+        string temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        string home = Path.Combine(temp, "redactor-home-" + Guid.NewGuid().ToString("N"));
+        var redactor = new SupportBundle.Redactor([(home, "<home>"), (temp, "<temp>")]);
         JsonNode redacted = redactor.Redact(new JsonObject
         {
             ["token"] = "anything at all",
-            ["note"] = $"key {"AKIA" + "0123456789ABCDEF"} in {Path.Combine(home, "a", "b")} and /home/someone/x and /tmp/y and /var/folders/ab/c",
+            ["note"] = $"key {"AKIA" + "0123456789ABCDEF"} in {Path.Combine(home, "a", "b")} and {Path.Combine(temp, "reports")} and /home/someone/x and /tmp/y and /var/folders/ab/c",
             ["nested"] = new JsonArray("-----BEGIN " + "RSA PRIVATE KEY-----", 3),
         })!;
         Assert.Equal("<secret>", (string?)redacted["token"]);
         string note = (string?)redacted["note"] ?? string.Empty;
         Assert.DoesNotContain("AKIA", note, StringComparison.Ordinal);
         Assert.Contains("<home>", note, StringComparison.Ordinal);
+        Assert.Contains("<temp>", note, StringComparison.Ordinal);
         Assert.DoesNotContain("/home/someone", note, StringComparison.Ordinal);
         Assert.DoesNotContain("/tmp/y", note, StringComparison.Ordinal);
         Assert.DoesNotContain("/var/folders", note, StringComparison.Ordinal);
         Assert.Equal("<secret>", (string?)redacted["nested"]![0]);
         Assert.Equal(3, (int?)redacted["nested"]![1]);
         Assert.Equal(3, redactor.Secrets);
+    }
+
+    [Fact]
+    public void WindowsHomeAndTempAreNamedOnTheSameLineAsACredential()
+    {
+        const string home = @"C:\Users\runneradmin";
+        const string temp = home + @"\AppData\Local\Temp";
+        string directory = new('a', 32);
+        var redactor = new SupportBundle.Redactor([(temp, "<temp>"), (home, "<home>")]);
+
+        string result = redactor.Text($@"error: {Token} in {home}\records and {temp}\{directory}\a\b");
+
+        Assert.Equal($@"error: <secret> in <home>\records and <temp>\{directory}\a\b", result);
+        Assert.Equal(1, redactor.Secrets);
+        Assert.Equal(2, redactor.Paths);
     }
 }

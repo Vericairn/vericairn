@@ -52,11 +52,10 @@ internal static partial class SecretShapes
 
     private static string RedactOutput(string text, string? normalized, string? compact, string replacement, out int secrets, Func<string, bool>? containsProvision)
     {
-        if (compact is null || (normalized is not null && UnresolvedTerminal().IsMatch(normalized))
+        if (normalized is null || compact is null || UnresolvedTerminal().IsMatch(normalized)
             || (compact.Contains(ClaudeSetupStem, StringComparison.Ordinal)
-            && (normalized != text || OutputControls().IsMatch(text) || HasSeparatedSetupTail(text)
-                || compact.AsSpan().Count(ClaudeSetupStem) > ClaudeSetupToken().Count(text)))
-            || (normalized is not null && normalized != text && Secret().IsMatch(normalized)))
+            && (OutputControls().IsMatch(text) || HasSeparatedSetupTail(normalized)
+                || compact.AsSpan().Count(ClaudeSetupStem) > ClaudeSetupToken().Count(text))))
         {
             // Raw offsets are ambiguous after decoding or joining fragments. Withhold the entire text in that case.
             secrets = 1;
@@ -64,8 +63,13 @@ internal static partial class SecretShapes
         }
 
         int count = 0;
-        string safe = Secret().Replace(text, _ => { count++; return replacement; });
-        if (HasProvision(safe, normalized != text ? normalized : null, containsProvision))
+        Regex credentials = Secret();
+        string safe = credentials.Replace(text, _ => { count++; return replacement; });
+        // A path separator can look like an escape. Withhold the whole text only if decoding uncovers a credential
+        // the raw replacements did not fully cover, such as a token whose escaped suffix extends the raw match.
+        if ((normalized != text && credentials.IsMatch(normalized)
+            && (count == 0 || NormalizeOutput(safe) != credentials.Replace(normalized, _ => replacement)))
+            || HasProvision(safe, normalized != text ? normalized : null, containsProvision))
         {
             secrets = 1;
             return replacement;
