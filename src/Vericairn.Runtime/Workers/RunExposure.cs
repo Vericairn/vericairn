@@ -28,6 +28,10 @@ internal sealed class RunExposure
 
     public string? InstructionReviewUnavailable { get; set; }
 
+    internal const string LegacyInstructionReviewRemedy = "Preview with vericairn run reconcile --settled --check, then reconcile the settled runs with vericairn run reconcile --settled using an admitted presence-required device. After reconciliation, record a new review of the named bytes.";
+
+    internal string? InstructionReviewOriginProblem { get; set; }
+
     public bool HasInstructionRefusal => instructionInventoryProblem is not null || instructionsUnreviewed;
 
     public bool ProbeCanResolveRestriction { get; set; }
@@ -58,7 +62,7 @@ internal sealed class RunExposure
         if (instructionInventoryProblem is not null)
             reason += "Run admission needs a complete repository instruction inventory. " + instructionInventoryProblem + " ";
         if (instructionsUnreviewed)
-            reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " ";
+            reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " " + InstructionReviewOriginProblem;
         string message = reason + (includeFacts ? DescribeFacts() : "") + (combined ? " " + Remedies : "");
         return new Problem(code, includeFacts ? message : message.Trim(), includeFacts ? Findings(code) : []);
     }
@@ -90,21 +94,32 @@ internal sealed class RunExposure
         ListedDevices = Reads && !confinedCustody ? MachineDevices : [];
     }
 
+    internal string[] PriorReconciliations { get; set; } = [];
+
     public string? RunDevice { get; set; }
 
     public IReadOnlyList<string> Labels { get; set; } = [];
 
-    public JsonObject Document => new()
+    public JsonObject Document
     {
-        ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
-        ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
-        ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
-        ["machineDevices"] = JsonSerializer.SerializeToNode(MachineDevices, ProtocolJson.Options),
-        ["workspaceBase"] = WorkspaceBase,
-        ["runDevice"] = RunDevice,
-        ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
-        ["verdict"] = PreviewRefusal?.Code ?? "pass",
-    };
+        get
+        {
+            var document = new JsonObject
+            {
+                ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
+                ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
+                ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
+                ["machineDevices"] = JsonSerializer.SerializeToNode(MachineDevices, ProtocolJson.Options),
+                ["workspaceBase"] = WorkspaceBase,
+                ["runDevice"] = RunDevice,
+                ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
+                ["verdict"] = PreviewRefusal?.Code ?? "pass",
+            };
+            if (PriorReconciliations.Length > 0)
+                document["priorReconciliations"] = JsonSerializer.SerializeToNode(PriorReconciliations, ProtocolJson.Options);
+            return document;
+        }
+    }
 
     internal JsonObject Card(string verdict, int? offset)
     {

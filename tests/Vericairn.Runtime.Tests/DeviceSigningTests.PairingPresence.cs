@@ -8,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub.Releases;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -87,6 +88,61 @@ public sealed partial class DeviceSigningTests
         RecordAuthor.Write(estate.Root, invalidRotation);
         Assert.Contains(estate.Load().Findings, finding => finding.Code == "device.presence-verification" && finding.Location == invalidRotation.Envelope.ExpectedPath);
         Assert.Equal("declared", Assert.Single(service.Devices(), device => device.Id == record.Id).Presence);
+    }
+
+    [Fact]
+    public void AVerifiedAndroidPresenceReviewSettlesAndClosesTheInstructionUpgrade()
+    {
+        SyntheticAndroidAttestation.RequireNativeTrust();
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        const string text = "Read the exact instructions.\n";
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", text);
+        using var release = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(release);
+        EstateService service = run.Service;
+        service.Providers.VericairnReleases = new GitHubReleaseSource(client);
+        service.DependencyBuild = release.Build;
+        service.DependencyPlatform = "linux-x64";
+        var (upgrade, problem) = service.Upgrade(new("0.9.5", run.Estate.OperatorId, false) { OneWay = true });
+        Assert.Null(problem);
+        Assert.True(upgrade!.Applied);
+        RecordEnvelope request = Assert.Single(service.Session.Load().OfType("operator-request"));
+
+        using var attestation = new SyntheticAndroidAttestation();
+        service.PairingAttestation = attestation.Verifier();
+        PairingAuthority authority = Authority(run.Estate, service);
+        PairingPlan plan = service.PairingPlan(run.Estate.OperatorId, presence: true);
+        using ECDsa requestKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa presenceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        PairingDevice requester = Device(requestKey, "android", DeviceKeyStores.AndroidKeystoreKind, "none");
+        PairingDevice presence = Device(presenceKey, "android", DeviceKeyStores.AndroidKeystoreKind, "required") with
+        {
+            AndroidAttestation = attestation.Issue(presenceKey.ExportSubjectPublicKeyInfo(), Base64Url.DecodeFromChars(plan.RuntimeNonce)),
+        };
+        var paired = service.PairDevice(plan, Profiles, requester, Sign(plan, plan.Record, requester, requestKey), authority,
+            "Pair a phone for instruction review.", presence, Sign(plan, plan.PresenceRecord!, presence, presenceKey));
+        RunEstate.Ok(paired.Device);
+        RunEstate.Ok(paired.PresenceDevice!);
+
+        RecordEnvelope repository = service.Session.Load().ById[run.Resource];
+        var review = new NewRecordRequest("review", run.Estate.OperatorId, RunEstate.Json($$"""
+            {"independence":"self","outcome":"pass","summary":"Read the exact instructions.","findings":[],
+             "files":[{"path":"AGENTS.md","hash":"{{RepositoryInstructionAdmissionTests.Hash(text)}}","commit":"{{commit}}"}]}
+            """), $"resource:{repository.Id}:{repository.ComputedHash}");
+        using (service.ForDeviceRequest(plan.Record, requester.PublicKey))
+        {
+            RecordPrepareResponse prepared = service.PrepareRecord(review);
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            RecordPrepared record = Assert.IsType<RecordPrepared>(prepared.Prepared);
+            string signature = Base64Url.EncodeToString(presenceKey.SignHash(
+                RecordSigning.Digest(record.Hash), DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+            RunEstate.Ok(service.NewSignedRecord(new(record.Plan, signature) { Device = plan.PresenceRecord }));
+        }
+
+        EstateModel model = service.Session.Load();
+        Assert.True(InstructionReviewUpgrade.Settled(model, request));
+        RunEstate.Ok(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)));
+        Assert.Single(OperatorRequests.Closures(service.Session.Load(), request));
     }
 
     [Fact]

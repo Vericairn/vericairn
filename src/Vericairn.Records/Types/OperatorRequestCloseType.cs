@@ -65,9 +65,11 @@ public sealed class OperatorRequestCloseType : IRecordType
         if (!direct && (context.Principal(context.Record.By) is not { } agent || EstateModel.BodyString(agent, "kind") != "agent"))
             context.Error("operator-request.author", "Only the addressed operator or an agent citing that operator's words records a close.");
         OperatorRequestRules.Closure(context);
+        // The storing runtime checks observed origin. Readers can validate the operator's exact closure without its local receipts.
         if (outcome == "done" && request is not null && InstructionReviewUpgrade.IsRequest(request)
-            && !InstructionReviewUpgrade.Settled(context.Model, request, context.Record))
-            context.Error("operator-request.instructions", "The upgrade instruction inventory must be complete and every listed file needs its exact review before marking the request done.");
+            && !InstructionReviewUpgrade.Settled(context.Model, request, context.Record,
+                review => RepositoryInstructionReview.HasReviewForCheck(context.Model, review)))
+            context.Error("operator-request.instructions", InstructionReviewUpgrade.IncompleteMessage);
     }
 }
 

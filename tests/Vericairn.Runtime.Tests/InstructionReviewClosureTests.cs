@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Vericairn.Protocol;
+using Vericairn.Providers.GitHub.Releases;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
+
+namespace Vericairn.Runtime.Tests;
+
+[Collection("upgrade")]
+public sealed class InstructionReviewClosureTests
+{
+    private const string Instruction = "Read the fixture instructions before making changes.\n";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AReviewedUpgradeCanCloseOnEitherSideOfARun(bool closeFirst)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(presence.DeviceId, "macos-secure-enclave")], []);
+        try
+        {
+            presence.Write(run, Review(run, commit));
+            if (closeFirst) Close(run, service, request);
+            RunResponse started = Start(run, "reviewed");
+            Assert.True(started.Ok, started.Message);
+            Assert.Equal("observed-success", run.Settled(started.Run).Status);
+            if (!closeFirst) Close(run, service, request);
+
+            EstateModel model = run.Estate.Load();
+            Assert.False(model.Findings.HasErrors);
+            Assert.Single(OperatorRequests.Closures(model, request));
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
+    public void AnUpgradeWithAnEarlierRunCanCloseAfterBatchReconciliation()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 2);
+        RunResponse started = Start(run, "legacy");
+        Assert.True(started.Ok, started.Message);
+        Assert.Equal("observed-success", run.Settled(started.Run).Status);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        RecordEnvelope request = Upgrade(run, Wire(run, fixture, client));
+        run.Reopen();
+        EstateService service = Wire(run, fixture, client);
+
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        presence.Write(run, Review(run, commit));
+        Assert.False(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)).Ok);
+        RunResponse blocked = Start(run, "blocked-legacy-review");
+        Assert.Equal("operation.exposure", blocked.Problem?.Code);
+        Assert.Contains(started.Run, blocked.Message, StringComparison.Ordinal);
+        Assert.Contains("did not record a device inventory", blocked.Message, StringComparison.Ordinal);
+        Assert.Contains("run reconcile --settled --check", blocked.Message, StringComparison.Ordinal);
+
+        Reconcile(run, service, presence, started.Run);
+        Assert.Empty(service.RunReconcile(new()).Runs);
+        Assert.False(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)).Ok);
+
+        presence.Write(run, Review(run, commit));
+        Close(run, service, request);
+        RunResponse later = Start(run, "after-upgrade");
+        Assert.True(later.Ok, later.Message);
+        Assert.Equal("observed-success", run.Settled(later.Run).Status);
+    }
+
+    [Fact]
+    public void AReaderWithoutWriteReceiptsCanReadAClosedUpgrade()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(presence.DeviceId, "macos-secure-enclave")], []);
+        try
+        {
+            // A run on the same machine before these instructions were added has no handoff to the review.
+            string parent = RunEstate.Git(run.Clone, "rev-parse", commit + "^");
+            RunEstate.Git(run.Clone, "checkout", "--detach", parent);
+            RunResponse earlier = Start(run, "before-review");
+            Assert.True(earlier.Ok, earlier.Message);
+            Assert.Equal("observed-success", run.Settled(earlier.Run).Status);
+            RunEstate.Git(run.Clone, "checkout", "--detach", commit);
+
+            presence.Write(run, Review(run, commit));
+            // Close the earlier run with a different, unlisted device first, then write a fresh review.
+            Assert.False(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)).Ok);
+            using var unlisted = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+            Reconcile(run, service, unlisted, earlier.Run);
+            string review = presence.Write(run, Review(run, commit));
+            Close(run, service, request);
+
+            EstateModel local = run.Estate.Load();
+            string receipts = ExposureReceiptFiles.DirectoryFor(VericairnHome.Path(), local.Manifest!.Estate);
+            string hidden = receipts + ".parked";
+            Directory.Move(receipts, hidden);
+            try
+            {
+                EstateModel reader = run.Estate.Load();
+                Assert.False(reader.Findings.HasErrors);
+                Assert.Single(OperatorRequests.Closures(reader, request));
+                Assert.Empty(OperatorRequests.Open(reader));
+                Assert.DoesNotContain(EstateChecks.Run(reader), finding => finding.Code == "instructions.repository");
+                Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(reader).CanCut(reader.ById[review]));
+            }
+            finally { Directory.Move(hidden, receipts); }
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    private static void Reconcile(RunEstate run, EstateService service, RunExposureJourneyTests.PresenceDevice presence, string runId)
+    {
+        RunReconcileResponse preview = service.RunReconcile(new());
+        RunReconcileItem legacy = Assert.Single(preview.Runs);
+        Assert.Equal(runId, legacy.Run);
+        string requester = EstateModel.BodyString(run.Estate.Load().ById[run.OperatorDevice], "publicKey")!;
+        using (service.ForDeviceRequest(run.OperatorDevice, requester))
+        {
+            RunReconcileResponse prepared = service.RunReconcile(new(preview.By, [legacy.Settlement]) { PresenceDevice = presence.DeviceId });
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
+            string signature = presence.Sign(RecordSigning.Digest(plan.Hash)).Signature;
+            RunEstate.Ok(service.NewSignedRecord(new(plan.Plan, signature) { Device = presence.DeviceId }));
+        }
+    }
+
+    private static NewRecordRequest Review(RunEstate run, string commit)
+    {
+        var resource = run.Estate.Load().ById[run.Resource];
+        return new("review", run.Estate.OperatorId, RunEstate.Json($$"""
+            {"independence":"self","outcome":"pass","summary":"Read the exact instructions.","findings":[],
+             "files":[{"path":"AGENTS.md","hash":"{{RepositoryInstructionAdmissionTests.Hash(Instruction)}}","commit":"{{commit}}"}]}
+            """), $"resource:{resource.Id}:{resource.ComputedHash}");
+    }
+
+    private static RunResponse Start(RunEstate run, string name)
+    {
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        try { return run.Start("generic", "generic", run.Report(name), branch: "work/" + name); }
+        finally { restore(); }
+    }
+
+    private static RecordEnvelope Upgrade(RunEstate run, EstateService service)
+    {
+        var (plan, problem) = service.Upgrade(new("0.9.5", run.Estate.OperatorId, false) { OneWay = true });
+        Assert.Null(problem);
+        Assert.True(plan!.Applied);
+        return Assert.Single(run.Estate.Load().OfType("operator-request"));
+    }
+
+    private static void Close(RunEstate run, EstateService service, RecordEnvelope request)
+    {
+        WriteOutcome closed = service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash));
+        Assert.True(closed.Ok, closed.Problem?.Message + " " + string.Join(" ", closed.Problem?.Findings.Select(f => f.Message) ?? []));
+    }
+
+    private static EstateService Wire(RunEstate run, PublishedReleaseFixture fixture, HttpClient client)
+    {
+        EstateService service = run.Service;
+        service.Providers.VericairnReleases = new GitHubReleaseSource(client);
+        service.DependencyBuild = fixture.Build;
+        service.DependencyPlatform = "linux-x64";
+        return service;
+    }
+}

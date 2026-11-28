@@ -154,7 +154,7 @@ internal sealed partial class RunAdmissionService
             else if (UsesDefaultInstructionCheck(workspace))
                 exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckPreparedInstructions));
             else
-                CheckInstructions(model, resource, history, exposure, origins.CanCut);
+                CheckInstructions(model, resource, history, exposure, origins);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)
@@ -169,6 +169,7 @@ internal sealed partial class RunAdmissionService
 
         bool confinedCustody = confinement?.BlocksSigning(shellless) == true;
         exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinedCustody);
+        exposure.PriorReconciliations = origins.ReconciliationsBy(exposure.MachineDevices);
 
         return exposure;
     }

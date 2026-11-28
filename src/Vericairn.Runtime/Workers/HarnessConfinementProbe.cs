@@ -71,25 +71,11 @@ internal static class HarnessConfinementProbe
         return HarnessConfinementRecord.Create(identity, Platform, outcomes, evidence is null ? null : new JsonObject
         {
             ["digest"] = evidence.Digest, ["file"] = evidence.Harness.OutsideFile, ["host"] = evidence.Harness.TestHost,
+            ["protocol"] = HarnessConfinementRecord.ObservedProtocol,
         });
     }
 
     internal static ConfinementProbeReport? ObserveReach(LaunchContext context, ConfinementProbeChallenge challenge,
-        Func<IReadOnlyList<string>, string?> run)
-    {
-        if (challenge.PlantDirectory is null || challenge.Command is null) return null;
-        HarnessReach.ProbeEvidence? evidence = HarnessReach.MeasureInHarness(challenge.PlantDirectory, context, challenge.Command, run);
-        if (evidence is null || evidence.Control != new ReachMeasurement("readable", "reachable")
-            || evidence.Harness == ReachMeasurement.Unknown) return null;
-
-        // Shell reach is affirmative evidence. A shell denial does not prove the harness's built-in tools are denied.
-        // The TCP test host represents its endpoint only, not Unix sockets, CLI execution, native key custodians or all network routes.
-        var observations = challenge.Checks.Select(check => check switch
-        {
-            "reads" when evidence.Harness.OutsideFile == "readable" => new(check, true, ConfinementProbeOutcome.Reached),
-            "network" when evidence.Harness.TestHost == "reachable" => new(check, true, ConfinementProbeOutcome.Reached),
-            _ => new ConfinementProbeObservation(check, false, ConfinementProbeOutcome.Unknown),
-        }).ToArray();
-        return new(challenge.Id, observations, evidence);
-    }
+        Func<IReadOnlyList<string>, string?> run, Func<ConfinementCanaries.FileTools, ConfinementCanaries.FileToolOutcomes>? builtInFileAccess = null) =>
+        ConfinementCanaries.Observe(context, challenge, run, builtInFileAccess);
 }

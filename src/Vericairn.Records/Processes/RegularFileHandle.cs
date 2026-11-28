@@ -49,6 +49,27 @@ internal static class RegularFileHandle
             ? BitConverter.ToUInt32(status, 20) : BitConverter.ToUInt64(status, 16);
     }
 
+    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
+    {
+        bool windows = OperatingSystem.IsWindows();
+        byte[] left = new byte[windows ? 24 : 256];
+        byte[] right = new byte[left.Length];
+        if (windows)
+        {
+            // FILE_ID_INFO includes the volume serial number and the 128-bit file id.
+            if (!GetFileInformationByHandleEx(first, 18, left, left.Length)
+                || !GetFileInformationByHandleEx(second, 18, right, right.Length))
+                throw new IOException("The observed file's identity is unavailable.");
+            return left.AsSpan().SequenceEqual(right);
+        }
+
+        if (fstat(first, left) != 0 || fstat(second, right) != 0)
+            throw new IOException("The observed file's identity is unavailable.");
+        int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
+        return left.AsSpan(0, deviceBytes).SequenceEqual(right.AsSpan(0, deviceBytes))
+            && left.AsSpan(8, 8).SequenceEqual(right.AsSpan(8, 8));
+    }
+
     private static bool HasSingleWindowsLink(SafeFileHandle handle)
     {
         byte[] status = new byte[24]; // FILE_STANDARD_INFO

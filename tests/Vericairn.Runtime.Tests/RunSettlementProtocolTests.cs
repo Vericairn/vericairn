@@ -65,11 +65,17 @@ public sealed class RunSettlementProtocolTests
         Assert.Equal("#/components/schemas/RunReconcileResponse", operation.GetProperty("responses").GetProperty("200")
             .GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
 
+        foreach (Type contract in new[] { typeof(RunReconcileRequest), typeof(RunReconcileItem), typeof(RunReconcileResponse) })
+            Assert.Equal(contract.GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).Order(),
+                openApi.RootElement.GetProperty("components").GetProperty("schemas").GetProperty(contract.Name).GetProperty("properties").EnumerateObject().Select(p => p.Name).Order());
+
         using var handler = new ReconcileHandler();
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
         using var client = new VericairnClient(http);
         RunReconcileResponse preview = client.RunReconcile(new());
         Assert.Null(preview.Written);
+        Assert.Equal("gone", Assert.Single(preview.Runs).Liveness);
+        Assert.Equal(2, preview.OpenRuns);
         var bound = new CancellationBoundApi(client, TestContext.Current.CancellationToken);
         RunReconcileResponse result = await bound.RunReconcileAsync(new(preview.By, [Assert.Single(preview.Runs).Settlement]),
             TestContext.Current.CancellationToken);
@@ -160,8 +166,8 @@ public sealed class RunSettlementProtocolTests
             var body = await request.Content!.ReadFromJsonAsync<RunReconcileRequest>(ProtocolJson.Options, cancellationToken);
             string pin = "operation:run@" + "sha256:" + new string('a', 64);
             if (body!.Settlements is not null) Assert.Equal(pin, Assert.Single(body.Settlements));
-            RunReconcileResponse response = new("person", [new("run", "observed-success", pin, "2026-11-01T00:00:00Z", "Exit 0.")],
-                body.Settlements is null ? null : new("observation.json", "observation", "sha256:" + new string('b', 64)));
+            RunReconcileResponse response = new("person", [new("run", "observed-success", pin, "2026-11-01T00:00:00Z", "Exit 0.") { Liveness = "gone" }],
+                body.Settlements is null ? null : new("observation.json", "observation", "sha256:" + new string('b', 64))) { OpenRuns = 2 };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(response, options: ProtocolJson.Options) };
         }
     }

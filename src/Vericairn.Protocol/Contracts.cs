@@ -892,7 +892,7 @@ public sealed record RunSettleRequest(string By)
 /// <param name="Problem">Why no settlement was written.</param>
 public sealed record RunSettleResponse(string Run, string Status, string Message, bool Ok, RecordWritten? Operation = null, Problem? Problem = null);
 
-/// <summary>List settled open reading runs, or reconcile the complete list at its exact settlement pins.</summary>
+/// <summary>List settled open unconfined runs, or reconcile the complete list at its exact settlement pins.</summary>
 /// <param name="By">The person acting, or the root operator when omitted.</param>
 /// <param name="Settlements">Omit to preview. To reconcile, supply every exact settlement pin from that preview.</param>
 public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string>? Settlements = null)
@@ -901,7 +901,7 @@ public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string
     public string? PresenceDevice { get; init; }
 }
 
-/// <summary>A settled run with an open reading interval and its recorded exit observation.</summary>
+/// <summary>A settled, unconfined run with an open interval and its recorded exit observation.</summary>
 /// <param name="Run">The run's original id.</param>
 /// <param name="Status">The current terminal status.</param>
 /// <param name="Settlement">The exact operation revision pin.</param>
@@ -909,8 +909,11 @@ public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string
 /// <param name="Observation">The settlement's recorded observation.</param>
 public sealed record RunReconcileItem(string Run, string Status, string Settlement, string? ObservedAt, string? Observation)
 {
-    /// <summary>The supervising principal that recorded the exit observation.</summary>
+    /// <summary>The principal that wrote the exit observation.</summary>
     public string? ObservedBy { get; init; }
+
+    /// <summary>The runtime's process-boundary liveness check for this entry.</summary>
+    public string? Liveness { get; init; }
 }
 
 /// <summary>The preview or batch reconciliation result.</summary>
@@ -920,6 +923,9 @@ public sealed record RunReconcileItem(string Run, string Status, string Settleme
 /// <param name="Problem">The reason the request was refused or could not finish.</param>
 public sealed record RunReconcileResponse(string? By, IReadOnlyList<RunReconcileItem> Runs, RecordWritten? Written = null, Problem? Problem = null)
 {
+    /// <summary>The number of open unconfined runs, including those whose process boundary could not be observed gone.</summary>
+    public int OpenRuns { get; init; }
+
     /// <summary>The exact observation a paired presence device can sign through the signed-record route.</summary>
     public RecordPrepared? Prepared { get; init; }
 

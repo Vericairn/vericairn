@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub.Releases;
 using Vericairn.Records.Estate;
@@ -15,16 +16,20 @@ public sealed class InstructionReviewUpgradeRecoveryTests
 {
     private const string Release = "0.9.5";
 
-    [Fact]
-    public void InitialUpgradeReturnsTheInstructionRequestSigningRefusal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InitialUpgradeReturnsTheInstructionRequestSigningRefusal(bool hasInstructions)
     {
-        using var run = new RunEstate(recordFormat: 3);
-        RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", "Review the submission locally.\n");
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        if (hasInstructions)
+            RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", "Review the submission locally.\n");
         using var published = new PublishedReleaseFixture(Release);
         using var client = new HttpClient(published);
         Configure(run.Service, published, client);
 
-        var (plan, problem) = run.Service.Upgrade(new(Release, run.Estate.OperatorId, false) { OneWay = true });
+        var upgrade = new UpgradeRequest(Release, run.Estate.OperatorId, false) { OneWay = true };
+        var (plan, problem) = RunEstate.WithFixtureKeysOffWorker(() => run.Service.Upgrade(upgrade), run.OperatorDevice);
 
         Assert.Null(plan);
         AssertSigningRefusal(problem, run.Estate.OperatorId);
@@ -32,10 +37,20 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         Assert.Null(model.Manifest!.Release);
         Assert.Empty(model.OfType("migration"));
         Assert.Empty(model.OfType("operator-request"));
+
+        var (applied, retryProblem) = run.Service.Upgrade(upgrade);
+        Assert.Null(retryProblem);
+        Assert.True(applied!.Applied);
+        model = run.Estate.Load();
+        RecordEnvelope request = Assert.Single(model.OfType("operator-request"));
+        Assert.True(SignatureChecks.IsAuthentic(model, request));
+        Assert.Equal(!hasInstructions, InstructionReviewUpgrade.Settled(model, request));
     }
 
-    [Fact]
-    public void ResumeRequiresTheMigrationAuthorsKeyAndWritesOneSignedRequestWithIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResumeRequiresTheMigrationAuthorsKeyAndWritesOneSignedRequestWithIt(bool proposedUnsignedRequest)
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
         RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", "Review the submission locally.\n");
@@ -59,6 +74,29 @@ public sealed class InstructionReviewUpgradeRecoveryTests
 
         run.Reopen();
         Configure(run.Service, published, client);
+        if (proposedUnsignedRequest)
+        {
+            string empty = InstructionReviewUpgrade.EmptyText;
+            JsonElement body = JsonSerializer.SerializeToElement(new
+            {
+                to = run.Estate.OperatorId,
+                askedBy = migration.By,
+                action = "Review repository instruction files.",
+                why = "Record the instruction inventory.",
+                recommendation = "Check the committed inventory.",
+                consequence = "Runs wait for file reviews.",
+                kind = "action",
+                destination = InstructionReviewUpgrade.Destination,
+                content = new[] { new { kind = "text", hash = RepositoryInstructionAdmissionTests.Hash(empty), text = empty } },
+            });
+            WriteOutcome written = RunEstate.WithFixtureKeysOffWorker(() =>
+                run.Service.NewRecord(new("operator-request", migration.By, body,
+                    $"migration:{migration.Id}:{migration.ComputedHash}")), run.OperatorDevice);
+            Assert.False(written.Ok);
+            Assert.Contains(written.Problem!.Findings, finding => finding.Code == "signature.required");
+            Assert.Empty(run.Estate.Load().OfType("operator-request"));
+        }
+
         var resume = new UpgradeRequest(Release, run.Estate.BuilderId, false) { OneWay = true };
         var (refused, problem) = RunEstate.WithFixtureKeysOffWorker(() => run.Service.Upgrade(resume), run.OperatorDevice);
         Assert.Null(refused);

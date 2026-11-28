@@ -20,6 +20,11 @@ internal enum ProcessOutcome
 
 internal sealed record ProcessResult(ProcessOutcome Outcome, bool Started, int? ExitCode, string StandardOutput, string StandardError)
 {
+    internal bool LaunchDenied { get; init; }
+
+    internal static bool IsAccessDenied(Win32Exception error) => OperatingSystem.IsWindows()
+        ? error.NativeErrorCode == 5 : error.NativeErrorCode is 1 or 13;
+
     internal string Description => Outcome switch
     {
         ProcessOutcome.NotStarted => "could not be started",
@@ -63,6 +68,10 @@ internal static class BoundedProcess
         catch (RunLaunchException)
         {
             return new(ProcessOutcome.Failed, true, null, string.Empty, string.Empty);
+        }
+        catch (Win32Exception exception) when (ProcessResult.IsAccessDenied(exception))
+        {
+            return new(ProcessOutcome.NotStarted, false, null, string.Empty, string.Empty) { LaunchDenied = true };
         }
         catch (Exception exception) when (exception is Win32Exception or IOException or ProviderRefusedException)
         {

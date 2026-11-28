@@ -106,6 +106,8 @@ public sealed class EstateModel
     /// <summary>Reads an object of the estate by content hash, or null when it is not held: what checkpoint inventories are read through.</summary>
     internal Func<string, byte[]?>? ObjectReader { get; set; }
 
+    internal Authoring.AndroidKeyAttestation? AndroidAttestation { get; init; }
+
     /// <summary>
     /// From 0.9.4 (FIX-148): the loader's use of the signature tables while it judged this model, naming the tables and the context its
     /// verifications are counted in; null for a model judged outside a loader, which reads the process's tables uncounted.
