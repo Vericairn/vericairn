@@ -226,7 +226,8 @@ internal static partial class EstateFiles
         }
     }
 
-    private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read, bool exactCase = false)
+    private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read, bool exactCase = false,
+        Func<OpenedDirectory, string, T>? readLink = null)
     {
         string[] names = path.Split('/');
         if (!names.All(SafeEstateName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
@@ -252,7 +253,11 @@ internal static partial class EstateFiles
                 using OpenedDirectory child = parent.OpenDirectory(name);
                 return Descend(child, index + 1, relative + "/");
             }
-            catch (LinkRefusedException) { throw RefuseLink(parent, name, relative); }
+            catch (LinkRefusedException)
+            {
+                if (index == names.Length - 1 && readLink is not null) return readLink(parent, name);
+                throw RefuseLink(parent, name, relative);
+            }
             catch (NonRegularFileException) { throw RefuseType(relative); }
         }
     }

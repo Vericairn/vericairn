@@ -323,14 +323,21 @@ public sealed class ResultType : IRecordType
             return null;
         }
 
-        using FileStream? file = EstateFiles.TryOpen(context.Model.Root, relative, missingForDirectory: true);
-        if (file is null || location.EndsWith('/') || location.EndsWith("/.", StringComparison.Ordinal)) return null;
-
-        // A result names the exact bytes it produced. The path may legitimately change later (a manifest is re-pinned,
-        // a document is revised), so drift is reported as information; the CLI refuses a mismatch at authoring time.
-        if ((hash is not null && ContentHash.Sha256Stream(file) != hash) || (bytes is not null && file.Length != bytes.Value))
+        try
         {
-            context.Findings.Info("result.output-changed", output.Location, $"The file at {location} no longer has the hash or size this result recorded; the result names the bytes it produced, not the path's current content.");
+            using FileStream? file = EstateFiles.TryOpen(context.Model.Root, relative, missingForDirectory: true);
+            if (file is null || location.EndsWith('/') || location.EndsWith("/.", StringComparison.Ordinal)) return null;
+
+            // A result names the exact bytes it produced. The path may legitimately change later (a manifest is re-pinned,
+            // a document is revised), so drift is reported as information; the CLI refuses a mismatch at authoring time.
+            if ((hash is not null && ContentHash.Sha256Stream(file) != hash) || (bytes is not null && file.Length != bytes.Value))
+            {
+                context.Findings.Info("result.output-changed", output.Location, $"The file at {location} no longer has the hash or size this result recorded; the result names the bytes it produced, not the path's current content.");
+            }
+        }
+        catch (EstatePathRefusedException refused) when (EstateFiles.ReportInCloneLoadLink(context.Model.Root, refused, context.Findings))
+        {
+            // The linked path was reported without reading the bytes it names.
         }
 
         return null;

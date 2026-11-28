@@ -534,7 +534,7 @@ public sealed class EstateExportTests : IDisposable
         }
     }
 
-    private static void DirectoryLink(string name, string target)
+    internal static void DirectoryLink(string name, string target)
     {
         if (!OperatingSystem.IsWindows())
         {

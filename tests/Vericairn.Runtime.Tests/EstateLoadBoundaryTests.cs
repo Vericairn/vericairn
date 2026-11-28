@@ -62,6 +62,89 @@ public sealed class EstateLoadBoundaryTests
         AssertLoadRefusesReplacement(estate, location);
     }
 
+    [Theory]
+    [InlineData("docs/out.md", false)]
+    [InlineData("AGENTS.md", true)]
+    public void LoadReportsAnInCloneResultLink(string location, bool absolute)
+    {
+        using var fixture = new PolicyFixture();
+        TestEstate estate = fixture.Estate;
+        const string target = "docs/real.md";
+        estate.WriteFile(target, "Original output.");
+        RecordEnvelope attempt = Attempt(estate);
+        string targetPath = Path.Combine(estate.Root, target);
+        var output = new JsonObject { ["name"] = "output", ["hash"] = ContentHash.Sha256File(targetPath), ["location"] = location };
+        RecordEnvelope result = fixture.Add("result", Result(output), builder: true, subject: attempt.Reference);
+        // A relative chain exercises parent components without making the hashing reader follow either link.
+        if (!absolute)
+        {
+            Directory.CreateDirectory(Path.Combine(estate.Root, "docs", "child"));
+            CreateFileLink(Path.Combine(estate.Root, "docs", "terminal.md"), "child/../real.md");
+        }
+        CreateFileLink(Path.Combine(estate.Root, location), absolute ? targetPath : "terminal.md");
+
+        using EstateSession session = EstateSession.Open(estate.Root, readOnly: true);
+        EstateModel loaded = session.Load();
+        Assert.Contains(result.Id, loaded.ById.Keys);
+        AssertLinkFinding(loaded, location);
+        Assert.DoesNotContain(loaded.Findings, finding => finding.Code == "result.output-changed");
+        EstatePathRefusedException refusal = Assert.Throws<EstatePathRefusedException>(() => EstateChecks.Run(loaded));
+        Assert.Contains(location, refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LoadReportsAnInCloneResultParentLink()
+    {
+        using var fixture = new PolicyFixture();
+        TestEstate estate = fixture.Estate;
+        estate.WriteFile("docs/real/out.md", "Original output.");
+        RecordEnvelope attempt = Attempt(estate);
+        var output = new JsonObject
+        {
+            ["name"] = "output", ["hash"] = ContentHash.Sha256File(Path.Combine(estate.Root, "docs", "real", "out.md")),
+            ["location"] = "docs/linked/out.md",
+        };
+        RecordEnvelope result = fixture.Add("result", Result(output), builder: true, subject: attempt.Reference);
+        string target = OperatingSystem.IsWindows() ? Path.Combine(estate.Root, "docs", "real") : "real";
+        EstateExportTests.DirectoryLink(Path.Combine(estate.Root, "docs", "linked"), target);
+
+        EstateModel loaded = estate.Load();
+        Assert.Contains(result.Id, loaded.ById.Keys);
+        AssertLinkFinding(loaded, "docs/linked");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoadReportsAnInCloneTemplateLink(bool definitionLink)
+    {
+        using var estate = new TestEstate(3);
+        TemplateDefinition definition = Install(estate, Contract(Section("answer")));
+        RecordEnvelope declaration = Declare(estate, definition);
+        const string content = "The complete section.\n";
+        estate.WriteFile("docs/example.md", Fill(TemplateSections.Skeleton(definition), definition, "answer", content));
+        RecordEnvelope attempt = Attempt(estate);
+        estate.Add("result", estate.BuilderId, Result(Output(declaration, "answer", content)).ToJsonString(), attempt.Reference);
+        string location = definitionLink ? "docs/templates/example-design-1.0.0.json" : "docs/example.md";
+        string link = Path.Combine(estate.Root, location);
+        string target = Path.Combine(estate.Root, "docs", "original.txt");
+        File.Move(link, target);
+        CreateFileLink(link, target);
+
+        using EstateSession session = EstateSession.Open(estate.Root, readOnly: true);
+        EstateModel loaded = session.Load();
+        Assert.Contains(declaration.Id, loaded.ById.Keys);
+        AssertLinkFinding(loaded, location);
+    }
+
+    private static void AssertLinkFinding(EstateModel model, string path)
+    {
+        Finding finding = Assert.Single(model.Findings, finding => finding.Code == "estate.link" && finding.Location == path);
+        Assert.Equal(Severity.Warning, finding.Severity);
+        Assert.DoesNotContain("real.md", finding.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("original.txt", finding.Message, StringComparison.Ordinal);
+    }
+
     internal static void AssertLoadRefusesReplacement(TestEstate estate, string location, bool readOnly = false, Action<EstateModel>? verify = null)
     {
         using EstateSession session = EstateSession.Open(estate.Root, readOnly);
