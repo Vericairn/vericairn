@@ -747,18 +747,19 @@ internal sealed partial class RunDispatchService(
 
     private void ObserveWritten(AgentRuns.Run run, JsonObject body)
     {
-        if (session.Manifest.RecordFormat < 3 || body["status"]?.GetValue<string>() is not ("observed-success" or "known-failure")
+        if (session.Manifest.RecordFormat < 3
+            || body["status"]?.GetValue<string>() is not ("observed-success" or "known-failure" or "canceled")
             || !run.InFlight) return;
         RunDirectory directory = WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id);
         try
         {
             ObservedMcpWrites.Observation observed = ObservedMcpWrites.Read(directory);
-            if (observed.Count > 0)
+            if (observed.Count > 0 || !observed.Complete)
                 body["writtenObserved"] = JsonSerializer.SerializeToNode(observed, ProtocolJson.Options);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // A missing write attribution never establishes an untainted origin.
+            body["writtenObserved"] = JsonSerializer.SerializeToNode(new ObservedMcpWrites.Observation(0, [], false), ProtocolJson.Options);
         }
 
         if (ObservedMcpWrites.HasRead(directory))
