@@ -806,9 +806,10 @@ On the estate's runtime, set `--mcp on --relay <https-origin> --mcp-gateway <dom
 `runtime configure`, restart, and read the assigned server name from `runtime status`. The name
 stays with this runtime's relay registration key. To obtain a certificate with TLS-ALPN-01, set
 `--mcp-gateway-acme <port>`, restart and run the ACME responder at that port on IPv4 loopback.
-During this step the responder receives the name's connections. To start serving OAuth clients,
+Public MCP is unavailable in ACME mode. The responder receives every connection for the name
+without an ALPN check. To resume serving OAuth clients,
 set `--mcp-gateway-acme off --public-endpoint <assigned-name:port>` with the owner's PEM
-certificate and key, and restart. The gateway setup omits `--public-bind`.
+certificate and key, and restart again. The gateway setup omits `--public-bind`.
 
 The gateway looks up the TLS server name and forwards the unchanged stream to the runtime's
 outbound connection. The runtime or its ACME responder terminates the client TLS connection.
