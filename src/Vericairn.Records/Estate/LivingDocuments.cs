@@ -193,6 +193,17 @@ public static class LivingDocuments
         var lines = new SortedSet<string>(StringComparer.Ordinal);
         foreach (string covered in paths)
         {
+            if (EstateFiles.IsProtected(covered))
+            {
+                bool found = EstateFiles.VisitFiles(root, covered, (relative, file) =>
+                {
+                    if (!relative.Split('/').Any(segment => segment is ".git" or ".vericairn"))
+                        lines.Add(Line(relative, SHA256.HashData(file)));
+                });
+                if (!found) lines.Add(covered + "\tabsent");
+                continue;
+            }
+
             string full = System.IO.Path.Combine(root, covered.Replace('/', System.IO.Path.DirectorySeparatorChar));
             if (File.Exists(full))
             {
@@ -392,7 +403,8 @@ public static class LivingDocuments
         }
 
         string file = System.IO.Path.Combine(model.Root, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-        byte[]? bytes = repository is null ? File.Exists(file) ? File.ReadAllBytes(file) : null : source!.Read(model, declaration, commit!);
+        byte[]? bytes = repository is not null ? source!.Read(model, declaration, commit!)
+            : EstateFiles.IsProtected(path) ? EstateFiles.TryReadAllBytes(model.Root, path) : File.Exists(file) ? File.ReadAllBytes(file) : null;
         string? currentHash;
         try
         {
@@ -456,12 +468,13 @@ public static class LivingDocuments
         try
         {
             string file = System.IO.Path.Combine(model.Root, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            string text = Encoding.UTF8.GetString(File.ReadAllBytes(file));
+            byte[] bytes = EstateFiles.IsProtected(path) ? EstateFiles.ReadAllBytes(model.Root, path) : File.ReadAllBytes(file);
+            string text = Encoding.UTF8.GetString(bytes);
             List<DocumentChecks.Outcome> failed = DocumentChecks.Run(model, declaration, text, path, model.Root, answered).Where(o => o.Result == "failed").ToList();
             return failed.Count == 0 ? null
                 : $"its declared {(failed.Count == 1 ? "check" : "checks")} failed on the bytes it pinned ({string.Join(" ", failed.Select(o => $"{o.Name}: {o.Summary}"))})";
         }
-        catch (Exception error) when (error is not OutOfMemoryException)
+        catch (Exception error) when (error is not (OutOfMemoryException or EstatePathRefusedException))
         {
             return "its declared checks could not run on the bytes it pinned";
         }
@@ -544,8 +557,9 @@ public static class LivingDocuments
         return byTime > 0 || (byTime == 0 && string.CompareOrdinal(a.Id, b.Id) > 0);
     }
 
-    private static string Line(string root, string file) =>
-        EstateLayout.Relative(root, file) + "\tsha256:" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
+    private static string Line(string root, string file) => Line(EstateLayout.Relative(root, file), SHA256.HashData(File.ReadAllBytes(file)));
+
+    private static string Line(string relative, byte[] digest) => relative + "\tsha256:" + Convert.ToHexStringLower(digest);
 
     private static bool Hidden(string root, string file) =>
         EstateLayout.Relative(root, file).Split('/').Any(segment => segment is ".git" or ".vericairn");

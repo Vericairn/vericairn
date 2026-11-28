@@ -47,6 +47,10 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
         try { return invocation.Invoke(action); }
+        catch (EstatePathRefusedException exception)
+        {
+            return Fail(exception.Message);
+        }
         finally { boundary = null; }
     }
 
@@ -388,7 +392,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     public static string VersionText() =>
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
-    public static bool IsEstate(string root) => File.Exists(Path.Combine(root, EstateLayout.ManifestPath));
+    public static bool IsEstate(string root) => EstateFiles.Exists(root, EstateLayout.ManifestPath);
 
     public static string NotAnEstate(string root) => $"{Path.GetFullPath(root)} is not an estate root (no {EstateLayout.ManifestPath}).";
 

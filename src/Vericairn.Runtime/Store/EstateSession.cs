@@ -340,14 +340,14 @@ public sealed class EstateSession : IDisposable
     /// connection's commit replace, so the caller holds the lock this session is used under; under the repository-synced profile it is
     /// <see cref="TreeStamp"/>. Neither refreshes the live cache or its metadata.
     /// </summary>
-    internal CanonicalStamp Stamp() => Profile == "repository-synced" ? TreeStamp() : new(Live.Snapshot().Generation, string.Empty, FileStamp(ManifestPath));
+    internal CanonicalStamp Stamp() => Profile == "repository-synced" ? TreeStamp() : new(Live.Snapshot().Generation, string.Empty, FileStamp(Root, EstateLayout.ManifestPath));
 
     /// <summary>
     /// The repository-synced profile's stamp, taken from the working tree alone, so without the live store or its lock: every record
     /// file's path, size and modification time, as the live store's sync compares them, and the manifest's. A tree changing while it is
     /// stamped gives a stamp equal to no other.
     /// </summary>
-    internal CanonicalStamp TreeStamp() => new(0, FilesStamp(Path.Combine(Root, EstateLayout.RecordsDirectory)), FileStamp(ManifestPath));
+    internal CanonicalStamp TreeStamp() => new(0, FilesStamp(Root), FileStamp(Root, EstateLayout.ManifestPath));
 
     /// <summary>The canonical record files as they are now, read as <see cref="Read"/> reads them; the caller holds this session's lock.</summary>
     internal IReadOnlyList<RecordFile> CanonicalFiles() => Profile == "repository-synced" ? EstateLoader.EnumerateRecordFiles(Root) : Live.Snapshot().Files;
@@ -355,24 +355,20 @@ public sealed class EstateSession : IDisposable
     /// <summary>What <see cref="Stamp"/> gives: the live store's snapshot generation, or a digest of the record files, and the manifest's size and time.</summary>
     internal readonly record struct CanonicalStamp(long Snapshot, string Files, string Manifest);
 
-    private string ManifestPath => Path.Combine(Root, EstateLayout.ManifestPath);
-
-    private static string FileStamp(string path)
+    private static string FileStamp(string root, string path)
     {
-        var file = new FileInfo(path);
-        return file.Exists ? file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + file.LastWriteTimeUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) : "absent";
+        using FileStream? file = EstateFiles.TryOpen(root, path);
+        return file is null ? "absent" : file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":"
+            + File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static string FilesStamp(string directory)
+    private static string FilesStamp(string root)
     {
         try
         {
-            if (!Directory.Exists(directory)) return "absent";
             var files = new List<(string Path, long Length, long Written)>();
-            foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories))
-            {
-                files.Add((file.FullName, file.Length, file.LastWriteTimeUtc.Ticks));
-            }
+            EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, file) =>
+                files.Add((path, file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks)));
 
             files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -388,7 +384,7 @@ public sealed class EstateSession : IDisposable
 
             return Convert.ToHexStringLower(digest.GetHashAndReset());
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             // A file removed or replaced while the tree was walked: the records are changing, so this stamp matches nothing.
             return "changing:" + Guid.NewGuid().ToString("N");
@@ -611,7 +607,7 @@ public sealed class EstateSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(record);
         return Profile == "repository-synced"
-            ? File.Exists(Path.Combine(Root, record.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
+            ? EstateFiles.Exists(Root, record.RelativePath)
             : Live.Has(record.RelativePath);
     }
 

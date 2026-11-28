@@ -11,6 +11,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Store;
+using static Vericairn.Records.Processes.RegularFileHandle;
 
 namespace Vericairn.Runtime.Portability;
 
@@ -42,12 +43,14 @@ public static class EstateExport
     internal const string ExecutableMode = "100755";
     internal const string RegularMode = "100644";
 
-    private static readonly string[] CopiedTopLevel = ["estate", "objects", "design", "docs", "README.md", "LICENSE", "bootstrap", "bootstrap.ps1", ".gitattributes", ".gitignore", ".mailmap", ".github"];
+    private static readonly string[] CopiedTopLevel = ["estate", "design", "docs", "README.md", "LICENSE", "bootstrap", "bootstrap.ps1", ".gitattributes", ".gitignore", ".mailmap", ".github"];
 
     // Group and other execute follow the umask when a restore creates an executable file, as Git does on checkout.
     private const UnixFileMode ExecutableCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
         | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
         | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    private const UnixFileMode RegularCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+        | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite;
 
     /// <summary>Writes an export of an opened estate to a zip file.</summary>
     public static ExportSummary Write(EstateSession session, string zipPath, string? by = null)
@@ -59,78 +62,86 @@ public static class EstateExport
             throw new IOException($"{zipPath} already exists; exports are never overwritten.");
         }
 
-        // Before anything is created, so that a refused export leaves no file behind.
-        IReadOnlyList<string> instructions = OwnerInstructionFiles(session.Root);
+        string root = session.Root;
+        EstateFiles.ValidateTree(root);
+        IReadOnlyList<string> instructions = OwnerInstructionFiles(root);
         IReadOnlyList<RecordFile> records = session.Files();
+        IReadOnlyList<string> hashes = session.Objects.List();
+        string[] files = [.. CopiedTopLevel.SelectMany(entry => EstateFiles.EnumerateFiles(root, entry).Order(StringComparer.Ordinal)), .. instructions];
+
+        // Publish only a complete archive. A path can be replaced after the preflight, before its bytes are opened.
+        zipPath = Path.GetFullPath(zipPath);
+        string directory = Path.GetDirectoryName(zipPath)!;
+        Directory.CreateDirectory(directory);
+        string temporary = Path.Combine(directory, Path.GetRandomFileName());
+        var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            ExportSummary summary;
+            using (output)
+            using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+            {
+                summary = WriteArchive(zip, session, records, hashes, files, by);
+            }
+            File.Move(temporary, zipPath, overwrite: false);
+            return summary;
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private static ExportSummary WriteArchive(ZipArchive zip, EstateSession session, IReadOnlyList<RecordFile> records,
+        IReadOnlyList<string> hashes, string[] files, string? by)
+    {
         var inventory = new JsonArray();
         string createdAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
         string id = Ulid.NewUlid().Value;
-        int objects = 0, documents = 0;
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(zipPath))!);
-        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        int objects = 0;
+        foreach (RecordFile record in records)
         {
-            foreach (RecordFile record in records)
-            {
-                Add(zip, inventory, record.Path, record.Bytes, executable: false);
-            }
-
-            foreach (string hash in session.Objects.List())
-            {
-                byte[]? bytes = session.Objects.Read(hash);
-                if (bytes is not null)
-                {
-                    Add(zip, inventory, EstateLayout.ObjectsDirectory + "/" + hash[ContentHash.Prefix.Length..], bytes, executable: false);
-                    objects++;
-                }
-            }
-
-            foreach (string entry in CopiedTopLevel)
-            {
-                string full = Path.Combine(session.Root, entry);
-                if (File.Exists(full))
-                {
-                    Add(zip, inventory, entry, File.ReadAllBytes(full), Executable(full, entry));
-                    documents++;
-                }
-                else if (Directory.Exists(full) && entry != EstateLayout.ObjectsDirectory)
-                {
-                    foreach (string file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
-                    {
-                        string relative = EstateLayout.Relative(session.Root, file);
-                        Add(zip, inventory, relative, File.ReadAllBytes(file), Executable(file, relative));
-                        documents++;
-                    }
-                }
-            }
-
-            foreach (string name in instructions)
-            {
-                string full = Path.Combine(session.Root, name);
-                Add(zip, inventory, name, File.ReadAllBytes(full), Executable(full, name));
-                documents++;
-            }
-
-            byte[] inventoryBytes = Canonical(inventory);
-            string inventoryHash = ContentHash.Sha256(inventoryBytes);
-            WriteEntry(zip, InventoryEntry, inventoryBytes);
-            var summary = new JsonObject
-            {
-                ["format"] = "vericairn.export/1",
-                ["id"] = id,
-                ["estate"] = session.Manifest.Estate,
-                ["createdAt"] = createdAt,
-                ["by"] = by,
-                ["profile"] = session.Profile,
-                ["vericairn"] = session.Manifest.Describe(),
-                ["records"] = records.Count,
-                ["objects"] = objects,
-                ["documents"] = documents,
-                ["inventoryHash"] = inventoryHash,
-                ["carries"] = "records and bytes; no keys, sessions, credentials or authority",
-            };
-            WriteEntry(zip, SummaryEntry, Canonical(summary));
-            return new ExportSummary(id, session.Manifest.Estate, createdAt, session.Profile, records.Count, objects, documents, inventoryHash);
+            Add(zip, inventory, record.Path, record.Bytes, executable: false);
         }
+
+        foreach (string hash in hashes)
+        {
+            byte[]? bytes = session.Objects.Read(hash);
+            if (bytes is not null)
+            {
+                Add(zip, inventory, EstateLayout.ObjectsDirectory + "/" + hash[ContentHash.Prefix.Length..], bytes, executable: false);
+                objects++;
+            }
+        }
+
+        foreach (string path in files)
+        {
+            byte[] bytes = EstateFiles.ReadAllBytes(session.Root, path, out int unixMode);
+            // Windows has no execute bit. Estate initialization always makes the POSIX bootstrap executable.
+            bool executable = OperatingSystem.IsWindows() ? path == "bootstrap" : (unixMode & (int)UnixFileMode.UserExecute) != 0;
+            Add(zip, inventory, path, bytes, executable);
+        }
+
+        byte[] inventoryBytes = Canonical(inventory);
+        string inventoryHash = ContentHash.Sha256(inventoryBytes);
+        WriteEntry(zip, InventoryEntry, inventoryBytes);
+        var summary = new JsonObject
+        {
+            ["format"] = "vericairn.export/1",
+            ["id"] = id,
+            ["estate"] = session.Manifest.Estate,
+            ["createdAt"] = createdAt,
+            ["by"] = by,
+            ["profile"] = session.Profile,
+            ["vericairn"] = session.Manifest.Describe(),
+            ["records"] = records.Count,
+            ["objects"] = objects,
+            ["documents"] = files.Length,
+            ["inventoryHash"] = inventoryHash,
+            ["carries"] = "records and bytes; no keys, sessions, credentials or authority",
+        };
+        WriteEntry(zip, SummaryEntry, Canonical(summary));
+        return new ExportSummary(id, session.Manifest.Estate, createdAt, session.Profile, records.Count, objects, files.Length, inventoryHash);
     }
 
     /// <summary>Verifies an export against its inventory without extracting anything. Returns the summary and the problems found.</summary>
@@ -153,6 +164,15 @@ public static class EstateExport
     {
         var findings = new FindingList();
         var verified = new VerifiedExport(findings);
+        // ZIP stores Unix file type in the high word and DOS/Windows attributes in the low word.
+        const int unixFileType = 0xf000, unixSymbolicLink = 0xa000;
+        if (zip.Entries.FirstOrDefault(entry => ((entry.ExternalAttributes >>> 16) & unixFileType) == unixSymbolicLink
+            || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0) is { } link)
+        {
+            findings.Error("export.entry-link", link.FullName, "Symbolic links and reparse points are refused.");
+            return verified;
+        }
+
         var members = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
         var paths = new ExportPaths(findings);
         foreach (ZipArchiveEntry entry in zip.Entries)
@@ -298,43 +318,75 @@ public static class EstateExport
             return (verified.Summary, verified.Findings);
         }
 
-        destination = Path.GetFullPath(destination);
-        if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
-        {
-            throw new InvalidOperationException("The destination must be empty; a restore never merges into existing material.");
-        }
-
-        Directory.CreateDirectory(destination);
-        foreach (VerifiedMember member in verified.Members)
-        {
-            string relative = member.Entry.FullName;
-            byte[] bytes = ReadEntry(member.Entry);
-            // An open handle prevents pathname replacement from selecting another archive, but an existing writer
-            // could still change its storage. Only the buffer that passes this check may reach a target file.
-            if (bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
-            {
-                throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory.");
-            }
-
-            string target = Path.Combine(destination, relative.Replace('/', Path.DirectorySeparatorChar));
-            if (relative == EstateLayout.ManifestPath)
-            {
-                bytes = AsRepositorySynced(bytes);
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            // The verified inventory alone decides the mode, never the archive entry's attributes. Windows keeps no mode.
-            if (member.Executable && !OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = ExecutableCreateMode;
-            }
-
-            using var output = new FileStream(target, options);
-            output.Write(bytes);
-        }
-
+        Extract(verified.Members, Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)));
         return (verified.Summary, verified.Findings);
+    }
+
+    private static void Extract(List<VerifiedMember> members, string destination)
+    {
+        // An absent destination can have absent parents. Find an existing boundary, then pin it before creating anything.
+        string ancestor = Path.GetDirectoryName(destination) ?? destination;
+        while (!Directory.Exists(ancestor) && Path.GetDirectoryName(ancestor) is string parent) ancestor = parent;
+        string relativeDestination = EstateLayout.Relative(ancestor, destination);
+        string[] destinationParts = relativeDestination == "." ? [] : relativeDestination.Split('/');
+        try
+        {
+            using OpenedDirectory anchor = OpenRoot(ancestor);
+            ThroughDirectories(anchor, destinationParts, destinationParts.Length, ExtractMembers);
+        }
+        catch (LinkRefusedException link) { throw new EstatePathRefusedException(Path.GetFileName(link.Path)); }
+
+        void ExtractMembers(OpenedDirectory root)
+        {
+            if (root.Names().Any())
+            {
+                throw new InvalidOperationException("The destination must be empty; a restore never merges into existing material.");
+            }
+
+            foreach (VerifiedMember member in members)
+            {
+                string relative = member.Entry.FullName;
+                byte[] bytes = ReadEntry(member.Entry);
+                // The open archive fixes its identity, but a writer holding that same file can still change its bytes.
+                if (bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
+                {
+                    throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory.");
+                }
+
+                if (relative == EstateLayout.ManifestPath) bytes = AsRepositorySynced(bytes);
+                string[] names = relative.Split('/');
+                ThroughDirectories(root, names, names.Length - 1, directory =>
+                {
+                    try
+                    {
+                        using var file = directory.CreateFile(names[^1], member.Executable ? ExecutableCreateMode : RegularCreateMode);
+                        using var output = new FileStream(file, FileAccess.Write);
+                        output.Write(bytes);
+                    }
+                    catch (LinkRefusedException) { throw new EstatePathRefusedException(relative); }
+                });
+            }
+        }
+    }
+
+    private static void ThroughDirectories(OpenedDirectory root, string[] names, int count, Action<OpenedDirectory> action)
+    {
+        var held = new Stack<OpenedDirectory>();
+        OpenedDirectory directory = root;
+        try
+        {
+            for (int index = 0; index < count; index++)
+            {
+                try { directory = directory.OpenOrCreateDirectory(names[index]); }
+                catch (LinkRefusedException) { throw new EstatePathRefusedException(string.Join("/", names, 0, index + 1)); }
+                held.Push(directory);
+            }
+            action(directory);
+        }
+        finally
+        {
+            while (held.TryPop(out OpenedDirectory? child)) child.Dispose();
+        }
     }
 
     private sealed record VerifiedMember(ZipArchiveEntry Entry, long Size, string Hash, bool Executable);
@@ -369,14 +421,14 @@ public static class EstateExport
     private static IReadOnlyList<string> OwnerInstructionFiles(string root)
     {
         var files = new List<string>();
-        foreach (string entry in Directory.EnumerateFileSystemEntries(root))
+        foreach (string name in EstateFiles.RootNames(root))
         {
-            string name = Path.GetFileName(entry);
             if (!EstateLayout.OwnerInstructionFiles.Contains(name))
             {
                 continue;
             }
 
+            string entry = Path.Combine(root, name);
             var info = new FileInfo(entry);
             if (info.LinkTarget is not null)
             {
@@ -398,12 +450,6 @@ public static class EstateExport
 
         return [.. files.Order(StringComparer.Ordinal)];
     }
-
-    // Windows keeps no execute permission, so there the first-party POSIX bootstrap script, which estate init and estate
-    // bootstrap always make executable, is recorded as executable and every other file as not.
-    private static bool Executable(string file, string relative) => OperatingSystem.IsWindows()
-        ? relative == "bootstrap"
-        : (File.GetUnixFileMode(file) & UnixFileMode.UserExecute) != 0;
 
     private static void Add(ZipArchive zip, JsonArray inventory, string path, byte[] bytes, bool executable)
     {

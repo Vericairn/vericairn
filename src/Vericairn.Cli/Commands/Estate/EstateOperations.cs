@@ -359,6 +359,8 @@ internal sealed class EstateOperations(CommandContext context)
         try
         {
             (ExportSummary? summary, FindingList findings) = EstateExport.TryRestore(from, to);
+            if (findings.FirstOrDefault(f => f.Code == "export.entry-link") is { } link)
+                return context.Fail(new EstatePathRefusedException(link.Location).Message);
             if (summary is null || findings.HasErrors)
             {
                 context.Error.WriteLine("Nothing restored: the export does not verify against its inventory.");

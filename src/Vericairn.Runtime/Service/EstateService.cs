@@ -101,7 +101,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     internal static EstateService Open(string root, WorkerOptions? workerOptions, string? home, bool oneShot, JudgmentContext? judgments)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        if (!File.Exists(Path.Combine(root, EstateLayout.ManifestPath)))
+        if (!EstateFiles.Exists(root, EstateLayout.ManifestPath))
         {
             throw new InvalidOperationException($"{Path.GetFullPath(root)} is not an estate root (no {EstateLayout.ManifestPath}).");
         }
@@ -287,6 +287,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            EstateFiles.ValidateTree(session.Root);
             EstateModel model = session.Load();
             PolicySections sections = ReadPolicySections(model);
             var all = new FindingList();
@@ -1223,13 +1224,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             IReadOnlyList<string> coveredPaths = LivingDocuments.CoveredTriggerPaths(declared);
             if (EstateModel.BodyString(declared, "repository") is null)
             {
-                string file = Path.Combine(session.Root, path.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(file))
-                {
+                if (EstateFiles.TryReadAllBytes(session.Root, path) is not byte[] held)
                     return Refuse($"{path} is not in the estate's working tree; a review reads the document it clears.");
-                }
 
-                bytes = File.ReadAllBytes(file);
+                bytes = held;
                 covered = coveredPaths.Count > 0 ? LivingDocuments.CoveredIdentity(session.Root, coveredPaths) : null;
             }
             else
@@ -1895,7 +1893,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
             }
 
-            if (plan.Migrations.Count == 0 && File.ReadAllBytes(manifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
+            if (plan.Migrations.Count == 0 && EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
             {
                 // Only an upgrade moves a manifest to a release, so a release pin that no migration record names was moved by a run
                 // that stopped before recording the move.
@@ -2064,7 +2062,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     foreach ((string relative, byte[] bytes) in context.Staged.OrderBy(s => s.Key, StringComparer.Ordinal))
                     {
                         string full = Path.Combine(session.Root, relative.Replace('/', Path.DirectorySeparatorChar));
-                        previousContents[relative] = File.Exists(full) ? File.ReadAllBytes(full) : null;
+                        previousContents[relative] = EstateFiles.TryReadAllBytes(session.Root, relative);
                         string? parent = Path.GetDirectoryName(full);
                         while (parent is not null && parent != session.Root && !Directory.Exists(parent))
                         {
@@ -2833,7 +2831,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             if (SignatureChecks.FirstAuthority(session.Load(), root)?.Id != written.Id) return outcome;
             string path = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            byte[] bytes = File.ReadAllBytes(path);
+            byte[] bytes = EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath);
             byte[] named = EstateManifest.NamingFirstAuthority(bytes, written.Id);
             if (named.AsSpan().SequenceEqual(bytes)) return outcome;
             string temporary = path + ".naming";

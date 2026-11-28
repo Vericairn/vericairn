@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using static Vericairn.Records.Processes.RegularFileHandle;
+
+namespace Vericairn.Records.Estate;
+
+/// <summary>A refusal identifies the entry in the clone, without describing its target.</summary>
+internal sealed class EstatePathRefusedException(string path)
+    : IOException($"Refusing estate path {JsonSerializer.Serialize(path)}: symbolic links and reparse points are not permitted.");
+
+/// <summary>Reads repository-relative files through pinned directories, without traversing links.</summary>
+internal static class EstateFiles
+{
+    private static readonly string[] ProtectedTrees = ["estate", EstateLayout.ObjectsDirectory, EstateLayout.RecordsDirectory];
+
+    internal static bool IsProtected(string path) => ProtectedTrees.Contains(path.Split('/')[0], StringComparer.OrdinalIgnoreCase);
+
+    internal static IReadOnlyList<string> RootNames(string root)
+    {
+        try
+        {
+            using OpenedDirectory directory = OpenRoot(root);
+            return [.. directory.Names().Order(StringComparer.Ordinal)];
+        }
+        catch (LinkRefusedException) { throw new EstatePathRefusedException("."); }
+    }
+
+    internal static void ValidateTree(string root)
+    {
+        foreach (string path in ProtectedTrees) Walk(root, path, recursive: true, static (_, _, _) => { });
+    }
+
+    internal static IReadOnlyList<string> EnumerateFiles(string root, string path, bool recursive = true)
+    {
+        var result = new List<string>();
+        Walk(root, path, recursive, (relative, _, _) => result.Add(relative));
+        result.Sort(StringComparer.Ordinal);
+        return result;
+    }
+
+    internal static bool VisitFiles(string root, string path, Action<string, FileStream> read)
+    {
+        return Walk(root, path, recursive: true, (relative, parent, entry) =>
+        {
+            using FileStream stream = Open(parent, Path.GetFileName(relative), entry, out _);
+            read(relative, stream);
+        });
+    }
+
+    internal static FileStream? TryOpen(string root, string path) =>
+        Visit(root, path, (parent, leaf, entry) => Open(parent, leaf, entry, out _));
+
+    internal static bool Exists(string root, string path) => Visit(root, path, static (_, _, entry) => entry.Type == RegularMode);
+
+    internal static bool EntryExists(string root, string path) => Visit(root, path, static (_, _, _) => true);
+
+    internal static byte[]? TryReadAllBytes(string root, string path)
+    {
+        using FileStream? file = TryOpen(root, path);
+        return file is null ? null : ReadAllBytes(file);
+    }
+
+    internal static byte[] ReadAllBytes(string root, string path) => ReadAllBytes(root, path, out _);
+
+    internal static byte[] ReadAllBytes(string root, string path, out int unixMode)
+    {
+        int mode = 0;
+        using FileStream? file = Visit(root, path, (parent, leaf, entry) => Open(parent, leaf, entry, out mode));
+        unixMode = mode;
+        return file is not null ? ReadAllBytes(file) : throw new FileNotFoundException($"The estate file {JsonSerializer.Serialize(path)} is absent.");
+    }
+
+    internal static byte[] ReadAllBytes(FileStream file)
+    {
+        byte[] bytes = new byte[checked((int)file.Length)];
+        file.ReadExactly(bytes);
+        return bytes;
+    }
+
+    private static FileStream Open(OpenedDirectory parent, string leaf, Entry entry, out int mode)
+        => new(parent.OpenFile(leaf, entry, out mode, singleLink: false), FileAccess.Read);
+
+    private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file)
+    {
+        return Visit(root, path, (parent, leaf, entry) =>
+        {
+            Descend(parent, leaf, entry, path, 0);
+            return true;
+        });
+
+        void Descend(OpenedDirectory parent, string leaf, Entry entry, string relative, int depth)
+        {
+            try
+            {
+                if (entry.Type != DirectoryMode)
+                {
+                    if (entry.Type == RegularMode) file(relative, parent, entry);
+                    else throw new IOException($"The estate path {JsonSerializer.Serialize(relative)} is not a regular file or directory.");
+                    return;
+                }
+
+                if (depth == 128) throw new IOException($"The estate path {JsonSerializer.Serialize(relative)} exceeds the directory depth limit.");
+                using OpenedDirectory child = parent.OpenDirectory(leaf);
+                foreach (string name in child.Names().Order(StringComparer.Ordinal))
+                {
+                    string next = relative + "/" + name;
+                    if (!SafeName(name)) throw new IOException($"The estate path {JsonSerializer.Serialize(next)} has an unsafe name.");
+                    try
+                    {
+                        Entry found = child.Classify(name);
+                        if (recursive || found.Type != DirectoryMode) Descend(child, name, found, next, depth + 1);
+                    }
+                    catch (LinkRefusedException) { throw new EstatePathRefusedException(next); }
+                    catch (Exception error) when (IsMissing(error)) { } // The child was removed after enumeration.
+                }
+            }
+            catch (LinkRefusedException) { throw new EstatePathRefusedException(relative); }
+        }
+    }
+
+    private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read)
+    {
+        string[] names = path.Split('/');
+        if (!names.All(SafeName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
+        string current = ".";
+        try
+        {
+            using OpenedDirectory directory = OpenRoot(root);
+            return Descend(directory, 0, string.Empty);
+        }
+        catch (LinkRefusedException) { throw new EstatePathRefusedException(current); }
+        catch (Exception error) when (IsMissing(error)) { return default; }
+
+        T Descend(OpenedDirectory parent, int index, string prefix)
+        {
+            string name = names[index];
+            current = prefix + name;
+            Entry entry = parent.Classify(name);
+            if (index == names.Length - 1) return read(parent, name, entry);
+            if (entry.Type != DirectoryMode) throw new DirectoryNotFoundException();
+            using OpenedDirectory child = parent.OpenDirectory(name);
+            return Descend(child, index + 1, current + "/");
+        }
+    }
+
+    private static bool IsMissing(Exception error) => error is FileNotFoundException or DirectoryNotFoundException;
+}

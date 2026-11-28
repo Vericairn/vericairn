@@ -9,17 +9,17 @@ namespace Vericairn.Records.Estate;
 /// An estate's <c>objects/</c> directory read as the loader reads it: each object a regular file named by its hash, measured before it
 /// is read, and a link or anything else not held.
 /// </summary>
-internal sealed class ObjectFiles(string directory) : ISplitObjectSource
+internal sealed class ObjectFiles(string root) : ISplitObjectSource
 {
     public long? Length(string hash, CancellationToken cancellationToken)
     {
         if (!ContentHash.IsValid(hash)) return null;
         try
         {
-            var info = new FileInfo(Path.Combine(directory, hash[ContentHash.Prefix.Length..]));
-            return info.Exists && info.LinkTarget is null ? info.Length : null;
+            using FileStream? file = EstateFiles.TryOpen(root, PathOf(hash));
+            return file?.Length;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             return null;
         }
@@ -30,16 +30,16 @@ internal sealed class ObjectFiles(string directory) : ISplitObjectSource
         if (!ContentHash.IsValid(hash)) return false;
         try
         {
-            string path = Path.Combine(directory, hash[ContentHash.Prefix.Length..]);
-            if (new FileInfo(path).LinkTarget is not null) return false;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
-            if (stream.Length != destination.Length) return false;
+            using FileStream? stream = EstateFiles.TryOpen(root, PathOf(hash));
+            if (stream is null || stream.Length != destination.Length) return false;
             stream.ReadExactly(destination);
             return true;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             return false;
         }
     }
+
+    private static string PathOf(string hash) => EstateLayout.ObjectsDirectory + "/" + hash[ContentHash.Prefix.Length..];
 }

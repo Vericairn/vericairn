@@ -33,57 +33,14 @@ public static partial class EstateChecks
         ArgumentNullException.ThrowIfNull(model);
         var findings = new FindingList();
         string root = model.Root;
-        string[] entries = Directory.EnumerateFileSystemEntries(root).OrderBy(e => e, StringComparer.Ordinal)
-            .Where(e => ProtectedTopLevel.Contains(Path.GetFileName(e)) || ignoredTopLevel?.Contains(Path.GetFileName(e)) != true).ToArray();
-        foreach (string entry in entries)
+        foreach (string name in EstateFiles.RootNames(root))
         {
-            string name = Path.GetFileName(entry);
-            if (!EstateLayout.AllowedTopLevel.Contains(name) && !(EstateLayout.OwnerInstructionFiles.Contains(name) && File.Exists(entry)))
-            {
+            if (!ProtectedTopLevel.Contains(name) && ignoredTopLevel?.Contains(name) == true) continue;
+
+            if (!EstateLayout.AllowedTopLevel.Contains(name) && !(EstateLayout.OwnerInstructionFiles.Contains(name) && EstateFiles.Exists(root, name)))
                 findings.Error("layout.unexpected", name, "Not an allowed top-level entry of an estate repository. Scratch, builds and tooling live outside the repository.");
-            }
-        }
 
-        foreach (string file in Walk(entries))
-        {
-            string relative = EstateLayout.Relative(root, file);
-            var info = new FileInfo(file);
-            if (info.LinkTarget is not null)
-            {
-                findings.Error("layout.symlink", relative, "Symbolic links are not portable; store the content itself.");
-                continue;
-            }
-
-            if (Path.GetFileName(file) == ".DS_Store")
-            {
-                findings.Warning("layout.residue", relative, "Operating-system residue; delete it and keep it ignored.");
-                continue;
-            }
-
-            bool isObject = relative.StartsWith(EstateLayout.ObjectsDirectory + "/", StringComparison.Ordinal);
-            long limit = isObject ? EstateLayout.MaxObjectBytes : EstateLayout.MaxFileBytes;
-            if (info.Length > limit)
-            {
-                findings.Error("layout.size", relative, $"{info.Length:N0} bytes exceeds the {limit:N0}-byte limit; large artifacts go to releases and are referenced by hash.");
-                continue;
-            }
-
-            if (isObject)
-            {
-                CheckObject(file, relative, findings);
-                continue;
-            }
-
-            if (IsTextFile(file))
-            {
-                ScanText(file, relative, findings, model);
-            }
-
-            // From 0.9.4 (FIX-139): the owner's instruction files at the root are read for hooks, approvals and secret-like values.
-            if (EstateLayout.OwnerInstructionFiles.Contains(relative))
-            {
-                ScanInstructions(file, relative, findings);
-            }
+            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile);
         }
 
         InstructionFileChecks.CheckRepositories(model, findings);
@@ -91,6 +48,38 @@ public static partial class EstateChecks
         CheckDocuments(model, findings);
         CheckLivingDocuments(model, findings);
         return findings;
+
+        void CheckFile(string relative, FileStream file)
+        {
+            if (Path.GetFileName(relative) == ".DS_Store")
+            {
+                findings.Warning("layout.residue", relative, "Operating-system residue; delete it and keep it ignored.");
+                return;
+            }
+
+            bool isObject = relative.StartsWith(EstateLayout.ObjectsDirectory + "/", StringComparison.Ordinal);
+            long limit = isObject ? EstateLayout.MaxObjectBytes : EstateLayout.MaxFileBytes;
+            if (file.Length > limit)
+            {
+                findings.Error("layout.size", relative, $"{file.Length:N0} bytes exceeds the {limit:N0}-byte limit; large artifacts go to releases and are referenced by hash.");
+                return;
+            }
+
+            if (isObject)
+            {
+                CheckObject(root, file, relative, findings);
+                return;
+            }
+
+            bool instructions = EstateLayout.OwnerInstructionFiles.Contains(relative);
+            if (instructions || IsTextFile(relative))
+            {
+                byte[] bytes = EstateFiles.ReadAllBytes(file);
+                if (IsTextFile(relative)) ScanText(bytes, relative, findings, model);
+                // From 0.9.4 (FIX-139), scan the owner's root instruction files for hooks, approvals and secret-like values.
+                if (instructions) ScanInstructions(bytes, relative, findings, InstructionFileChecks.Scan);
+            }
+        }
     }
 
     /// <summary>
@@ -115,53 +104,29 @@ public static partial class EstateChecks
         return findings;
     }
 
-    private static IEnumerable<string> Walk(IEnumerable<string> entries)
-    {
-        foreach (string entry in entries)
-        {
-            string name = Path.GetFileName(entry);
-            if (EstateLayout.IgnoredTopLevel.Contains(name))
-            {
-                continue;
-            }
-
-            if (Directory.Exists(entry) && new FileInfo(entry).LinkTarget is null)
-            {
-                foreach (string file in Directory.EnumerateFiles(entry, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
-                {
-                    yield return file;
-                }
-            }
-            else
-            {
-                yield return entry;
-            }
-        }
-    }
-
     private static bool IsTextFile(string file)
     {
         string name = Path.GetFileName(file);
         return name is "bootstrap" or "LICENSE" or "README" || TextExtensions.Contains(Path.GetExtension(name)) || TextExtensions.Contains(name);
     }
 
-    private static void CheckObject(string file, string relative, FindingList findings)
+    private static void CheckObject(string root, FileStream file, string relative, FindingList findings)
     {
-        string name = Path.GetFileName(file);
+        string name = Path.GetFileName(relative);
         if (!ContentHash.IsValid("sha256:" + name))
         {
             findings.Error("objects.name", relative, "Objects are named by their 64-hex-digit SHA-256.");
             return;
         }
 
-        string actual = ContentHash.Sha256File(file);
+        string actual = ContentHash.Prefix + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
         if (actual != "sha256:" + name)
         {
             findings.Error("objects.hash", relative, "The object's content does not match its name.");
             return;
         }
 
-        CheckSplitObject(file, relative, findings);
+        CheckSplitObject(root, file, relative, findings);
     }
 
     // From 0.9.4 (FIX-163): a split object's canonical root is committed with every part it names, each of the length its place holds.
@@ -170,11 +135,12 @@ public static partial class EstateChecks
     // object's are; the whole digest is a reader's to check. A root-shaped object that is no canonical root is not judged here, and a
     // reader refuses it as an invalid root. Stored wrapped content that is itself a canonical root is judged like any root: a reader
     // that reads it by its own hash takes it for one, and nothing in the object says it was wrapped.
-    private static void CheckSplitObject(string file, string relative, FindingList findings)
+    private static void CheckSplitObject(string root, FileStream file, string relative, FindingList findings)
     {
-        if (new FileInfo(file).Length > SplitObject.MaxRootBytes(Array.MaxLength)) return;
-        byte[] bytes = File.ReadAllBytes(file);
-        if (!SplitObject.IsRoot(bytes) || SplitObject.Verify(bytes, new ObjectFiles(Path.GetDirectoryName(file)!)) is not { Count: > 0 } problems) return;
+        if (file.Length > SplitObject.MaxRootBytes(Array.MaxLength)) return;
+        file.Position = 0;
+        byte[] bytes = EstateFiles.ReadAllBytes(file);
+        if (!SplitObject.IsRoot(bytes) || SplitObject.Verify(bytes, new ObjectFiles(root)) is not { Count: > 0 } problems) return;
         foreach (SplitObjectProblem problem in problems)
         {
             findings.Error("objects.split", relative, problem.Part > 0
@@ -183,20 +149,17 @@ public static partial class EstateChecks
         }
     }
 
-    private static void ScanText(string file, string relative, FindingList findings, EstateModel model) => ScanText(File.ReadAllBytes(file), relative, findings, model);
-
-    // A binary or non-UTF-8 file is already reported by the text scan, and is not read as instructions.
-    private static void ScanInstructions(string file, string relative, FindingList findings) =>
-        ScanInstructions(file, relative, findings, InstructionFileChecks.Scan);
-
     /// <summary>
     /// Reads one owner's instruction file with the given scan. A failure of the scan itself never fails the whole check: the file gets
     /// one finding, instructions.unreadable, naming the file and the kind of failure and never its content, and none of the scan's
     /// partial findings.
     /// </summary>
-    internal static void ScanInstructions(string file, string relative, FindingList findings, Action<string, string, FindingList> scan)
+    internal static void ScanInstructions(string file, string relative, FindingList findings, Action<string, string, FindingList> scan) =>
+        ScanInstructions(File.ReadAllBytes(file), relative, findings, scan);
+
+    // A binary or non-UTF-8 file is already reported by the text scan.
+    private static void ScanInstructions(byte[] bytes, string relative, FindingList findings, Action<string, string, FindingList> scan)
     {
-        byte[] bytes = File.ReadAllBytes(file);
         if (Array.IndexOf(bytes, (byte)0) >= 0)
         {
             return;
@@ -451,7 +414,7 @@ public static partial class EstateChecks
                                     || model.Current("document-revision").Any(p => EstateModel.BodyString(p, "path") == f.Path && EstateModel.BodyString(p, "hash") == f.Hash)))))
                             findings.Error("document.former-output", formerFile.Path, "A former owned output remains without a checked successor or retirement.");
                     }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException or InvalidOperationException)
                     { findings.Error("document.former-unavailable", location, "Former generated ownership could not be inspected safely."); }
                 }
             }
@@ -479,7 +442,8 @@ public static partial class EstateChecks
 
             // The estate's own generated content is held to its generator: a hand edit inside a region, or to a generated file, is refused.
             string file = Path.Combine(model.Root, state.Path.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(file))
+            using FileStream? protectedFile = EstateFiles.IsProtected(state.Path) ? EstateFiles.TryOpen(model.Root, state.Path) : null;
+            if (protectedFile is null && (EstateFiles.IsProtected(state.Path) || !File.Exists(file)))
             {
                 if (GeneratedDocumentContract.UsesStrictRegions(model, state.Declaration))
                     findings.Error("document.generated-unavailable", state.Path, "The declared generated regions are absent.");
@@ -487,7 +451,9 @@ public static partial class EstateChecks
                 continue;
             }
 
-            foreach (string problem in DocumentChecks.Generated(model, state.Declaration, File.ReadAllText(file)))
+            using var reader = protectedFile is null ? null : new StreamReader(protectedFile);
+            string text = reader?.ReadToEnd() ?? File.ReadAllText(file);
+            foreach (string problem in DocumentChecks.Generated(model, state.Declaration, text))
             {
                 findings.Error("document.generated-edited", state.Path, $"Generated content was edited by hand: {problem}. Run vericairn docs regenerate {state.Path}; author outside the markers.");
             }
@@ -504,7 +470,8 @@ public static partial class EstateChecks
                 continue;
             }
 
-            bool exists = File.Exists(Path.Combine(model.Root, path)) || Directory.Exists(Path.Combine(model.Root, path));
+            bool exists = EstateFiles.IsProtected(path) ? EstateFiles.EntryExists(model.Root, path)
+                : File.Exists(Path.Combine(model.Root, path)) || Directory.Exists(Path.Combine(model.Root, path));
             string? retiredAt = EstateModel.BodyString(retirement, "retiredAt");
             if (retiredAt is not null && exists)
             {
@@ -571,7 +538,9 @@ public static partial class EstateChecks
             }
 
             string full = Path.Combine(model.Root, path);
-            if (!File.Exists(full))
+            byte[]? bytes = EstateFiles.IsProtected(path) ? EstateFiles.TryReadAllBytes(model.Root, path)
+                : File.Exists(full) ? File.ReadAllBytes(full) : null;
+            if (bytes is null)
             {
                 bool historicalGenerated = model.Current("living-document").Any(d => EstateModel.BodyString(d, "repository") is null
                     && GeneratedDocumentContract.IsStrict(model, d) && GeneratedDocumentContract.IsHistoricalPin(model, d, revision));
@@ -585,7 +554,6 @@ public static partial class EstateChecks
                 continue;
             }
 
-            byte[] bytes = File.ReadAllBytes(full);
             string actual;
             try
             {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 
 namespace Vericairn.Runtime.Objects;
@@ -9,12 +10,16 @@ namespace Vericairn.Runtime.Objects;
 public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
 {
     private readonly string directory;
+    private readonly string root;
+    private readonly string relativeDirectory;
 
     /// <summary>Creates a store over a directory (created on first write).</summary>
     public FileObjectStore(string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
-        this.directory = Path.GetFullPath(directory);
+        this.directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        root = Path.GetDirectoryName(this.directory) ?? this.directory;
+        relativeDirectory = Path.GetFileName(this.directory);
     }
 
     /// <inheritdoc />
@@ -25,7 +30,7 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
     {
         string hash = ContentHash.Sha256(bytes);
         string path = PathOf(hash);
-        if (File.Exists(path))
+        if (Has(hash))
         {
             return hash;
         }
@@ -51,23 +56,15 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
     }
 
     /// <inheritdoc />
-    public bool Has(string hash) => File.Exists(PathOf(hash));
+    public bool Has(string hash) => EstateFiles.Exists(root, RelativePathOf(hash));
 
     /// <inheritdoc />
     public byte[]? Read(string hash)
     {
-        string path = PathOf(hash);
-        byte[] bytes;
-        try
-        {
-            bytes = File.ReadAllBytes(path);
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
+        using FileStream? stream = EstateFiles.TryOpen(root, RelativePathOf(hash));
+        if (stream is null) return null;
+        byte[] bytes = EstateFiles.ReadAllBytes(stream);
 
-        // Access denial must not masquerade as absence (File.Exists suppresses that distinction).
         string actual = ContentHash.Sha256(bytes);
         return actual == hash ? bytes : throw ObjectCorruptedException.For(hash, actual);
     }
@@ -75,12 +72,10 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
     /// <inheritdoc />
     public IReadOnlyList<string> List()
     {
-        if (!Directory.Exists(directory))
-        {
-            return [];
-        }
-
-        return Directory.EnumerateFiles(directory).Select(Path.GetFileName).Where(n => n is not null && ContentHash.IsValid("sha256:" + n)).Select(n => "sha256:" + n).Order(StringComparer.Ordinal).ToList()!;
+        IEnumerable<string> paths = relativeDirectory.Length == 0
+            ? EstateFiles.RootNames(root).Where(name => EstateFiles.Exists(root, name))
+            : EstateFiles.EnumerateFiles(root, relativeDirectory, recursive: false);
+        return paths.Select(Path.GetFileName).Select(name => "sha256:" + name).Where(ContentHash.IsValid).ToList();
     }
 
     /// <inheritdoc />
@@ -103,26 +98,23 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
 
     long? IBoundedObjectReads.Length(string hash)
     {
-        var info = new FileInfo(PathOf(hash));
-        return info.Exists && info.LinkTarget is null ? info.Length : null;
+        using FileStream? stream = EstateFiles.TryOpen(root, RelativePathOf(hash));
+        return stream?.Length;
     }
 
     bool IBoundedObjectReads.ReadExactly(string hash, Span<byte> destination)
     {
-        string path = PathOf(hash);
+        using FileStream? stream = EstateFiles.TryOpen(root, RelativePathOf(hash));
+        if (stream is null || stream.Length != destination.Length) return false;
         try
         {
-            if (new FileInfo(path).LinkTarget is not null) return false;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
-            if (stream.Length != destination.Length) return false;
             stream.ReadExactly(destination);
             return true;
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or EndOfStreamException)
-        {
-            return false;
-        }
+        catch (EndOfStreamException) { return false; }
     }
+
+    private string RelativePathOf(string hash) => EstateLayout.Relative(root, PathOf(hash));
 
     private static string Hex(string hash) => hash[ContentHash.Prefix.Length..];
 

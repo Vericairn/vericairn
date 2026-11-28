@@ -68,14 +68,14 @@ public sealed partial class EstateManifest
     public static EstateManifest? Load(string root, FindingList findings)
     {
         ArgumentNullException.ThrowIfNull(findings);
-        string path = Path.Combine(root, EstateLayout.ManifestPath);
-        if (!File.Exists(path))
+        using FileStream? file = EstateFiles.TryOpen(root, EstateLayout.ManifestPath);
+        if (file is null)
         {
             findings.Error("manifest.missing", EstateLayout.ManifestPath, "The estate manifest is missing.");
             return null;
         }
 
-        byte[] bytes = File.ReadAllBytes(path);
+        byte[] bytes = EstateFiles.ReadAllBytes(file);
         return Parse(bytes, findings);
     }
 

@@ -24,6 +24,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
@@ -700,6 +701,10 @@ public sealed class DaemonHost : IAsyncDisposable
             {
                 await AuthenticateAsync(context, next).ConfigureAwait(false);
             }
+        }
+        catch (EstatePathRefusedException exception) when (!context.Response.HasStarted)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, new Problem("refused", exception.Message, []), close: true).ConfigureAwait(false);
         }
         catch (Microsoft.AspNetCore.Http.BadHttpRequestException exception) when (!context.Response.HasStarted)
         {

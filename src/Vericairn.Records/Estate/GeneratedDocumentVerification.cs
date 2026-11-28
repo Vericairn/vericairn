@@ -115,11 +115,11 @@ public static class GeneratedDocumentVerification
             foreach (string extra in observed.Keys.Order(StringComparer.Ordinal)) problems.Add("Unexpected generated member: " + extra);
             return new(DocumentGenerationStatus.Success, expected.ToImmutable(), actual.Files, members.Commit, problems.ToImmutable());
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             return Unavailable("The required source or owned output could not be read safely.");
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not (OutOfMemoryException or EstatePathRefusedException))
         {
             return Error("The generator or source violated its declared contract.");
         }
@@ -140,27 +140,25 @@ public static class GeneratedDocumentVerification
         if (pattern is null)
         {
             if (Directory.Exists(target)) return new(DocumentGenerationStatus.Error, [], null, "A file destination is occupied by a directory.");
-            if (File.Exists(target)) Read(target, destination);
+            Read(destination);
         }
         else if (File.Exists(target)) return new(DocumentGenerationStatus.Error, [], null, "A register directory is occupied by a file.");
-        else if (Directory.Exists(target)) Walk(target);
+        else
+        {
+            foreach (string relative in EstateFiles.EnumerateFiles(root, destination))
+            {
+                _ = SafeFile(root, relative);
+                Read(relative);
+            }
+        }
         return new(DocumentGenerationStatus.Success, [.. files.OrderBy(f => f.Path, StringComparer.Ordinal)], null, null);
 
-        void Read(string full, string relative)
+        void Read(string relative)
         {
-            if (new FileInfo(full).Length > 1048576) throw new InvalidOperationException("An owned file exceeds the repository size bound.");
-            files.Add(new(relative, [.. File.ReadAllBytes(full)]));
-        }
-
-        void Walk(string directory)
-        {
-            foreach (FileSystemInfo entry in new DirectoryInfo(directory).EnumerateFileSystemInfos().OrderBy(e => e.Name, StringComparer.Ordinal))
-            {
-                string relative = Path.GetRelativePath(root, entry.FullName).Replace('\\', '/');
-                string full = SafeFile(root, relative);
-                if (entry is DirectoryInfo) Walk(full);
-                else Read(full, relative);
-            }
+            using FileStream? file = EstateFiles.TryOpen(root, relative);
+            if (file is null) return;
+            if (file.Length > EstateLayout.MaxFileBytes) throw new InvalidOperationException("An owned file exceeds the repository size bound.");
+            files.Add(new(relative, [.. EstateFiles.ReadAllBytes(file)]));
         }
     }
 
@@ -169,6 +167,8 @@ public static class GeneratedDocumentVerification
     {
         if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
             throw new InvalidOperationException("An output path is not a safe document destination.");
+        // Keep the exact-case check below and identify protected links through the anchored read boundary.
+        if (EstateFiles.IsProtected(path)) _ = EstateFiles.EntryExists(root, path);
         string current = Path.GetFullPath(root);
         if (new DirectoryInfo(current).LinkTarget is not null) throw new InvalidOperationException("A redirected output root is not permitted.");
         foreach (string part in path.Split('/'))

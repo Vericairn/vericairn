@@ -120,9 +120,9 @@ public sealed partial class EstateService
     {
         try
         {
-            return File.ReadAllBytes(Path.Combine(session.Root, EstateLayout.ManifestPath));
+            return EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             return null;
         }

@@ -61,8 +61,9 @@ public static class DocumentRepair
                 return new(DocumentGenerationStatus.Success, changes, [.. changes.Select(c => c.Path)], []);
             }
             string path = EstateModel.BodyString(declaration, "path")!;
-            string file = GeneratedDocumentVerification.SafeFile(model.Root, path);
-            byte[] original = File.Exists(file) ? File.ReadAllBytes(file) : [];
+            _ = GeneratedDocumentVerification.SafeFile(model.Root, path);
+            byte[]? held = EstateFiles.TryReadAllBytes(model.Root, path);
+            byte[] original = held ?? [];
             string text = new UTF8Encoding(false, true).GetString(original);
             var rewritten = ImmutableArray.CreateBuilder<string>();
             foreach ((string id, string generator, IReadOnlyList<string> inputs) in DocumentChecks.Regions(declaration))
@@ -85,9 +86,9 @@ public static class DocumentRepair
             byte[] after = new UTF8Encoding(false, true).GetBytes(text);
             if (EstateChecks.Content(path, after).HasErrors) return Failed(DocumentGenerationStatus.Error, "The repaired document fails ordinary repository content checks.");
             return new(DocumentGenerationStatus.Success, original.AsSpan().SequenceEqual(after) ? [] :
-                [new(path, File.Exists(file) ? ContentHash.Sha256(original) : null, [.. after])], rewritten.ToImmutable(), []);
+                [new(path, held is null ? null : ContentHash.Sha256(original), [.. after])], rewritten.ToImmutable(), []);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not (OutOfMemoryException or EstatePathRefusedException))
         {
             return Failed(DocumentGenerationStatus.Error, "Repair could not obtain a complete safe rendition; nothing was changed.");
         }
@@ -133,7 +134,7 @@ public static class DocumentRepair
             DocumentRendition result = DocumentRendering.Render(generator, members.Members.Single().Context with { Region = region });
             return new(result.Status, result.Status == DocumentGenerationStatus.Success ? Encoding.UTF8.GetString(result.Bytes.AsSpan()) : null, result.Reason);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not (OutOfMemoryException or EstatePathRefusedException))
         {
             return DocumentRenderResult.Error("The region generator failed its contract.");
         }
