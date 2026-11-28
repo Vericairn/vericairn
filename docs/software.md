@@ -597,31 +597,43 @@ Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. Its
 its later upgrade to Vericairn 0.9.3. This walkthrough uses Community's `goal step` to take the release one step at a time.
 [Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
 
-Start in a scratch estate. The [tally journey](../tests/examples/e1-release.json) supplies the input bodies, the fixture
-repository and its earlier release, the roster and the placed work. Replace the `${...}` placeholders with the exact IDs,
-hashes and relative input locations from your own estate. The walkthrough exercises a release provider stand-in for the
-workflow and its draft. In your estate, wait for the provider's real observations.
+Start in a scratch estate with a registered Git clone, a product named `tally` with a published version 0.1.0,
+and admitted principals for the operator, maintainer, reviewer, evaluator and sponsor. In the agents variant,
+also admit the builder and provision its coding harness. Replace each `${...}` placeholder with the exact record ID,
+hash or local file path from your estate. Use your provider's workflow, draft and publication observations.
 
-Create the carrier and place a prose-scoped work order in it. The maintainer records an attempt, adds an example to the
-installation guide and records the revised guide by hash. Review that exact result and accept it before starting the release.
-An earlier proposed goal with only that scope and an agent eligible for the release
-work is refused at activation with `flow.permitted-paths`. Propose the goal with `--flow-path docs/**` and activate it.
-The documentation pass finds the earlier version in a version-tracking guide and holds `docs-before-freeze`. Correct and
-commit the guide, then repeat the same pass. The `docs-set` preview and its recorded assignment both carry exactly
-`path:docs/**`. The builder's stand-in session records the set's manifest and notes by hash through MCP. The routed
-`release-commit` step hands on the frozen index by hash. Use the exact commit and product hash for the submission gate.
+Create the carrier with prose scope and place a work order in it. Give the maintainer a brief scoped to
+`path:docs/install.md`. The maintainer records an attempt, adds an example to the installation guide, commits it in the
+tally clone and records the revised guide as a `text/markdown` output by hash. Review the exact result with outcome
+`pass` and accept it with that review as the basis and `self` set to false.
+
+Choose the agents or people variant and follow its blocks alongside the shared steps. The roster's `release-manager`
+must be the builder for the agents variant or the operator for the people variant. Set the `reviewer` to the person who
+reviews release candidates and set `submitter`, `decider` and `publisher` to the operator. The agents variant tries activating
+a legacy proposal with only the carrier's prose scope. Activation refuses it with `flow.permitted-paths`. Both variants
+propose and activate a new goal with `--flow-path docs/**`.
+
+The first docs pass reports the prior-version token and holds `docs-before-freeze`. Edit the guide and notes to name the
+new release, commit the correction, and repeat the pass. Both `docs-set` and `release-commit` must preview and carry
+exactly `path:docs/**`. The agents variant sets `${builderCommand}` to the launcher's command. In this scratch
+walkthrough, the first dispatch demonstrates the file-custody guard. The sponsor can then record a time-limited exception
+for the scratch estate's file keys. Use presence-backed keys in your own estate. The worker launches the builder, and
+the builder records each attempt and result through the run's MCP server. In the people variant, record that evidence
+with the CLI. For `docs-set`, the result outputs are `manifest` and `notes`. For `release-commit`, the result names the
+commit and its `frozen-index`. Supply each output's hash and media type. Use that exact commit and the product hash for the gate.
 
 When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer reads the resulting
-candidate through MCP `record_get` and reviews its exact hash. The decider's acceptance names the candidate and the
-passing review. The publication command only appears once the flow reaches `publish`. This walkthrough withdraws the draft,
-then the operator records its deletion and the release manager observes the draft's absence. The sponsor proposes and
-activates the corrective revision for 0.2.1 and checks its guides. The new check makes `docs-set` stale, so the set must
-be prepared again.
+candidate through MCP `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
+with the passing review as the basis. The publication command appears once `publish` is next.
 
-Choose one continuation after acceptance. For a withdrawn draft, follow `release withdraw` through inspection of the
-corrective goal. For a candidate that goes ahead, take `goal step` on the original goal to get the publication request, publish
-as the operator at the provider, then observe publication. Run the documentation pass, accept the release carrier and
-have the evaluator record the verdicts. The sponsor then accepts the goal.
+The agents variant withdraws: delete the draft at the provider and close the request, then copy the withdrawal operation's
+body, set its status to `dispatched` and set `dispatchedAt` to the actual dispatch time. Record that successor and observe
+the draft's absence. Propose the corrective revision for 0.2.1, update its guides and check them. The new check makes
+`docs-set` stale, so prepare the set again.
+
+The people variant publishes: take the publication request, publish as the operator at the provider and observe the
+publication. Run the documentation pass, accept the release carrier and record the evaluator's verdicts. The sponsor
+then accepts the goal.
 
 <!-- example:E1 -->
 ```sh
@@ -631,34 +643,121 @@ vericairn records show '${carrier}'
 vericairn records new work-order --by '${operator}' --body '${scratch}/placed-work.json' --expected '${placedHash}'
 vericairn work assign '${work}' --contributor '${maintainer}' --by '${operator}' --repository '${resource}' --brief '${scratch}/placed-brief.json'
 vericairn work attempt '${placedAssignment}' --by '${maintainer}' --workspace 'The tally product repository' --note 'Explain the tally formula in the guide.'
+git -C '${scratch}/tally' commit -am 'Document the tally formula'
 vericairn work result '${placedAttempt}' --by '${maintainer}' --body '${scratch}/placed-result.json'
 vericairn records new review --by '${operator}' --body '${scratch}/review-placed-work.json' --subject 'result:${placedResult}:${placedResultHash}'
 vericairn records new acceptance --by '${operator}' --body '${scratch}/accept-placed-work.json' --subject 'result:${placedResult}:${placedResultHash}'
 vericairn records show '${placedAcceptance}'
+```
+
+**Agents variant**
+
+```sh
+vericairn records new roster --by '${operator}' --body '${scratch}/agent-roster.json'
+vericairn records new work-order --by '${operator}' --body '${scratch}/legacy-carrier.json'
+vericairn records new goal --by '${operator}' --body '${scratch}/untyped-goal.json'
 vericairn goal activate '${untypedGoal}' --by '${operator}'
+vericairn goal show '${untypedGoal}'
+```
+
+**People variant**
+
+```sh
+vericairn records new roster --by '${operator}' --body '${scratch}/people-roster.json'
+```
+
+**Both variants**
+
+```sh
 vericairn goal propose --by '${operator}' --title 'Release tally 0.2.0' --objective 'Release tally from reviewed work and guides.' --done '{"type":"acceptance","subject":"${carrier}"}' --done '{"type":"release","subject":"${product}","fields":{"version":"0.2.0","status":"published"}}' --done '{"evidence":"The notes describe what changed in tally.","check":"Read the notes against TALLY-1."}' --work-order '${carrier}' --budget wallMinutes=60 --budget attemptsPerStep=3 --flow 'vericairn.software/release@1.0.0' --subject 'carrier=${carrier}' --subject 'product=${product}' --subject version=0.2.0 --subject repository=Example/tally --flow-path 'docs/**' --sponsor '${sponsor}'
 vericairn goal activate '${goal}' --by '${sponsor}'
+vericairn goal show '${goal}'
 vericairn docs pass 0.2.0 --before --documents '${scratch}/tally/docs/releases/documents.json' --product tally --record --by '${operator}'
+vericairn goal show '${goal}'
+git -C '${scratch}/tally' commit -am 'Correct the tally guides for 0.2.0'
+vericairn docs pass 0.2.0 --before --documents '${scratch}/tally/docs/releases/documents.json' --product tally --record --by '${operator}'
+vericairn goal show '${goal}'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --check
+```
+
+**Agents variant**
+
+```sh
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
+vericairn goal custody-exception '${goal}' --by '${sponsor}' --reason 'Only scratch fixture keys are held here.' --expires '${custodyExpiry}'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
+vericairn records show '${docsAgentAssignment}'
+```
+
+**People variant**
+
+```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
 vericairn records show '${docsAssignment}'
+vericairn work attempt '${docsAssignment}' --by '${operator}' --workspace 'The tally product repository' --note 'Prepare the tally documentation outputs.'
+vericairn work result '${docssetPersonAttempt}' --by '${operator}' --body '${scratch}/docs-set-result.json'
+```
+
+**Both variants**
+
+```sh
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --check
+```
+
+**Agents variant**
+
+```sh
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
+vericairn records show '${commitAgentAssignment}'
+```
+
+**People variant**
+
+```sh
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
+vericairn records show '${commitAssignment}'
+vericairn work attempt '${commitAssignment}' --by '${operator}' --workspace 'The tally product repository' --note 'Prepare the tally documentation outputs.'
+vericairn work result '${releasecommitPersonAttempt}' --by '${operator}' --body '${scratch}/release-commit-result.json'
+```
+
+**Both variants**
+
+```sh
+vericairn goal show '${goal}'
 vericairn release submit --provider github-releases --product '${product}' --version 0.2.0 --repository Example/tally --by '${operator}' --commit '${commit}' --expected '${productHash}' --check
 vericairn release submit --provider github-releases --product '${product}' --version 0.2.0 --repository Example/tally --by '${operator}' --commit '${commit}' --expected '${productHash}'
+vericairn goal show '${goal}'
 vericairn release observe --version 0.2.0 --repository Example/tally --by '${operator}' --qualified linux-x64 --limitation 'The workflow and draft use a test provider.'
+vericairn goal show '${goal}'
+# MCP: record_get '${reviewer}' '${candidate}'
 vericairn records new review --by '${reviewer}' --body '${scratch}/review-candidate.json' --subject 'release:${candidate}:${candidateHash}'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
+vericairn goal show '${goal}'
 vericairn records new acceptance --by '${operator}' --body '${scratch}/accept-candidate.json' --subject 'release:${candidate}:${candidateHash}'
 vericairn goal show '${goal}'
+```
+
+**Agents variant**
+
+```sh
 vericairn release withdraw '${candidate}' --by '${operator}' --expected '${candidateHash}' --provider github-releases --reason 'Prepare a corrected tally candidate.'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
 vericairn operator done '${deleteRequest}' --by '${operator}' --link https://example.invalid/tally/releases
-vericairn records new operation --by '${operator}' --subject 'release:${withdrawn}:${withdrawnHash}' --supersedes '${withdrawal}' --body '${dispatchFile}' --expected '${withdrawalHash}'
+vericairn records show '${deleteClosure}'
+vericairn records show '${withdrawal}'
+vericairn records new operation --by '${operator}' --subject 'release:${withdrawn}:${withdrawnHash}' --supersedes '${withdrawal}' --body '${scratch}/deletion-dispatch.json' --expected '${withdrawalHash}'
 vericairn release observe --version 0.2.0 --repository Example/tally --by '${operator}' --qualified linux-x64 --limitation 'The workflow and draft use a test provider.' --withdrawal '${withdrawal}'
 vericairn goal show '${goal}'
 vericairn goal propose --by '${sponsor}' --title 'Release tally 0.2.1' --objective 'Release tally from reviewed work and guides.' --done '{"type":"acceptance","subject":"${carrier}"}' --done '{"type":"release","subject":"${product}","fields":{"version":"0.2.1","status":"published"}}' --done '{"evidence":"The notes describe what changed in tally.","check":"Read the notes against TALLY-1."}' --work-order '${carrier}' --budget wallMinutes=60 --budget attemptsPerStep=3 --flow 'vericairn.software/release@1.0.0' --subject 'carrier=${carrier}' --subject 'product=${product}' --subject version=0.2.1 --subject repository=Example/tally --flow-path 'docs/**' --supersedes '${goal}' --sponsor '${sponsor}'
 vericairn goal activate '${correction}' --by '${sponsor}'
+git -C '${scratch}/tally' commit -am 'Prepare tally guides for 0.2.1'
 vericairn docs pass 0.2.1 --before --documents '${scratch}/tally/docs/releases/documents.json' --product tally --record --by '${operator}'
 vericairn goal show '${correction}'
+```
+
+**People variant**
+
+```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
 vericairn release observe --version 0.2.0 --repository Example/tally --by '${operator}' --qualified linux-x64 --limitation 'The workflow and draft use a test provider.'
 vericairn docs pass 0.2.0 --product tally
@@ -666,13 +765,19 @@ vericairn records new acceptance --by '${operator}' --subject 'work-order:${carr
 vericairn goal evaluate '${goal}' --by '${evaluator}' --summary 'Read the release, its notes and the placed work.' --verdict '3:met:The notes describe the change in TALLY-1.' --read '3:${published}'
 vericairn goal accept '${goal}' --by '${sponsor}' --statement 'Tally 0.2.0 is published and its release carrier is closed.'
 vericairn goal show '${goal}'
+```
+
+**Both variants**
+
+```sh
 vericairn estate check
 ```
 <!-- /example:E1 -->
 
 In Workbench, open the release workspace and enter the exact release commit. **Check submission (nothing recorded)**
 shows the measured basis. After submission, **Observe the run, the draft and the publication** records the candidate once
-the draft is complete. Open that candidate in the review workspace to see its exact hash.
+the draft is complete. Open the release goal in Goals to see the completed candidate step and the publication hold
+until review and acceptance. Open that candidate in the review workspace to see its exact hash.
 [Workbench release workspace](workbench.md#what-exists)
 
 Three cases in the release example are pending RUN-06 and GOAL-15 in 0.9.5.

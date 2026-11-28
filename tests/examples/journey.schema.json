@@ -57,7 +57,8 @@
         "context": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9-]*$" },
         "driver": { "enum": ["in-process", "process"] },
         "surface": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9-]*$" },
-        "text": { "type": "boolean" }
+        "text": { "type": "boolean" },
+        "guide": { "enum": ["shell", "mcp"] }
       }
     }
   }

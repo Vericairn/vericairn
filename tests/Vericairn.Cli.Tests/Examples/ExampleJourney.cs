@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -33,6 +34,8 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
                 throw new InvalidDataException("Each step needs a unique id, a role, a command and a valid expected exit code.");
             if ((step.Clock is null) != (step.InstantArguments is null) || step.Clock is <= 0)
                 throw new InvalidDataException($"Step {step.Id} needs a positive clock advance and a corresponding instant command.");
+            if (step.Guide is not (null or "shell" or "mcp") || step.Guide is not null && step.Surface is null)
+                throw new InvalidDataException($"Step {step.Id} needs a recognized test surface for its guide command.");
             if (step.Variant is not (null or "agents" or "people"))
                 throw new InvalidDataException($"Step {step.Id} has an unknown variant.");
             if (step.Driver is not (null or "in-process" or "process")
@@ -71,11 +74,30 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
     internal static bool IsProvider(string[] args) => args is ["release", "submit" or "observe" or "publish", ..] && !args.Contains("--check");
     internal static bool AgentCheck(string[] args) => args is ["goal", "step", ..] && args.Contains("--check");
 
-    internal static string Guide(ExampleJourney journey) => string.Concat(
-        "```sh\n",
-        string.Join('\n', journey.Steps.Where(step => !step.Setup).Select(step =>
-            "vericairn " + string.Join(' ', step.Arguments.Select(a => Regex.IsMatch(a, @"^[A-Za-z0-9_./:=<>-]+$") ? a : "'" + a.Replace("'", "'\\''", StringComparison.Ordinal) + "'")))),
-        "\n```\n");
+    internal static string Guide(ExampleJourney journey)
+    {
+        var guide = new StringBuilder();
+        string? previous = null;
+        foreach (JourneyStep step in journey.Steps.Where(step => !step.Setup))
+        {
+            if (guide.Length == 0 || step.Variant != previous)
+            {
+                if (guide.Length > 0) guide.Append("```\n\n");
+                if (step.Variant is not null)
+                    guide.Append(step.Variant == "agents" ? "**Agents variant**\n\n" : "**People variant**\n\n");
+                else if (previous is not null)
+                    guide.Append("**Both variants**\n\n");
+                guide.Append("```sh\n");
+                previous = step.Variant;
+            }
+            guide.Append(step.Guide switch { "shell" => "", "mcp" => "# MCP: ", _ => "vericairn " })
+                .AppendJoin(' ', step.Arguments.Select(Quote)).Append('\n');
+        }
+        return guide.Length > 0 ? guide.Append("```\n").ToString() : "```sh\n\n```\n";
+    }
+
+    private static string Quote(string argument) => Regex.IsMatch(argument, @"^[A-Za-z0-9_./:=<>-]+$")
+        ? argument : "'" + argument.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
     internal static JsonNode? At(JsonNode? output, string path)
     {
@@ -113,7 +135,7 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
 internal sealed record JourneyStep(string Id, string Role, string[] Arguments, JourneyExpectation Expect,
     Dictionary<string, string>? Capture = null, bool Setup = false, int? Clock = null, string[]? InstantArguments = null,
     string[]? ProcessArguments = null, JourneyExpectation? ProcessExpect = null, string? Variant = null, bool Provider = false, string? StandIn = null,
-    Dictionary<string, JsonNode?>? Files = null, string? Context = null, string? Driver = null, string? Surface = null, bool Text = false);
+    Dictionary<string, JsonNode?>? Files = null, string? Context = null, string? Driver = null, string? Surface = null, bool Text = false, string? Guide = null);
 
 internal sealed record JourneyExpectation(int ExitCode, Dictionary<string, JsonNode?>? Fields = null, string? State = null, string? Refusal = null,
     string? Verdict = null, string? ErrorContains = null, string? OutputContains = null)
@@ -135,8 +157,9 @@ internal sealed record JourneyExpectation(int ExitCode, Dictionary<string, JsonN
         foreach ((string path, JsonNode? template) in assertions)
         {
             JsonNode? value = ExampleJourney.ExpandJson(template, captures);
-            if (!JsonNode.DeepEquals(value, ExampleJourney.At(output, path)))
-                throw new InvalidDataException($"Unexpected JSON field '{path}': expected {value?.ToJsonString() ?? "null"}.");
+            JsonNode? actual = ExampleJourney.At(output, path);
+            if (!JsonNode.DeepEquals(value, actual))
+                throw new InvalidDataException($"Unexpected JSON field '{path}': expected {value?.ToJsonString() ?? "null"}, got {actual?.ToJsonString() ?? "null"}.");
         }
     }
 }
