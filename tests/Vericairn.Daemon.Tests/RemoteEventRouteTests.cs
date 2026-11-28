@@ -349,8 +349,10 @@ public sealed class RemoteEventRouteTests
         Assert.Empty(replay.Events);
     }
 
-    [Fact]
-    public async Task WritingAMissedReminderOnTheMappedRouteClearsTheSilentDeliveryObserver()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyTheRaisedMissOnTheMappedRouteClearsTheSilentDeliveryObserver(bool raised)
     {
         JsonObject flow = FlowFixture.Song();
         flow["steps"]![0]!["when"] = new JsonObject
@@ -368,15 +370,25 @@ public sealed class RemoteEventRouteTests
         fixture.Time.Advance(TimeSpan.FromMinutes(6));
         Assert.Contains(fixture.Service.AttentionGet(principal).Items, item => item is { SubjectType: "observer", State: "silent" });
 
+        EventEnvelope miss = Assert.Single(fixture.Service.Events(after: before, principal: principal,
+            filter: new EventFilter(Kinds: ["due"])).Events, item => item.Subject.Type == "reminder-missed");
+        if (!raised)
+        {
+            // Isolate the route's read side from a real correction, which would itself retire the silent observer.
+            before = miss.Cursor;
+            fixture.Append(new PendingEvent(miss.Key, miss.Kind, "cleared", miss.Subject, miss.Sources, miss.To, miss.Category, true, []));
+        }
+
         await using var follower = new EventFollower(token => fixture.FollowAsync(["blocked"], token, before, kind: "due"));
-        EventEnvelope missed = await follower.NextEventAsync();
-        Assert.Equal("reminder-missed", missed.Subject.Type);
-        // The route writes its new checkpoint after flushing the due frame and recording that read.
+        EventEnvelope delivered = await follower.NextEventAsync();
+        Assert.Equal(miss.Key, delivered.Key);
+        Assert.Equal(raised ? "raised" : "cleared", delivered.Change);
+        // The new checkpoint follows the due frame and any observation from writing it.
         EventStreamItem checkpoint = await follower.NextAsync();
         Assert.Null(checkpoint.Event);
-        Assert.NotEqual(missed.Cursor, checkpoint.Cursor);
+        Assert.NotEqual(delivered.Cursor, checkpoint.Cursor);
         fixture.Service.DeriveEvents();
-        Assert.DoesNotContain(fixture.Service.AttentionGet(principal).Items, item => item is { SubjectType: "observer", State: "silent" });
+        Assert.Equal(!raised, fixture.Service.AttentionGet(principal).Items.Any(item => item is { SubjectType: "observer", State: "silent" }));
     }
 
     /// <summary>Exercises the mapped route and a real journal without a socket, beginning after device authentication.</summary>
