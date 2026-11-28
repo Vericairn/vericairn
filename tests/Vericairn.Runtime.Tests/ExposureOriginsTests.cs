@@ -104,6 +104,26 @@ public sealed class ExposureOriginsTests
     }
 
     [Fact]
+    public void AnObservedExitWithoutRecordedConfinementKeepsTheReadingIntervalOpen()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        IRecordSigner worker = Reconciler(estate);
+        RecordEnvelope intent = Record("operation", estate.OperatorId,
+            $$"""
+            {"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},
+             "execution":{"exposure":{"listedDevices":[],"facts":[{"kind":"reads","state":"present"}]}}}
+            """, signer: worker);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId,
+            """{"action":"agent-run","status":"known-failure","observed":{"summary":"The worker observed the exit."}}""",
+            previous: intent.Id, signer: worker);
+        var origins = new ExposureOrigins(Model(estate, intent, settlement), _ => null,
+            record => record == settlement ? intent.Reference : null, _ => "required");
+
+        Assert.True(origins.IsOpenReadingRun(intent.Id));
+        Assert.Equal(intent.Id, Assert.Single(origins.SettledReadingRuns()).Id);
+    }
+
+    [Fact]
     public void TheReceiptClockHandlesForwardJumpsAndRefusesDamagedState()
     {
         using var estate = new TestEstate(recordFormat: 3);

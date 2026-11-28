@@ -41,7 +41,7 @@
 
 ### In the run endpoints
 
-> POST `/v1/runs/reconcile` with an optional `by` to list settled open unconfined reading runs and their exit observations. Supply all exact `settlements` from the preview to reconcile them under one verified presence check. SDK callers use `RunReconcile` or `RunReconcileAsync`.
+> POST `/v1/runs/reconcile` with an optional `by` to list settled open unconfined reading runs and their exit observations. Supply all exact `settlements` from the preview over the runtime’s local socket to reconcile them under one verified presence check. SDK callers use `RunReconcile` or `RunReconcileAsync`.
 
 ## docs/api-compatibility-0.9.5.md
 
