@@ -284,6 +284,19 @@ public sealed class RemoteEventDeliveryTests
     }
 
     [Fact]
+    public void OrdinaryAndBreakthroughNoticesCanEachFillTheirOwnQueue()
+    {
+        var delivery = new RemoteEventDelivery();
+        EventEnvelope[] ordinary = Enumerable.Range(0, 600).Select(n => Event("ordinary-" + n, "information")).ToArray();
+        EventEnvelope[] breakthroughs = Enumerable.Range(0, 600).Select(n => Event("incident-" + n, "incident")).ToArray();
+
+        IReadOnlyList<EventEnvelope> delivered = delivery.Advance([.. ordinary, .. breakthroughs], Profile(), Midnight, _ => true);
+
+        Assert.Equal(breakthroughs.Take(60).Concat(ordinary.Take(12)), delivered);
+        Assert.Equal(new RemoteNotificationBacklog(512, 512), delivery.Summary);
+    }
+
+    [Fact]
     public void AFullOrdinaryQueueCannotTrimAnAskOrAWaitingBreakthrough()
     {
         var delivery = new RemoteEventDelivery();
@@ -433,6 +446,26 @@ public sealed class RemoteEventDeliveryTests
         EventEnvelope[] fresh = Enumerable.Range(0, 12).Select(n => Event("fresh-" + n, "information")).ToArray();
         Assert.Equal(fresh.Take(11), resumed.Advance(fresh, profile, retry, _ => true));
         Assert.Equal(new RemoteNotificationBacklog(1, 0), resumed.Summary);
+    }
+
+    [Fact]
+    public void AdmissionCacheEvictsTheOldestEntryAtJournalCapacity()
+    {
+        var rate = new RemoteNoticeRate();
+        const string device = "phone";
+        int capacity = Vericairn.Runtime.Events.EventJournal.DefaultCapacity;
+        EventEnvelope[] notices = Enumerable.Range(0, capacity + 1)
+            .Select(i => Event("cached-" + i, "information")).ToArray();
+        rate.ConfirmDelivered(device, notices.Take(capacity).ToArray());
+        var stream = new RemoteEventDelivery(rate, device);
+        DateTimeOffset now = Midnight;
+        EventEnvelope[] full = Enumerable.Range(0, 12).Select(i => Event("ordinary-" + i, "information")).ToArray();
+        Assert.Equal(full, stream.Advance(full, Profile(), now, _ => true));
+        Assert.Equal([notices[0]], stream.Advance([notices[0]], Profile(), now, _ => true));
+
+        rate.ConfirmDelivered(device, [notices[^1]]);
+        Assert.Equal([notices[1], notices[^1]], stream.Advance([notices[0], notices[1], notices[^1]], Profile(), now, _ => true));
+        Assert.Equal(new RemoteNotificationBacklog(1, 0), stream.Summary);
     }
 
     private static IReadOnlyList<EventEnvelope> Deliver(RemoteEventDelivery stream, IReadOnlyList<EventEnvelope> arrivals,

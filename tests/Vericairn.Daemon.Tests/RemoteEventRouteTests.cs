@@ -229,6 +229,22 @@ public sealed class RemoteEventRouteTests
     }
 
     [Fact]
+    public async Task AStreamWithNoBacklogStartsWithAZeroCountFrame()
+    {
+        await using var fixture = new DeliveryRoute();
+        await using var follower = new EventFollower(token => fixture.FollowAsync(["information"], token));
+
+        EventStreamItem opening = await follower.NextAsync();
+        Assert.Null(opening.NotificationBacklog);
+        Assert.False(opening.Reset);
+        Assert.False((await follower.NextAsync()).DeliveryUnavailable);
+
+        EventStreamItem cleared = await follower.NextAsync();
+        Assert.Equal(new RemoteNotificationBacklog(0, 0), cleared.NotificationBacklog);
+        Assert.NotEmpty(cleared.Cursor);
+    }
+
+    [Fact]
     public async Task ARemoteBacklogFrameUsesTheHeldCursorAndClearsAfterTheLastDelivery()
     {
         await using var fixture = new DeliveryRoute();
