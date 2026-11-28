@@ -9,6 +9,7 @@ namespace Vericairn.Records.Types;
 public sealed class TemplateDefaultsType : IRecordType
 {
     internal const string UnavailableTemplateCode = "template.unavailable";
+    internal const string RetainedDefaultsUnavailableMessage = "The exact template for these retained defaults is unavailable here.";
 
     /// <inheritdoc />
     public string Name => "template-defaults";
@@ -76,7 +77,7 @@ public sealed class TemplateDefaultsType : IRecordType
         {
             context.Warning(UnavailableTemplateCode, error is TemplateLinksUnavailableException
                 ? error.Message
-                : "The exact template for these retained defaults is unavailable here.");
+                : RetainedDefaultsUnavailableMessage);
         }
     }
 }

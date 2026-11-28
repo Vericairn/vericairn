@@ -3518,7 +3518,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         foreach (Finding finding in model.Findings.Where(f => f.Code == TemplateDefaultsType.UnavailableTemplateCode
             && records.Any(r => r.Envelope.Type == "template-defaults" && f.Location == r.RelativePath)))
         {
-            relevant.Add(finding with { Severity = Severity.Error });
+            relevant.Add(finding with
+            {
+                Severity = Severity.Error,
+                Message = finding.Message == TemplateDefaultsType.RetainedDefaultsUnavailableMessage
+                    ? "The exact template is unavailable, so these defaults cannot be written."
+                    : finding.Message,
+            });
         }
 
         foreach (Finding finding in model.Findings.Where(f => f.Code == "result.output-changed" && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))

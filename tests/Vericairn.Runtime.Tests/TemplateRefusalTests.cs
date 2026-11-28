@@ -52,6 +52,43 @@ public sealed class TemplateRefusalTests
         Assert.Equal(before, EstateLoader.EnumerateRecordFiles(estate.Root).Count);
     }
 
+    [Fact]
+    public void AnUnavailableTemplateDistinguishesProposedAndStoredDefaults()
+    {
+        using var estate = new TestEstate(3);
+        TemplateDefinition definition = Install(estate, Contract(Section("answer")));
+        string template = TemplatePath(definition.Id, definition.Version);
+        using EstateService service = EstateService.Open(estate.Root);
+        var body = new JsonObject
+        {
+            ["template"] = Pin(definition),
+            ["scope"] = new JsonObject { ["kind"] = "estate" },
+            ["options"] = new JsonObject(),
+            ["reason"] = "Use the template's default options.",
+        };
+        var request = new NewRecordRequest("template-defaults", estate.OperatorId, Element(body));
+        WriteOutcome written = service.NewRecord(request);
+        Assert.True(written.Ok, written.Problem?.Message);
+        RecordWritten stored = written.Written!;
+
+        string? path = null;
+        service.BeforeValidatingRecords = records =>
+        {
+            path = Assert.Single(records).RelativePath;
+            MakeUnavailable(estate, template, "deleted");
+        };
+        body["reason"] = "Keep the template's default options.";
+        WriteOutcome refused = service.NewRecord(request with { Body = Element(body), Supersedes = stored.Id });
+        Assert.False(refused.Ok);
+        FindingDto error = Assert.Single(refused.Problem!.Findings, f => f.Code == "template.unavailable");
+        Assert.Equal((path, "error"), (error.Location, error.Severity));
+        Assert.Equal("The exact template is unavailable, so these defaults cannot be written.", error.Message);
+
+        Finding warning = Assert.Single(service.Session.Load().Findings, f => f.Code == "template.unavailable");
+        Assert.Equal((stored.Path, Severity.Warning), (warning.Location, warning.Severity));
+        Assert.Equal("The exact template for these retained defaults is unavailable here.", warning.Message);
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("[]")]
