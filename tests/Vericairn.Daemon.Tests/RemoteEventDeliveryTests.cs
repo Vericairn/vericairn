@@ -459,6 +459,12 @@ public sealed class RemoteEventDeliveryTests
         var replayed = resumed.Advance(journal, profile, reconnect, _ => true, journal.Count);
         if (firstStillLive) first.Advance([], profile, reconnect, _ => true);
         Assert.Equal(journal.Take(RemoteNoticeRate.NoticesPerWindow), replayed);
+        for (int pass = 1; resumed.Holding; pass++)
+        {
+            Assert.InRange(pass, 1, 2);
+            Assert.Equal(reconnect, resumed.NextDelivery);
+            Assert.Empty(resumed.Advance([], profile, reconnect, _ => true));
+        }
         Assert.Equal(journal.Count - replayed.Count, resumed.Summary?.Ordinary);
         Assert.False(resumed.Holding);
         Assert.Empty(resumed.Advance([], profile, reconnect.AddMinutes(2), _ => true));

@@ -21,11 +21,15 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     private const int MaxPendingAsks = 512;
     private const int MaxAsks = 3;
     internal const int CatchUpPerPass = 32;
+    internal const int CatchUpWorkPerPass = 1_024;
     internal static readonly TimeSpan CatchUpGap = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan AskDeliveryGap = TimeSpan.FromSeconds(1);
     private readonly Dictionary<RemoteNoticeIdentity, PendingNotice> waiting = [];
-    private readonly LinkedList<EventEnvelope> catchUp = new();
-    private readonly Dictionary<RemoteNoticeIdentity, LinkedListNode<EventEnvelope>> catchUpByNotice = [];
+    private readonly Dictionary<CatchUpLane, LinkedList<PendingCatchUp>> catchUpLanes = [];
+    private readonly Dictionary<RemoteNoticeIdentity, LinkedListNode<PendingCatchUp>> catchUpByNotice = [];
+    private Dictionary<string, int> catchUpOverflow = new(StringComparer.Ordinal);
+    private int catchUpOrdinary;
+    private int catchUpBreakthrough;
     private readonly RemoteNoticeRate rate = sharedRate ?? new();
 
     private DateTimeOffset nextAskDelivery;
@@ -36,7 +40,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     private int overflowedBreakthroughAsks;
     private long sequence;
 
-    internal bool Holding => waiting.Count > 0 || catchUp.Count > 0;
+    internal bool Holding => waiting.Count > 0 || catchUpByNotice.Count > 0;
 
     internal DateTimeOffset? NextDelivery { get; private set; }
 
@@ -71,9 +75,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             {
                 waiting.Remove(notice);
 
-                // A history interval is read in journal order before delivery starts.
-                if (catchUp.Count == EventJournal.DefaultCapacity) RemoveCatchUp(catchUp.First!);
-                catchUpByNotice.Add(notice, catchUp.AddLast(envelope));
+                AddCatchUp(notice, envelope);
                 continue;
             }
 
@@ -89,9 +91,6 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         Summary = null;
         var limitedBreakthroughs = new List<RemoteNoticeIdentity>();
         var limitedOrdinary = new List<RemoteNoticeIdentity>();
-        var catchUpOverflow = new Dictionary<string, int>(StringComparer.Ordinal);
-        int catchUpOrdinary = 0;
-        int catchUpBreakthrough = 0;
         int asks = 0;
         var pendingNotices = waiting.OrderByDescending(p => IsBreakthrough(profile, p.Key.Category))
             .ThenBy(p => IsBreakthrough(profile, p.Key.Category) ? 0 : CategoryPriority(p.Value.Envelope))
@@ -100,35 +99,52 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         foreach (var pending in pendingNotices)
             DeliverPending(pending);
 
-        for (int remaining = catchUp.Count; remaining > 0; remaining--)
+        // Every item in a lane has the same quiet-hours, availability and ask rules. Inspect only its head until ready.
+        var ready = new PriorityQueue<LinkedList<PendingCatchUp>, (int Lane, int Priority, long Sequence)>();
+        foreach (LinkedList<PendingCatchUp> lane in catchUpLanes.Values)
+            OfferCatchUp(lane);
+
+        bool moreCatchUp = false;
+        int examined = 0;
+        while (ready.TryDequeue(out var lane, out _))
         {
-            LinkedListNode<EventEnvelope> next = catchUp.First!;
-            EventEnvelope replay = next.Value;
+            if (examined == CatchUpWorkPerPass)
+            {
+                moreCatchUp = true;
+                WakeAt(now);
+                break;
+            }
+
+            LinkedListNode<PendingCatchUp> next = lane.First!;
+            EventEnvelope replay = next.Value.Envelope;
             bool breakthrough = IsBreakthrough(profile, replay.Category!);
+            bool ask = IsAsk(replay);
             if (!breakthrough && !ProgressAllowed(replay, profile))
             {
+                examined++;
                 RemoveCatchUp(next);
+                OfferCatchUp(lane);
                 continue;
             }
 
-            bool ask = IsAsk(replay);
             DateTimeOffset at = DeliveryTime(replay, ask, historical: true);
-            if (at > now || profile.Unavailable is not null && !breakthrough)
+            if (at > now)
             {
-                if (at > now) WakeAt(at);
-                catchUp.Remove(next);
-                catchUp.AddLast(next);
+                WakeAt(at);
                 continue;
             }
 
+            examined++;
             if (!readable(replay))
             {
                 RemoveCatchUp(next);
+                OfferCatchUp(lane);
                 continue;
             }
 
             if (rate.AdmitCatchUp(profile.Recipient!, device, replay, breakthrough, ask, now, out bool summarize) is DateTimeOffset retryAt)
             {
+                moreCatchUp = true;
                 WakeAt(retryAt);
                 break;
             }
@@ -144,6 +160,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             {
                 Delivered(replay, ask, historical: true);
             }
+            OfferCatchUp(lane);
         }
 
         TrimWaiting(profile);
@@ -151,13 +168,37 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             profile.Unavailable is null && AvailabilityRules.DeliverAt(profile.QuietHours, "decision-needed", now) <= now);
         int breakthroughCount = Summarize(limitedBreakthroughs, now, ref nextBreakthroughSummary, ref overflowedBreakthroughAsks,
             includeOverflow: true);
-        if (ordinary > 0 || breakthroughCount > 0 || catchUpOverflow.Count > 0)
-            Summary = new(ordinary + catchUpOrdinary, breakthroughCount + catchUpBreakthrough)
-            {
-                CatchUp = catchUpOverflow.Count == 0 ? null : catchUpOverflow,
-            };
+        if (!moreCatchUp && catchUpOverflow.Count > 0)
+        {
+            Summary = new(ordinary + catchUpOrdinary, breakthroughCount + catchUpBreakthrough) { CatchUp = catchUpOverflow };
+            catchUpOverflow = new(StringComparer.Ordinal);
+            catchUpOrdinary = 0;
+            catchUpBreakthrough = 0;
+        }
+        else if (ordinary > 0 || breakthroughCount > 0)
+        {
+            Summary = new(ordinary, breakthroughCount);
+        }
 
         return due;
+
+        void OfferCatchUp(LinkedList<PendingCatchUp> lane)
+        {
+            if (lane.First is not { } first) return;
+            EventEnvelope item = first.Value.Envelope;
+            bool breakthrough = IsBreakthrough(profile, item.Category!);
+            if (breakthrough || ProgressAllowed(item, profile))
+            {
+                if (profile.Unavailable is not null && !breakthrough) return;
+                DateTimeOffset at = DeliveryTime(item, IsAsk(item), historical: true);
+                if (at > now)
+                {
+                    WakeAt(at);
+                    return;
+                }
+            }
+            ready.Enqueue(lane, (breakthrough ? 0 : 1, breakthrough ? 0 : CategoryPriority(item), first.Value.Sequence));
+        }
 
         DateTimeOffset DeliveryTime(EventEnvelope item, bool ask, bool historical)
         {
@@ -217,10 +258,27 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         }
     }
 
-    private void RemoveCatchUp(LinkedListNode<EventEnvelope> node)
+    private void AddCatchUp(RemoteNoticeIdentity notice, EventEnvelope envelope)
     {
-        catchUpByNotice.Remove(RemoteNoticeIdentity.Of(node.Value));
-        catchUp.Remove(node);
+        // The retained journal is the upper bound, even if delivery settings stay unavailable across many arrivals.
+        if (catchUpByNotice.Count == EventJournal.DefaultCapacity)
+        {
+            LinkedList<PendingCatchUp> oldest = catchUpLanes.Values.MinBy(lane => lane.First!.Value.Sequence)!;
+            RemoveCatchUp(oldest.First!);
+        }
+
+        CatchUpLane key = CatchUpLane.Of(envelope);
+        if (!catchUpLanes.TryGetValue(key, out var lane))
+            catchUpLanes.Add(key, lane = new());
+        catchUpByNotice.Add(notice, lane.AddLast(new PendingCatchUp(envelope, key, sequence++)));
+    }
+
+    private void RemoveCatchUp(LinkedListNode<PendingCatchUp> node)
+    {
+        catchUpByNotice.Remove(RemoteNoticeIdentity.Of(node.Value.Envelope));
+        LinkedList<PendingCatchUp> lane = node.List!;
+        lane.Remove(node);
+        if (lane.Count == 0) catchUpLanes.Remove(node.Value.Lane);
     }
 
     private void TrimWaiting(CommunicationProfile profile)
@@ -275,6 +333,15 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         "blocked" => 4,
         _ => item.Kind == "due" ? 5 : 6,
     };
+
+    private readonly record struct CatchUpLane(string Category, bool Scheduled, bool Ask, string? Progress)
+    {
+        internal static CatchUpLane Of(EventEnvelope item) => new(item.Category!,
+            item.Kind == "due" && item.Subject.Type != "reminder-missed", IsAsk(item),
+            item.Category == "information" && item.Kind is "step" or "run" or "presence" ? item.Kind : null);
+    }
+
+    private sealed record PendingCatchUp(EventEnvelope Envelope, CatchUpLane Lane, long Sequence);
 
     private sealed record PendingNotice(EventEnvelope Envelope, bool HasDeliveredState, long Sequence);
 
