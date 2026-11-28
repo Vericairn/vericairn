@@ -42,7 +42,7 @@ internal sealed partial class RunAdmissionService(
     /// assignment held, signed and not yet stored, the run carries it, and it is stored with the run's intent, so that neither is left
     /// alone: every refusal before the intent records nothing, that assignment included.
     /// </summary>
-    internal RunResponse? Prepare(RunStartRequest request, AuthoredRecord? routed, out AdmittedRun? admitted, out RecordWritten? assigned, bool prepareOnly = false, Func<Problem?>? checkBasis = null)
+    internal RunResponse? Prepare(RunStartRequest request, AuthoredRecord? routed, out AdmittedRun? admitted, out RecordWritten? assigned, bool prepareOnly = false, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         assigned = null;
@@ -69,6 +69,11 @@ internal sealed partial class RunAdmissionService(
         if (workspaces is null)
         {
             return RunProblem(pending, "not-started", "refused", "No workspace provider for git repositories is available on the runtime's machine, so no isolated workspace can be prepared; nothing was recorded.");
+        }
+
+        if (!prepareOnly && WorkspaceContractProblem(workspaces) is Problem contractProblem)
+        {
+            return new RunResponse(pending, "not-started", contractProblem.Message, false, Problem: contractProblem);
         }
 
         RunConfiguration? configuration;
@@ -132,7 +137,7 @@ internal sealed partial class RunAdmissionService(
             }
 
             plan = planned;
-            RunExposure exposure = Exposure(model, plan, launcher, request.Base);
+            RunExposure exposure = Exposure(model, plan, launcher, request.Base, custody: custody?.Value);
             if (exposure.CheckoutProblem is string checkoutProblem)
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
@@ -384,10 +389,17 @@ internal sealed partial class RunAdmissionService(
                 return Refused(RunProblem(pending, "not-started", "refused", held + " Nothing was recorded."));
             }
 
+            RunWatchSettings watch = goal is null ? plan.Watch! : RunWatchSettings.Resolve(model, goal, launcher);
+            if (watch.Refusal is string watchRefusal)
+            {
+                return Refused(RunProblem(pending, "not-started", "refused", watchRefusal + " Nothing was recorded."));
+            }
+
             HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
-            MachineDeviceInventory custody = MachineDeviceInventory.Read();
-            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: custody);
-            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, custody);
+            MachineDeviceInventory intentCustody = plan.Exposure!.Custody!;
+            intentCustody.Refresh();
+            RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: intentCustody);
+            RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, intentCustody);
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
@@ -437,12 +449,6 @@ internal sealed partial class RunAdmissionService(
             if (RetrievalChanged(model, plan) is string retrievalChanged)
             {
                 return Refused(RunProblem(pending, "not-started", "refused", retrievalChanged + " Nothing was recorded."));
-            }
-
-            RunWatchSettings watch = RunWatchSettings.Resolve(model, goal!, launcher);
-            if (watch.Refusal is string watchRefusal)
-            {
-                return Refused(RunProblem(pending, "not-started", "refused", watchRefusal + " Nothing was recorded."));
             }
 
             plan = plan with { StallSeconds = StallSeconds(model, goal!, settings, launcher), Watch = watch,
@@ -528,6 +534,10 @@ internal sealed partial class RunAdmissionService(
             directory, launch, environment, limits, environmentPolicy, admittedBinding, run, where, intent, Refused, efficiency, prepared);
         return null;
     }
+
+    internal static Problem? WorkspaceContractProblem(IWorkspaceProvider provider) =>
+        provider.Descriptor.Contract == IWorkspaceProvider.Contract ? null : new Problem("operation.workspace-contract",
+            $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract}. Launch requires a clean checkout: upgrade the provider to {IWorkspaceProvider.Contract} or select the built-in Git workspace provider. Nothing was recorded.", []);
 
     /// <summary>
     /// Prepares and registers a run's workspace as a run would, with the same refusals, and stops there: no harness probe, no setup
@@ -637,7 +647,8 @@ internal sealed partial class RunAdmissionService(
                 throw new ProviderRefusedException(changedInstructions);
             admitted.Workspaces.CheckPreparedHistory(admitted.Workspace);
 
-            MachineDeviceInventory custody = MachineDeviceInventory.Read();
+            MachineDeviceInventory custody = plan.Exposure!.Custody!;
+            custody.Refresh(platform: true);
             lapsed = custody.Refusals(dispatchModel, plan.Agent);
             if (lapsed.Count != 0) return null;
             if (session.Manifest.RecordFormat >= 3)

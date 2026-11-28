@@ -144,7 +144,8 @@ public class LocalNetworkConformanceTests
 
         Exception? error = await Record.ExceptionAsync(async () =>
         {
-            await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, options: options, cancellationToken: TestContext.Current.CancellationToken);
+            // The fixture identity must refuse startup before the daemon needs a certificate or binds any socket.
+            await using DaemonHost host = await DaemonHost.StartAsync(estate.Root, options: options, cancellationToken: TestContext.Current.CancellationToken);
         });
 
         // A store that can make a replacement would expose a swallowed refusal immediately.

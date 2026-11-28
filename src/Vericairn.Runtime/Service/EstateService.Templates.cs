@@ -10,6 +10,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Store;
@@ -159,6 +160,7 @@ public sealed partial class EstateService
                 if (stored && record is not null) return new(new(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash), request.Path, hash,
                     new Problem("reconcile-required", "The instance declaration was stored; its original batch retains the document output. Reopen the estate to reconcile before retrying.", []));
                 journal?.Close();
+                if (error is ExposureWriteReceipts.WriteFailure receipt) return NewRefused(receipt.Message);
                 return NewRefused("The instance could not be prepared from its contract, overrides and complete sources; no declaration was stored.");
             }
         }

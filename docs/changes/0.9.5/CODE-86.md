@@ -12,8 +12,10 @@
 ### In "18. Routing, asks and the worker", after the first `worker runs` example
 
 > From 0.9.5 (CODE-86), `status` and `worker runs` show recorded exposure facts, exposure stops and the open reading runs
-> grouped by worker installation. Older runs can have an unknown installation. Recent local exposure refusals show their
-> code and reason in live status and `worker runs`.
+> grouped by worker installation. A reading run stays in the group until this runtime verifies a worker settlement or a
+> person's reconciliation. A clone without the local settlement witness can still show a run as open for exposure.
+> Older runs can have an unknown installation. Recent local exposure refusals show their code and reason in live status
+> and `worker runs`.
 
 ### In the paragraph ending "neither Workbench nor Remote offers an action on a stop", after that paragraph
 
