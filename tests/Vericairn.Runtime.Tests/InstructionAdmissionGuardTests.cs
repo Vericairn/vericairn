@@ -100,6 +100,20 @@ public sealed class InstructionAdmissionGuardTests
     }
 
     [Fact]
+    public void AnUnreviewedFoldedSpellingAddedToThePreparedWorkspaceRefuses()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        string root = Path.Combine(run.Scratch, "prepared");
+        PreparedWorkspace workspace = provider.PrepareClean(run.Clone, "work/instructions", null, Path.Combine(root, "workspace"), root);
+        string nested = Directory.CreateDirectory(Path.Combine(workspace.Path, "nested")).FullName;
+        File.WriteAllText(Path.Combine(nested, "AGENT\u017F.md"), Instructions);
+
+        string? problem = provider.CheckPreparedInstructions(workspace, new Dictionary<string, string>(StringComparer.Ordinal));
+        Assert.Contains("instruction files differ from the reviewed commit", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnInstructionRefusalDoesNotReachALauncherThatCanProbeConfinement()
     {
         using var run = new RunEstate(recordFormat: 3);

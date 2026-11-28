@@ -12,9 +12,9 @@
 
 ### In the worker limitations
 
-> The worker recognizes `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth, ignoring case. A review covers the named file's exact bytes. A referenced file needs its own review if it has a recognized name. The inventory does not resolve harness-specific imports or identify additional context file names a generic harness might read.
+> The worker recognizes `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth, with Unicode normalization, compatibility and case folding. The worker also checks what the workspace volume opens under those names before it starts a run. A review covers the named file's exact bytes. A referenced file needs its own review if it has a recognized name. The inventory does not resolve harness-specific imports or identify additional context file names a generic harness might read.
 >
-> The committed inventory has a 100,000-tree-entry limit including directories, a 128-instruction-file limit, a 1 MiB limit per instruction file and an 8 MiB total instruction-file limit. It requires regular Git blobs, safely representable instruction paths and no case collisions between instruction paths. The Git object inspection also has an output and time budget. An unreadable inventory or checkout holds admission until the named prerequisite is repaired. Remove any checkout conversion of an instruction file in `.gitattributes` and commit the fix so the prepared bytes match the reviewed commit.
+> The committed inventory has a 100,000-tree-entry limit including directories, a 128-instruction-file limit, a 1 MiB limit per instruction file and an 8 MiB total instruction-file limit. It requires regular Git blobs, safely representable instruction paths and no Unicode-folded collisions between instruction paths. The Git object inspection also has an output and time budget. An unreadable inventory or checkout holds admission until the named prerequisite is repaired. Remove any checkout conversion of an instruction file in `.gitattributes` and commit the fix so the prepared bytes match the reviewed commit.
 
 ## docs/api-compatibility-0.9.5.md
 

@@ -221,7 +221,7 @@ internal static class InstructionFileChecks
             try
             {
                 names = [.. Directory.EnumerateFileSystemEntries(clone)
-                    .Where(entry => EstateLayout.OwnerInstructionFiles.Contains(Path.GetFileName(entry), StringComparer.OrdinalIgnoreCase)
+                    .Where(entry => RepositoryInstructionReview.IsInstruction(Path.GetFileName(entry))
                         && (new FileInfo(entry).LinkTarget is not null || !Directory.Exists(entry)))
                     .Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
             }
@@ -238,7 +238,8 @@ internal static class InstructionFileChecks
             {
                 if (reviews.Contains(name) && CurrentHash(Path.Combine(clone, name)) is string current && reviews[name].Contains(current, StringComparer.Ordinal))
                     continue;
-                findings.Warning(RepositoryCode, $"resource:{chain[0]}/{name}", RepositoryMessage);
+                string display = System.Text.Ascii.IsValid(name) ? name : JsonSerializer.Serialize(name);
+                findings.Warning(RepositoryCode, $"resource:{chain[0]}/{display}", RepositoryMessage);
             }
         }
     }

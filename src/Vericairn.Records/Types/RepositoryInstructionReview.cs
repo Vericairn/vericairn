@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Text;
 
 namespace Vericairn.Records.Types;
 
@@ -18,13 +20,49 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     /// <summary>Maximum number of instruction files inspected in a repository or supplied by one review.</summary>
     public const int MaximumFiles = 128;
 
-    /// <summary>Uses the same case-independent name check before checkout and at launch.</summary>
-    public static bool IsInstruction(string path) => Names.Contains(path[(path.LastIndexOf('/') + 1)..].TrimEnd('.', ' '), StringComparer.OrdinalIgnoreCase);
+    /// <summary>Recognizes instruction names under portable Unicode filename folding.</summary>
+    public static bool IsInstruction(string path) => CanonicalName(path[(path.LastIndexOf('/') + 1)..]) is not null;
+
+    internal static ReadOnlySpan<string> CanonicalNames => Names;
+
+    internal static string? CanonicalName(string leaf)
+    {
+        string folded = FoldComponent(leaf);
+        return Names.FirstOrDefault(name => name.Equals(folded, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Use a separator a Git path component cannot contain, even after compatibility decomposition.
+    internal static string FoldedPath(string path) => string.Join('\0', path.Split('/').Select(FoldComponent));
+
+    private static string FoldComponent(string name)
+    {
+        string folded = UnicodeFolding.NfkcCaseFold(name);
+        if (Ascii.IsValid(folded)) return folded.TrimEnd('.', ' ');
+
+        // Include filename equivalences outside default Unicode case folding. Some volumes
+        // ignore format characters, and an uppercase table can map dotless i to I.
+        var significant = new StringBuilder(folded.Length);
+        foreach (Rune rune in folded.EnumerateRunes())
+        {
+            if (IgnoredInFolding(rune.Value)) continue;
+            significant.Append(rune.Value == 0x0131 ? "i" : rune.ToString());
+        }
+        return UnicodeFolding.Nfc(significant.ToString()).TrimEnd('.', ' ');
+    }
+
+    // Default-ignorable code points omitted by compatibility case folding. Filesystems that
+    // preserve some of these characters still receive the conservative committed-tree check.
+    private static bool IgnoredInFolding(int value) => value is
+        0x00ad or 0x034f or 0x061c or >= 0x115f and <= 0x1160 or >= 0x17b4 and <= 0x17b5
+        or >= 0x180b and <= 0x180f or >= 0x200b and <= 0x200f or >= 0x202a and <= 0x202e
+        or >= 0x2060 and <= 0x206f or 0x3164 or >= 0xfe00 and <= 0xfe0f or 0xfeff or 0xffa0
+        or >= 0xfff0 and <= 0xfff8 or >= 0x1bca0 and <= 0x1bca3 or >= 0x1d173 and <= 0x1d17a
+        or >= 0xe0000 and <= 0xe0fff;
 
     /// <summary>Requires a normalized repository path naming an instruction file.</summary>
     public static bool ValidPath(string path) => path.Length <= 400 && PathPatterns.Valid(path) && IsInstruction(path)
         && !path.Contains('\ufffd', StringComparison.Ordinal)
-        && path.Split('/').All(part => part.TrimEnd('.', ' ') == part && !part.Equals(".git", StringComparison.OrdinalIgnoreCase));
+        && path.Split('/').All(part => part.TrimEnd('.', ' ') == part && FoldComponent(part) != ".git");
 
     /// <summary>Reads exact pins from a passing instruction review of the repository revision current at the check.</summary>
     public static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
@@ -128,11 +166,11 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         if (!review.Body.TryGetProperty("files", out JsonElement files) || files.ValueKind != JsonValueKind.Array
             || files.GetArrayLength() is 0 or > MaximumFiles) return [];
         var pins = new List<RepositoryInstructionReview>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonElement file in files.EnumerateArray())
         {
             if (file.ValueKind != JsonValueKind.Object || file.EnumerateObject().Count() != 3
-                || String(file, "path") is not string path || !ValidPath(path) || !seen.Add(path)
+                || String(file, "path") is not string path || !ValidPath(path) || !seen.Add(FoldedPath(path))
                 || String(file, "hash") is not string hash || !ContentHash.IsValid(hash)
                 || String(file, "commit") is not string commit || !Patterns.GitObjectId.IsMatch(commit)) return [];
             pins.Add(new(path, hash, commit));
@@ -162,11 +200,11 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         if (!body.Since(3, "files") || !hasFiles) return false;
         IReadOnlyList<BodyReader>? files = body.NestedArray("files", false, allowEmpty: false);
         if (files?.Count > MaximumFiles) context.Error("review.files", "Review at most 128 instruction files together.");
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader file in files ?? [])
         {
             string? path = file.Text("path", true, 400);
-            if (path is not null && (!ValidPath(path) || !paths.Add(path)))
+            if (path is not null && (!ValidPath(path) || !paths.Add(FoldedPath(path))))
                 file.Error("review.files", "path", "Give each normalized repository instruction path once.");
             file.Hash("hash", true);
             file.Text("commit", true, 64, Patterns.GitObjectId, "a lower-case Git commit id");

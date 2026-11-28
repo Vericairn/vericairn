@@ -48,6 +48,9 @@ public sealed record WorkspaceCommits(string Base, string Head);
 /// <param name="CommittedPaths">Paths changed in the run branch's head or any commit since its baseline.</param>
 public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files, string? Problem = null, string? Identity = null, string? GitDirectory = null, IReadOnlyList<string>? CommittedPaths = null)
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    internal string? InstructionProblem { get; init; }
+
     /// <summary>The exact run-branch head inspected by the committed scope audit, local only.</summary>
     public string? Head { get; init; }
 
