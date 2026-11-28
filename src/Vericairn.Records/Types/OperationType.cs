@@ -535,7 +535,9 @@ public sealed class OperationType : IRecordType
         var signalKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader signal in signals ?? [])
         {
-            string? code = signal.Enum("code", true, "network", "credentials", "scope", "scope-read", "outside-read", "audit-unverified", "burn-rate", "loop", "stall", "scope-settlement", "execution", "tool-inventory", "attempt-missing");
+            string? code = signal.Enum("code", true, "network", "credentials", "scope", "scope-read", "outside-read", "private-read", "audit-unverified", "burn-rate", "loop", "stall", "scope-settlement", "execution", "tool-inventory", "attempt-missing");
+            if (context.Format < 3 && code is "outside-read" or "private-read")
+                signal.Error("body.format", "code", "Observed MCP reads require record format 3.");
             string? severity = signal.Enum("severity", true, "warning", "critical");
             signal.Timestamp("at", true);
             signal.Text("summary", true, 2000);
