@@ -19,6 +19,8 @@ public sealed record WorkspaceHistory(string? Head, IReadOnlyList<string> Commit
     /// <summary>The checkout's local refusal detail, for the worker's launch response only.</summary>
     public string? CheckoutProblem { get; init; }
 
+    internal bool MissingCheckHistory { get; init; }
+
     /// <summary>The actual parent edges for each inventoried commit.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Parents { get; init; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
@@ -98,7 +100,7 @@ public interface IWorkspaceProvider
 
     /// <summary>Reads the exact history a clean preparation would use, without making or updating a workspace.</summary>
     WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
-        new(null, [], [], "This workspace provider cannot verify the branch's committed history.");
+        new(null, [], [], "This workspace provider does not implement CheckHistory for a clean checkout.") { MissingCheckHistory = true };
 
     /// <summary>Reads commit history through the source's object store, without inspecting the working tree.</summary>
     WorkspaceHistory CheckCommitHistory(string clone, string head) =>

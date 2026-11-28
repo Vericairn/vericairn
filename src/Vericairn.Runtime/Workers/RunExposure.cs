@@ -63,6 +63,8 @@ internal sealed class RunExposure
 
     internal string? CheckoutProblem { get; set; }
 
+    internal Problem? WorkspaceContractProblem { get; set; }
+
     public IReadOnlyList<string> ListedDevices { get; set; } = [];
 
     public IReadOnlyList<string> MachineDevices { get; set; } = [];

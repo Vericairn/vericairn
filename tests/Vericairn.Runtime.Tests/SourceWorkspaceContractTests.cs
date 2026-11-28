@@ -106,6 +106,31 @@ public sealed class SourceWorkspaceContractTests
     }
 
     [Fact]
+    public void AWorkspaceProviderWithoutCheckHistoryRefusesBeforePreparing()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var workspace = new IncompleteDirectoryWorkspaces();
+        run.Service.Providers.Register(workspace);
+        string report = run.Report("incomplete-workspace");
+        string goal = FlowStepRoutingTests.Run(run);
+        int records = run.Estate.Load().ById.Count;
+        GoalStepResponse check = run.Service.GoalStep(goal, new GoalStepRequest(run.Estate.OperatorId, run.Resource) { Check = true });
+        Assert.False(check.Ok);
+        Assert.Equal("operation.workspace-contract", check.Problem!.Code);
+        Assert.Equal(records, run.Estate.Load().ById.Count);
+
+        RunResponse refused = run.Start("generic", "claude", report);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.workspace-contract", refused.Problem!.Code);
+        Assert.Contains("CheckHistory", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("built-in Git workspace provider", refused.Message, StringComparison.Ordinal);
+        Assert.False(workspace.Prepared);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+    }
+
+    [Fact]
     public void SourceReplacementNeverSilentlyFallsBackToGitAndExplicitWorkspaceOverridesRemainAvailable()
     {
         var registry = new ProviderRegistry();
@@ -144,6 +169,23 @@ public sealed class SourceWorkspaceContractTests
         public IWorkspaceProvider Workspaces => workspace;
         public bool IsRepository(string path) => observations.IsRepository(path);
         public RepositoryObservation Inspect(string path) => observations.Inspect(path);
+    }
+
+    private sealed class IncompleteDirectoryWorkspaces : IWorkspaceProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = new("directory-incomplete", IWorkspaceProvider.Contract, "implemented", ["prepare"], []);
+
+        public bool Prepared { get; private set; }
+
+        public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory)
+        {
+            Prepared = true;
+            Directory.CreateDirectory(directory);
+            return new(WorkspacePaths.Canonical(directory), branch, new string('a', 40), false);
+        }
+
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            Prepare(clone, branch, baseReference, directory);
     }
 
     private sealed class DirectoryWorkspaces(string commit, string contract = IWorkspaceProvider.Contract) : IWorkspaceProvider

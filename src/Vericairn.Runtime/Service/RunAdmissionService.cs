@@ -137,6 +137,8 @@ internal sealed partial class RunAdmissionService(
 
             plan = planned;
             RunExposure exposure = Exposure(model, plan, launcher, request.Base, custody: custody?.Value);
+            if (!prepareOnly && exposure.WorkspaceContractProblem is Problem missingHistory)
+                return ExposureResponse(pending, missingHistory);
             if (exposure.CheckoutProblem is string checkoutProblem)
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
@@ -395,6 +397,8 @@ internal sealed partial class RunAdmissionService(
             intentCustody.Refresh();
             RunExposure unchangedBasis = Exposure(model, plan, launcher, request.Base, custody: intentCustody);
             RunExposure currentExposure = Exposure(model, plan, launcher, request.Base, confinement, preflight.Components, intentCustody);
+            if (currentExposure.WorkspaceContractProblem is Problem missingHistory)
+                return Refused(ExposureResponse(pending, missingHistory));
             if (AdmissionProblem(model, plan.Goal, plan.Agent, currentExposure) is Problem refused)
                 return Refused(ExposureResponse(pending, refused));
             if (!JsonNode.DeepEquals(plan.Exposure?.Document, unchangedBasis.Document) || currentExposure.WorkspaceBase != workspace.Commit)
