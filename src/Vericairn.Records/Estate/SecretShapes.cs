@@ -65,10 +65,10 @@ internal static partial class SecretShapes
         int count = 0;
         Regex credentials = Secret();
         string safe = credentials.Replace(text, _ => { count++; return replacement; });
-        // A path separator can look like an escape. Withhold the whole text only if decoding uncovers a credential
-        // the raw replacements did not fully cover, such as a token whose escaped suffix extends the raw match.
+        // A match can cover only the header or ID of a credential in an escaped line. Keep the line only
+        // when the apparent escapes are Windows path separators and the raw redaction covers every decoded match.
         if ((normalized != text && credentials.IsMatch(normalized)
-            && (NormalizeOutput(safe) != credentials.Replace(normalized, _ => replacement)))
+            && (HasNonPathOutputEscape(text) || NormalizeOutput(safe) != credentials.Replace(normalized, _ => replacement)))
             || HasProvision(safe, normalized != text ? normalized : null, containsProvision))
         {
             secrets = 1;
@@ -94,6 +94,60 @@ internal static partial class SecretShapes
     private static bool HasProvision(string text, string? normalized, Func<string, bool>? containsProvision) =>
         containsProvision is not null && (containsProvision(text) || normalized is not null && normalized != text && containsProvision(normalized));
 
+    private const string WindowsPathSeparator = @"(?(doubled)\\\\|\\)";
+    private const string WindowsPathHost = @"[A-Za-z0-9][A-Za-z0-9._-]*";
+    private const string WindowsPathComponent = """[^\s\p{Cc}\p{Cf}\\/:*?"<>|;,='(){}\[\]]+""";
+
+    // Use the root's separator width throughout the path, including when JSON doubles the backslashes.
+    [GeneratedRegex($$"""
+        (?<![\w.\\/-])
+        (?:
+            [A-Za-z]:\\(?<doubled>\\)?
+            | \\\\(?<doubled>\\\\)?
+              (?: \?{{WindowsPathSeparator}} (?: [A-Za-z]: | (?i:UNC){{WindowsPathSeparator}}{{WindowsPathHost}} ) | {{WindowsPathHost}} )
+              {{WindowsPathSeparator}}
+        )
+        (?: {{WindowsPathComponent}} (?: {{WindowsPathSeparator}}{{WindowsPathComponent}} )* )?
+        """, RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsOutputPath();
+
+    [GeneratedRegex(""" (?<!\\)"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*" """, RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex JsonOutputString();
+
+    // Called only after normalization changes the line. Any nested escape outside a path has a first
+    // decoding step here. The caller still compares full normalization to detect credentials inside paths.
+    private static bool HasNonPathOutputEscape(string text)
+    {
+        Match path = WindowsOutputPath().Match(text);
+        if (!path.Success) return true;
+
+        Match? quoted = null;
+        for (Match escape = OutputEscape().Match(text); escape.Success; escape = escape.NextMatch())
+        {
+            string decoded = DecodeOutputEscape(escape);
+            if (decoded.AsSpan().SequenceEqual(escape.ValueSpan)) continue;
+
+            while (path.Success && path.Index + path.Length <= escape.Index) path = path.NextMatch();
+            int end = escape.Index + escape.Length;
+            if (!path.Success || escape.Index < path.Index || end > path.Index + path.Length
+                || escape.ValueSpan[0] != '\\' || char.IsControl(decoded[0]) || decoded[0] is '\\' or '%' or '&') return true;
+
+            // A short whitespace escape is ambiguous at the end of a component. Require a longer path name.
+            if (escape.Groups["space"].Success && (end == path.Index + path.Length
+                || (!char.IsLetterOrDigit(text[end]) && text[end] is not ('_' or '-' or '.'))))
+                return true;
+
+            // In a JSON string, path separators are doubled. A raw-looking path may start with a JSON escape.
+            if (!path.Groups["doubled"].Success)
+            {
+                quoted ??= JsonOutputString().Match(text);
+                while (quoted.Success && quoted.Index + quoted.Length <= escape.Index) quoted = quoted.NextMatch();
+                if (quoted.Success && quoted.Index < escape.Index) return true;
+            }
+        }
+        return false;
+    }
+
     // Recognize ASCII character escapes and terminal decoration only in the comparison text. Repeating the pass handles
     // encodings nested inside one another. Beyond the bound there is no reliable comparison, so callers withhold the text.
     private static string? NormalizeOutput(string text)
@@ -101,20 +155,22 @@ internal static partial class SecretShapes
         if (text.AsSpan().IndexOfAny('\\', '%', '&') < 0 && !text.Contains('\u001b') && !text.Contains('\u009b')) return text;
         for (int i = 0; i < 8; i++)
         {
-            string normalized = OutputEscape().Replace(text, static match =>
-            {
-                if (match.Groups["amp"].Success) return "&";
-                if (match.Groups["space"].Success) return " ";
-                if (match.Groups["terminal"].Success) return "";
-                Group decimalCode = match.Groups["decimal"];
-                return int.TryParse(decimalCode.Success ? decimalCode.ValueSpan : match.Groups["hex"].ValueSpan,
-                    decimalCode.Success ? NumberStyles.None : NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int value)
-                    && value is >= 0 and <= 127 ? ((char)value).ToString() : match.Value;
-            });
+            string normalized = OutputEscape().Replace(text, DecodeOutputEscape);
             if (normalized == text) return text;
             text = normalized;
         }
         return null;
+    }
+
+    private static string DecodeOutputEscape(Match match)
+    {
+        if (match.Groups["amp"].Success) return "&";
+        if (match.Groups["space"].Success) return " ";
+        if (match.Groups["terminal"].Success) return "";
+        Group decimalCode = match.Groups["decimal"];
+        return int.TryParse(decimalCode.Success ? decimalCode.ValueSpan : match.Groups["hex"].ValueSpan,
+            decimalCode.Success ? NumberStyles.None : NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int value)
+            && value is >= 0 and <= 127 ? ((char)value).ToString() : match.Value;
     }
 
     [GeneratedRegex(@"(?:(?<!\\)\\+(?:u00|x)|%)(?<hex>[0-7][a-f0-9])|&#x(?<hex>[0-9a-f]{1,6});|&#(?<decimal>[0-9]{1,7});|(?<amp>&amp;)|(?<space>(?<!\\)\\+[nrtfv])|(?<terminal>\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[()][0-~]|[=>78])|\u009b[0-?]*[ -/]*[@-~])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

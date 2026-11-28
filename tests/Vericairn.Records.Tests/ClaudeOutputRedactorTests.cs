@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Security.Cryptography;
+using System.Text.Json;
 using Vericairn.Records.Estate;
 
 namespace Vericairn.Records.Tests;
@@ -115,11 +116,72 @@ public sealed class ClaudeOutputRedactorTests
     }
 
     [Theory]
-    [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp")]
-    [InlineData(@"\\buildhost\share\Temp")]
-    public void WindowsPathsRemainInDiagnosticsWhenPlainCredentialsAreRemoved(string directory)
+    [InlineData("aws-credentials")]
+    [InlineData("service-account")]
+    public void EscapedCredentialFilesAreWithheldInStreamJson(string kind)
     {
-        string path = $@"{directory}\{new string('a', 32)}\records\x.json";
+        string aws = "AKIA" + "0123456789ABCDEF";
+        string key = RandomNumberGenerator.GetHexString(40);
+        string body = RandomNumberGenerator.GetHexString(64);
+        string content = kind == "aws-credentials"
+            ? $"[default]\naws_access_key_id = {aws}\naws_secret_access_key = {key}\n"
+            : JsonSerializer.Serialize(new { private_key = "-----BEGIN " + $"PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n" });
+        string input = JsonSerializer.Serialize(new { type = "tool_result", content });
+        string setup = Token();
+
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == "<secret>");
+        Assert.Equal(1, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual(["<secret>"]));
+        Assert.True(Redact(new SecretShapes.OutputRedactor(
+            containsProvision: line => SecretShapes.ContainsProvisionFragment(line, setup)), [input]).SequenceEqual(["<secret>"]));
+    }
+
+    [Theory]
+    [InlineData(@"\n│ ")]
+    [InlineData(@"\n> ")]
+    [InlineData(@"\n# ")]
+    [InlineData(@"\n| ")]
+    [InlineData(@"\r\n│ ")]
+    public void EscapedDecoratedWrapsInSetupTokensWithholdTheWholeLineByShapeAlone(string separator)
+    {
+        string setup = Token();
+        string input = $"error: {setup[..60]}{separator}{setup[60..]}!";
+
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == "<secret>");
+        Assert.Equal(1, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual(["<secret>"]));
+    }
+
+    [Theory]
+    [InlineData(@"C:\\Users\\runneradmin\\records\ncontinued")]
+    [InlineData(@"C:\Users\runneradmin\records\n")]
+    [InlineData(@"C:\Users\runneradmin\%41\records")]
+    [InlineData(@"C:\Users\runneradmin\x01\records")]
+    [InlineData(@"C:\Users\runneradmin\x250A\records")]
+    [InlineData("""{"path":"C:\ncontinued"}""")]
+    public void WindowsPathsDoNotHideOtherEscapesOnCredentialLines(string path)
+    {
+        string aws = "AKIA" + "0123456789ABCDEF";
+        string input = $"error: {path}; key: {aws}!";
+
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == "<secret>");
+        Assert.Equal(1, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual(["<secret>"]));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp", @"\")]
+    [InlineData(@"\\buildhost\share\Temp", @"\")]
+    [InlineData(@"\\?\C:\builds\x64\Release", @"\")]
+    [InlineData(@"\\?\UNC\buildhost\share\Temp", @"\")]
+    [InlineData(@"C:\\Users\\runneradmin\\AppData\\Local\\Temp", @"\\")]
+    [InlineData(@"\\\\buildhost\\share\\Temp", @"\\")]
+    [InlineData(@"\\\\?\\UNC\\buildhost\\share\\Temp", @"\\")]
+    [InlineData(@"path:C:\Users\r_andy\Temp", @"\")]
+    [InlineData(@"C:\Users\römer\Temp", @"\")]
+    public void WindowsPathsRemainInDiagnosticsWhenPlainCredentialsAreRemoved(string directory, string separator)
+    {
+        string path = string.Join(separator, directory, new string('a', 32), "records", "x.json");
         string aws = "AKIA" + "0123456789ABCDEF";
         string setup = Token();
         string input = $"error: {path}; keys: {aws}; {setup}!";
@@ -133,6 +195,8 @@ public sealed class ClaudeOutputRedactorTests
 
         string partlyEscaped = setup[..60] + @"\x41" + setup[60..];
         Assert.True(SecretShapes.RedactOutput($"error: {path}; {partlyEscaped}!") == "<secret>");
+        string encodedPathCredential = path + separator + "x41" + aws[1..];
+        Assert.True(SecretShapes.RedactOutput($"error: {encodedPathCredential}; {aws}!") == "<secret>");
         string fragment = setup[50..62];
         Assert.True(SecretShapes.RedactOutput($"error: {path}; {fragment}!",
             containsProvision: text => SecretShapes.ContainsProvisionFragment(text, setup)) == "<secret>");
