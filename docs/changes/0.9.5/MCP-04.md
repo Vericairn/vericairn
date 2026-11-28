@@ -62,7 +62,8 @@
 
 ### In the additive API changes
 
-> MCP-04 adds the local-socket authorization operation `POST /v1/runtime/mcp/authorize`. The daemon's published endpoint
-> includes `publicMcp` when serving the listener and `publicMcpFailure` with a reason and remedy when startup fails.
+> MCP-04 adds the local-socket authorization operation `POST /v1/runtime/mcp/authorize`. In the daemon's published endpoint,
+> `publicMcp` holds the listener details while serving and is `null` otherwise. `publicMcpFailure` holds a reason and remedy
+> when startup fails and is omitted otherwise.
 > The OAuth listener is a separate surface. Record format 3 gains the exclusive, unattended `token` device profile for an
 > agent or service. No records carry an approval code, authorization code or bearer credential.
