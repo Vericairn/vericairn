@@ -29,7 +29,7 @@ public sealed class ConfinedRunSupervisorTests
         using var changed = new FileSignal(directory.Path);
         using var abandon = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         RunSupervisor supervisor = RunSupervisor.Start(run, FakeHarness.Command("watch-claude-confined", report), fixture.Clone,
-            fixture.Service.WorkerOptions.Environment, new ClaudeCodeLauncher(), directory, fixture.Service.WorkerOptions, 60, null, execution: execution);
+            fixture.Service.WorkerOptions.Environment!, new ClaudeCodeLauncher(), directory, fixture.Service.WorkerOptions, 60, null, execution: execution);
         Task<RunOutcome?> observing = Task.Run(() => supervisor.Supervise(abandon.Token), CancellationToken.None);
         try
         {
