@@ -24,18 +24,19 @@ public sealed partial class EstateService
 
     private static bool NeedsInstructionRequest(EstateModel model, string? from, string? to, long format, RecordEnvelope? pending) =>
         format >= 3 && InstructionReviewUpgrade.Applies(from, to)
-        && !model.OfType("operator-request").Any(request => InstructionReviewUpgrade.IsRequest(request)
-            && (pending is null || request.Subject == pending.Reference)
+        && ExistingInstructionRequest(model, pending) is null;
+
+    private static RecordEnvelope? ExistingInstructionRequest(EstateModel model, RecordEnvelope? migration) =>
+        model.Current("operator-request").FirstOrDefault(request => InstructionReviewUpgrade.IsRequest(request)
+            && (migration is null || request.Subject == migration.Reference)
             && SignatureChecks.IsAuthentic(model, request));
 
-    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration)
+    private string[] InstructionInventory(EstateModel model)
     {
-        if (model.Manifest is null || model.RootOperator is not string operatorId)
-            return (null, new Problem("refused", "No estate operator can receive the instruction-file review request.", []));
         var inventory = new List<string>();
         IWorkspaceProvider? workspace = Providers.Workspace("git");
         IReadOnlyDictionary<string, string>? clones;
-        try { clones = RepositoryClones.All(model.Manifest.Estate); }
+        try { clones = RepositoryClones.All(model.Manifest!.Estate); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             clones = null;
@@ -72,6 +73,13 @@ public sealed partial class EstateService
                 InstructionReviewUpgrade.Text(new(repository.Reference, new(file.Key, ContentHash.Sha256(file.Value), head)))));
         }
         if (inventory.Count == 0) inventory.Add(InstructionReviewUpgrade.EmptyText);
+        return [.. inventory];
+    }
+
+    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration)
+    {
+        if (model.Manifest is null || model.RootOperator is not string operatorId)
+            return (null, new Problem("refused", "No estate operator can receive the instruction-file review request.", []));
 
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
@@ -83,7 +91,7 @@ public sealed partial class EstateService
             consequence = "Runs that use instruction files without reviews at their current hashes wait.",
             kind = "action",
             destination = InstructionReviewUpgrade.Destination,
-            content = inventory.Select(text => new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text }).ToArray(),
+            content = InstructionInventory(model).Select(text => new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text }).ToArray(),
         });
         var draft = new RecordDraft("operator-request", migration.By, body, migration.Reference, Format: 3);
         (AuthoredRecord? request, Problem? refusal) = AuthorLocked(draft, model);

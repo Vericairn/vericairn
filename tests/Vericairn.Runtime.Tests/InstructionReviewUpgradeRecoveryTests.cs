@@ -124,6 +124,49 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         Assert.Equal(request.Id, Assert.Single(run.Estate.Load().OfType("operator-request")).Id);
     }
 
+    [Fact]
+    public void ResumeRechecksAFileSignedEmptyFirstRequestAgainstTheCommittedInventory()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", "Review the submission locally.\n");
+        using var published = new PublishedReleaseFixture(Release);
+        using var client = new HttpClient(published);
+        Configure(run.Service, published, client);
+        run.Service.BeforeStoringTogether = record =>
+        {
+            if (InstructionReviewUpgrade.IsRequest(record.Envelope))
+                throw new IOException("The test stops the upgrade before it stores the request.");
+        };
+        var upgrade = new UpgradeRequest(Release, run.Estate.OperatorId, false) { OneWay = true };
+        Assert.Equal("reconcile-required", run.Service.Upgrade(upgrade).Item2?.Code);
+        RecordEnvelope migration = Assert.Single(run.Estate.Load().OfType("migration"));
+
+        run.Reopen();
+        Configure(run.Service, published, client);
+        string empty = InstructionReviewUpgrade.EmptyText;
+        JsonElement body = JsonSerializer.SerializeToElement(new
+        {
+            to = run.Estate.OperatorId,
+            askedBy = migration.By,
+            action = "Review repository instruction files.",
+            why = "Record the instruction inventory.",
+            recommendation = "Check the committed inventory.",
+            consequence = "Runs wait for file reviews.",
+            kind = "action",
+            destination = InstructionReviewUpgrade.Destination,
+            content = new[] { new { kind = "text", hash = RepositoryInstructionAdmissionTests.Hash(empty), text = empty } },
+        });
+        RecordWritten written = RunEstate.Ok(run.Service.NewRecord(new("operator-request", migration.By, body,
+            $"migration:{migration.Id}:{migration.ComputedHash}")));
+        Assert.Equal(run.OperatorDevice, Assert.Single(run.Estate.Load().ById[written.Id].Signatures).Device);
+
+        var (applied, problem) = run.Service.Upgrade(upgrade);
+        Assert.Null(applied);
+        Assert.Contains(written.Id, problem!.Message, StringComparison.Ordinal);
+        Assert.Contains("disagrees with the committed repository instruction inventory", problem.Message, StringComparison.Ordinal);
+        Assert.Null(run.Estate.Load().Manifest!.Release);
+    }
+
     private static void Configure(EstateService service, PublishedReleaseFixture published, HttpClient client)
     {
         service.Providers.VericairnReleases = new GitHubReleaseSource(client);

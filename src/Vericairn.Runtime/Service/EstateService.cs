@@ -1959,6 +1959,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
             if (pending is not null)
             {
+                if (InstructionReviewUpgrade.Applies(plan.FromPin, plan.ToPin)
+                    && ExistingInstructionRequest(model, pending) is { } existing
+                    && !InstructionReviewUpgrade.Content(existing).Order(StringComparer.Ordinal)
+                        .SequenceEqual(InstructionInventory(model).Order(StringComparer.Ordinal), StringComparer.Ordinal))
+                {
+                    string message = $"Upgrade request {existing.Id} disagrees with the committed repository instruction inventory on this machine. Restore the registered clones and their inventory heads, or have the migration author sign a superseding request with the exact inventory using an admitted presence-required device. Then rerun the upgrade.";
+                    return (null, new Problem("refused", message,
+                        [new("error", "operator-request.instructions", "operator-request", message)]));
+                }
+
                 // The steps' files and the migration record were written before the run stopped; only the manifest remains.
                 try
                 {

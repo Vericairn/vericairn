@@ -114,7 +114,7 @@ public static class InstructionReviewUpgrade
         }
     }
 
-    private static IEnumerable<string> Content(RecordEnvelope request) =>
+    internal static IEnumerable<string> Content(RecordEnvelope request) =>
         request.Body.TryGetProperty("content", out JsonElement entries) && entries.ValueKind == JsonValueKind.Array
             ? entries.EnumerateArray().Select(entry => entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("text", out JsonElement text)
                 && text.ValueKind == JsonValueKind.String ? text.GetString()! : "") : [""];
