@@ -377,6 +377,38 @@ public sealed class WindowReminderTests
         Assert.Empty(MissedEvents(service, missed.Cursor));
     }
 
+    [Fact]
+    public void StartingTheJournalLogsTheElapsedClockPathOnce()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        var clock = new ReminderClock(Utc("15:00:00"));
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        var log = new List<string>();
+        service.EnableEvents(journalPath, clock, EventJournal.DefaultCapacity, EventJournal.DefaultRetention, log.Add);
+        service.DeriveEvents();
+        service.EnableEvents(journalPath, clock, EventJournal.DefaultCapacity, EventJournal.DefaultRetention, log.Add);
+        service.DeriveEvents();
+
+        Assert.Equal("reminder elapsed clock uses wall time and monotonic time", Assert.Single(log));
+    }
+
+    [Fact]
+    public void WindowsWithoutQueryInterruptTimeUsesTheSleepCountingTickCount()
+    {
+        int attempts = 0;
+        SleepCountingClock.ElapsedClock clock = SleepCountingClock.SelectWindowsClock(() =>
+        {
+            attempts++;
+            throw new EntryPointNotFoundException();
+        }, () => TimeSpan.FromSeconds(42));
+
+        Assert.Equal("GetTickCount64 (QueryInterruptTime unavailable)", clock.Name);
+        Assert.Equal(TimeSpan.FromSeconds(42), clock.Read());
+        Assert.Equal(TimeSpan.FromSeconds(42), clock.Read());
+        Assert.Equal(1, attempts);
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, true)]

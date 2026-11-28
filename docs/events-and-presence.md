@@ -154,9 +154,14 @@ The daemon compares its UTC clock with elapsed time that includes sleep when the
 supplies it. A sleep through closing confirms the miss on waking. A forward clock step across
 closing can raise a provisional miss. It stays provisional until elapsed time measured from the
 last agreement reaches closing. A correction back across closing before then withdraws it.
-A restart on the same boot can use a stored comparison. A reboot or a restart without a usable
-sample starts fresh. On platforms without a clock that counts sleep, the daemon confirms closing
-once wall time and monotonic time advance together again.
+On restart during a forward step, the daemon can reuse its saved comparison only when it can
+read the boot identity and it matches the saved identity. If the operating system denies the boot
+identity read, the daemon compares the clocks within that process and starts a fresh comparison
+on restart. If wall time is still past closing when both clocks advance together, the new
+comparison can confirm the provisional miss. The daemon logs its elapsed-clock source at startup.
+Windows uses `GetTickCount64` when `QueryInterruptTime` is unavailable. Both count sleep. On
+platforms without a clock that counts sleep, the daemon confirms closing once wall time and
+monotonic time advance together again.
 
 An already posted system alert can remain in the phone's notification history. Remote removes
 the withdrawn notice from its list and a tap checks the current Attention state. If the window

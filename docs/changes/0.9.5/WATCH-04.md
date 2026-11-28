@@ -33,8 +33,11 @@
 > the original timing and applies current quiet hours. A clock that counts sleep confirms closing
 > on waking. After a forward clock step, a miss stays provisional until elapsed time from the last
 > agreement reaches closing. A correction back across closing before then withdraws it. A reboot
-> or restart without a usable stored sample starts a fresh comparison. On platforms without a clock
-> that counts sleep, closing is confirmed once wall time and monotonic time advance together again.
+> or restart without a usable stored sample starts a fresh comparison. If the system denies the
+> boot identity read, the elapsed clock works within one daemon process, and
+> a restart starts a fresh comparison. The daemon logs the clock it uses at startup. Windows uses `GetTickCount64`
+> when `QueryInterruptTime` is unavailable. On platforms without a clock that counts sleep,
+> closing is confirmed once wall time and monotonic time advance together again.
 > An already posted system alert can remain on the phone. A confirmed miss keeps its key through
 > later clock corrections.
 > An error on a required source record withholds its dependent windows. A missing charter

@@ -19,6 +19,9 @@ internal static class SleepCountingClock
     private const string LibSystem = "/usr/lib/libSystem.B.dylib";
     private const int ClockBootTime = 7;
     private const int SystemBootEnvironmentInformation = 90;
+    private const string FallbackPath = "wall time and monotonic time";
+    private static readonly ElapsedClock Fallback = new(FallbackPath, () => null);
+    private static readonly Lazy<ElapsedClock> SystemClock = new(SelectSystemClock);
     private static readonly Lazy<Guid?> BootId = new(ReadBootId);
     private static readonly Lazy<MachTimebase> MacTimebase = new(() => mach_timebase_info(out MachTimebase clock) == 0 ? clock : default);
 
@@ -29,38 +32,65 @@ internal static class SleepCountingClock
         if (!ReferenceEquals(clock, TimeProvider.System))
             return null;
 
-        try
-        {
-            TimeSpan? uptime = ReadUptime();
-            return uptime is { } value ? new(value, BootId.Value) : null;
-        }
+        TimeSpan? uptime = SystemClock.Value.Read();
+        return uptime is { } value ? new(value, BootId.Value) : null;
+    }
+
+    internal static string PathName(TimeProvider clock)
+    {
+        if (clock is ISleepCountingClock injected && injected.GetSleepCountingSample() is not null)
+            return "provided sleep-counting clock";
+        return ReferenceEquals(clock, TimeProvider.System) ? SystemClock.Value.Name : FallbackPath;
+    }
+
+    private static ElapsedClock SelectSystemClock()
+    {
+        if (OperatingSystem.IsMacOS())
+            return Available(new("mach_continuous_time", ReadMacUptime)) ?? Fallback;
+        if (OperatingSystem.IsLinux())
+            return Available(new("CLOCK_BOOTTIME", ReadLinuxUptime)) ?? Fallback;
+        if (OperatingSystem.IsWindows())
+            return SelectWindowsClock(ReadWindowsInterruptTime, ReadWindowsTickCount);
+        return Fallback;
+    }
+
+    internal static ElapsedClock SelectWindowsClock(Func<TimeSpan?> interruptTime, Func<TimeSpan?> tickCount) =>
+        Available(new("QueryInterruptTime", interruptTime)) ??
+        Available(new("GetTickCount64 (QueryInterruptTime unavailable)", tickCount)) ??
+        Fallback;
+
+    private static ElapsedClock? Available(ElapsedClock clock)
+    {
+        try { return clock.Read() is not null ? clock : null; }
         catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
         {
             return null;
         }
     }
 
-    private static TimeSpan? ReadUptime()
+    private static TimeSpan? ReadMacUptime()
     {
-        if (OperatingSystem.IsMacOS())
-        {
-            MachTimebase clock = MacTimebase.Value;
-            if (clock.Denominator == 0) return null;
-            UInt128 nanos = (UInt128)mach_continuous_time() * clock.Numerator / clock.Denominator;
-            return TimeSpan.FromTicks(checked((long)(nanos / 100)));
-        }
-
-        if (OperatingSystem.IsLinux() && clock_gettime(ClockBootTime, out LinuxTimespec time) == 0)
-            return TimeSpan.FromTicks(checked((long)time.Seconds * TimeSpan.TicksPerSecond + (long)time.Nanoseconds / 100));
-
-        if (OperatingSystem.IsWindows())
-        {
-            QueryInterruptTime(out ulong ticks);
-            return TimeSpan.FromTicks(checked((long)ticks));
-        }
-
-        return null;
+        MachTimebase clock = MacTimebase.Value;
+        if (clock.Denominator == 0) return null;
+        UInt128 nanos = (UInt128)mach_continuous_time() * clock.Numerator / clock.Denominator;
+        return TimeSpan.FromTicks(checked((long)(nanos / 100)));
     }
+
+    private static TimeSpan? ReadLinuxUptime() =>
+        clock_gettime(ClockBootTime, out LinuxTimespec time) == 0
+            ? TimeSpan.FromTicks(checked((long)time.Seconds * TimeSpan.TicksPerSecond + (long)time.Nanoseconds / 100))
+            : null;
+
+    private static TimeSpan? ReadWindowsInterruptTime()
+    {
+        QueryInterruptTime(out ulong ticks);
+        return TimeSpan.FromTicks(checked((long)ticks));
+    }
+
+    private static TimeSpan? ReadWindowsTickCount() =>
+        TimeSpan.FromTicks(checked((long)GetTickCount64() * TimeSpan.TicksPerMillisecond));
+
+    internal sealed record ElapsedClock(string Name, Func<TimeSpan?> Read);
 
     // Uptime alone does not identify a boot: it might already exceed the stored value when the daemon next starts.
     private static Guid? ReadBootId()
@@ -130,6 +160,10 @@ internal static class SleepCountingClock
     [DllImport("kernel32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern void QueryInterruptTime(out ulong ticks);
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern ulong GetTickCount64();
 
     [DllImport("ntdll.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

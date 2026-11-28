@@ -58,7 +58,7 @@ public sealed partial class EstateService
     public void EnableEvents(string directory, TimeProvider? time = null, int capacity = 100_000) =>
         EnableEvents(directory, time, capacity, EventJournal.DefaultRetention);
 
-    internal void EnableEvents(string directory, TimeProvider? time, int capacity, TimeSpan retention)
+    internal void EnableEvents(string directory, TimeProvider? time, int capacity, TimeSpan retention, Action<string>? log = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         lock (gate)
@@ -80,6 +80,8 @@ public sealed partial class EstateService
             };
             audience = EventAudience.From(session.Load());
         }
+
+        log?.Invoke($"reminder elapsed clock uses {SleepCountingClock.PathName(eventClock)}");
     }
 
     /// <summary>

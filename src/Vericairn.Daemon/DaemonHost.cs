@@ -25,6 +25,7 @@ using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Events;
 using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 
@@ -273,7 +274,7 @@ public sealed class DaemonHost : IAsyncDisposable
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
-            service.EnableEvents(directory, host.Time, options.EventCapacity);
+            service.EnableEvents(directory, host.Time, options.EventCapacity, EventJournal.DefaultRetention, options.Log);
         }
         catch
         {
