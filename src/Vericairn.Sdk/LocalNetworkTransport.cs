@@ -76,8 +76,7 @@ internal static class LocalNetworkTransport
             }
 
             // The peer had not proven its identity. Do not pass relay-supplied errors or HTTP text to the caller.
-            if (route is not null && exception is not RuntimeConnectionException { ProofRateLimited: true } &&
-                exception is (IOException or SocketException or WebSocketException or HttpRequestException
+            if (route is not null && exception is (IOException or SocketException or WebSocketException or HttpRequestException
                 or AuthenticationException or RuntimeConnectionException or JsonException))
             {
                 throw new RuntimeConnectionException(ConnectionStates.Unavailable, RelayedUnavailable);

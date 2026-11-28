@@ -25,6 +25,10 @@
 
 ## docs/api-v1.md
 
+### In the routes table, replace the row for `GET /v1/runtime/identity?nonce=<nonce>`
+
+> | `GET /v1/runtime/identity?nonce=<nonce>` | From 0.6.0 over the local-network profile and from 0.9.5 (REMOTE-07) over the relay profile. Returns the runtime identity's proof for a paired device's nonce, bound to this connection's runtime and client certificates (`RuntimeIdentityProof`). Returns 404 on other profiles, 409 on a connection whose runtime certificate has since been replaced, and 429 (`unavailable`) when an identity proof limit is reached. |
+
 ### In "Pairing and connections on the command line", after the paragraph beginning "Connections are kept"
 
 > From 0.9.5 (REMOTE-07), paired connection checks try the direct path first and may fall back to the relay. `connections list`
@@ -33,8 +37,9 @@
 > The runtime signs a refusal proof only for a client certificate issued by a recorded device key, including a revoked device's
 > key. It limits identity proofs per device, per peer address and across the runtime. One peer allowance covers one IPv4 address
 > (including its IPv4-mapped form), one IPv6 `/64`, or all relayed streams together.
-> If a peer answers the proof request with HTTP 429, the connection check reports the rate limit and says to wait a few
-> seconds and retry.
+> If a direct peer answers the proof request with HTTP 429, the client tries the relay when it has a usable ticket. Without a
+> usable relay route, it reports the rate limit and says to wait a few seconds and retry. An HTTP 429 during relayed proof uses
+> the fixed message that the relayed connection did not reach the paired runtime.
 > An unproven 401 on the direct path appears as `unavailable`, or `cached` when a prior check was current. The message says
 > the device may be revoked or the runtime may need an upgrade to 0.9.5 or later. The local-network authorization rules apply
 > to relayed requests. An SDK client opened for a local-network connection keeps `Transport` as `local-network` throughout
@@ -42,3 +47,16 @@
 > When opening a relay stream, an existing SDK client can use a newer ticket kept by a connection check.
 > If the check times out waiting for the kept connections lock, its observation says that it could not save the result
 > or any renewed ticket.
+
+## docs/api-compatibility-0.9.5.md
+
+### Under the 0.9.5 changes
+
+> ## Paired connections through a relay (REMOTE-07)
+>
+> - Paired SDK async operations in 0.9.5 raise `ClientUnavailableException` where 0.9.4 raised `ClientRefusedException` if a
+>   local-network peer fails TLS screening, a peer answers without proving the paired identity, or the identity proof request
+>   receives HTTP 429. `OutcomeUnknown` is false when connection setup fails before dispatching the operation.
+> - `VericairnClient.Transport` identifies the transport selected at construction. For a local-network client it stays
+>   `local-network` for the client's lifetime. The new `VericairnClient.ConnectionPath` property reports `direct` or `relayed`
+>   after the client uses a path and is null before a path is known.

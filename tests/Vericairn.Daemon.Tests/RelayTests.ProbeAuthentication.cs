@@ -111,8 +111,10 @@ public partial class RelayTests
         await AssertUnauthenticatedRelayAsync(connections, kept);
     }
 
-    [Fact]
-    public async Task RelayDialFailureIsUnavailableAtTheTransport()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelayFailureIsUnavailableAtTheTransport(bool proofRateLimited)
     {
         using var home = new Scratch(Directory.CreateTempSubdirectory("vericairn-relay-dial-"));
         var keys = new FileKeyStore(home.Path);
@@ -122,10 +124,14 @@ public partial class RelayTests
         var signer = new DeviceRequestSigner(keys, device);
         using var credential = new LocalNetworkCredential(signer, key);
 
+        // Inject the parsed 429 failure at the dial seam to exercise the shared relay error handling without TLS or sockets.
+        Exception unproven = proofRateLimited
+            ? await CheckUnprovenResponseAsync("429 Too Many Requests")
+            : new WebSocketException("A relay dial failed.");
         RuntimeConnectionException failure = await Assert.ThrowsAsync<RuntimeConnectionException>(async () =>
         {
             await using Stream stream = await LocalNetworkTransport.ConnectAsync(connection, signer, credential, TestStop, classifyRefusal: true,
-                route: connection.Relay, relayConnect: (_, _) => Task.FromException<WebSocket>(new WebSocketException("A relay dial failed.")));
+                route: connection.Relay, relayConnect: (_, _) => Task.FromException<WebSocket>(unproven));
         });
 
         Assert.Equal(ConnectionStates.Unavailable, failure.State);
