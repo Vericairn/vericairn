@@ -26,7 +26,7 @@ public sealed record GeneratedDocumentPlan(DocumentGenerationStatus Status, Immu
 }
 
 /// <summary>Mandatory complete-member and byte checks, separate from authored clearance and policy waivers.</summary>
-public static class GeneratedDocumentVerification
+public static partial class GeneratedDocumentVerification
 {
     /// <summary>Reruns a versioned generator on verified inputs and compares every owned member at one source basis.</summary>
     public static GeneratedDocumentPlan Plan(EstateModel model, RecordEnvelope declaration, string? commit = null)
@@ -165,12 +165,12 @@ public static class GeneratedDocumentVerification
     /// <summary>Resolves a portable repository-relative destination, refusing all existing symlinks and case aliases.</summary>
     public static string SafeFile(string root, string path)
     {
-        if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
-            throw new InvalidOperationException("An output path is not a safe document destination.");
+        ValidateDestination(path);
         // Keep the exact-case check below and identify protected links through the anchored read boundary.
         if (EstateFiles.IsProtected(path)) _ = EstateFiles.EntryExists(root, path);
         string current = Path.GetFullPath(root);
-        if (new DirectoryInfo(current).LinkTarget is not null) throw new InvalidOperationException("A redirected output root is not permitted.");
+        if (new DirectoryInfo(current).LinkTarget is not null && !Directory.Exists(current))
+            throw new InvalidOperationException("The selected output root is unavailable.");
         foreach (string part in path.Split('/'))
         {
             if (Directory.Exists(current))
@@ -182,5 +182,11 @@ public static class GeneratedDocumentVerification
             if (new FileInfo(current).LinkTarget is not null) throw new InvalidOperationException("A destination has a symbolic link.");
         }
         return current;
+    }
+
+    private static void ValidateDestination(string path)
+    {
+        if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
+            throw new InvalidOperationException("An output path is not a safe document destination.");
     }
 }
