@@ -24,11 +24,12 @@ public sealed class RunExposureJourneyTests
 {
     [Trait("Journey", "J136")]
     [Theory]
-    [InlineData(false, "public", "same-user file reach", false)]
-    [InlineData(true, "private", "private records", false)]
-    [InlineData(true, "public", null, false)]
-    [InlineData(true, "public", null, true)]
-    public void RetrievalRequiresQualifiedIsolationAndPublicInputs(bool qualified, string estateVisibility, string? refusal, bool localAddress)
+    [InlineData(false, "public", "same-user file reach", false, false)]
+    [InlineData(true, "private", "private records", false, false)]
+    [InlineData(true, "public", null, false, false)]
+    [InlineData(true, "public", null, true, false)]
+    [InlineData(true, "public", null, true, true)]
+    public void RetrievalRequiresQualifiedIsolationAndPublicInputs(bool qualified, string estateVisibility, string? refusal, bool localAddress, bool reusedActionId)
     {
         JsonObject brief = JsonNode.Parse(RunEstate.Brief)!.AsObject();
         brief["retrieval"] = "public";
@@ -49,7 +50,8 @@ public sealed class RunExposureJourneyTests
         RemoveOperatorKey(run);
         string report = run.Report("retrieval");
 
-        RunResponse started = run.Start(launcher.Launcher, localAddress ? "claude-fetch-local" : "claude-fetch", report);
+        string scenario = reusedActionId ? "claude-fetch-reused-id" : localAddress ? "claude-fetch-local" : "claude-fetch";
+        RunResponse started = run.Start(launcher.Launcher, scenario, report);
 
         if (refusal is not null)
         {
@@ -73,6 +75,15 @@ public sealed class RunExposureJourneyTests
         {
             Assert.Equal("observed-success", settled.Status);
             Assert.DoesNotContain(settled.Signals ?? [], signal => signal.Code == "network");
+        }
+        if (reusedActionId)
+        {
+            var directory = new RunDirectory(run.Service.Session.Manifest.Estate, started.Run);
+            JsonElement sources = JsonSerializer.SerializeToElement(RunSources.Read(directory));
+            Assert.Equal(2, sources.GetProperty("count").GetInt32());
+            Assert.False(sources.GetProperty("complete").GetBoolean());
+            Assert.Equal("https://example.org/guide", sources.GetProperty("sources")[0].GetProperty("address").GetString());
+            Assert.Equal("http://127.0.0.1/guide", sources.GetProperty("sources")[1].GetProperty("address").GetString());
         }
         Assert.Equal(localAddress, HarnessConfinement.IsUnverified(run.Estate.Load(), execution.GetProperty("confinement")));
         Assert.Equal("brief", execution.GetProperty("recordReach").GetString());
