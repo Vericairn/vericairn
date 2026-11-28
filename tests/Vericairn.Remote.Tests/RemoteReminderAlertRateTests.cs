@@ -98,7 +98,9 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
         int limit = EventVocabulary.RemoteNoticesPerWindow;
         AttentionNotice[] information = Enumerable.Range(1, limit)
             .Select(id => Due(id, due: $"2026-11-23T18:{id:00}:00Z")).ToArray();
-        AttentionNotice missed = Due(99, "reminder-missed", "2026-11-23T18:30:00Z");
+        // All information reminders are newer; the missed reminder still claims the first ordinary slot.
+        AttentionNotice missed = Due(99, "reminder-missed", "2026-11-23T18:00:00Z");
+        missed = missed with { Reminder = missed.Reminder! with { Opening = "2026-11-23T17:30:00Z", Closing = missed.Reminder!.Due } };
         connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [.. information, missed]) { EventsCursor = "current" };
 
         await fixture.UiAsync(async () =>

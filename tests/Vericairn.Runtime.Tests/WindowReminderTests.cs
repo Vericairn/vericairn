@@ -380,6 +380,30 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void ACountedGoalWithARecordErrorDoesNotRaiseReminders()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")), run: false);
+        JsonObject body = fixture.GoalBody();
+        body["unsupported"] = true;
+        RecordEnvelope goal = fixture.Add("goal", body);
+        fixture.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activate the window." }, subject: goal.Reference);
+        EstateModel model = fixture.Estate.Load();
+        RecordEnvelope parsed = model.ById[goal.Id];
+        Assert.True(model.Counts(parsed));
+        Assert.Equal("active", GoalRules.Status(model, parsed));
+        Assert.Contains(model.Findings, finding => finding.Severity == Severity.Error && finding.Code == "body.unknown-key"
+            && finding.Location == goal.ExpectedPath + "#body.unsupported");
+
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("14:59:59"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Empty(Reminders(service, principal));
+        Assert.Empty(service.Events(after: before, filter: Due).Events);
+    }
+
+    [Fact]
     public void TheOutboxDropsRetiredWindowsAndKeepsTheCurrentWindow()
     {
         using var fixture = new FlowFixture(FlowFixture.Timed(When("17:00", "PT1H"), reserved: true));

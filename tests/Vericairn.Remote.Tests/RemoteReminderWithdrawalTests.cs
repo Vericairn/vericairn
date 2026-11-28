@@ -32,7 +32,7 @@ public sealed class RemoteReminderWithdrawalTests(HeadlessFixture fixture)
             {
                 Assert.Equal(falseMiss, await presenter.NextAsync());
                 model.SelectedNotification = Assert.Single(model.Notifications);
-                connections.NotificationAttention = connections.NotificationAttention with { Items = [] };
+                // Keep the old Attention snapshot until after this frame; the explicit clear must remove the row.
                 await stream.Writer.WriteAsync(new("corrected", MissedEvent(falseMiss, "cleared")));
                 await stream.Writer.WriteAsync(new("corrected", MissedEvent("unrelated", "raised") with { Kind = "attention", Category = "incident" }));
                 Assert.Equal("unrelated", await presenter.NextAsync());
