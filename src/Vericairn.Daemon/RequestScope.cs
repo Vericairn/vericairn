@@ -85,6 +85,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             !operation.Equals("POST /v1/context/brief", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/overlaps/preview", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/goals/{id}/step/check", StringComparison.OrdinalIgnoreCase) &&
+            !context.Arguments.OfType<RunReconcileRequest>().Any(request => request.Settlements is null) &&
             // The index is derived machine-local state, never a record: updating it is part of reading.
             !operation.Equals("POST /v1/search", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/search/index", StringComparison.OrdinalIgnoreCase) &&
@@ -503,7 +504,8 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         // From 0.9.4 (OPS-21): the drill starts a scratch run on the runtime's machine and signs its verification there.
         [typeof(StopDrillRequest)] = (_, _, _) => "The stop drill starts a scratch run on the runtime's machine and signs its verification with a device held there; run it over the local socket on that machine.",
         [typeof(RunSettleRequest)] = (_, r, d) => Acting(((RunSettleRequest)r).By, d),
-        [typeof(RunReconcileRequest)] = (_, r, d) => Acting(((RunReconcileRequest)r).By, d),
+        [typeof(RunReconcileRequest)] = (_, r, d) => r is RunReconcileRequest { Settlements: null } preview
+            ? Optional(preview.By, d) : "Run reconciliation asks for verified presence at the runtime's machine. Sign through its local socket.",
         [typeof(PairingIssueRequest)] = (_, r, d) => Acting(((PairingIssueRequest)r).By, d),
 
         // No principal acts in these: the rotation's authority is the operation's, and the pairing exchange is the code's.
