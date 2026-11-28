@@ -70,6 +70,11 @@ internal sealed partial class RunAdmissionService(
             return RunProblem(pending, "not-started", "refused", "No workspace provider for git repositories is available on the runtime's machine, so no isolated workspace can be prepared; nothing was recorded.");
         }
 
+        if (!prepareOnly && WorkspaceContractProblem(workspaces) is Problem contractProblem)
+        {
+            return new RunResponse(pending, "not-started", contractProblem.Message, false, Problem: contractProblem);
+        }
+
         RunConfiguration? configuration;
         try { configuration = Configuration(launcher, request.Configuration); }
         catch (ProviderRefusedException exception)
@@ -513,6 +518,10 @@ internal sealed partial class RunAdmissionService(
             directory, launch, environment, limits, environmentPolicy, admittedBinding, run, where, intent, Refused, efficiency, prepared);
         return null;
     }
+
+    internal static Problem? WorkspaceContractProblem(IWorkspaceProvider provider) =>
+        provider.Descriptor.Contract == IWorkspaceProvider.Contract ? null : new Problem("operation.workspace-contract",
+            $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract}. Launch requires a clean checkout: upgrade the provider to {IWorkspaceProvider.Contract} or select the built-in Git workspace provider. Nothing was recorded.", []);
 
     /// <summary>
     /// Prepares and registers a run's workspace as a run would, with the same refusals, and stops there: no harness probe, no setup

@@ -919,7 +919,7 @@ reuse; the worker does not silently convert them. This live qualification is lim
 
 The worker contract, `vericairn.worker/1` (the estate's `design/goals.md` § 7), carries one assignment with a coding agent
 toward its work order's exit question. It lives in the runtime; the launchers that start a harness (contract
-`vericairn.launcher.agent/1`, `IAgentLauncher`) and the workspaces it works in (contract `vericairn.workspace/1`,
+`vericairn.launcher.agent/1`, `IAgentLauncher`) and the workspaces it works in (contract `vericairn.workspace/2`,
 `IWorkspaceProvider`) are providers the host registers, listed as the release providers are: `vericairn worker
 launchers` lists the launchers, and `vericairn release providers` lists them with every other implementation. The
 Software Domain Pack ships three launchers and the Git workspace provider (whose historical id remains `git-worktree`):
@@ -929,6 +929,10 @@ Software Domain Pack ships three launchers and the Git workspace provider (whose
 | `claude-code` | `claude -p "/goal <condition>" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's MCP configuration> --strict-mcp-config --setting-sources "" --settings '{"hooks":{},"enabledPlugins":{}}' --tools Bash,Read,Write,Edit,Glob,Grep,TaskOutput,TaskStop,EndConversation`, in the workspace, with a fresh configuration directory and only its approved login imported. From 0.9.4 a run whose brief permits retrieval adds `WebFetch,WebSearch` to `--tools` and allows exactly those two in `--settings` (RUN-04). It watches provisional message tokens and settles tokens from the stream's complete final result. |
 | `codex` | `codex exec --json --cd <canonical workspace> --sandbox workspace-write -c 'mcp_servers={vericairn={...}}' -c 'projects={"<canonical workspace>"={trust_level="untrusted"}}' -c 'sandbox_workspace_write={writable_roots=["<canonical workspace>/.git"]}' --ignore-rules <qualified feature overrides> "/goal <condition>"`, with a fresh configuration home. Before a run is recorded, `codex features list` must show `goals` enabled. Before launch, an effective `codex mcp list --json` probe must match exactly the approved server and transport. It adds up the input and output tokens of each completed turn. |
 | `generic` | Describes the command its `command` setting names, then the arguments its `arguments` setting names (a JSON array) with `{condition}`, `{brief}`, `{mcp-config}` and `{workspace}` replaced. Worker dispatch remains refused because the generic launcher has no complete inventory qualification. |
+
+From 0.9.5, launch requires `vericairn.workspace/2` and its `PrepareClean` operation. A provider implementing
+`vericairn.workspace/1` can still prepare a workspace without launching a harness. Upgrade the provider to the
+clean-workspace contract or select the built-in Git workspace provider to launch.
 
 The condition is the work order's exit question, with the assignment's review criteria and an attempt and its result
 recorded through the MCP tools as its checks, and the brief's prohibited effects, the goal's constraints and only the

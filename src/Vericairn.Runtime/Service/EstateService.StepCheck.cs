@@ -55,6 +55,7 @@ public sealed partial class EstateService
         string? targetHead = null;
         string? configuration = null;
         Problem? localProblem = null;
+        Problem? workspaceContract = null;
         RunBoundaries? boundaries = null;
         if (launches && assignment is not null && step is not null)
         {
@@ -68,6 +69,9 @@ public sealed partial class EstateService
             {
                 localProblem = InspectionProblem("Name a repository resource whose clone is registered on this machine.");
             }
+
+            IWorkspaceProvider? workspaces = Providers.Workspace("git");
+            if (workspaces is not null) workspaceContract = RunAdmissionService.WorkspaceContractProblem(workspaces);
 
             branch = RunAdmissionService.Branch(EstateModel.BodyString(step.Order, "key") ?? step.Order.Id, assignment, RequestedStepBranch(step, request));
             try
@@ -86,6 +90,7 @@ public sealed partial class EstateService
                         request.Search, request.ContextPackage, request.Repository, branch, request.Base,
                         setup = store.ReadSetup(launcher.Launcher, resource is null ? [] : model.Chain(resource)),
                         workspaceRoot = store.ReadWorkspaceRoot(),
+                        workspaceProvider = workspaces?.Descriptor,
                         adapter = store.ReadAdapter(),
                     }) : null;
                 }
@@ -134,8 +139,8 @@ public sealed partial class EstateService
             else if (launches)
             {
                 Problem? custody = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!);
-                verdict = localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custody;
-                exposureProblem = request.Check ? verdict : runEffects ?? custody;
+                verdict = workspaceContract ?? localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custody;
+                exposureProblem = request.Check ? verdict : workspaceContract ?? runEffects ?? custody;
             }
 
             if (!includeBasis) return new(null, null, null, null, exposureProblem);

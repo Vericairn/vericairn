@@ -54,13 +54,16 @@ public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files
 }
 
 /// <summary>
-/// The workspace operations exposed by a source adapter, version 1 (vericairn.workspace/1): an isolated working tree on a work branch, made from this
+/// The workspace operations exposed by a source adapter: an isolated working tree on a work branch, made from this
 /// machine's registered clone of it and never the clone's own working tree. The workspace stays after the run, for review.
 /// </summary>
 public interface IWorkspaceProvider
 {
-    /// <summary>The contract every implementation satisfies.</summary>
-    const string Contract = "vericairn.workspace/1";
+    /// <summary>The current contract, which prepares a clean checkout for launches.</summary>
+    const string Contract = "vericairn.workspace/2";
+
+    /// <summary>The original preparation contract, still usable to prepare a workspace without launching a harness.</summary>
+    const string LegacyContract = "vericairn.workspace/1";
 
     /// <summary>The kind of repository it prepares workspaces of, which the registry keys it by: git.</summary>
     string Kind => "git";
@@ -80,7 +83,7 @@ public interface IWorkspaceProvider
 
     /// <summary>Prepares only the exact branch head's committed history, without earlier workspace residue.</summary>
     PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
-        throw new ProviderRefusedException("This workspace provider cannot establish a clean checkout of the committed branch.");
+        throw new ProviderRefusedException("This workspace provider does not implement clean checkout preparation. Upgrade it to vericairn.workspace/2 with PrepareClean, or select the built-in Git workspace provider.");
 
     /// <summary>Reads the exact history a clean preparation would use, without making or updating a workspace.</summary>
     WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
