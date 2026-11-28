@@ -8,6 +8,8 @@ namespace Vericairn.Records.Types;
 /// <summary>Recorded defaults for one exact template at an adoption scope, without granting any authority.</summary>
 public sealed class TemplateDefaultsType : IRecordType
 {
+    internal const string UnavailableTemplateCode = "template.unavailable";
+
     /// <inheritdoc />
     public string Name => "template-defaults";
     /// <inheritdoc />
@@ -71,6 +73,10 @@ public sealed class TemplateDefaultsType : IRecordType
                     context.Error("template.defaults-option", "Defaults must name allowed template options and values.");
         }
         catch (Exception error) when (error is not Estate.EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
-        { context.Warning("template.unavailable", "The exact template for these retained defaults is unavailable here."); }
+        {
+            context.Warning(UnavailableTemplateCode, error is TemplateLinksUnavailableException
+                ? error.Message
+                : "The exact template for these retained defaults is unavailable here.");
+        }
     }
 }

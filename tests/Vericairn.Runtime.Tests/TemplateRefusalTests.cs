@@ -16,6 +16,42 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class TemplateRefusalTests
 {
+    [Fact]
+    public void DefaultsCannotBeWrittenWhenTheirTemplateIsLinkedAtAdmission()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        TemplateDefinition flow = FlowFixture.Install(estate, FlowFixture.Gate());
+        string template = TemplateFixture.TemplatePath(flow.Id, flow.Version);
+        var body = new JsonObject
+        {
+            ["template"] = FlowFixture.Pin(flow),
+            ["scope"] = new JsonObject { ["kind"] = "estate" },
+            ["options"] = new JsonObject { ["step.draft"] = "off" },
+            ["reason"] = "Configure the draft step.",
+        };
+        var request = new NewRecordRequest("template-defaults", estate.OperatorId, JsonSerializer.SerializeToElement(body));
+        WriteOutcome invalid = service.NewRecord(request);
+        Assert.False(invalid.Ok);
+        Assert.Contains(invalid.Problem!.Findings, f => f.Code == "flow.required");
+
+        int before = EstateLoader.EnumerateRecordFiles(estate.Root).Count;
+        string? path = null;
+        service.BeforeValidatingRecords = records =>
+        {
+            path = Assert.Single(records).RelativePath;
+            TemplateFixture.MakeUnavailable(estate, template, "linked");
+        };
+
+        WriteOutcome refused = service.NewRecord(request);
+        Assert.False(refused.Ok, "Defaults were stored after their template became unavailable.");
+        Assert.Equal("rejected", refused.Problem!.Code);
+        FindingDto finding = Assert.Single(refused.Problem.Findings, f => f.Code == "template.unavailable");
+        Assert.Equal((path, "error"), (finding.Location, finding.Severity));
+        Assert.Contains(template, finding.Message, StringComparison.Ordinal);
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(estate.Root).Count);
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("[]")]
