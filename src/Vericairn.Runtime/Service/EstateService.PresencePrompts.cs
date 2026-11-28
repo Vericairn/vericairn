@@ -197,7 +197,7 @@ public sealed partial class EstateService
 
     private static PresenceSignature ReconciliationPresence(int count) =>
         new("observation", "run reconciliation",
-            $"reconciles {count.ToString(CultureInfo.InvariantCulture)} settled reading {(count == 1 ? "run" : "runs")} at their exact settlement hashes");
+            $"reconciles {count.ToString(CultureInfo.InvariantCulture)} settled unconfined {(count == 1 ? "run" : "runs")} at their exact settlement hashes");
 
     // What a subject is called: a result or work order by its work order's key, a release by its version, anything else by type and id.
     private static string SubjectKey(EstateModel model, RecordReference subject)

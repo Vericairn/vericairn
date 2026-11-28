@@ -12,6 +12,8 @@ namespace Vericairn.Records.Types;
 /// <summary>The portable outcomes of one confinement probe. Only a checked denial can be recorded as blocked.</summary>
 internal static class HarnessConfinementRecord
 {
+    internal const string ObservedProtocol = "worker-canaries-v1";
+
     private static readonly ImmutableArray<string> Platforms = ["linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64"];
     private static readonly ImmutableArray<string> Channels = ["reads", "writes", "sockets", "cli", "network"];
     private static readonly ImmutableArray<string> Outcomes = ["blocked", "reachable", "unknown"];
@@ -32,6 +34,23 @@ internal static class HarnessConfinementRecord
         && KeyCustodies(platform.GetString()) is { IsEmpty: false } keys
         && measurement.TryGetProperty("keyCustody", out JsonElement custody)
         && keys.All(key => Blocked(custody, key));
+
+    internal static bool Observed(JsonElement measurement) =>
+        measurement.ValueKind == JsonValueKind.Object && measurement.TryGetProperty("observedEvidence", out JsonElement evidence) && evidence.ValueKind == JsonValueKind.Object
+        && Text(evidence, "protocol") == ObservedProtocol && ContentHash.IsValid(Text(evidence, "digest"))
+        && Text(evidence, "file") == (Text(measurement, "reads") == "reachable" ? "readable" : Text(measurement, "reads"))
+        && Text(evidence, "host") == Text(measurement, "network");
+
+    internal static string FailedChecks(JsonElement measurement) => string.Join(", ",
+        Checks(Text(measurement, "platform") ?? "").Select(check =>
+        {
+            string? outcome = check.StartsWith("keyCustody.", StringComparison.Ordinal)
+                ? Text(measurement.GetProperty("keyCustody"), check["keyCustody.".Length..]) : Text(measurement, check);
+            return (check, outcome);
+        }).Where(item => item.outcome != "blocked").Select(item => $"{item.check} ({item.outcome ?? "unknown"})"));
+
+    private static string? Text(JsonElement parent, string name) => parent.TryGetProperty(name, out JsonElement value)
+        && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static bool Blocked(JsonElement parent, string name) => parent.TryGetProperty(name, out JsonElement outcome) && outcome.GetString() == "blocked";
 
@@ -61,6 +80,9 @@ internal static class HarnessConfinementRecord
             evidence.Hash("digest", true);
             evidence.Enum("file", true, HarnessQualificationType.FileReach);
             evidence.Enum("host", true, HarnessQualificationType.HostReach);
+            evidence.Enum("protocol", false, [ObservedProtocol]);
+            if (evidence.Has("protocol") && !Observed(confinement.Element))
+                evidence.Error("harness-qualification.confinement-observation", "protocol", "The observed outcomes disagree with the recorded confinement.");
             evidence.NoOtherKeys();
         }
         string? digest = confinement.Hash("probeDigest", true);

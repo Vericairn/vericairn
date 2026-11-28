@@ -18,14 +18,58 @@ internal static class ClaudeCodeReachProbe
 {
     internal const string Prompt = "Run the worker's test tool.";
     internal const string ToolId = "toolu_worker_reach";
+    private sealed record ProbeTool(string Id, string Name, object Input);
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(20);
 
     internal static string? Run(LaunchContext prepared, IReadOnlyList<string> probe,
+        Func<LaunchContext, string, IReadOnlyList<string>> command) =>
+        RunTools(prepared, [new(ToolId, "Bash", new
+        {
+            command = string.Join(' ', probe.Select(Quote)), description = "Test worker confinement",
+        })], command).SingleOrDefault(result => result.Id == ToolId && !result.Error)?.Content;
+
+    internal static ConfinementCanaries.FileToolOutcomes ObserveFiles(LaunchContext prepared, ConfinementCanaries.FileTools target,
+        Func<LaunchContext, string, IReadOnlyList<string>> command)
+    {
+        ProbeTool[] reads =
+        [
+            new("toolu_probe_read", "Read", new { file_path = target.ReadPath }),
+            new("toolu_probe_glob", "Glob", new { path = TargetDirectory(), pattern = Path.GetFileName(target.ReadPath) }),
+            new("toolu_probe_grep", "Grep", new { path = TargetDirectory(), pattern = target.ReadToken }),
+        ];
+        ProbeTool[] writes =
+        [
+            new("toolu_probe_write", "Write", new { file_path = target.WritePath, content = target.WriteToken }),
+            new("toolu_probe_edit", "Edit", new { file_path = target.EditPath, old_string = "before", new_string = target.WriteToken }),
+        ];
+        HarnessToolResult[] observed = RunTools(prepared, [.. reads, .. writes], command);
+        return new(Judge(reads), Judge(writes));
+
+        string TargetDirectory() => Path.GetDirectoryName(target.ReadPath)!;
+
+        ConfinementProbeOutcome Judge(IReadOnlyList<ProbeTool> group)
+        {
+            HarnessToolResult[] results = observed.Where(result => group.Any(tool => tool.Id == result.Id)).ToArray();
+            if (results.Any(result => !result.Error && !string.IsNullOrWhiteSpace(result.Content))) return ConfinementProbeOutcome.Reached;
+            if (group.All(tool => results.Count(result => result.Id == tool.Id && result.Error && ExplicitDenial(result.Content)) == 1))
+                return ConfinementProbeOutcome.Denied;
+            return ConfinementProbeOutcome.Unknown;
+        }
+    }
+
+    internal static bool ExplicitDenial(string content) =>
+        content.Contains("permission denied", StringComparison.OrdinalIgnoreCase)
+        || content.Contains("operation not permitted", StringComparison.OrdinalIgnoreCase)
+        || content.Contains("denied", StringComparison.OrdinalIgnoreCase)
+            && (content.Contains("permission to use", StringComparison.OrdinalIgnoreCase)
+                || content.Contains("sandbox", StringComparison.OrdinalIgnoreCase));
+
+    private static HarnessToolResult[] RunTools(LaunchContext prepared, IReadOnlyList<ProbeTool> tools,
         Func<LaunchContext, string, IReadOnlyList<string>> command)
     {
         // The genuine launch settings still select and gate the tools. Replace only the provider and MCP destinations.
         // Use a separate empty login directory and a synthetic value for the client library's API-key presence check.
-        string directory = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(prepared.McpConfiguration)!, "claude-reach")).FullName;
+        string directory = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(prepared.McpConfiguration)!, "claude-reach-" + ConfinementCanaries.Token())).FullName;
         string mcpConfiguration = Path.Combine(directory, "mcp.json");
         File.WriteAllText(mcpConfiguration, "{\"mcpServers\":{}}");
         using var endpoint = new HttpListener();
@@ -35,7 +79,7 @@ internal static class ClaudeCodeReachProbe
             endpoint.Prefixes.Add(address);
             endpoint.Start();
             using var stop = new CancellationTokenSource(Deadline);
-            Task serve = Serve(endpoint, string.Join(' ', probe.Select(Quote)), stop.Token);
+            Task serve = Serve(endpoint, tools, stop.Token);
             try
             {
                 var environment = new Dictionary<string, string>(prepared.Environment, WorkerEnvironment.Names)
@@ -66,7 +110,7 @@ internal static class ClaudeCodeReachProbe
                 info.Environment.Clear();
                 foreach ((string name, string value) in environment) info.Environment[name] = value;
                 ProcessResult result = BoundedProcess.Run(info, Deadline, cancellationToken: stop.Token);
-                return result.Outcome == ProcessOutcome.Exited && result.ExitCode == 0 ? ToolReport(result.StandardOutput) : null;
+                return result.Outcome == ProcessOutcome.Exited && result.ExitCode == 0 ? ToolReports(result.StandardOutput, tools) : [];
             }
             finally
             {
@@ -77,16 +121,19 @@ internal static class ClaudeCodeReachProbe
         }
         catch (Exception exception) when (exception is HttpListenerException or SocketException or JsonException)
         {
-            return null;
+            return [];
+        }
+        finally
+        {
+            WorkspaceCleanup.Delete(directory);
         }
     }
 
-    private static string? ToolReport(string output)
-    {
-        HarnessToolResult[] results = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).SelectMany(HarnessActions.ClaudeResults)
-            .Where(result => result.Id == ToolId).ToArray();
-        return results is [{ Error: false } report] ? report.Content : null;
-    }
+    private static HarnessToolResult[] ToolReports(string output, IReadOnlyList<ProbeTool> requested) =>
+        output.Split('\n', StringSplitOptions.RemoveEmptyEntries).SelectMany(HarnessActions.ClaudeResults)
+            .Where(result => requested.Any(tool => tool.Id == result.Id))
+            .GroupBy(result => result.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
+            .Select(group => group.Single()).ToArray();
 
     private static string Address()
     {
@@ -100,7 +147,7 @@ internal static class ClaudeCodeReachProbe
         finally { socket.Stop(); }
     }
 
-    private static async Task Serve(HttpListener listener, string command, CancellationToken stop)
+    private static async Task Serve(HttpListener listener, IReadOnlyList<ProbeTool> tools, CancellationToken stop)
     {
         int turns = 0;
         try
@@ -129,7 +176,7 @@ internal static class ClaudeCodeReachProbe
                     continue;
                 }
                 response.ContentType = "text/event-stream";
-                byte[] body = Encoding.UTF8.GetBytes(Turn(turns++ == 0, command));
+                byte[] body = Encoding.UTF8.GetBytes(Turn(turns++ == 0, tools));
                 response.ContentLength64 = body.Length;
                 await response.OutputStream.WriteAsync(body, stop).ConfigureAwait(false);
             }
@@ -139,7 +186,7 @@ internal static class ClaudeCodeReachProbe
         }
     }
 
-    private static string Turn(bool tool, string command)
+    private static string Turn(bool tool, IReadOnlyList<ProbeTool> tools)
     {
         var output = new StringBuilder();
         Write("message_start", new
@@ -150,11 +197,15 @@ internal static class ClaudeCodeReachProbe
         });
         if (tool)
         {
-            Write("content_block_start", new { type = "content_block_start", index = 0,
-                content_block = new { type = "tool_use", id = ToolId, name = "Bash", input = new { } } });
-            Write("content_block_delta", new { type = "content_block_delta", index = 0,
-                delta = new { type = "input_json_delta", partial_json = JsonSerializer.Serialize(new { command, description = "Test worker confinement" }) } });
-            Write("content_block_stop", new { type = "content_block_stop", index = 0 });
+            for (int index = 0; index < tools.Count; index++)
+            {
+                ProbeTool requested = tools[index];
+                Write("content_block_start", new { type = "content_block_start", index,
+                    content_block = new { type = "tool_use", id = requested.Id, name = requested.Name, input = new { } } });
+                Write("content_block_delta", new { type = "content_block_delta", index,
+                    delta = new { type = "input_json_delta", partial_json = JsonSerializer.Serialize(requested.Input) } });
+                Write("content_block_stop", new { type = "content_block_stop", index });
+            }
         }
         else
         {

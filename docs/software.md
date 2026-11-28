@@ -1132,9 +1132,9 @@ locations is neither refused by the custody guard nor listed by a reading run. O
 runtime use in each non-default home once to register it, including one underneath a linked folder. A deleted
 registry entry fails open when that entry was the only way the inventory knew the home. Use device-identity
 filenames with the supported key extensions for file keys. A key or registry directory with more than 4,096
-entries, or an unreadable directory, refuses launch and names the path. If the worker names an unreadable
-key directory or store, restore read access to that path or use an operating-system account whose custody
-stores it can inventory.
+entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK`
+accepts these discovery limits for 0.9.5. If the worker names an unreadable key directory or store, restore
+read access to that path or use an operating-system account whose custody stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
 
@@ -1160,21 +1160,33 @@ or the CLI lists the machine's devices even when the qualification shows key cus
 qualification reopens a reading interval that closed on the worker's settlement and restores the device inventory
 from intent.
 
-An unconfined reading run stays open after settlement. Signatures from its listed devices count as outside-derived
-during that interval. Use `vericairn run reconcile --settled --check` to preview each eligible exit observation and its
-author. The batch includes only terminal revisions from the supervising worker's unlisted device with the worker's
-observed exit receipt. Confirm each harness exited before using `vericairn run reconcile --settled` to attest to the
-batch under one verified presence check. The signing device must be unlisted by every open unconfined reading run.
-The command defaults to the estate's root operator, and `--by <person>` selects another person. The signed observation
-pins each settlement at its exact hash. A paired phone can preview through the API and sign with a verified presence
-device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`.
+An unconfined run stays open after settlement. For a reading run, signatures from its listed devices count as outside-derived
+during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
+recorded exit observation and the result of the runtime's process liveness check. The runtime checks on this machine
+that the worker's recorded processes are gone, matching process identities and start times. A worker's own settlement
+and a settlement from before RUN-06 are eligible when the runtime can observe that those processes are gone.
+A process that escaped the worker's tracking is outside this check.
 
-For a run where the worker's signing device was listed or the exit receipt is unavailable, confirm that the harness
-ended and use an unlisted presence device to revise the operation. Explain how you confirmed its end in
-`reconciliation`. Use
-`records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Keep the original subject and any facts already recorded. If every computer key was listed, a paired phone can sign
-the revision through the SDK's `DeviceSignedRecords.WriteWithPresenceAsync`.
+Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
+presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
+unconfined run. The command defaults to the estate's root operator, and `--by <person>` selects another
+person. The signed observation pins each exact settlement and closes those runs for every reader. A run that
+opens later and lists the signing device leaves the earlier reconciliation valid.
+
+From a paired connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as the
+paired principal. Use `vericairn --json run reconcile --settled --connection <id>` to prepare the exact observation
+for that connection's presence device. The output includes the record, hash and plan for the paired device to review,
+sign and submit to `POST /v1/records/signed` with its own request key. An SDK client can perform this sequence with
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. Android phones qualify with verified key attestation. iOS
+reports presence as declared, which the runtime refuses for reconciliation.
+
+To reconcile a run outside the batch, confirm that its harness ended, then revise the operation from a verified
+presence device unlisted by every open unconfined run. Explain how you confirmed the end in `reconciliation`.
+Use `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
+Keep the original subject and any facts already recorded. An eligible paired presence device can sign this revision
+through the SDK's `DeviceSignedRecords.WriteWithPresenceAsync`.
+
+The three-platform run for RUN-06 scope line 7 remains with the merge queue.
 
 A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
 including writes by a person. The refusal names the attempted record. Stop the estate's daemon with

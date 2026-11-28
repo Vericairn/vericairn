@@ -21,9 +21,13 @@
 
 > A confined reading run lists no devices and closes when the worker records settlement with its observed exit receipt. Key custody alone leaves a reading run's machine devices listed if its shell can reach local sockets or the CLI. Revocation of the pinned qualification restores the intent's machine inventory and reopens any reading interval that relied on confinement to close.
 >
-> An unconfined reading run stays open after settlement, and its listed devices' signatures remain outside-derived. Use `vericairn run reconcile --settled --check` to review the batch, including who wrote each exit observation. The batch includes only terminal revisions from the supervising worker's unlisted device with the worker's observed exit receipt. Confirm each harness exited, then use `vericairn run reconcile --settled` to attest to the batch with one verified presence check on a device unlisted by every open unconfined reading run. A paired phone with verified presence can sign through the device-signed API.
+> An unconfined run stays open after settlement. Use `vericairn run reconcile --settled --check` to preview eligible runs, the author of each exit observation and the runtime's process liveness check. The runtime checks that the worker's recorded processes are gone on this machine, using their identities and start times, regardless of who wrote the settlement. Older settlements qualify with sufficient retained process observations. The check misses a process that escaped the worker's tracking.
 >
-> Where the worker's signing key was listed or its exit receipt is unavailable, confirm the harness exited and reconcile the run individually. Use an unlisted presence device to revise the operation and explain how you confirmed its end in `reconciliation`. A paired phone can sign that revision through the device-signed API if every computer key was listed.
+> Review the exit observations and use `vericairn run reconcile --settled` for one verified presence check on a device unlisted by every open unconfined run. The runtime repeats the liveness check when signing. The signed observation closes the pinned runs for every reader, including one without this machine's receipts or write stamps. A later run that lists the signing device leaves the earlier reconciliation valid.
+>
+> A paired client can preview with `vericairn run reconcile --settled --connection <id> --check` or prepare the exact batch for its presence device with `vericairn --json run reconcile --settled --connection <id>`. Review, sign and submit the prepared observation from the paired device using the device-signed API. Android phones qualify with verified key attestation. iOS reports declared presence and is refused.
+>
+> To reconcile a run individually, confirm the harness exited and revise the operation with an explanation in `reconciliation`. This revision also requires verified presence from a device unlisted by every open unconfined run. An eligible paired presence device can sign the revision through the device-signed API.
 
 ### In "18. Routing, asks and the worker", where exposure receipt recovery is described
 
@@ -33,8 +37,10 @@
 
 ### In the worker's limits
 
-> The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path.
-
+> The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK` accepts these discovery limits for 0.9.5.
+>
+> The three-platform run for RUN-06 scope line 7 remains with the merge queue.
+>
 > The worker uses confinement evidence for the exact launcher version, platform and installed probe digests. An unqualified shell counts as a sending channel. Live platform qualification remains with OPS-25. The inference destination stays under execution policy.
 
 ## docs/api-v1.md
@@ -45,7 +51,7 @@
 
 ### In the run endpoints
 
-> POST `/v1/runs/reconcile` with an optional `by` to preview eligible settlements with their exit observations and `observedBy`. Over the runtime's local socket, supply all exact `settlements` from the preview to reconcile them with one verified presence check. A paired client supplies those pins and the same person's verified `presenceDevice`, then signs the returned `prepared` observation on that device and submits it to POST `/v1/records/signed`. SDK callers can preview with `RunReconcileAsync` and sign with `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The paired client can sign an individual operation revision with `DeviceSignedRecords.WriteWithPresenceAsync`.
+> POST `/v1/runs/reconcile` with an optional `by` to preview eligible settlements with their exit observations, `observedBy` and process `liveness`. The response reports `openRuns`, including runs outside the eligible batch. Over the runtime's local socket, supply all exact `settlements` from the preview to reconcile them with one verified presence check. A paired client supplies those pins and the same person's verified `presenceDevice`, then signs the returned `prepared` observation on that device and submits it to POST `/v1/records/signed`. SDK callers can preview with `RunReconcileAsync` and sign with `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The paired client can sign an individual operation revision with `DeviceSignedRecords.WriteWithPresenceAsync`.
 
 ## docs/api-compatibility-0.9.5.md
 
@@ -53,4 +59,4 @@
 
 > Optional format-3 additions cover credential access, exposure, repository range reviews and settlement commits. `device.purpose` gains `run` in format 3. Records written before these additions remain valid. The generic record reader uses `vericairn.records/readers/13`, with fresh golden renditions and all earlier versions retained.
 
-> The format-3 `run-reconciliation` observation pins the estate charter and lists exact terminal operation revisions in `facts.settlements`. The runtime verifies each worker's terminal revision and exit receipt, the human signature and verified presence, and that every open unconfined reading run left that signature's device unlisted.
+> The format-3 `run-reconciliation` observation pins the estate charter and lists exact terminal operation revisions in `facts.settlements`. The runtime checks the recorded processes' liveness before preparing or signing the batch. Readers verify the exact pins, human signature and verified presence, and that no open unconfined run listed the signing device when the observation was signed.

@@ -185,7 +185,7 @@ public sealed partial class EstateService
         // and the one the device signed, or nothing is written.
         RecordDraft signed = draft with { At = plan.Draft.At, Id = plan.Draft.Id, Format = plan.Draft.Format };
         signing.Authorized = plan.Hash;
-        return WriteAuthoredLocked(signed, model, [new PresignedSigner(device.Device, plan.Hash, signing.Signature)]);
+        return WriteAuthoredLocked(WithPerRunReconciliationBasis(model, signed), model, [new PresignedSigner(device.Device, plan.Hash, signing.Signature)]);
     }
 
     /// <summary>
@@ -194,7 +194,10 @@ public sealed partial class EstateService
     /// </summary>
     private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now, string? reconciliationDevice = null)
     {
-        draft = draft with { Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
+        draft = WithPerRunReconciliationBasis(model, draft) with
+        {
+            Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current),
+        };
         if (IsPolicyWrite(draft) || IsDutyEvidence(draft, model))
         {
             return (null, new Problem("refused", "Policy writes and duty evidence are authored on the runtime's machine, with their expected hashes; they are not prepared for a device's signature.", []));
@@ -207,7 +210,7 @@ public sealed partial class EstateService
         }
 
         // The same authoring path as every write, with no signature: the exact record the device will sign, or why there is none.
-        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, model, []);
+        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, model, [], batchReconciliation: reconciliationDevice is not null);
         if (record is null)
         {
             return (null, problem);

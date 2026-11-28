@@ -43,64 +43,68 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         { return context.Fail("The run MCP ticket could not be read."); }
 
+        // Judge each call afresh for the life of the server (FIX-148).
         return context.WithApi(root, api =>
         {
             var utf8 = new System.Text.UTF8Encoding(false);
             Console.InputEncoding = utf8;
             Console.OutputEncoding = utf8;
-
-            using EstateService? reader = ticket is null ? null : EstateService.OpenReadOnly(root);
-            var validated = ticket is null ? null : reader!.DescribeRunMcp(ticket);
-            if (ticket is not null && (validated is not { } authenticated || authenticated.Binding.Run != run || authenticated.Binding.Principal != actingAs))
-                return context.Fail("The run MCP binding does not match this run and acting principal, or has ended.");
-
-            HealthResponse? health = validated is null ? null : api.Health();
-            if (validated is not null && health?.BoundRun != run)
-                return context.Fail("The serving runtime did not authenticate this run's MCP binding.");
-            string? estate = health?.Estate;
-            var directory = estate is null ? null : new RunDirectory(estate, run!);
-            RunToolScope? scope = null;
-            if (validated is { } bound)
-            {
-                string? key = bound.Run.Target("workOrder");
-                var sources = RunMcpBinding.BriefOnly(bound.Run) ? RunMcpBinding.Sources(directory!, bound.Run) : [];
-                scope = new RunToolScope(RunMcpBinding.BriefOnly(bound.Run), RunMcpBinding.Triage(bound.Run),
-                    () => reader!.DescribeRunMcp(ticket!) is not null,
-                    (name, arguments) => name switch
-                    {
-                        "context_read" => Argument(arguments, "pin") is string pin && sources.Any(source => RunExposure.Text(source, "pin") == pin),
-                        "record_get" => Argument(arguments, "id") is string id && (RunMcpBinding.OwnWrite(directory!, id)
-                            || sources.Any(source => RunExposure.Text(source, "kind") == "record" && RunExposure.Text(source, "id") == id)),
-                        "work_attempt" => Argument(arguments, "assignment") == bound.Run.Assignment,
-                        "work_progress" or "work_result" => Argument(arguments, "attempt") is string attempt && RunMcpBinding.OwnWrite(directory!, attempt),
-                        _ => false,
-                    },
-                    () => RunMcpBinding.ReadBrief(directory!, bound.Run),
-                    arguments => arguments.Count == 1 && Argument(arguments, "workOrder") is string order
-                        && (string.Equals(order, key, StringComparison.OrdinalIgnoreCase)
-                            || sources.Any(source => RunExposure.Text(source, "type") == "work-order" && RunExposure.Text(source, "id") == order)))
-                { Device = bound.Binding.Device };
-            }
-
-            var registry = new ToolRegistry(api, actingAs)
-            {
-                RunScope = scope,
-                SearchObserved = estate is null ? null : selection => Runtime.Search.ObservedSearches.Append(estate, run!, selection),
-            };
-
-            var server = new McpServer(registry, CommandContext.VersionText())
-            {
-                Subscriptions = scope is null ? new McpResourceWatch(new McpApiEventSource(api, actingAs)) : null,
-                ListenSubscriptions = scope is null ? () => new McpResourceWatch(new McpApiEventSource(api, actingAs, keepListCursor: true)) : null,
-            };
-            context.Error.WriteLine($"vericairn mcp: serving {Path.GetFullPath(root)} ({(string.IsNullOrWhiteSpace(actingAs) ? "read-only" : "acting as " + actingAs)})");
-            // The daemon tracks session presence while this transport lives. A bound run is the worker's to watch.
-            using PresenceKeeper? presence = scope is null && !string.IsNullOrWhiteSpace(actingAs)
-                ? KeepPresence(context, api, new PresenceRegisterRequest(actingAs, "mcp serve")) : null;
-            server.RunAsync(Console.In, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
-            return Clean;
-        // Judge each call afresh for the life of the server (FIX-148).
+            return Serve(context, api, Console.In, root, actingAs, run, ticket);
         }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket);
+    }
+
+    internal static int Serve(CommandContext context, IEstateApi api, TextReader input, string root, string? actingAs, string? run, string? ticket)
+    {
+        using EstateService? reader = ticket is null ? null : EstateService.OpenReadOnly(root);
+        var validated = ticket is null ? null : reader!.DescribeRunMcp(ticket);
+        if (ticket is not null && (validated is not { } authenticated || authenticated.Binding.Run != run || authenticated.Binding.Principal != actingAs))
+            return context.Fail("The run MCP binding does not match this run and acting principal, or has ended.");
+
+        HealthResponse? health = validated is null ? null : api.Health();
+        if (validated is not null && health?.BoundRun != run)
+            return context.Fail("The serving runtime did not authenticate this run's MCP binding.");
+        string? estate = health?.Estate;
+        var directory = estate is null ? null : new RunDirectory(estate, run!);
+        RunToolScope? scope = null;
+        if (validated is { } bound)
+        {
+            string? key = bound.Run.Target("workOrder");
+            var sources = RunMcpBinding.BriefOnly(bound.Run) ? RunMcpBinding.Sources(directory!, bound.Run) : [];
+            scope = new RunToolScope(RunMcpBinding.BriefOnly(bound.Run), RunMcpBinding.Triage(bound.Run),
+                () => reader!.DescribeRunMcp(ticket!) is not null,
+                (name, arguments) => name switch
+                {
+                    "context_read" => Argument(arguments, "pin") is string pin && sources.Any(source => RunExposure.Text(source, "pin") == pin),
+                    "record_get" => Argument(arguments, "id") is string id && (RunMcpBinding.OwnWrite(directory!, id)
+                        || sources.Any(source => RunExposure.Text(source, "kind") == "record" && RunExposure.Text(source, "id") == id)),
+                    "work_attempt" => Argument(arguments, "assignment") == bound.Run.Assignment,
+                    "work_progress" or "work_result" => Argument(arguments, "attempt") is string attempt && RunMcpBinding.OwnWrite(directory!, attempt),
+                    _ => false,
+                },
+                () => RunMcpBinding.ReadBrief(directory!, bound.Run),
+                arguments => arguments.Count == 1 && Argument(arguments, "workOrder") is string order
+                    && (string.Equals(order, key, StringComparison.OrdinalIgnoreCase)
+                        || sources.Any(source => RunExposure.Text(source, "type") == "work-order" && RunExposure.Text(source, "id") == order)))
+            { Device = bound.Binding.Device };
+        }
+
+        var registry = new ToolRegistry(api, actingAs)
+        {
+            RunScope = scope,
+            SearchObserved = estate is null ? null : selection => Runtime.Search.ObservedSearches.Append(estate, run!, selection),
+        };
+
+        var server = new McpServer(registry, CommandContext.VersionText())
+        {
+            Subscriptions = scope is null ? new McpResourceWatch(new McpApiEventSource(api, actingAs)) : null,
+            ListenSubscriptions = scope is null ? () => new McpResourceWatch(new McpApiEventSource(api, actingAs, keepListCursor: true)) : null,
+        };
+        context.Error.WriteLine($"vericairn mcp: serving {Path.GetFullPath(root)} ({(string.IsNullOrWhiteSpace(actingAs) ? "read-only" : "acting as " + actingAs)})");
+        // The daemon tracks session presence while this transport lives. A bound run is the worker's to watch.
+        using PresenceKeeper? presence = scope is null && !string.IsNullOrWhiteSpace(actingAs)
+            ? KeepPresence(context, api, new PresenceRegisterRequest(actingAs, "mcp serve")) : null;
+        server.RunAsync(input, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
+        return Clean;
     }
 
     private static string? Argument(JsonObject? arguments, string name) =>

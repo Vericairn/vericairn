@@ -74,24 +74,35 @@ internal sealed class RunExposure
         ListedDevices = Reads && !confinedCustody ? MachineDevices : [];
     }
 
+    internal string[] PriorReconciliations { get; set; } = [];
+
     public string? RunDevice { get; set; }
 
     public IReadOnlyList<string> Labels { get; set; } = [];
 
-    public JsonObject Document => new()
+    public JsonObject Document
     {
-        ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(fact => new
+        get
         {
-            fact.Kind, Name = fact.FactName, fact.Source, fact.State, fact.Unprobed,
-        }), ProtocolJson.Options),
-        ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
-        ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
-        ["machineDevices"] = JsonSerializer.SerializeToNode(MachineDevices, ProtocolJson.Options),
-        ["workspaceBase"] = WorkspaceBase,
-        ["runDevice"] = RunDevice,
-        ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
-        ["verdict"] = Refusal?.Code ?? "pass",
-    };
+            var document = new JsonObject
+            {
+                ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(fact => new
+                {
+                    fact.Kind, Name = fact.FactName, fact.Source, fact.State, fact.Unprobed,
+                }), ProtocolJson.Options),
+                ["handoffs"] = JsonSerializer.SerializeToNode(handoffs.OrderBy(review => review.Id, StringComparer.Ordinal), ProtocolJson.Options),
+                ["listedDevices"] = JsonSerializer.SerializeToNode(ListedDevices, ProtocolJson.Options),
+                ["machineDevices"] = JsonSerializer.SerializeToNode(MachineDevices, ProtocolJson.Options),
+                ["workspaceBase"] = WorkspaceBase,
+                ["runDevice"] = RunDevice,
+                ["labels"] = JsonSerializer.SerializeToNode(Labels, ProtocolJson.Options),
+                ["verdict"] = Refusal?.Code ?? "pass",
+            };
+            if (PriorReconciliations.Length > 0)
+                document["priorReconciliations"] = JsonSerializer.SerializeToNode(PriorReconciliations, ProtocolJson.Options);
+            return document;
+        }
+    }
 
     public void Hold(string name, string source, bool unknown = false, bool unprobed = false) =>
         Add("holds", name, source, unknown, unprobed);
