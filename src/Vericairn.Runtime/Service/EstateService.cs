@@ -518,10 +518,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         byte[] content;
         try
         {
-            string file = GeneratedDocumentVerification.SafeFile(session.Root, path);
-            if (!File.Exists(file)) return null;
-            content = File.ReadAllBytes(file);
+            using FileStream? file = GeneratedDocumentVerification.TryOpenFile(session.Root, path, missingForDirectory: true);
+            if (file is null) return null;
+            content = EstateFiles.ReadAllBytes(file);
             if (Text(body, "hashMode") == RevisionLines.HashMode) content = RevisionLines.AuthoredContent(content);
+        }
+        catch (EstatePathRefusedException error)
+        {
+            var refused = new FindingList();
+            refused.Error("document.pin-content", path, error.Message);
+            return refused;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {

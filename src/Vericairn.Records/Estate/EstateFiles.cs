@@ -79,7 +79,9 @@ internal static class EstateFiles
 
     internal static byte[] ReadAllBytes(FileStream file)
     {
-        byte[] bytes = new byte[checked((int)file.Length)];
+        long length = file.Length;
+        if (length > Array.MaxLength) throw new IOException("The estate file is too large to read into memory.");
+        byte[] bytes = new byte[(int)length];
         file.ReadExactly(bytes);
         return bytes;
     }
@@ -146,9 +148,9 @@ internal static class EstateFiles
             string relative = prefix + name;
             try
             {
-                Entry entry = parent.Classify(name);
                 if (exactCase && parent.Names().Any(alias => alias != name && string.Equals(alias, name, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("A destination has a case alias.");
+                Entry entry = parent.Classify(name);
                 if (index == names.Length - 1) return read(parent, name, entry);
                 if (entry.Type == RegularMode) throw new DirectoryNotFoundException();
                 if (entry.Type != DirectoryMode) throw RefuseType(relative);
