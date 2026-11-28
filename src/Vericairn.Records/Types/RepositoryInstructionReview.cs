@@ -24,28 +24,34 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
         && !path.Contains('\ufffd', StringComparison.Ordinal)
         && path.Split('/').All(part => part.TrimEnd('.', ' ') == part && !part.Equals(".git", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Reads exact pins from a passing instruction review of this repository's record lineage.</summary>
-    public static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository, RecordEnvelope? before = null)
-    {
-        foreach (string id in model.Chain(repository))
-        {
-            if (!model.ById.TryGetValue(id, out RecordEnvelope? subject)
-                || RepositoryReviewRange.RemoteOf(subject) != RepositoryReviewRange.RemoteOf(repository)
-                || RepositoryReviewRange.RootOf(subject) != RepositoryReviewRange.RootOf(repository)) continue;
-            foreach (RecordEnvelope review in model.About(id, "review"))
-            {
-                if (review.Format != 3 || !review.Body.TryGetProperty("files", out _) || review.Subject != subject.Reference || !model.Counts(review)
-                    || !IsCurrent(model, review, before) || EstateModel.BodyString(review, "outcome") != "pass" || Label(model, review, subject) is not string label
-                    || label != EstateModel.BodyString(review, "independence") || !SignatureChecks.IsAuthentic(model, review)) continue;
+    /// <summary>Reads exact pins from a passing instruction review of the repository revision current at the check.</summary>
+    public static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
+        RecordEnvelope? before = null) => Passing(model, repository, before, null);
 
-                foreach (RepositoryInstructionReview pin in Of(review)) yield return (review, pin);
-            }
+    internal static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
+        Func<RecordEnvelope, bool> canCut) => Passing(model, repository, null, canCut);
+
+    private static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
+        RecordEnvelope? before, Func<RecordEnvelope, bool>? canCut)
+    {
+        if (!CurrentAt(model, repository, before)) yield break;
+
+        foreach (RecordEnvelope review in model.About(repository.Id, "review"))
+        {
+            if (review.Format != 3 || !review.Body.TryGetProperty("files", out _) || review.Subject != repository.Reference
+                || !CurrentAt(model, review, before) || EstateModel.BodyString(review, "outcome") != "pass"
+                || Label(model, review, repository) is not string label || label != EstateModel.BodyString(review, "independence")
+                || label == "independent-person" && review.Body.TryGetProperty("range", out _)
+                || !SignatureChecks.IsAuthentic(model, review)) continue;
+            if (!SignatureChecks.IsAuthentic(model, review)) continue;
+
+            foreach (RepositoryInstructionReview pin in Of(review)) yield return (review, pin);
         }
     }
 
-    private static bool IsCurrent(EstateModel model, RecordEnvelope review, RecordEnvelope? before) => before is null
-        ? model.IsCurrent(review) : GoalRules.Before(review, before) && !model.OfType("review")
-            .Any(revision => revision.Supersedes == review.Id && model.Counts(revision) && GoalRules.Before(revision, before));
+    private static bool CurrentAt(EstateModel model, RecordEnvelope record, RecordEnvelope? before) => model.Counts(record)
+        && (before is null ? model.IsCurrent(record) : GoalRules.Before(record, before)
+            && (!model.SupersededBy.TryGetValue(record.Id, out string? next) || !GoalRules.Before(model.ById[next], before)));
 
     private static List<RepositoryInstructionReview> Of(RecordEnvelope review)
     {

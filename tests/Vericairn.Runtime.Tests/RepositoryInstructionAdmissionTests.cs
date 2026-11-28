@@ -79,9 +79,7 @@ public sealed class RepositoryInstructionAdmissionTests
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
         string commit = Commit(run, "AGENTS.md", Instruction);
-        string person = run.Estate.Add("principal", run.Estate.OperatorId, """{"kind":"human","name":"Reviewing participant","roles":["contributor"]}""").Id;
-        string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(person, "Review fixture device", "file"))).Id;
-        RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, run.Estate.OperatorId, "An admitted fixture reviewer.")));
+        string person = AddReviewer(run);
 
         AssertRejected("review.independence", Review(run, run.Estate.OperatorId, "operator", "AGENTS.md", commit, Hash(Instruction)));
         AssertRejected("review.independence", Review(run, run.Estate.OperatorId, "independent-person", "AGENTS.md", commit, Hash(Instruction)));
@@ -95,6 +93,28 @@ public sealed class RepositoryInstructionAdmissionTests
             $"resource:{resource.Id}:{resource.ComputedHash}")));
         WriteReview(run, person, "independent-person", "AGENTS.md", commit, Hash(Instruction));
         Assert.Single(RepositoryInstructionReview.Passing(run.Estate.Load(), resource));
+    }
+
+    [Fact]
+    public void AResourceRevisionCannotKeepTheEarlierReviewOfItsAuthor()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = Commit(run, "AGENTS.md", Instruction);
+        string person = AddReviewer(run);
+        RecordEnvelope original = run.Estate.Load().ById[run.Resource];
+        var request = ReviewRequest(run, person, "independent-person", "AGENTS.md", commit, Hash(Instruction), original);
+        RunEstate.Ok(run.Service.NewRecord(request));
+        Assert.Single(RepositoryInstructionReview.Passing(run.Estate.Load(), original));
+
+        string revision = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", person, original.Body, null, original.Id))).Id;
+        RecordEnvelope current = run.Estate.Load().ById[revision];
+        AssertRejected("review.independence", run.Service.NewRecord(request with { Subject = $"resource:{current.Id}:{current.ComputedHash}" }));
+        RunEstate.Ok(run.Service.NewRecord(request));
+
+        EstateModel model = run.Estate.Load();
+        Assert.Empty(RepositoryInstructionReview.Passing(model, current));
+        Assert.Empty(RepositoryInstructionReview.Passing(model, original));
+        Assert.Contains(EstateChecks.Run(model), finding => finding.Code == "instructions.repository");
     }
 
     [Fact]
@@ -139,9 +159,25 @@ public sealed class RepositoryInstructionAdmissionTests
     internal static void WriteReview(RunEstate run, string by, string independence, string path, string commit, string hash) =>
         RunEstate.Ok(Review(run, by, independence, path, commit, hash));
 
-    private static WriteOutcome Review(RunEstate run, string by, string independence, string path, string commit, string hash)
+    private static string AddReviewer(RunEstate run)
     {
-        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
+        string person = run.Estate.Add("principal", run.Estate.OperatorId, """{"kind":"human","name":"Reviewing participant","roles":["contributor"]}""").Id;
+        string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(person, "Review fixture device", "file"))).Id;
+        RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, run.Estate.OperatorId, "An admitted fixture reviewer.")));
+        return person;
+    }
+
+    private static WriteOutcome Review(RunEstate run, string by, string independence, string path, string commit, string hash) =>
+        run.Service.NewRecord(ReviewRequest(run, by, independence, path, commit, hash));
+
+    private static NewRecordRequest ReviewRequest(RunEstate run, string by, string independence, string path, string commit, string hash,
+        RecordEnvelope? resource = null)
+    {
+        if (resource is null)
+        {
+            EstateModel model = run.Estate.Load();
+            resource = model.Latest(model.ById[run.Resource]);
+        }
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
             independence,
@@ -150,7 +186,7 @@ public sealed class RepositoryInstructionAdmissionTests
             findings = Array.Empty<string>(),
             files = new[] { new { path, hash, commit } },
         });
-        return run.Service.NewRecord(new("review", by, body, $"resource:{resource.Id}:{resource.ComputedHash}"));
+        return new("review", by, body, $"resource:{resource.Id}:{resource.ComputedHash}");
     }
 
     private static void AssertRejected(string code, WriteOutcome outcome)
