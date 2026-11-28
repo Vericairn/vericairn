@@ -81,10 +81,11 @@ public sealed record ExposureStopView(string Heading, string Detail)
         {
             string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
             string? request = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "request"));
-            if (operation is null || request is null) return null;
+            if (operation is null || request is null)
+                return new ExposureStopView("Exposure stop could not render", "Refresh status or inspect the effect in the runtime.");
             string heading = $"{ExposurePresentation.Text(stop, "action") ?? "Outward effect"} · {ExposurePresentation.Text(stop, "code") ?? "exposure stop"}";
             string detail = $"{operation}\n{request}\n{ExposurePresentation.Text(stop, "reason")}\n"
                 + ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure"));
             return new ExposureStopView(heading, detail);
-        }).OfType<ExposureStopView>().ToArray();
+        }).ToArray();
 }
