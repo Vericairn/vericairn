@@ -72,6 +72,7 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
 
         // A presence-signed reconciliation without a local receipt stands on its exact signed revision.
         body["reconciliation"] = "I inspected this run and confirmed that its boundary has stopped.";
+        run.Service.PreparedClock = new SteppedClock(terminal.AtTime.AddSeconds(1));
         string subject = $"assignment:{intent.Subject!.Id}:{intent.Subject.Hash}";
         string claimedId = legacyPhone.Write(run, new("operation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), subject, terminal.Id));
         Assert.NotEmpty(Of(run, WriteRepository(run, "after a legacy phone's unverified presence claim")));
