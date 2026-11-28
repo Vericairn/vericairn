@@ -74,9 +74,10 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     public const string McpScopeHeader = "Vericairn-Mcp-Scope";
 
     /// <summary>Applies the runtime's MCP read boundary to every call by this local session.</summary>
-    internal void EnableMcpScope()
+    internal void EnableMcpScope(string? principal = null)
     {
         string marker = "session:" + Guid.NewGuid().ToString("N");
+        if (global::Vericairn.Records.Identity.Ulid.IsValid(principal)) marker += ":" + principal;
         http.DefaultRequestHeaders.Add(McpScopeHeader, marker);
         asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, marker);
     }

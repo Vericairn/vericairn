@@ -32,7 +32,9 @@
 > Local stdio clients use `Vericairn-Mcp-Scope` to identify an MCP request when calling over the owner-only socket. This voluntary
 > marker invokes the serving rules and grants no identity, read authority or run binding. The daemon maps an MCP exposure refusal
 > to HTTP 403 with a `mcp.exposure` problem. Omitting the marker gives the same-user caller its ordinary local access. A retained
-> public web original still requires an admitted binding.
+> public web original still requires an admitted binding. The acting principal in a local stdio marker lets the tool registry see
+> whether this machine holds its admitted ordinary device. The runtime supplies only control metadata when the device record is
+> withheld. Signing still uses the existing admission and device checks.
 
 ## docs/api-compatibility-0.9.5.md
 
