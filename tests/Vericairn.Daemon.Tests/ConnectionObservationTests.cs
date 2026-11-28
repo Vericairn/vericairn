@@ -12,7 +12,7 @@ namespace Vericairn.Daemon.Tests;
 public sealed class ConnectionObservationTests
 {
     [Fact]
-    public async Task FortyConcurrentChecksOfAReachableRuntimeAreCurrent()
+    public async Task ConcurrentChecksOfAReachableRuntimeReportCurrentOnTheDirectPath()
     {
         CancellationToken stop = TestContext.Current.CancellationToken;
         await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(systemClock: true);
@@ -35,14 +35,7 @@ public sealed class ConnectionObservationTests
         DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-connections-");
         try
         {
-            DirectoryInfo connections = home.CreateSubdirectory("connections");
-            var store = new RuntimeConnections(home.FullName, new FileKeyStore(home.FullName));
-            string id = Ulid.NewUlid().Value;
-            var paired = new RuntimeConnection(id, "runtime.invalid:7443", "estate", null, "pin", id, "key", "principal", null,
-                ["local-network"], "");
-            await File.WriteAllBytesAsync(Path.Combine(connections.FullName, id + ".json"),
-                JsonSerializer.SerializeToUtf8Bytes(paired, ProtocolJson.Options), TestContext.Current.CancellationToken);
-            string lockPath = Path.Combine(connections.FullName, "connections.lock");
+            (RuntimeConnections store, RuntimeConnection paired, string lockPath) = await KeepWithoutKey(home);
 
             for (int round = 0; round < 5; round++)
             {
@@ -60,11 +53,47 @@ public sealed class ConnectionObservationTests
                 });
             }
 
-            Assert.Equal(ConnectionStates.Unavailable, store.Find(id)?.Observed?.State);
+            Assert.Equal(ConnectionStates.Unavailable, store.Find(paired.Id)?.Observed?.State);
         }
         finally
         {
             home.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task AProbeReportsWhenItCouldNotSaveItsObservationAndAnyRenewedTicket()
+    {
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-connections-");
+        try
+        {
+            (RuntimeConnections store, RuntimeConnection paired, string lockPath) = await KeepWithoutKey(home);
+            using var writer = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+            ConnectionStatus status = await store.ProbeAsync(paired, cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Equal(ConnectionStates.Unavailable, status.State);
+            Assert.Contains("no longer holds the key", status.Message, StringComparison.Ordinal);
+            Assert.Contains("Timed out waiting for connections.lock", status.Message, StringComparison.Ordinal);
+            Assert.Contains("could not save its observation or any renewed relay ticket", status.Message, StringComparison.Ordinal);
+            Assert.Equal(status.Message, status.Connection.Observed?.Message);
+            Assert.Null(Assert.IsType<RuntimeConnection>(store.Find(paired.Id)).Observed);
+        }
+        finally
+        {
+            home.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<(RuntimeConnections Store, RuntimeConnection Paired, string LockPath)> KeepWithoutKey(DirectoryInfo home)
+    {
+        DirectoryInfo connections = home.CreateSubdirectory("connections");
+        var store = new RuntimeConnections(home.FullName, new FileKeyStore(home.FullName));
+        string id = Ulid.NewUlid().Value;
+        var paired = new RuntimeConnection(id, "runtime.invalid:7443", "estate", null, "pin", id, "key", "principal", null,
+            ["local-network"], "");
+        await File.WriteAllBytesAsync(Path.Combine(connections.FullName, id + ".json"),
+            JsonSerializer.SerializeToUtf8Bytes(paired, ProtocolJson.Options), TestContext.Current.CancellationToken);
+        return (store, paired, Path.Combine(connections.FullName, "connections.lock"));
     }
 }

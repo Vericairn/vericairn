@@ -184,6 +184,7 @@ public sealed class RuntimeConnections
     /// Checks a connection now and keeps what the check found. <paramref name="progress"/> hears connecting first and then the state
     /// the check came to: current when the runtime proved the paired identity, accepted the device and answered its reads; partial
     /// when it answered some; denied when it refused the device; otherwise cached when an earlier check was current, or unavailable.
+    /// The returned observation reports when the wait for the kept connections lock timed out.
     /// </summary>
     public ConnectionStatus Probe(RuntimeConnection connection, TimeSpan? timeout = null, Action<string>? progress = null) =>
         ProbeCoreAsync(connection, timeout, progress, preserveInterruption: false, CancellationToken.None).GetAwaiter().GetResult();
@@ -289,7 +290,21 @@ public sealed class RuntimeConnections
         {
             try
             {
-                updated = await KeepObservationAsync(updated, cancellationToken).ConfigureAwait(false);
+                RuntimeConnection? kept = await KeepObservationAsync(updated, cancellationToken).ConfigureAwait(false);
+                if (kept is not null)
+                {
+                    updated = kept;
+                }
+                else
+                {
+                    message += " Timed out waiting for connections.lock. This check could not save its observation or any renewed relay ticket.";
+                    observation = observation with { Message = message };
+                    updated = updated with
+                    {
+                        Observed = observation,
+                        LastCurrent = state == ConnectionStates.Current ? observation : updated.LastCurrent,
+                    };
+                }
             }
             catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
             {
@@ -301,11 +316,10 @@ public sealed class RuntimeConnections
         return new ConnectionStatus(updated, state, message);
     }
 
-    private async Task<RuntimeConnection> KeepObservationAsync(RuntimeConnection observed, CancellationToken cancellationToken)
+    private async Task<RuntimeConnection?> KeepObservationAsync(RuntimeConnection observed, CancellationToken cancellationToken)
     {
         using FileStream? held = await AcquireAsync(cancellationToken).ConfigureAwait(false);
-        // A check still returns what it observed when another client holds the file past the wait.
-        if (held is null) return observed;
+        if (held is null) return null;
         RuntimeConnection? kept = Find(observed.Id);
         if (kept is null || !SameBinding(kept, observed)) return observed;
         RelayRoute? route = RuntimeConnection.NewerRelayRoute(kept.Relay, observed.Relay);

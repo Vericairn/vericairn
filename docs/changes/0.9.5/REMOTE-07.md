@@ -31,3 +31,5 @@
 > A refusal sent by an older runtime before it proves its identity appears as `unavailable`. The local-network authorization
 > rules apply to relayed requests. A paired SDK client's `Transport` reports `direct` or `relayed` once it has selected a path.
 > When opening a relay stream, an existing SDK client can use a newer ticket kept by a connection check.
+> If the check times out waiting for the kept connections lock, its observation says that it could not save the result
+> or any renewed ticket.
