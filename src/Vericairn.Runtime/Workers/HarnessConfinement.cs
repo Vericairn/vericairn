@@ -45,7 +45,7 @@ internal sealed class HarnessConfinement
 
     internal static HarnessConfinement? Resolve(EstateModel model, IAgentLauncher launcher, RunPreflight observed, DateTimeOffset now)
     {
-        if (launcher is not IHarnessConfinementProbe || model.Findings.HasErrors || !observed.Complete || !observed.InheritsEnvironment
+        if (launcher is not IHarnessConfinementProbe adapter || adapter.ConfinementProblem is not null || model.Findings.HasErrors || !observed.Complete || !observed.InheritsEnvironment
             || !HarnessQualificationType.ExactVersion(observed.HarnessVersion) || observed.Probes is not { } probes
             || probes.Digests.Count != HarnessQualificationType.ProbeNames.Length)
             return null;
@@ -57,6 +57,7 @@ internal sealed class HarnessConfinement
             .OrderByDescending(record => record.AtTime).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
         return qualification is null || !model.IsCurrent(qualification) || IncidentAfter(model, qualification) ? null : new(qualification);
     }
+                && (!adapter.RequiresObservedEvidence || Object(record.Body.GetProperty("confinement"), "observedEvidence", out _))
 
     // As soon as supervision observes the breach, preserve it locally as well as in settlement. A second worker shares this
     // state while the run is still stopping; when settlement arrives its validated, pinned revision is the portable evidence.

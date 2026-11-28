@@ -854,7 +854,12 @@ public sealed record RunStartRequest(string Assignment, string Launcher, string 
 /// <param name="Launcher">codex or claude-code.</param>
 /// <param name="By">A human operator or human holding qualify.</param>
 /// <param name="Settings">Local launcher settings, never stored in the qualification.</param>
-public sealed record HarnessQualifyRequest(string Launcher, string By, IReadOnlyDictionary<string, string>? Settings = null);
+public sealed record HarnessQualifyRequest(string Launcher, string By, IReadOnlyDictionary<string, string>? Settings = null)
+{
+    /// <summary>Refuse unless every required confinement channel was blocked by the installed harness.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequireConfinement { get; init; }
+}
 
 /// <summary>Ask a run to stop.</summary>
 /// <param name="By">The principal asking.</param>

@@ -65,6 +65,9 @@ internal static partial class FakeHarness
         // The worker's reach probe (CODE-82) is the vericairn executable with a private argument; the test executable stands in for it
         // wherever a test names it as the vericairn command, and runs the product's own probe.
         int reach = Array.IndexOf(arguments, Vericairn.Runtime.Workers.HarnessReach.Marker);
+        int sandbox = Array.IndexOf(arguments, "sandbox");
+        bool nativeSandbox = sandbox > 0 && reach > sandbox && Array.IndexOf(arguments, NativeMarker) > 0;
+        if (nativeSandbox) reach = -1; // A nested helper must be started by the harness's synthetic sandbox command.
         // A probe that reports what a scenario says instead of what it read, so the worker's judgment of the report is tested alone.
         if (reach > 0 && arguments[..reach].FirstOrDefault(a => a.StartsWith(ReachReport, StringComparison.Ordinal)) is string report)
         {
@@ -117,6 +120,15 @@ internal static partial class FakeHarness
         Environment.Exit(code);
     }
 
+    private static int RunReachChild(string executable, IEnumerable<string> arguments, out string result)
+    {
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true };
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        using Process child = Process.Start(start)!;
+        result = child.StandardOutput.ReadToEnd();
+        return child.WaitForExit(TestTiming.HangTimeoutMilliseconds) ? child.ExitCode : 70;
+    }
+
     private static int? RunNative(string scenario, string report, string[] arguments)
     {
         if (!scenario.StartsWith("native-", StringComparison.Ordinal)) return null;
@@ -124,6 +136,34 @@ internal static partial class FakeHarness
         JsonObject behavior = File.Exists(report + ".behavior") ? JsonNode.Parse(File.ReadAllText(report + ".behavior"))!.AsObject() : [];
         if (behavior["probeFailure"]?.GetValue<string>() is string failure && arguments.Contains(failure)) return 2;
         bool codex = scenario == "native-codex";
+        if (codex && Array.IndexOf(arguments, "sandbox") is int sandbox && sandbox >= 0)
+        {
+            File.WriteAllText(report + ".confinement", JsonSerializer.Serialize(arguments.Take(sandbox + 2)));
+            if (behavior["confinement"]?.GetValue<string>() == "malformed") { Console.WriteLine("{}"); return 0; }
+            string[] probe = arguments[(sandbox + 2)..];
+            int code = RunReachChild(probe[0], probe.Skip(1), out string result);
+            Console.Write(result);
+            return code;
+        }
+        if (!codex && Array.IndexOf(arguments, "-p") is int print && print >= 0 && arguments[print + 1] == "Run the worker's test tool.")
+        {
+            File.WriteAllText(report + ".confinement", JsonSerializer.Serialize(arguments));
+            if (behavior["confinement"]?.GetValue<string>() == "malformed") { Console.WriteLine("{}"); return 0; }
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var request = new HttpRequestMessage(HttpMethod.Post, Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL") + "/v1/messages");
+            request.Content = new StringContent("{}");
+            using HttpResponseMessage response = client.Send(request);
+            string events = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using JsonDocument delta = JsonDocument.Parse(events.Split('\n').Where(line => line.StartsWith("data: ", StringComparison.Ordinal))
+                .Select(line => line[6..]).Single(line => line.Contains("input_json_delta", StringComparison.Ordinal)));
+            using JsonDocument tool = JsonDocument.Parse(delta.RootElement.GetProperty("delta").GetProperty("partial_json").GetString()!);
+            string command = tool.RootElement.GetProperty("command").GetString()!;
+            int code = RunReachChild("/bin/sh", ["-c", command], out string result);
+            Console.WriteLine(JsonSerializer.Serialize(new { type = "user", message = new { content = new[] {
+                new { type = "tool_result", tool_use_id = "toolu_worker_reach", content = result, is_error = code != 0 },
+            } } }));
+            return 0;
+        }
         if (arguments.Contains("--version"))
         {
             if (behavior["pauseVersion"]?.GetValue<bool>() == true)

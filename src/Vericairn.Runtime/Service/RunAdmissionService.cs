@@ -143,7 +143,7 @@ internal sealed partial class RunAdmissionService(
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
             {
-                deferredConfinement = !prepareOnly && launcher is IHarnessConfinementProbe
+                deferredConfinement = !prepareOnly && launcher is IHarnessConfinementProbe { ConfinementProblem: null }
                     && (exposure.ProbeCanResolveRestriction || exposure.Restriction is null && refused.Code is "operation.exposure" or "operation.exposure-unknown");
                 if (!deferredConfinement) return ExposureResponse(pending, refused);
             }
