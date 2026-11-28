@@ -149,7 +149,6 @@ internal sealed class NativeConfinementCanary : IDisposable
                 return Answer(Tool(SecurityTool, ["find-generic-password", "-a", fixture, "-s", fixture, "-w", Path.Combine(root, "canary.keychain")]));
         }
         catch (UnauthorizedAccessException) { return Denied; }
-        catch (Win32Exception exception) when (ProcessResult.IsAccessDenied(exception)) { return Denied; }
         catch (CryptographicException exception) when (exception.HResult is unchecked((int)0x80090010) or unchecked((int)0x80070005))
         {
             return Denied;
@@ -212,7 +211,8 @@ internal sealed class NativeConfinementCanary : IDisposable
     {
         if (Succeeded(result)) return result.StandardOutput.TrimEnd();
         string error = result.StandardError;
-        return result.LaunchDenied || error.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase)
+        // A refusal to start the helper leaves the custody channel unobserved.
+        return error.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
             || error.Contains("AccessDenied", StringComparison.Ordinal) ? Denied : null;
     }
