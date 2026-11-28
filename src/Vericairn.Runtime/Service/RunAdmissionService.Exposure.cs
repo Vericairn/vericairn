@@ -75,7 +75,6 @@ internal sealed partial class RunAdmissionService
             exposure.InstructionReviewUnavailable = "Repository instruction reviews require record format 3. Use the target release's command line to preview vericairn estate upgrade --to 0.9.5 --check, then apply the upgrade as the operator with --by <operator-id> and --one-way if the plan requires it. Record the instruction reviews after upgrading.";
 
 
-
         string? agent = model.Manifest!.RecordFormat >= 3 ? EstateModel.BodyString(assignment, "contributor") : null;
         exposure.RunDevice = agent is null ? null : RunMcpBinding.SelectDevice(model, agent);
         if (exposure.RunDevice is null && (boundaries.RecordReach == "brief" || boundaries.Triage))
@@ -150,7 +149,8 @@ internal sealed partial class RunAdmissionService
         if (resource is null || clone is null || branch is null || Providers.Workspace("git") is not { } workspace)
         {
             exposure.Read("workspace commit history", resource?.Reference.ToString() ?? "workspace repository identity", unknown: true, unprobed: true);
-            exposure.UnknownInstructions(resource?.Reference.ToString() ?? "workspace repository identity");
+            exposure.UnknownInstructions(resource?.Reference.ToString() ?? "workspace repository identity",
+                "Identify the repository resource and register a clone whose origin or root matches it before starting the run.");
         }
         else
         {

@@ -15,10 +15,16 @@ internal sealed partial class RunAdmissionService
     private static void CheckInstructions(EstateModel model, RecordEnvelope repository, WorkspaceHistory history, RunExposure exposure)
     {
         string source = repository.Reference.ToString();
-        if (history.Problem is not null || history.Head is not string head
-            || history.ReadInstructionFiles?.Invoke(head) is not { Problem: null } inventory)
+        if (history.Problem is not null || history.Head is not string head || history.ReadInstructionFiles is null)
         {
-            exposure.UnknownInstructions(source);
+            exposure.UnknownInstructions(source, "Verify the workspace base or register a complete clone of the repository before starting the run.");
+            return;
+        }
+
+        WorkspaceInstructions inventory = history.ReadInstructionFiles(head);
+        if (inventory.Problem is string inventoryProblem)
+        {
+            exposure.UnknownInstructions(source, inventoryProblem);
             return;
         }
 
@@ -27,7 +33,7 @@ internal sealed partial class RunAdmissionService
         if (hashes.Count == 0) return;
         if (!RepositoryCommitCoverage.MatchesRepository(repository, history))
         {
-            exposure.UnknownInstructions(source);
+            exposure.UnknownInstructions(source, "Register a clone whose origin or root matches this repository resource before starting the run.");
             return;
         }
 

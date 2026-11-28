@@ -21,14 +21,14 @@ internal sealed class RunExposure
     private static readonly string[] Required = ["holds", "reads", "sends"];
     private const string Remedies = "Use a launcher with qualified confinement, remove sending tools and write credentials, or use a workspace whose history is covered by a repository range review or baseline. Remove outside-text inputs where the run does not need them.";
 
-    private bool instructionsUnknown;
+    private string? instructionInventoryProblem;
     private bool instructionsUnreviewed;
 
     public IReadOnlyDictionary<string, string> InstructionFiles { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
     public string? InstructionReviewUnavailable { get; set; }
 
-    public bool HasInstructionRefusal => instructionsUnknown || instructionsUnreviewed;
+    public bool HasInstructionRefusal => instructionInventoryProblem is not null || instructionsUnreviewed;
 
     public bool ProbeCanResolveRestriction { get; set; }
 
@@ -49,10 +49,12 @@ internal sealed class RunExposure
             };
             bool combined = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
             if (!combined && !HasInstructionRefusal) return null;
-            bool unknown = !instructionsUnreviewed && (instructionsUnknown || Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present")));
+            bool unknown = !instructionsUnreviewed && (instructionInventoryProblem is not null || Required.Any(kind => !facts.Any(fact => fact.Kind == kind && fact.State == "present")));
             string code = unknown ? "operation.exposure-unknown" : "operation.exposure";
             string reason = combined ? "Run admission refuses a run that holds private material, reads outside text and can send outward. " : "";
-            if (HasInstructionRefusal)
+            if (instructionInventoryProblem is not null)
+                reason += "Run admission needs a complete repository instruction inventory. " + instructionInventoryProblem + " ";
+            if (instructionsUnreviewed)
                 reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run.") + " ";
             string message = reason + DescribeFacts() + (combined ? " " + Remedies : "");
             return new Problem(code, message, Findings(code));
@@ -117,9 +119,9 @@ internal sealed class RunExposure
     public void Absent(string kind, string name, string source) =>
         facts.Add(new(kind, name, source, "absent", false));
 
-    public void UnknownInstructions(string source)
+    public void UnknownInstructions(string source, string problem)
     {
-        instructionsUnknown = true;
+        instructionInventoryProblem = problem;
         Read("repository instruction file inventory", source, unknown: true, unprobed: true);
     }
 
