@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -18,9 +19,10 @@ public sealed partial class EstateService
         format >= 3 && InstructionReviewUpgrade.Applies(from, to)
         && !model.OfType("operator-request").Any(InstructionReviewUpgrade.IsRequest);
 
-    private (AuthoredRecord? Record, string? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration)
+    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration)
     {
-        if (model.Manifest is null || model.RootOperator is not string operatorId) return (null, "No estate operator can receive the instruction-file review request.");
+        if (model.Manifest is null || model.RootOperator is not string operatorId)
+            return (null, new Problem("refused", "No estate operator can receive the instruction-file review request.", []));
         var inventory = new List<string>();
         IWorkspaceProvider? workspace = Providers.Workspace("git");
         IReadOnlyDictionary<string, string> clones;
