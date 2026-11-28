@@ -66,7 +66,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
 
         // Network MCP's requests (MCP-03) are signed by their own device only, and on loopback need the loopback profile as well.
         DeviceSigning? signing = context.HttpContext.Items.TryGetValue(SigningItem, out object? rule) ? rule as DeviceSigning : null;
-        string? profile = device.LocalNetwork ? RequestAuthenticator.LocalNetworkProfile : signing is not null ? LoopbackProfile : null;
+        string? profile = device.NetworkProfile ?? (signing is not null ? LoopbackProfile : null);
 
         // These reads carry their input in a POST body, with no signing key or write ledger needed; nor does a write that only
         // prepares its record for its device's signature, which writes nothing.
@@ -162,6 +162,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             WriteOutcome { Written: RecordWritten record } => record,
             WorkProgressResponse { Ok: true, Written: RecordWritten record } => record,
             RunSettleResponse { Operation: RecordWritten record } => record,
+            RunReconcileResponse { Written: RecordWritten record } => record,
             TakeoverResponse { Ok: true, Assignment: RecordWritten assignment } => assignment,
             OperatorRecordResponse { Record: RecordWritten record } => record,
             OperatorCloseResponse close => close.Written.Count == 0 ? null : close.Written[^1],
@@ -178,7 +179,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         };
         string? run = value is RunStopResponse { Ok: true } stop ? stop.Run : null;
         bool done = !failed && status < 300 && value is not WriteOutcome { Ok: false } and not WorkProgressResponse { Ok: false } and not RunStopResponse { Ok: false } and not TakeoverResponse { Ok: false } and not OperatorRecordResponse { Ok: false } and not PackagesResponse { Ok: false } and not SecurityReportsResponse { Ok: false } and not ObserversResponse { Ok: false } and not StopDrillResponse { Ok: false };
-        if (value is AttentionAcknowledgeResponse { Ok: false } or WorkMovePlanResponse { Ok: false } or RunSettleResponse { Ok: false } or OperatorCloseResponse { Ok: false } or OperatorAnswerResponse { Ok: false } or OperatorActResponse { Ok: false } or ReleaseReviewBriefResponse { Ok: false } or DocumentPassAssignResponse { Ok: false } || operation == "POST /v1/releases/withdraw" && value is ReleaseResponse { Ok: false }) done = false;
+        if (value is AttentionAcknowledgeResponse { Ok: false } or WorkMovePlanResponse { Ok: false } or RunSettleResponse { Ok: false } or RunReconcileResponse { Ok: false } or OperatorCloseResponse { Ok: false } or OperatorAnswerResponse { Ok: false } or OperatorActResponse { Ok: false } or ReleaseReviewBriefResponse { Ok: false } or DocumentPassAssignResponse { Ok: false } || operation == "POST /v1/releases/withdraw" && value is ReleaseResponse { Ok: false }) done = false;
         try
         {
             ledger.Settle(new LocalNetworkWrite(at, device.Identity, device.Principal, operation, written?.Id ?? run, written?.Hash, written?.Path, id, done ? "written" : "failed"));
@@ -337,6 +338,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ["POST /v1/runs/drill"] = typeof(StopDrillRequest),
         ["POST /v1/runs/{id}/stop"] = typeof(RunStopRequest),
         ["POST /v1/runs/{id}/settle"] = typeof(RunSettleRequest),
+        ["POST /v1/runs/reconcile"] = typeof(RunReconcileRequest),
         ["POST /v1/work/{key}/move-plan"] = typeof(WorkMovePlanRequest),
         ["POST /v1/releases/withdraw"] = typeof(ReleaseWithdrawRequest),
         ["GET /v1/releases/{version}/review-brief"] = null,
@@ -501,6 +503,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         // From 0.9.4 (OPS-21): the drill starts a scratch run on the runtime's machine and signs its verification there.
         [typeof(StopDrillRequest)] = (_, _, _) => "The stop drill starts a scratch run on the runtime's machine and signs its verification with a device held there; run it over the local socket on that machine.",
         [typeof(RunSettleRequest)] = (_, r, d) => Acting(((RunSettleRequest)r).By, d),
+        [typeof(RunReconcileRequest)] = (_, r, d) => Acting(((RunReconcileRequest)r).By, d),
         [typeof(PairingIssueRequest)] = (_, r, d) => Acting(((PairingIssueRequest)r).By, d),
 
         // No principal acts in these: the rotation's authority is the operation's, and the pairing exchange is the code's.

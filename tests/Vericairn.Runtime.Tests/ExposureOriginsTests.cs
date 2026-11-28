@@ -18,13 +18,13 @@ public sealed class ExposureOriginsTests
     public void SignaturesFollowTheObservedIntervalAndStayOutsideDerivedWhenTheRunNeverSettles()
     {
         using var estate = new TestEstate(recordFormat: 3);
-        IRecordSigner worker = Worker(estate);
+        IRecordSigner reconciler = Reconciler(estate);
         string device = Ulid.NewUlid().Value;
         string unlisted = Ulid.NewUlid().Value;
         string runDevice = Ulid.NewUlid().Value;
         RecordEnvelope intent = Record("operation", estate.OperatorId,
-            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},"execution":{"exposure":{"listedDevices":["{{device}}"],"runDevice":"{{runDevice}}","facts":[{"kind":"holds","state":"present"},{"kind":"reads","state":"present"}]} } }""", signer: worker);
-        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"known-failure"}""", previous: intent.Id, signer: worker);
+            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"},"execution":{"exposure":{"listedDevices":["{{device}}"],"runDevice":"{{runDevice}}","facts":[{"kind":"holds","state":"present"},{"kind":"reads","state":"present"}]} } }""", signer: reconciler);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"known-failure","reconciliation":"Confirmed exit."}""", previous: intent.Id, signer: reconciler);
         RecordEnvelope before = Record("decision", estate.OperatorId, "{}", device: device);
         RecordEnvelope concurrent = Record("decision", estate.OperatorId, "{}", device: device);
         RecordEnvelope after = Record("decision", estate.OperatorId, "{}", device: device);
@@ -37,7 +37,7 @@ public sealed class ExposureOriginsTests
         };
         long? Observed(RecordEnvelope record) => stamps.TryGetValue(record.Id, out long stamp) ? stamp : null;
         var origins = new ExposureOrigins(Model(estate, intent, settlement, before, concurrent, after, unknownTime, other, agent), Observed,
-            record => record == settlement ? intent.Reference : null);
+            reportedPresence: _ => "required");
         Assert.Empty(origins.Of(before));
         Assert.True(Assert.Single(origins.Of(concurrent)).Reads);
         Assert.True(Assert.Single(origins.Of(unknownTime)).Reads);
@@ -54,18 +54,18 @@ public sealed class ExposureOriginsTests
     public void ExactRecordPinsBoundALegacyIntervalWithoutLocalTimestamps()
     {
         using var estate = new TestEstate(recordFormat: 3);
-        IRecordSigner worker = Worker(estate);
+        IRecordSigner reconciler = Reconciler(estate);
         string device = Ulid.NewUlid().Value;
         RecordEnvelope before = Record("decision", estate.OperatorId, "{}", device: device);
         RecordEnvelope intent = Record("operation", estate.OperatorId,
             $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"} }""",
-            subject: before.Reference, signer: worker);
-        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled"}""", previous: intent.Id, signer: worker);
+            subject: before.Reference, signer: reconciler);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled","reconciliation":"Confirmed exit."}""", previous: intent.Id, signer: reconciler);
         RecordEnvelope after = Record("decision", estate.OperatorId, "{}", device: device, subject: settlement.Reference);
         RecordEnvelope omittedHash = Record("decision", estate.OperatorId, "{}", device: device, subject: settlement.Reference with { Hash = null });
         RecordEnvelope unrelated = Record("decision", estate.OperatorId, "{}", device: device, at: "2030-01-01T00:00:00Z");
         var origins = new ExposureOrigins(Model(estate, intent, settlement, before, after, omittedHash, unrelated), _ => null,
-            record => record == settlement ? intent.Reference : null);
+            reportedPresence: _ => "required");
 
         Assert.Empty(origins.Of(before));
         Assert.Empty(origins.Of(after));
@@ -77,17 +77,17 @@ public sealed class ExposureOriginsTests
     public void AnUnobservedSettlementAlreadyKnownAtWriteBoundsOnlyItsExactRevision()
     {
         using var estate = new TestEstate(recordFormat: 3);
-        IRecordSigner worker = Worker(estate);
+        IRecordSigner reconciler = Reconciler(estate);
         string device = Ulid.NewUlid().Value;
         RecordEnvelope intent = Record("operation", estate.OperatorId,
-            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"} }""", signer: worker);
-        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled"}""", previous: intent.Id, signer: worker);
+            $$"""{"action":"agent-run","status":"not-started","target":{"principal":"{{estate.BuilderId}}"} }""", signer: reconciler);
+        RecordEnvelope settlement = Record("operation", estate.OperatorId, """{"action":"agent-run","status":"canceled","reconciliation":"Confirmed exit."}""", previous: intent.Id, signer: reconciler);
         RecordEnvelope after = Record("decision", estate.OperatorId, "{}", device: device);
-        var writing = new ExposureOrigins(Model(estate, intent, settlement), _ => null, record => record == settlement ? intent.Reference : null);
+        var writing = new ExposureOrigins(Model(estate, intent, settlement), _ => null, reportedPresence: _ => "required");
         IReadOnlyList<RecordReference> seen = writing.SettlementsAtWrite(after, 11);
 
         Assert.Equal(settlement.Reference, Assert.Single(seen));
-        var reader = new ExposureOrigins(Model(estate, intent, settlement, after), _ => null, record => record == settlement ? intent.Reference : null)
+        var reader = new ExposureOrigins(Model(estate, intent, settlement, after), _ => null, reportedPresence: _ => "required")
         {
             SettlementsSeenAtWrite = _ => seen,
         };
@@ -216,16 +216,16 @@ public sealed class ExposureOriginsTests
             extra.Where(record => record.Supersedes is not null).ToDictionary(record => record.Supersedes!, record => record.Id, StringComparer.Ordinal), new FindingList());
     }
 
-    private static StoreSigner Worker(TestEstate estate)
+    private static StoreSigner Reconciler(TestEstate estate)
     {
         string id = Ulid.NewUlid().Value;
-        var keys = new FileKeyStore(Path.Combine(estate.Root, "fixture-keys"));
+        var keys = new RecordingCustody(Path.Combine(estate.Root, "fixture-keys"));
         string key = RecordSigning.EncodePublicKey(keys.Create(id));
         var signer = new StoreSigner(keys, id);
         string author = estate.OperatorId;
         RecordEnvelope device = estate.Add("device", author, $$"""
-            {"principal":"{{author}}","name":"Fixture worker","platform":"linux","custody":"file",
-             "algorithm":"ecdsa-p256-sha256","publicKey":"{{key}}","profiles":["embedded"],"presence":"none","purpose":"signing"}
+            {"principal":"{{author}}","name":"Fixture reconciler","platform":"macos","custody":"macos-secure-enclave",
+             "algorithm":"ecdsa-p256-sha256","publicKey":"{{key}}","profiles":["embedded"],"presence":"required","purpose":"signing"}
             """, id: id, signer: signer);
         estate.Add("admission", author, $$"""{"principal":"{{author}}","status":"admitted","note":"The first authority."}""", device.Reference, signer: signer);
         return signer;

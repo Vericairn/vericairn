@@ -316,6 +316,10 @@ public partial interface IEstateApi
     /// <summary>Ask a run to stop, and report what was observed: requested, transmitted, acknowledged, escalated and contained, each only once observed.</summary>
     RunStopResponse RunStop(string run, RunStopRequest request);
 
+    /// <summary>List or reconcile the exact batch of settled but still-open reading runs.</summary>
+    RunReconcileResponse RunReconcile(RunReconcileRequest request) =>
+        new(request.By, [], Problem: new("unsupported", "This API does not support batch run reconciliation.", []));
+
     /// <summary>Settle an exited run from retained local observations, with the same authority as stopping it.</summary>
     RunSettleResponse RunSettle(string run, RunSettleRequest request) => new(run, "none", "This API implementation does not support run settlement recovery.", false,
         Problem: new("unsupported", "Run settlement recovery is unavailable.", []));

@@ -46,6 +46,12 @@ For a review of a goal&#44; its evaluation&#44; and only then&#58; one entry per
 
 Not recorded in this revision. Absence supplies no inferred value or permission.
 
+## Repository Configuration
+
+A human operator&#39;s signed review of the exact Git configuration of a repository resource&#44; with the SHA&#45;256 config and optional worktreeConfig hashes&#46;
+
+Not recorded in this revision. Absence supplies no inferred value or permission.
+
 ## Read
 
 Unique exact evidence references for a result review&#46; Optional&#44; and never what makes a review duty evidence&#58; a review of a result with duties is duty evidence with or without read&#44; authored with the expected current result hash and an admitted&#45;device signature&#59; a review of a result without duties needs neither&#46;

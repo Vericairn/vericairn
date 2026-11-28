@@ -601,6 +601,7 @@ public class McpTests
             info.ArgumentList.Add(argument);
         }
 
+        CliChildCustody.Isolate(info);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

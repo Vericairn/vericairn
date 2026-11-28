@@ -80,7 +80,6 @@ internal sealed partial class RunAdmissionService
         string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
         bool shellless = boundaries.ToolSet != "standard" && launcher?.ShelllessToolSets == true;
         bool confinedReads = confinement?.Reads == true && (shellless || confinement.Commands);
-        exposure.ConfinedReads = confinedReads;
         if (confinedReads)
             exposure.Absent("holds", "same-user file reach", confinement!.Qualification.Reference.ToString());
         else
@@ -154,7 +153,11 @@ internal sealed partial class RunAdmissionService
             WorkspaceHistory history = workspace.CheckHistory(clone, branch, @base, path, root);
             exposure.WorkspaceBase = history.Head;
             exposure.CheckoutProblem = history.CheckoutProblem;
-            CheckInstructions(model, resource, history, exposure);
+            if (history.MissingCheckHistory)
+                exposure.WorkspaceContractProblem = new("operation.workspace-contract",
+                    $"Workspace provider '{workspace.Descriptor.Id}' declares {workspace.Descriptor.Contract} but does not implement CheckHistory. Upgrade the provider or select the built-in Git workspace provider.", []);
+            else
+                CheckInstructions(model, resource, history, exposure);
             var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)
@@ -167,7 +170,7 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
-        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null);
+        exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinement?.Keys == true);
 
         return exposure;
     }

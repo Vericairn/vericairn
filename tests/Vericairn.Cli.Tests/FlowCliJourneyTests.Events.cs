@@ -156,6 +156,7 @@ public partial class FlowCliJourneyTests
         };
         foreach (string argument in new[] { "-I", "-c", StepScript, CliHarness.BuiltExecutable, root, principal, goal, cursor })
             start.ArgumentList.Add(argument);
+        CliChildCustody.Isolate(start);
         using Process process = Process.Start(start)!;
         try
         {

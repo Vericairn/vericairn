@@ -121,6 +121,7 @@ public class NetworkMcpCommandTests
             info.ArgumentList.Add(argument);
         }
 
+        CliChildCustody.Isolate(info);
         using System.Diagnostics.Process process = System.Diagnostics.Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

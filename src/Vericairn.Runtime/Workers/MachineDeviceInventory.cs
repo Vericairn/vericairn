@@ -13,24 +13,21 @@ namespace Vericairn.Runtime.Workers;
 /// <summary>Finds the keys accessible to this worker's operating-system user and joins them to known device identities.</summary>
 internal sealed class MachineDeviceInventory
 {
-    // Stand-ins for the user profile and platform metadata. Runtime test scopes are isolated even when other classes run in parallel.
+    // Runtime test scopes replace platform metadata without affecting tests that run in parallel.
     internal static readonly AsyncLocal<Func<NativeDeviceInventory>?> NativeSource = new();
-    internal static readonly AsyncLocal<string?> Profile = new();
 
     private static string InventoryDirectory(string home) => Path.Combine(home, "device-inventory");
-    private const int ProfileEntryLimit = 16_384;
     private const int MetadataEntryLimit = 4096;
 
     // Test sources replace the roots and platform metadata together. A scoped home never falls
-    // through to the machine-default registry, profile or stores.
-    internal sealed record Source(string? ProfileRoot, string? RegistryHome, string? DefaultHome, Func<NativeDeviceInventory> Platform);
+    // through to the machine-default registry or stores.
+    internal sealed record Source(string? RegistryHome, string? DefaultHome, Func<NativeDeviceInventory> Platform);
     internal static readonly AsyncLocal<Source?> SourceOverride = new();
     private static readonly NativeDeviceInventory EmptyNative = new([], []);
 
     private static Source CurrentSource() => SourceOverride.Value ?? (VericairnHome.Scoped() is not null
-        ? new(Profile.Value, null, null, NativeSource.Value ?? (() => EmptyNative))
-        : new(Profile.Value ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            VericairnHome.PlatformDefaultPath(), VericairnHome.DefaultPath(), NativeSource.Value ?? NativeDeviceInventory.Read));
+        ? new(null, null, NativeSource.Value ?? (() => EmptyNative))
+        : new(VericairnHome.PlatformDefaultPath(), VericairnHome.DefaultPath(), NativeSource.Value ?? NativeDeviceInventory.Read));
 
     private static string RegisteredHomes(string registryHome) => Path.Combine(InventoryDirectory(registryHome), "homes");
 
@@ -107,7 +104,7 @@ internal sealed class MachineDeviceInventory
     }
 
     // Reuse directory listings while their change metadata matches. Native stores have no portable
-    // change token, so dispatch rereads only their metadata, without repeating the full file walk.
+    // change token, so dispatch rereads their metadata at the final custody check.
     internal void Refresh(bool platform = false)
     {
         held.Clear();
@@ -121,7 +118,6 @@ internal sealed class MachineDeviceInventory
             ReadRegisteredHomes(registryHome, homes);
         }
         if (source.DefaultHome is string defaultHome) homes.Add(defaultHome);
-        if (!string.IsNullOrEmpty(source.ProfileRoot)) DiscoverHomes(source.ProfileRoot, homes);
         foreach (string candidate in homes)
             ReadHome(candidate);
 
@@ -136,57 +132,13 @@ internal sealed class MachineDeviceInventory
         }
     }
 
-    private void DiscoverHomes(string profile, HashSet<string> homes)
-    {
-        var pending = new Stack<string>();
-        var visited = new HashSet<string>(PathComparer);
-        pending.Push(profile);
-        int remaining = ProfileEntryLimit;
-        while (pending.TryPop(out string? directory))
-        {
-            if (!visited.Add(directory) || homes.Contains(directory)) continue;
-            string[] entries = Entries(directory, remaining + 1);
-            remaining -= entries.Length;
-            if (remaining < 0)
-            {
-                unavailable.Add($"file key directories under '{profile}' (discovery exceeded {ProfileEntryLimit} entries)");
-                return;
-            }
-            foreach (string entry in entries)
-            {
-                try
-                {
-                    FileAttributes attributes = File.GetAttributes(entry);
-                    if ((attributes & FileAttributes.Directory) != 0 && PathComparer.Equals(Path.GetFileName(entry), "keys"))
-                    {
-                        homes.Add(directory);
-                    }
-                    else if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    {
-                        // A link can name a home on another volume. Inspect that home, without walking the linked volume.
-                        if (Directory.ResolveLinkTarget(entry, returnFinalTarget: true) is { } target
-                            && (target.Attributes & FileAttributes.Directory) != 0)
-                            homes.Add(target.FullName);
-                    }
-                    else if ((attributes & FileAttributes.Directory) != 0)
-                    {
-                        pending.Push(entry);
-                    }
-                }
-                catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException) { }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
-                    unavailable.Add($"file key directory '{entry}'");
-                }
-            }
-        }
-    }
-
     private string[] Entries(string directory, int maximum)
     {
         try
         {
             FileAttributes attributes = File.GetAttributes(directory);
+            if ((attributes & FileAttributes.Directory) == 0)
+                throw new IOException("The inventory path is not a directory.");
             DateTime changed = Directory.GetLastWriteTimeUtc(directory);
             UnixFileMode? access = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(directory);
             if (!directories.TryGetValue(directory, out DirectorySnapshot? snapshot) ||
@@ -245,7 +197,7 @@ internal sealed class MachineDeviceInventory
                 : custody.StartsWith("windows-cng", StringComparison.Ordinal)
                     ? "Restore read access to the CNG provider for this operating-system account."
                     : "Restore read access to that store or directory.";
-            refusals.Add(("unknown", $"The worker could not inventory {custody}. {remedy} You can also use a separate operating-system account with a smaller profile and accessible custody stores."));
+            refusals.Add(("unknown", $"The worker could not inventory {custody}. {remedy} You can also use a separate operating-system account with accessible custody stores."));
         }
         return refusals;
     }

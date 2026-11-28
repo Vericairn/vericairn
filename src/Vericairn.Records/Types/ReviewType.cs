@@ -30,6 +30,7 @@ public sealed class ReviewType : IRecordType
         new("summary", "string", true, "What was reviewed and how."),
         new("findings", "object[]", true, "severity (error|warning|info), summary, optional location; may be empty."),
         new("conditions", "object[]", false, "For a review of a goal, its evaluation, and only then: one entry per completion condition in the goal's order, each a verdict (" + string.Join('|', GoalRules.EvaluationVerdicts) + "), the reason and the records it read ({type, id, hash}); the outcome is pass when every verdict is met, fail when one is impossible, and findings otherwise.", 2),
+        new("repositoryConfiguration", "object", false, "A human operator's signed review of the exact Git configuration of a repository resource, with the SHA-256 config and optional worktreeConfig hashes.", 3),
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
         new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
         new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. The independence label independent-person belongs only to these reviews.", 3),
@@ -64,12 +65,26 @@ public sealed class ReviewType : IRecordType
                 context.Error("review.range", "This version records a rendered hash only on a repository range review.");
         }
 
+        BodyReader? configuration = body.Since(3, "repositoryConfiguration") ? body.Nested("repositoryConfiguration", false) : null;
+        configuration?.Hash("config", true);
+        configuration?.Hash("worktreeConfig", false);
+        configuration?.NoOtherKeys();
         body.NoOtherKeys();
         RecordEnvelope? reviewer = context.Principal(context.Record.By);
         if (reviewer is null)
         {
             context.Error("review.author", $"Reviewing principal {context.Record.By} has no principal record.");
             return;
+        }
+
+        if (configuration is not null)
+        {
+            if (subject?.Type != "resource" || EstateModel.BodyString(subject, "kind") != "repository")
+                context.Error("review.repository-configuration", "A Git configuration review names an exact repository resource revision.");
+            if (EstateModel.BodyString(reviewer, "kind") != "human" || !context.HasRole(context.Record.By, Roles.Operator))
+                context.Error("review.repository-configuration", "A Git configuration review is authored by a human operator.");
+            if (context.Record.Signatures.Count == 0)
+                context.Error("signature.required", "A Git configuration review requires an admitted-device signature from its human operator.");
         }
 
         if (subject is not null)
@@ -120,10 +135,10 @@ public sealed class ReviewType : IRecordType
             condition.NoOtherKeys();
             foreach (BodyReader reference in read ?? [])
             {
-                RecordReference? parsed = RecordParser.ParseReference(reference.Element, reference.Location, context.Findings);
+                RecordReference? parsed = RecordParser.ParseReference(reference.Element, reference.Location, context.BodyFindings);
                 if (parsed is not null && context.RequireReference("conditions.read", parsed.Id, parsed.Type) is RecordEnvelope target && parsed.Hash is not null && parsed.Hash != target.ComputedHash)
                 {
-                    reference.Error("review.read", "hash", $"Record {parsed.Id} does not have the pinned hash; an evaluation names the exact records it read.");
+                    reference.RelationshipError("review.read", "hash", $"Record {parsed.Id} does not have the pinned hash; an evaluation names the exact records it read.");
                 }
             }
 
