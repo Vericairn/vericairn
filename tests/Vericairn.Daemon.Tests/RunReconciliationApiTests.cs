@@ -76,7 +76,7 @@ public sealed class RunReconciliationApiTests
         string publicKey = RecordSigning.EncodePublicKey(keys.Create(worker));
         string by = estate.OperatorId;
         string local = harness.OperatorDevice;
-        estate.SetClock(DateTimeOffset.UtcNow);
+        estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-2));
         estate.Add("device", by, $$"""
             {"principal":"{{by}}","name":"Fixture supervisor","platform":"macos","custody":"file-owner-only",
              "algorithm":"ecdsa-p256-sha256","publicKey":"{{publicKey}}","profiles":["embedded"],"presence":"none","purpose":"signing"}
