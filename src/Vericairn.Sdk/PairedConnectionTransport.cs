@@ -62,9 +62,10 @@ internal sealed class PairedConnectionTransport(RuntimeConnection connection, Ti
                 return await connect(null, direct.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
-                (exception is SocketException or IOException || exception is OperationCanceledException && limit.IsCancellationRequested))
+                (exception is SocketException or IOException or RuntimeConnectionException { State: ConnectionStates.Unavailable }
+                    || exception is OperationCanceledException && limit.IsCancellationRequested))
             {
-                // A route to the local address could not be opened. No API request has been dispatched.
+                // The local address did not reach the pinned runtime. No API request has been dispatched.
             }
         }
 

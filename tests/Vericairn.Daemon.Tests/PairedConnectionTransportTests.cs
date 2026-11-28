@@ -46,6 +46,20 @@ public sealed class PairedConnectionTransportTests
     }
 
     [Fact]
+    public async Task ALocalPeerThatCannotProveThePinnedIdentityFallsThroughToTheRelay()
+    {
+        RuntimeConnection connection = Paired(DateTimeOffset.UtcNow);
+        var transport = new PairedConnectionTransport(connection, TimeProvider.System, TimeSpan.FromSeconds(5));
+        await using Stream relay = await transport.ConnectAsync((route, _) =>
+        {
+            if (route is null) throw new RuntimeConnectionException(ConnectionStates.Unavailable, "The peer did not prove the paired identity.");
+            return ValueTask.FromResult(Stream.Null);
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ConnectionPaths.Relayed, transport.Path);
+    }
+
+    [Fact]
     public async Task RenewalIsDueBeforeExpiryAndAcceptsOnlyAValidRouteForThePairedDevice()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
