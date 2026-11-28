@@ -79,6 +79,9 @@ public sealed record DaemonOptions
 
     internal Func<string, CancellationToken, Task<McpClientMetadata?>>? McpClientMetadata { get; init; }
 
+    // Test fixtures can model multiple peers on one loopback address.
+    internal Func<IPEndPoint?, IPAddress?>? McpPublicConnectionPeer { get; init; }
+
     /// <summary>How often the event journal derives what time changed while a reader listens (0.9.2); tests shorten it.</summary>
     internal TimeSpan EventTick { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -100,7 +103,7 @@ public sealed record DaemonOptions
 /// </summary>
 public sealed class DaemonHost : IAsyncDisposable
 {
-    /// <summary>The most connections admitted at once across all listeners, including TLS handshakes.</summary>
+    /// <summary>The most connections admitted at once on each listener, including TLS handshakes.</summary>
     internal const int ConcurrentConnections = 32;
 
     private static readonly object LoopbackMarker = new();
@@ -134,7 +137,6 @@ public sealed class DaemonHost : IAsyncDisposable
     private X509Certificate2Collection? publicMcpChain;
     private DateTimeOffset? publicMcpExpiresAt;
     private PublicMcpFailure? publicMcpFailure;
-    private int activeConnections;
     private readonly McpPublicConnections publicConnections = new();
 
     private DaemonHost(EstateService service, string endpointFile, string directory, DaemonOptions options, RuntimeCertificates? certificates, RuntimeIdentity? identity)
@@ -944,7 +946,8 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private ConnectionDelegate TrackPublic(ConnectionDelegate next) => async connection =>
     {
-        IPAddress peer = McpPublicPeer.Of((connection.RemoteEndPoint as IPEndPoint)?.Address);
+        var remote = connection.RemoteEndPoint as IPEndPoint;
+        IPAddress peer = McpPublicPeer.Of(options.McpPublicConnectionPeer?.Invoke(remote) ?? remote?.Address);
         if (!publicConnections.TryEnter(peer))
         {
             connection.Abort(new ConnectionAbortedException("The public MCP listener is at its connection limit."));
@@ -959,25 +962,6 @@ public sealed class DaemonHost : IAsyncDisposable
         finally
         {
             publicConnections.Leave(peer);
-        }
-    };
-
-    private ConnectionDelegate LimitConnections(ConnectionDelegate next) => async connection =>
-    {
-        if (Interlocked.Increment(ref activeConnections) > ConcurrentConnections)
-        {
-            Interlocked.Decrement(ref activeConnections);
-            connection.Abort(new ConnectionAbortedException("The runtime is at its connection limit."));
-            return;
-        }
-
-        try
-        {
-            await next(connection).ConfigureAwait(false);
-        }
-        finally
-        {
-            Interlocked.Decrement(ref activeConnections);
         }
     };
 
@@ -1002,8 +986,8 @@ public sealed class DaemonHost : IAsyncDisposable
             json.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
         builder.WebHost.UseKestrelHttpsConfiguration();
-        // Keep one daemon-wide admission limit even when the public listener runs on its own server.
-        builder.WebHost.ConfigureKestrel(kestrel => kestrel.ConfigureEndpointDefaults(listen => listen.Use(LimitConnections)));
+        // Kestrel applies this limit independently to each listener, so network connections never use the local listener's slots.
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxConcurrentConnections = ConcurrentConnections);
         return builder;
     }
 

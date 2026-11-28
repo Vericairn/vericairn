@@ -29,8 +29,8 @@ internal static class EventRoutes
     internal const int StreamsPerDevice = 4;
 
     /// <summary>
-    /// The most streams and long polls paired and loopback devices hold at once. The design's ceiling is 64; the daemon admits 32
-    /// connections in all, so device streams are held to half of them and never starve the API's other requests.
+    /// The most streams and long polls paired and loopback devices hold at once. The design's ceiling is 64; each signed listener
+    /// admits 32 connections, so device streams are held to at most half of any signed listener's capacity.
     /// </summary>
     internal const int StreamsPerRuntime = DaemonHost.ConcurrentConnections / 2;
 

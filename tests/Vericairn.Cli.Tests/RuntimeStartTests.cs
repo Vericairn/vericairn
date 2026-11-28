@@ -2,8 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
+using Vericairn.Daemon;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Store;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
@@ -15,6 +20,45 @@ namespace Vericairn.Cli.Tests;
 public class RuntimeStartTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    [Fact]
+    public async Task FullLoopbackListenerLeavesTheLocalSocketAndRuntimeStopAvailable()
+    {
+        CliHarness.RequireDaemonTransport();
+        using var estate = new TestEstate();
+        CancellationToken stop = TestContext.Current.CancellationToken;
+        await using DaemonHost host = await DaemonHost.StartAsync(estate.Root, cancellationToken: stop);
+        int port = host.Endpoint.Loopback!.Port;
+        TcpClient[] idle = Enumerable.Range(0, DaemonHost.ConcurrentConnections)
+            .Select(_ => new TcpClient(AddressFamily.InterNetwork)).ToArray();
+        var allAccepted = TestTiming.Signal();
+        int remaining = idle.Length;
+        host.ConnectionAccepted = () =>
+        {
+            if (Interlocked.Decrement(ref remaining) == 0) allAccepted.TrySetResult();
+        };
+        try
+        {
+            // These connections hold the loopback transport slots without completing TLS.
+            await Task.WhenAll(idle.Select(client => client.ConnectAsync(IPAddress.Loopback, port, stop).AsTask()));
+            await allAccepted.Task.WaitAsync(TestTiming.HangTimeout, stop);
+
+            using (var owner = new VericairnClient(host.Endpoint))
+            {
+                Assert.Equal(estate.Estate.Id, (await owner.HealthAsync(stop)).Estate);
+            }
+
+            CliHarness.Outcome stopped = CliHarness.Ok("--estate", estate.Root, "--json", "runtime", "stop");
+            Assert.Equal(host.Endpoint.ProcessId, stopped.Json.GetProperty("stopped").GetInt32());
+            await host.StopAsync().WaitAsync(TestTiming.HangTimeout, stop);
+            Assert.Null(DaemonHost.Discover(estate.Root));
+        }
+        finally
+        {
+            host.ConnectionAccepted = null;
+            foreach (TcpClient client in idle) client.Dispose();
+        }
+    }
 
     [Fact]
     public async Task StartingTheDaemonReleasesTheCallersOutputWhileTheDaemonServes()

@@ -42,6 +42,11 @@
 
 ## docs/api-v1.md
 
+### In "The event stream (0.9.2)", after the paragraph beginning "The stream authenticates as its profile does"
+
+> The Unix socket or named pipe has its own 32-connection limit. The loopback and local-network listeners each have a separate
+> 32-connection limit, and public HTTPS has its own connection and per-peer limits.
+
 ### In "Network MCP at /mcp (0.9.2)", after the signed transport
 
 > From 0.9.5, the public HTTPS listener serves `/mcp` under both MCP revisions, using bearer access tokens. Discovery is through

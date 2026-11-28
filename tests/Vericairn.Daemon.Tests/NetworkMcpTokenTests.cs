@@ -243,7 +243,7 @@ public sealed partial class NetworkMcpTokenTests
 
     private sealed record TokenPair(string Access, string Refresh);
 
-    private sealed class PublicHarness(TestEstate estate, DaemonHost host, VericairnClient socket, HttpClient http, string assignment) : IAsyncDisposable
+    private sealed class PublicHarness(TestEstate estate, DaemonHost host, VericairnClient socket, HttpClient http, string assignment, string fingerprint) : IAsyncDisposable
     {
         public TestEstate Estate => estate;
         public DaemonHost Host => host;
@@ -253,7 +253,18 @@ public sealed partial class NetworkMcpTokenTests
         public string Issuer => host.OAuth!.Issuer;
         public string Resource => host.OAuth!.Resource;
 
-        internal static async Task<PublicHarness> StartAsync(TimeProvider? time = null, IReadOnlyList<string>? allowedOrigins = null)
+        internal HttpClient NewPublicClient() => PublicClient(Issuer, fingerprint);
+
+        private static HttpClient PublicClient(string issuer, string fingerprint) =>
+            new(new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                ServerCertificateCustomValidationCallback = (_, presented, _, _) =>
+                    presented is not null && RuntimeCertificate.Fingerprint(presented) == fingerprint,
+            }) { BaseAddress = new Uri(issuer) };
+
+        internal static async Task<PublicHarness> StartAsync(TimeProvider? time = null, IReadOnlyList<string>? allowedOrigins = null,
+            Func<IPEndPoint?, IPAddress?>? connectionPeer = null)
         {
             DaemonTestHome.Ensure();
             TestPrerequisites.RequireLoopback();
@@ -286,6 +297,7 @@ public sealed partial class NetworkMcpTokenTests
                     Time = time, McpAllowedOrigins = allowedOrigins,
                     Mcp = true, PublicMcp = new McpPublicEndpoint("localhost:" + port, certificate, key, "127.0.0.1:" + port),
                     McpTokenStore = new FileKeyStore(VericairnHome.Path()),
+                    McpPublicConnectionPeer = connectionPeer,
                     McpClientMetadata = (id, _) => Task.FromResult<McpClientMetadata?>(id == DocumentId ? new(id, "Document client", [Redirect], null) : null),
                 }, cancellationToken: Stop);
                 socket = new VericairnClient(host.Endpoint);
@@ -299,13 +311,8 @@ public sealed partial class NetworkMcpTokenTests
                 WriteOutcome assignment = socket.Assign(new AssignRequest("W-1", estate.BuilderId, estate.OperatorId, brief.RootElement));
                 Assert.True(assignment.Ok, assignment.Problem?.Message);
 
-                client = new HttpClient(new HttpClientHandler
-                {
-                    AllowAutoRedirect = false,
-                    ServerCertificateCustomValidationCallback = (_, presented, _, _) =>
-                        presented is not null && RuntimeCertificate.Fingerprint(presented) == fingerprint,
-                }) { BaseAddress = new Uri(host.OAuth!.Issuer) };
-                return new PublicHarness(estate, host, socket, client, assignment.Written!.Id);
+                client = PublicClient(host.OAuth!.Issuer, fingerprint);
+                return new PublicHarness(estate, host, socket, client, assignment.Written!.Id, fingerprint);
             }
             catch
             {
