@@ -547,6 +547,11 @@ internal static partial class FakeHarness
                 Emit("""{"type":"item.started","item":{"id":"s1","type":"mcp_tool_call","server":"files","tool":"read","arguments":{"path":".aws/credentials"}}}""");
                 Emit("""{"type":"item.completed","item":{"id":"p1","type":"file_change","changes":[{"path":"../outside.txt","kind":"add"}]}}""");
                 return 0;
+            case "claude-fetch" or "claude-fetch-local":
+                string url = scenario == "claude-fetch" ? "https://example.org/guide" : "http://127.0.0.1/guide";
+                Emit(JsonSerializer.Serialize(new { type = "assistant", message = new { content = new[] { new { type = "tool_use", id = "fetch", name = "WebFetch", input = new { url } } } } }));
+                if (scenario == "claude-fetch-local") { WaitForFile(report + ".finish"); return 0; }
+                goto case "claude";
             case "claude":
                 Emit("""{"type":"system","subtype":"init","session_id":"stand-in","mcp_servers":[{"name":"vericairn","status":"connected"}]}""");
                 Emit("""{"type":"assistant","message":{"id":"m1","type":"message","role":"assistant","content":[{"type":"text","text":"Working on the assignment."}],"usage":{"input_tokens":100,"output_tokens":20}}}""");

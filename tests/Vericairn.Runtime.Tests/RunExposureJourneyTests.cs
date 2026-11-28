@@ -24,10 +24,11 @@ public sealed class RunExposureJourneyTests
 {
     [Trait("Journey", "J136")]
     [Theory]
-    [InlineData(false, "public", "same-user file reach")]
-    [InlineData(true, "private", "private records")]
-    [InlineData(true, "public", null)]
-    public void RetrievalRequiresQualifiedIsolationAndPublicInputs(bool qualified, string estateVisibility, string? refusal)
+    [InlineData(false, "public", "same-user file reach", false)]
+    [InlineData(true, "private", "private records", false)]
+    [InlineData(true, "public", null, false)]
+    [InlineData(true, "public", null, true)]
+    public void RetrievalRequiresQualifiedIsolationAndPublicInputs(bool qualified, string estateVisibility, string? refusal, bool localAddress)
     {
         JsonObject brief = JsonNode.Parse(RunEstate.Brief)!.AsObject();
         brief["retrieval"] = "public";
@@ -40,7 +41,7 @@ public sealed class RunExposureJourneyTests
             {"kind":"repository","name":"estate","role":"The estate's records.","location":{"rootCommit":"{{root}}"},"visibility":"{{estateVisibility}}"}
             """))));
 
-        var launcher = new JourneyLauncher();
+        var launcher = new JourneyLauncher(retrieval: true);
         run.Service.Providers.Register(launcher);
         ConfigureBriefReach(run, launcher);
         CreateRunDevice(run);
@@ -48,7 +49,7 @@ public sealed class RunExposureJourneyTests
         RemoveOperatorKey(run);
         string report = run.Report("retrieval");
 
-        RunResponse started = run.Start(launcher.Launcher, "claude", report);
+        RunResponse started = run.Start(launcher.Launcher, localAddress ? "claude-fetch-local" : "claude-fetch", report);
 
         if (refusal is not null)
         {
@@ -60,8 +61,20 @@ public sealed class RunExposureJourneyTests
         }
 
         Assert.True(started.Ok, started.Message);
-        Assert.Equal("observed-success", run.Settled(started.Run).Status);
+        RunRow settled = run.Settled(started.Run);
         JsonElement execution = Execution(run, started.Run);
+        if (localAddress)
+        {
+            Assert.Equal("known-failure", settled.Status);
+            Assert.Contains(settled.Signals!, signal => signal.Code == "network" && signal.Severity == "critical");
+            Assert.Contains("address that is not public", settled.Stop!.Reason, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal("observed-success", settled.Status);
+            Assert.DoesNotContain(settled.Signals ?? [], signal => signal.Code == "network");
+        }
+        Assert.Equal(localAddress, HarnessConfinement.IsUnverified(run.Estate.Load(), execution.GetProperty("confinement")));
         Assert.Equal("brief", execution.GetProperty("recordReach").GetString());
         Assert.Equal("retrieval", execution.GetProperty("toolSet").GetString());
         Assert.True(execution.TryGetProperty("confinement", out _));
@@ -581,7 +594,7 @@ public sealed class RunExposureJourneyTests
         public void Dispose() => key.Dispose();
     }
 
-    private sealed class JourneyLauncher : IAgentLauncher, IHarnessConfinementProbe
+    private sealed class JourneyLauncher(bool retrieval = false) : IAgentLauncher, IHarnessConfinementProbe
     {
         private const string Version = "2.1.296";
         private readonly ReportedLauncher reported = new(new ClaudeCodeLauncher());
@@ -592,7 +605,20 @@ public sealed class RunExposureJourneyTests
         public string? Harness => reported.Harness;
         public ProviderDescriptor Descriptor => reported.Descriptor;
         public RunCapabilities ExecutionCapabilities => reported.ExecutionCapabilities;
-        public RunConfiguration? Configuration => reported.Configuration;
+        private static readonly RunComponent WebFetch = ReportedLauncher.Inventory[0] with
+        {
+            Id = "WebFetch", Kind = "tool", Destinations = [RetrievalAdmission.Destination],
+        };
+
+        public RunConfiguration Configuration
+        {
+            get
+            {
+                RunConfiguration configuration = reported.Configuration;
+                var policy = configuration.EnvironmentPolicy!;
+                return retrieval ? configuration with { EnvironmentPolicy = policy with { Components = [.. policy.Components, WebFetch] } } : configuration;
+            }
+        }
         public bool ShelllessToolSets => true;
         public bool? StandardToolsSend => true;
         public IReadOnlyList<string> EnvironmentNames => reported.EnvironmentNames;
@@ -613,8 +639,16 @@ public sealed class RunExposureJourneyTests
         public string? Verify(IReadOnlyDictionary<string, string> settings, IReadOnlyDictionary<string, string> environment) => reported.Verify(settings, environment);
         public LaunchContext Prepare(LaunchContext context) => reported.Prepare(context);
         public IReadOnlyList<string> Command(LaunchContext context) => reported.Command(context);
-        public RunPreflight Preflight(LaunchContext context) => reported.Preflight(context) with { HarnessVersion = Version, Probes = Evidence };
+        public RunPreflight Preflight(LaunchContext context)
+        {
+            RunPreflight observed = reported.Preflight(context);
+            return observed with { HarnessVersion = Version, Probes = Evidence,
+                Components = retrieval ? [.. observed.Components, WebFetch] : observed.Components };
+        }
+
         public HarnessSignal? Read(string line) => reported.Read(line);
+        public IReadOnlyList<HarnessAction> ReadActions(string line) => reported.ReadActions(line);
+        public IReadOnlyList<HarnessToolResult> ReadToolResults(string line) => reported.ReadToolResults(line);
         public HarnessExecution? ReadExecution(string line) => reported.ReadExecution(line);
         public ConfinementProbeReport ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge) =>
             throw new InvalidOperationException("The fixture supplies pre-recorded confinement outcomes.");
