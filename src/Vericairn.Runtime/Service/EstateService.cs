@@ -165,9 +165,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             PolicySections sections = SharedPolicySections(model, observe);
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model), sections), observe);
             IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
-            RunExposureRow[] exposures = McpActive ? [] : runs.Select(RunExposureStatus.Of).ToArray();
-            IReadOnlyList<ReadingRunsRow> reading = McpActive ? [] : RunExposureStatus.ReadingRuns(runAdmission.Origins(model));
-            IReadOnlyList<ExposureStopRow> stops = McpActive ? [] : RunExposureStatus.Stops(model);
+            ExposureOrigins? origins = McpActive ? null : runAdmission.Origins(model);
+            RunExposureRow[] exposures = origins is null ? [] : runs.Select(RunExposureStatus.Of).ToArray();
+            IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
+            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
             JsonObject json = MeasureStatus("status-json", () =>
             {
                 JsonObject result = JsonNode.Parse(EstateStatus.RenderJson(model, checks))!.AsObject();

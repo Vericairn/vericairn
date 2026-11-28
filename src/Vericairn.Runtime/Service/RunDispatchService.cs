@@ -259,11 +259,12 @@ internal sealed partial class RunDispatchService(
                 ledger.AttemptsPerStep, refusals.Select(refusal => refusal.Reason).ToArray()) { Refusals = refusals });
         }
 
+        ExposureOrigins origins = runAdmission.Origins(model);
         return new RunsResponse(rows, ledgers)
         {
-            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(runAdmission.Origins(model), includeLocalObservations
+            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(origins, includeLocalObservations
                 ? run => ObservedMcpWrites.HasRead(WorkerOptions.OpenRunDirectory(estate, run.Id)) : null),
-            ExposureStops = RunExposureStatus.Stops(model),
+            ExposureStops = RunExposureStatus.Stops(model, origins),
             ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],
         };
     }
