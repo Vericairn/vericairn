@@ -44,13 +44,20 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher, IHarnessConfinementProb
 
     bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
 
-    string IHarnessConfinementProbe.ConfinementProblem =>
-        "Claude Code's shipped settings do not confine its file tools, command channels or key custody.";
+    string? IHarnessConfinementProbe.ConfinementProblem => OperatingSystem.IsWindows()
+        ? "Claude Code confinement qualification on Windows is unavailable because its local probe uses the POSIX Bash tool boundary."
+        : null;
 
     ConfinementProbeReport? IHarnessConfinementProbe.ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge)
     {
         if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return null;
-        return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => ClaudeCodeReachProbe.Run(prepared, probe, Launch));
+        // Probe the standard tool set as a superset of the local channels that narrower selections can use.
+        var probeContext = prepared with
+        {
+            Execution = JsonSerializer.SerializeToElement(new { requested = new { model = "qualification-probe", effort = "provider-default" } }),
+        };
+        return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => ClaudeCodeReachProbe.Run(probeContext, probe, Launch),
+            targets => ClaudeCodeReachProbe.ObserveFiles(probeContext, targets, Launch));
     }
 
     /// <inheritdoc />

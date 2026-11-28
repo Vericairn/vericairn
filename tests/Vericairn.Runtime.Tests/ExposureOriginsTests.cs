@@ -105,15 +105,17 @@ public sealed class ExposureOriginsTests
         Assert.True(Assert.Single(otherReader.Of(after)).Unknown);
     }
 
-    [Fact]
-    public void AnObservedExitWithoutRecordedConfinementKeepsTheReadingIntervalOpen()
+    [Theory]
+    [InlineData("present", true)]
+    [InlineData("absent", false)]
+    public void AnObservedExitWithoutRecordedConfinementNeedsReconciliation(string reads, bool reading)
     {
         using var estate = new TestEstate(recordFormat: 3);
         IRecordSigner worker = Reconciler(estate);
         RecordEnvelope intent = Record("operation", estate.OperatorId,
             $$$$"""
             {"action":"agent-run","status":"not-started","target":{"principal":"{{{{estate.BuilderId}}}}"},
-             "execution":{"exposure":{"listedDevices":[],"facts":[{"kind":"reads","state":"present"}]}}}
+             "execution":{"exposure":{"listedDevices":[],"facts":[{"kind":"reads","state":"{{{{reads}}}}"}]}}}
             """, signer: worker);
         RecordEnvelope settlement = Record("operation", estate.OperatorId,
             """{"action":"agent-run","status":"known-failure","observed":{"summary":"The worker observed the exit."}}""",
@@ -121,8 +123,9 @@ public sealed class ExposureOriginsTests
         var origins = new ExposureOrigins(Model(estate, intent, settlement), _ => null,
             record => record == settlement ? intent.Reference : null, _ => "required");
 
-        Assert.True(origins.IsOpenReadingRun(intent.Id));
-        Assert.Equal(intent.Id, Assert.Single(origins.SettledReadingRuns()).Id);
+        Assert.Equal(reading, origins.IsOpenReadingRun(intent.Id));
+        Assert.Equal(1, origins.OpenRuns);
+        Assert.Equal(intent.Id, Assert.Single(origins.TerminalUnconfinedRuns()).Id);
     }
 
     [Theory]
@@ -132,18 +135,7 @@ public sealed class ExposureOriginsTests
     {
         using var estate = new TestEstate(recordFormat: 3);
         StoreSigner worker = Reconciler(estate);
-        string platform = HarnessConfinementProbe.Platform;
-        var body = new JsonObject
-        {
-            ["launcher"] = "fixture",
-            ["version"] = "1.2.3",
-            ["status"] = "qualified",
-            ["probes"] = JsonSerializer.SerializeToNode(HarnessQualificationType.ProbeNames
-                .ToDictionary(name => name, _ => ContentHash.Sha256([1]), StringComparer.Ordinal)),
-        };
-        body["confinement"] = HarnessConfinementRecord.Create(body, platform, HarnessConfinementRecord.Checks(platform)
-            .ToDictionary(channel => channel, _ => "blocked", StringComparer.Ordinal));
-        RecordEnvelope qualification = Record("harness-qualification", estate.OperatorId, body.ToJsonString());
+        RecordEnvelope qualification = Qualification(estate);
         string runDevice = runIsSigner ? worker.DeviceId : Ulid.NewUlid().Value;
         RecordEnvelope intent = Record("operation", estate.OperatorId,
             $$$$"""
@@ -158,7 +150,67 @@ public sealed class ExposureOriginsTests
             record => record == settlement ? intent.Reference : null, _ => "required");
 
         Assert.Equal(runIsSigner, origins.IsOpenReadingRun(intent.Id));
-        Assert.Empty(origins.SettledReadingRuns());
+        Assert.Empty(origins.TerminalUnconfinedRuns());
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    public void AConfinedExitRequiresAnExitReceiptAndTheIntentAuthor(bool receipt, bool differentAuthor, bool open)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        StoreSigner worker = Reconciler(estate);
+        RecordEnvelope qualification = Qualification(estate);
+        RecordEnvelope intent = Record("operation", differentAuthor ? estate.BuilderId : estate.OperatorId,
+            $$$$"""
+            {"action":"agent-run","status":"not-started","target":{"principal":"{{{{estate.BuilderId}}}}"},
+             "execution":{"exposure":{"listedDevices":[],"facts":[{"kind":"reads","state":"present"}]},
+                          "confinement":{"record":"{{{{qualification.Id}}}}","hash":"{{{{qualification.ComputedHash}}}}"}}}
+            """, signer: worker);
+        RecordEnvelope terminal = Record("operation", estate.OperatorId,
+            """{"action":"agent-run","status":"known-failure","observed":{"summary":"The worker observed the exit."}}""",
+            previous: intent.Id, signer: worker);
+        EstateModel model = Model(estate, qualification, intent, terminal);
+        Assert.True(SignatureChecks.IsAuthentic(model, terminal));
+        var origins = new ExposureOrigins(model, _ => null, record => receipt && record == terminal ? intent.Reference : null);
+
+        // In the mismatched-author row the candidate has the intent's key and exit receipt. Only the author check rejects it.
+        Assert.Equal(open, origins.IsOpenReadingRun(intent.Id));
+    }
+
+    [Theory]
+    [InlineData("sockets")]
+    [InlineData("cli")]
+    public void ReaderRestoresMachineDevicesWhenKeyCustodyIsBlockedButLocalSigningRemains(string channel)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        string device = Ulid.NewUlid().Value;
+        RecordEnvelope qualification = Qualification(estate, channel);
+        RecordEnvelope intent = Record("operation", estate.OperatorId,
+            $$$$"""
+            {"action":"agent-run","status":"not-started","target":{"principal":"{{{{estate.BuilderId}}}}"},
+             "execution":{"exposure":{"listedDevices":[],"machineDevices":["{{{{device}}}}"],"facts":[{"kind":"reads","state":"present"}]},
+                          "confinement":{"record":"{{{{qualification.Id}}}}","hash":"{{{{qualification.ComputedHash}}}}"}}}
+            """);
+        var reader = new ExposureOrigins(Model(estate, qualification, intent), _ => null);
+        Assert.True(reader.ListsDevice(intent.Id, device));
+    }
+
+    private static RecordEnvelope Qualification(TestEstate estate, string? reachable = null)
+    {
+        string platform = HarnessConfinementProbe.Platform;
+        var body = new JsonObject
+        {
+            ["launcher"] = "fixture",
+            ["version"] = "1.2.3",
+            ["status"] = "qualified",
+            ["probes"] = JsonSerializer.SerializeToNode(HarnessQualificationType.ProbeNames
+                .ToDictionary(name => name, _ => ContentHash.Sha256([1]), StringComparer.Ordinal)),
+        };
+        body["confinement"] = HarnessConfinementRecord.Create(body, platform, HarnessConfinementRecord.Checks(platform)
+            .ToDictionary(channel => channel, channel => channel == reachable ? "reachable" : "blocked", StringComparer.Ordinal));
+        return Record("harness-qualification", estate.OperatorId, body.ToJsonString());
     }
 
     [Fact]

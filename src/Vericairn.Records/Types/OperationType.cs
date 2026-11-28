@@ -441,6 +441,13 @@ public sealed class OperationType : IRecordType
         }
 
         string? reconciliation = body.Text("reconciliation", false, 4000);
+        if (body.Since(3, "reconciliationBasis") && body.Has("reconciliationBasis"))
+        {
+            ObservationType.ValidateRunClosurePins(context, body, "reconciliationBasis");
+            if (EstateModel.BodyString(context.Record, "action") != AgentRun || string.IsNullOrWhiteSpace(reconciliation)
+                || status is not ("observed-success" or "known-failure" or "canceled"))
+                context.Error("operation.reconciliation", "Only a terminal agent-run reconciliation pins prior closures.");
+        }
         foreach (BodyReader evidence in body.NestedArray("evidence", true, allowEmpty: true) ?? [])
         {
             evidence.Text("summary", true, 2000);

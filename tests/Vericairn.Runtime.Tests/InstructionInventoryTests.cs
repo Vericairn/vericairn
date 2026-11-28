@@ -83,6 +83,49 @@ public sealed class InstructionInventoryTests
     }
 
     [Theory]
+    [InlineData("\u212Ait/CLAUDE.md", "kit/claude.MD")]
+    [InlineData("CAFÉ/AGENTS.md", "cafe\u0301/agent\u017F.MD")]
+    [InlineData("Straße/GEMINI.md", "STRASSE/gemini.md")]
+    public void UnicodeFoldedPathsCannotInventoryTwoInstructionsAtTheSameName(string first, string second)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string blob = RunEstate.Git(run.Clone, "rev-parse", "HEAD:README.md");
+        RunEstate.Git(run.Clone, "config", "core.ignorecase", "false");
+        AddIndexEntries(run, [$"100644 {blob}\t{first}", $"100644 {blob}\t{second}"]);
+        CommitIndex(run);
+
+        WorkspaceInstructions inventory = Inventory(run);
+        Assert.Contains("collides with another instruction path", inventory.Problem, StringComparison.Ordinal);
+        Assert.Empty(inventory.Files);
+    }
+
+    [Theory]
+    [InlineData("AGENT\u017F.md")]
+    [InlineData("deep/sample/Agent\u017F.OVERRIDE.MD")]
+    [InlineData("guide/G\u1D31MINI.md")]
+    [InlineData("cafe\u0301/AGENT\uFF33\uFF0EMD")]
+    public void FoldedInstructionNamesNeedAnExactReviewBeforePreparation(string path)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        RunEstate.Git(run.Clone, "config", "core.precomposeunicode", "false");
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, path, Instruction);
+
+        WorkspaceInstructions inventory = Inventory(run);
+        Assert.Null(inventory.Problem);
+        Assert.Equal(path, Assert.Single(inventory.Files).Key);
+        RunResponse refusal = RunEstate.WithFixtureKeysOffWorker(
+            () => run.Start("generic", "generic", run.Report("folded-instruction")), run.OperatorDevice);
+        Assert.Equal("operation.exposure", refusal.Problem?.Code);
+        Assert.Contains(JsonSerializer.Serialize(path), refusal.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+
+        RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", path, commit,
+            RepositoryInstructionAdmissionTests.Hash(Instruction));
+        _ = RunEstate.WithFixtureKeysOffWorker(
+            () => RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object())), run.OperatorDevice);
+    }
+
+    [Theory]
     [InlineData(1, 1_048_577)]
     [InlineData(9, 1_048_576)]
     public void AnOversizedInstructionInventoryCanBeFixedByShorteningTheFiles(int count, int size)

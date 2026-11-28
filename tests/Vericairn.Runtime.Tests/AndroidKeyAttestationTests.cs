@@ -5,7 +5,7 @@ using System.Buffers.Text;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using Vericairn.Runtime.Service;
+using Vericairn.Records.Authoring;
 
 namespace Vericairn.Runtime.Tests;
 

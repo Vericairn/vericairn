@@ -1927,7 +1927,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // migration; a member that differs in any other way was edited, stays as it is, and the estate check keeps reporting it.
             ImmutableArray<GeneratedMemberUpgrade> regenerated = GeneratedDocumentUpgrade.Prepare(model);
             // From 0.9.4 (FIX-145): whether the release pinned before reads the estate after, decided before anything is applied.
-            bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat);
+            // A migration recorded before its manifest moved names the move this upgrade continues.
+            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
+            bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat, pending);
             UpgradeReadability readability = UpgradeReturns.Check(model, plan, EstateUpgrade.ManifestAfter(session.Manifest, plan),
                 [.. dependency is null ? Array.Empty<string>() : ["record:observation/vericairn-release"],
                  .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
@@ -1940,8 +1942,6 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             string manifestPath = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            // A migration recorded before its manifest moved names the move this upgrade continues; another release waits for it.
-            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
             if (pending is not null && (EstateModel.BodyString(pending, "toPin") != plan.ToPin || EstateModel.BodyString(pending, "release") != plan.Release.Id))
             {
                 return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
@@ -2011,7 +2011,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     EnableUpgradeWrites();
                     if (instructionRequestNeeded)
                     {
-                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending, resuming: true);
+                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending);
                         if (instruction is null) return (null, refusal);
                         (IReadOnlyList<RecordWritten> recorded, Problem? problem) = StoreTogetherLocked([instruction],
                             "Record the upgrade instruction-file review request.", null);
@@ -2970,6 +2970,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
+        if (IsPerRunReconciliation(current, record.Envelope.Type, record.Envelope.By, record.Envelope.Body, record.Envelope.Supersedes)
+            && PerRunReconciliationSignerProblem(session.Load(), record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
+            return WriteOutcome.Fail(listed);
+
         if (JudgeProposedLocked([record]) is Problem rejected)
         {
             return WriteOutcome.Fail(rejected);
@@ -3013,8 +3017,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     private (AuthoredRecord? Record, Problem? Problem) AuthorLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null, bool scanContent = false) =>
         AuthorCheckedLocked(draft, current, signers, scanContent);
 
-    private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true)
+    private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
+        bool batchReconciliation = false)
     {
+        if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
+            return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
         // From 0.9.4 (FIX-159): every signature made on this machine, and every record prepared unsigned, passes here; none is made while
         // the estate leaves records unread.
         if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
@@ -3076,6 +3083,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             draft = draft with { At = predecessor.AtTime };
         }
 
+        if (signers is null || signers.Any(signer => signer is not PresignedSigner))
+            draft = WithPerRunReconciliationBasis(current, draft);
+
         AuthoredRecord unsigned;
         try
         {
@@ -3101,6 +3111,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refused(refusal);
             }
 
+            if (signer is null && RevisesInstructionInventory(draft))
+                return (null, InstructionInventoryPresenceRefusal());
+
             signers = signer is null ? [] : [signer];
         }
 
@@ -3108,6 +3121,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
         if (signers.Count == 0) return (unsigned, null);
+        if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
+            return (null, listed);
         draft = draft with { At = unsigned.Envelope.AtTime, Id = unsigned.Envelope.Id };
 
         // A signing failure is described by its kind and type, never by its message, which may name a path on this machine and reaches
@@ -3127,7 +3142,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         try
         {
-            return (RecordAuthor.Create(draft, watched), null);
+            AuthoredRecord authored = RecordAuthor.Create(draft, watched);
+            if (RevisesInstructionInventory(draft)
+                && !SignatureChecks.SignedWithHumanPresence(current, authored.Envelope, device => ReportedPresence(current, device)))
+                return (null, InstructionInventoryPresenceRefusal());
+
+            return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {
@@ -3220,6 +3240,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             return ([], denied);
         }
+
+        foreach (AuthoredRecord record in records)
+            if (PerRunReconciliationSignerProblem(current, record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
+                return ([], listed);
 
         if (JudgeProposedLocked(records) is Problem rejected)
         {
@@ -3476,6 +3500,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 foreach (AuthoredRecord record in records)
                 {
+                    if (record.Envelope.Type == "operator-request-close" && EstateModel.BodyString(record.Envelope, "outcome") == "done"
+                        && record.Envelope.Subject is { } subject && proposed.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
+                        && InstructionReviewUpgrade.IsRequest(request)
+                        && !InstructionReviewUpgrade.Settled(proposed, request, record.Envelope, runAdmission.Origins(proposed).CanCut))
+                        relevant.Error("operator-request.instructions", record.RelativePath, InstructionReviewUpgrade.IncompleteMessage);
                     if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
                         && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
                         relevant.Error("review.range-baseline", record.RelativePath,
@@ -3633,7 +3662,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By
             && (bound is null ? EstateModel.BodyString(d, "purpose") != "run" : model.Chain(d)[0] == bound.Device)).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
-        bool requiresPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
+        bool revisesInventory = RevisesInstructionInventory(draft);
+        bool requiresPresence = revisesInventory || draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
         foreach (string identity in devices.Where(d => SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
         {
@@ -3648,6 +3678,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (bound is not null) return "The bound run device is not available to sign this record.";
+        if (revisesInventory) return null;
         if (requiresPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
 
         RecordEnvelope? estate = model.CurrentEstate;

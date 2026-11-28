@@ -57,6 +57,8 @@ internal sealed class JudgmentContext
     /// </summary>
     internal Func<string, bool>? RefuseVerification { get; set; }
 
+    internal Authoring.AndroidKeyAttestation? AndroidAttestation { get; set; }
+
     internal void Judged() => Interlocked.Increment(ref judgments);
 
     internal void Parsed() => Interlocked.Increment(ref parses);

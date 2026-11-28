@@ -24,11 +24,17 @@ public sealed class RunObservedState
     /// <summary>The process id of the worker supervising it.</summary>
     public int Supervisor { get; set; }
 
+    /// <summary>The supervising worker process identity's start time in UTC ticks, when observed.</summary>
+    public long? SupervisorStartedUtcTicks { get; set; }
+
     /// <summary>How often the worker observes the harness, in seconds.</summary>
     public double HeartbeatSeconds { get; set; }
 
     /// <summary>The harness's process id, once it started.</summary>
     public int? ProcessId { get; set; }
+
+    /// <summary>The harness process identity's start time in UTC ticks, when the operating system reported it.</summary>
+    public long? ProcessStartedUtcTicks { get; set; }
 
     /// <summary>When the harness started.</summary>
     public string? LaunchedAt { get; set; }

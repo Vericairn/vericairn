@@ -3,13 +3,14 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using Vericairn.Records.Estate;
 
 namespace Vericairn.Runtime.Workers;
 
 /// <summary>
-/// Whether the processes a run's retained observation names are gone, for settling a run whose supervising worker died. Only
-/// an observed absence counts: a process that exists and could be the recorded one, or that cannot be inspected, counts as
-/// running, so an uninspectable or reused process id can delay a settlement but never cause one.
+/// Observes whether the process boundary the worker recorded has gone. A process that could be the recorded one or cannot
+/// be inspected leaves its boundary unconfirmed.
 /// </summary>
 internal static class RunProcesses
 {
@@ -17,23 +18,79 @@ internal static class RunProcesses
     // whole-second resolution. A process that started later than this after the launch cannot be the recorded one.
     private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(5);
 
+    internal static long? StartedUtcTicks(int processId)
+    {
+        try
+        {
+            using Process process = Process.GetProcessById(processId);
+            return process.StartTime.ToUniversalTime().Ticks;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception
+            or NotSupportedException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // The worker's state belongs to this machine. An operation's author can report an exit but cannot supply this
+    // machine's process identity. A recorded boundary exit also lets us distinguish a later, unrelated Unix group
+    // which reused the leader's identifier. Without that observation the original group must be absent now.
+    internal static bool ObservedGone(RunDirectory directory, AgentRuns.Run run)
+    {
+        try
+        {
+            if (directory.Read() is not { ProcessId: > 0 } state || state.Run != run.Id
+                || !Timestamp(state.LaunchedAt, out DateTimeOffset launched)
+                || run.Revisions.Any(record => EstateModel.BodyString(record, "dispatchedAt") is string at && at != state.LaunchedAt))
+                return false;
+
+            int pid = state.ProcessId.Value;
+            bool boundaryExited = Timestamp(state.ExitedAt, out DateTimeOffset exited) && exited >= launched;
+            if (!Gone(pid, state.ProcessStartedUtcTicks, launched, out bool reused)) return false;
+            if (!OperatingSystem.IsWindows())
+            {
+                // The old group can outlive its leader. For a known reused PID, the worker's prior boundary exit
+                // distinguishes a group with the same number from the one this run occupied.
+                return ContainedProcess.UnixGroupGone(pid) || reused && boundaryExited;
+            }
+
+            // A Windows job closes with its supervising worker's last handle, terminating the remaining members.
+            // If the worker is still present, its root's exit alone does not establish that the job is empty.
+            return boundaryExited || Gone(state.Supervisor, state.SupervisorStartedUtcTicks, launched, out _);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool Timestamp(string? value, out DateTimeOffset time) =>
+        DateTimeOffset.TryParseExact(value, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out time);
+
     /// <summary>
     /// True when no process with this id can be the recorded one: none exists, it has exited, or it started after the launch,
     /// so the id was reused. The supervising worker started before the launch and the harness at it.
     /// </summary>
-    internal static bool Gone(int processId, DateTimeOffset launchedAt)
+    internal static bool Gone(int processId, DateTimeOffset launchedAt) => Gone(processId, null, launchedAt, out _);
+
+    private static bool Gone(int processId, long? startedUtcTicks, DateTimeOffset launchedAt, out bool reused)
     {
-        if (processId <= 0) return false;
+        reused = false;
+        if (processId <= 0 || startedUtcTicks is <= 0) return false;
         try
         {
             using Process process = Process.GetProcessById(processId);
-            return process.HasExited || process.StartTime.ToUniversalTime() > launchedAt.UtcDateTime + StartTolerance;
+            if (process.HasExited) return true;
+            long actual = process.StartTime.ToUniversalTime().Ticks;
+            reused = startedUtcTicks is long recorded ? actual != recorded
+                : actual - launchedAt.UtcTicks > StartTolerance.Ticks;
+            return reused;
         }
         catch (ArgumentException)
         {
             return true;
         }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException or UnauthorizedAccessException)
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException or UnauthorizedAccessException)
         {
             return false;
         }
