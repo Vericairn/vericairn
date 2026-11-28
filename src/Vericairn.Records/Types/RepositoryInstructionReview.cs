@@ -155,9 +155,11 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     private static string? Label(EstateModel model, RecordEnvelope review, RecordEnvelope repository)
     {
         if (!GoalRules.IsPerson(model, review.By)) return null;
-        bool isOperator = model.HasRoleAt(review.By, Roles.Operator, review);
-        if (repository.By == review.By) return isOperator ? "self" : null;
-        return isOperator ? "operator" : "independent-person";
+        if (model.HasRoleAt(review.By, Roles.Operator, review))
+            return repository.By == review.By ? "self" : "operator";
+
+        // A later revision cannot make an earlier author independent of this resource.
+        return model.Chain(repository).Any(id => model.ById[id].By == review.By) ? null : "independent-person";
     }
 
     internal static bool Validate(ValidationContext context, RecordEnvelope? subject, string? independence)
