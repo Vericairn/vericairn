@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Relay;
 
 namespace Vericairn.Daemon.Tests;
@@ -127,6 +128,131 @@ public partial class RelayTests
         finally
         {
             foreach (IDisposable item in held) item.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task GatewayIpv4AndMappedIpv4ShareOneSourceLimit()
+    {
+        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string address = AddressOf(owner);
+        string name = GatewayName(owner);
+        using WebSocket control = await relay.RegisterAsync(address, owner, serverName: name);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        deadline.CancelAfter(GatewayTestDeadline);
+        CancellationToken stop = deadline.Token;
+        IPAddress ipv4 = IPAddress.Parse("192.0.2.40");
+        IPAddress mapped = ipv4.MapToIPv6();
+        var held = new List<IDisposable>();
+        try
+        {
+            for (int connection = 0; connection < 2; connection++)
+            {
+                await HoldGatewayAsync(relay, control, owner, address, name, ipv4, held, stop);
+                await HoldGatewayAsync(relay, control, owner, address, name, mapped, held, stop);
+            }
+
+            byte[] hello = TlsRecord(22, GatewayClientHello(name));
+            await RefuseGatewayAsync(relay, hello, stop, ipv4);
+            await RefuseGatewayAsync(relay, hello, stop, mapped);
+            await OpenGatewayAsync(relay, control, owner, address, name, stop, IPAddress.Parse("192.0.2.41"));
+        }
+        finally
+        {
+            foreach (IDisposable item in held) item.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ProvenGatewayAcceptReleasesItsGeneralSocketSlot()
+    {
+        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string address = AddressOf(owner);
+        string name = GatewayName(owner);
+        using WebSocket control = await relay.RegisterAsync(address, owner, serverName: name);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        deadline.CancelAfter(GatewayTestDeadline);
+        CancellationToken stop = deadline.Token;
+        var held = new List<IDisposable>();
+        try
+        {
+            // The registration and these idle sockets leave one of the peer's 256 general slots available.
+            for (int socket = 0; socket < 254; socket++)
+            {
+                held.Add(relay.Connect());
+            }
+
+            await HoldGatewayAsync(relay, control, owner, address, name, GatewaySource(1), held, stop);
+
+            using ECDsa second = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            Assert.True(await relay.TryRegisterAsync(AddressOf(second), second),
+                "The proven gateway accept should leave room for another registration from the same peer.");
+        }
+        finally
+        {
+            foreach (IDisposable item in held) item.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task FullGatewayRequestQueueLeavesRoomForAPairedJoin()
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain);
+        using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string address = AddressOf(owner);
+        string name = GatewayName(owner);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        deadline.CancelAfter(GatewayTestDeadline);
+        CancellationToken stop = deadline.Token;
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using WebSocket control = await relay.RegisterAsync(address, owner, serverName: name, waitBeforeRequests: resume.Task);
+
+        RelayTicket ticket = RelayProtocol.Issue(owner, address, Ulid.NewUlid().Value, clock.GetUtcNow().ToUnixTimeSeconds(), 1);
+        using var joinFrame = new MemoryStream();
+        using WebSocket phone = WebSocket.CreateFromStream(joinFrame, false, null, Timeout.InfiniteTimeSpan);
+        await RelayProtocol.SendAsync(phone, new("join", Ticket: ticket), stop);
+        joinFrame.Position = 0;
+        using WebSocket paired = WebSocket.CreateFromStream(joinFrame, true, null, Timeout.InfiniteTimeSpan);
+
+        byte[] hello = TlsRecord(22, GatewayClientHello(name));
+        var pending = new List<(MemoryStream Client, Task Forwarding)>();
+        Task joining = Task.CompletedTask;
+        try
+        {
+            // Preload each input so the relay processes it before the control channel can drain.
+            for (int source = 1; source <= 32; source++)
+            {
+                var client = new MemoryStream(hello, writable: false);
+                Task forwarding = relay.Server.ForwardGatewayAsync(client, GatewaySource(source), stop);
+                pending.Add((client, forwarding));
+                Assert.False(forwarding.IsCompleted);
+            }
+
+            joining = relay.Server.HandleAsync(paired, "paired", stop);
+            Assert.False(joining.IsCompleted, "The paired join should queue even when the gateway queue is full.");
+            resume.SetResult();
+
+            for (int queued = 0; queued < pending.Count; queued++)
+            {
+                await GatewayRequestAsync(control, name, stop);
+            }
+
+            RelayMessage request = Assert.IsType<RelayMessage>(await RelayProtocol.ReceiveAsync(control, stop));
+            Assert.Equal("stream", request.Kind);
+            Assert.Equal(ticket, request.Ticket);
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            resume.TrySetResult();
+            foreach ((MemoryStream client, Task forwarding) in pending)
+            {
+                using (client) await forwarding;
+            }
+            await joining;
         }
     }
 

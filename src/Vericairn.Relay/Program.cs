@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 using Vericairn.Relay;
 
@@ -38,9 +40,20 @@ if (HasIncompleteGatewayFlag(args) || ((gatewayDomain is not null || gatewayList
 }
 
 var relay = new RelayServer(TimeProvider.System, new RelayLimits(total, perClient), gatewayDomain);
-if (endpoint is not null)
+using TcpListener? gatewaySocket = endpoint is null ? null : new TcpListener(endpoint);
+if (gatewaySocket is not null)
 {
-    builder.Services.AddHostedService(_ => new GatewayListener(endpoint, relay));
+    try
+    {
+        gatewaySocket.Start();
+    }
+    catch (SocketException error)
+    {
+        Console.Error.WriteLine($"Could not listen for public MCP gateway connections on {endpoint} ({error.SocketErrorCode}). The relay did not start.");
+        return 2;
+    }
+
+    builder.Services.AddHostedService(services => new GatewayListener(gatewaySocket, relay, services.GetRequiredService<ILogger<GatewayListener>>()));
 }
 
 WebApplication app = builder.Build();

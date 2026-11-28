@@ -30,6 +30,7 @@ internal sealed class RuntimeRelay : IDisposable
     private Channel<RelayMessage>? control;
     private WebSocket? registered;
     private long revocations;
+    private long? lastGatewayAddressWarning;
     private readonly string publicKey;
     private readonly int? gatewayAcmePort;
     private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
@@ -273,9 +274,19 @@ internal sealed class RuntimeRelay : IDisposable
                 }
                 else if (message.Kind == "gateway-stream" && GatewayName is { } name && message.ServerName == name)
                 {
+                    if (!IPAddress.TryParse(message.SourceAddress, out IPAddress? sourceAddress))
+                    {
+                        long now = clock.GetTimestamp();
+                        if (lastGatewayAddressWarning is not long previous || clock.GetElapsedTime(previous, now) >= TimeSpan.FromMinutes(1))
+                        {
+                            lastGatewayAddressWarning = now;
+                            log("public MCP gateway stream dropped because the relay supplied no valid source address");
+                        }
+                        continue;
+                    }
+
                     gatewayStreams.RemoveWhere(task => task.IsCompleted);
-                    if (gatewayStreams.Count < GatewayStreamLimit && (GatewayListener is not null || gatewayAcmePort is not null)
-                        && IPAddress.TryParse(message.SourceAddress, out IPAddress? sourceAddress))
+                    if (gatewayStreams.Count < GatewayStreamLimit && (GatewayListener is not null || gatewayAcmePort is not null))
                     {
                         gatewayStreams.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
                     }

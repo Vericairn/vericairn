@@ -4,6 +4,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Vericairn.Relay;
 
 namespace Vericairn.Daemon.Tests;
@@ -25,27 +27,23 @@ public sealed class RelayProgramTests
     [MemberData(nameof(InvalidGatewayArguments))]
     public async Task InvalidGatewayFlagsRejectStartupWithOneLine(string[] flags)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        CancellationToken stop = deadline.Token;
-        using Process relay = StartRelay(flags);
-        try
-        {
-            Task<string> output = relay.StandardOutput.ReadToEndAsync(stop);
-            Task<string> errors = relay.StandardError.ReadToEndAsync(stop);
-            await relay.WaitForExitAsync(stop);
-            Assert.Empty(await output);
-            using var lines = new StringReader(await errors);
-            string line = Assert.IsType<string>(lines.ReadLine());
-            Assert.Contains("--mcp-gateway-domain", line, StringComparison.Ordinal);
-            Assert.Contains("--mcp-gateway-listen", line, StringComparison.Ordinal);
-            Assert.Null(lines.ReadLine());
-            Assert.Equal(2, relay.ExitCode);
-        }
-        finally
-        {
-            await StopRelayAsync(relay);
-        }
+        string message = await StartupFailureAsync(flags);
+        Assert.Contains("--mcp-gateway-domain", message, StringComparison.Ordinal);
+        Assert.Contains("--mcp-gateway-listen", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OccupiedGatewayPortRejectsStartupWithOneLine()
+    {
+        TestPrerequisites.RequireLoopback();
+        using var reservation = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        reservation.Start();
+        var endpoint = (IPEndPoint)reservation.LocalEndpoint;
+
+        string message = await StartupFailureAsync(["--mcp-gateway-domain", "gateway.invalid", $"--mcp-gateway-listen={endpoint}"]);
+        Assert.Contains("public MCP gateway", message, StringComparison.Ordinal);
+        Assert.Contains(endpoint.ToString(), message, StringComparison.Ordinal);
+        Assert.Contains("The relay did not start.", message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -90,16 +88,17 @@ public sealed class RelayProgramTests
     {
         TestPrerequisites.RequireLoopback();
         var server = new RelayServer(TimeProvider.System, gatewayDomain: "gateway.invalid");
-        using var listener = new GatewayListener(new IPEndPoint(IPAddress.Loopback, 0), server);
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        using var listener = new GatewayListener(socket, server, NullLogger<GatewayListener>.Instance);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         CancellationToken stop = deadline.Token;
         await listener.StartAsync(stop);
         try
         {
-            Assert.Equal(IPAddress.Loopback, listener.BoundEndpoint.Address);
-            Assert.NotEqual(0, listener.BoundEndpoint.Port);
-            await ExpectNonTlsConnectionClosedAsync(listener.BoundEndpoint, stop);
+            var endpoint = (IPEndPoint)socket.LocalEndpoint;
+            await ExpectNonTlsConnectionClosedAsync(endpoint, stop);
         }
         finally
         {
@@ -111,6 +110,7 @@ public sealed class RelayProgramTests
     public async Task GatewayAcceptRetriesSocketErrorsAndReturnsTheNextClient()
     {
         using var client = new TcpClient();
+        var logger = new AcceptLogger();
         int attempts = 0;
         ValueTask<TcpClient> Accept(CancellationToken _) => ++attempts switch
         {
@@ -119,8 +119,35 @@ public sealed class RelayProgramTests
             _ => ValueTask.FromResult(client),
         };
 
-        Assert.Same(client, await GatewayListener.AcceptWithRetryAsync(Accept, TestContext.Current.CancellationToken));
+        Assert.Same(client, await GatewayListener.AcceptWithRetryAsync(Accept, logger, TestContext.Current.CancellationToken));
         Assert.Equal(3, attempts);
+        Assert.Collection(logger.Warnings,
+            warning => Assert.Contains(nameof(SocketError.ConnectionAborted), warning, StringComparison.Ordinal),
+            warning => Assert.Contains(nameof(SocketError.TooManyOpenSockets), warning, StringComparison.Ordinal));
+    }
+
+    private static async Task<string> StartupFailureAsync(string[] flags)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        CancellationToken stop = deadline.Token;
+        using Process relay = StartRelay(flags);
+        try
+        {
+            Task<string> output = relay.StandardOutput.ReadToEndAsync(stop);
+            Task<string> errors = relay.StandardError.ReadToEndAsync(stop);
+            await relay.WaitForExitAsync(stop);
+            Assert.Empty(await output);
+            using var lines = new StringReader(await errors);
+            string message = Assert.IsType<string>(lines.ReadLine());
+            Assert.Null(lines.ReadLine());
+            Assert.Equal(2, relay.ExitCode);
+            return message;
+        }
+        finally
+        {
+            await StopRelayAsync(relay);
+        }
     }
 
     private static Process StartRelay(string[] flags)
@@ -167,5 +194,17 @@ public sealed class RelayProgramTests
         using NetworkStream stream = client.GetStream();
         await stream.WriteAsync("hello"u8.ToArray(), cancellationToken);
         Assert.Equal(0, await stream.ReadAsync(new byte[1], cancellationToken));
+    }
+
+    private sealed class AcceptLogger : ILogger
+    {
+        internal List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Warnings.Add(formatter(state, exception));
     }
 }

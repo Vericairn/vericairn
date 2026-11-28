@@ -801,6 +801,9 @@ the certificate's expiry. `--public-bind <address:port>` selects a particular in
 The relay program can serve a raw TCP gateway beside its separate HTTPS control endpoint. Start
 `vericairn-relay` with `--mcp-gateway-domain <domain>` and `--mcp-gateway-listen <ip:port>`.
 Point that domain's wildcard DNS at the gateway's TCP listener. TLS-ALPN-01 uses public TCP port 443.
+Expose the TCP listener directly or preserve callers' source IP addresses through any proxy, load
+balancer or NAT. If a proxy or NAT gives all callers the same source address, the gateway and runtime
+count them as one source and they share its limits.
 
 On the estate's runtime, set `--mcp on --relay <https-origin> --mcp-gateway <domain>` with
 `runtime configure`, restart, and read the assigned server name from `runtime status`. The name

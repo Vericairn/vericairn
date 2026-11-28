@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
@@ -40,6 +41,69 @@ public partial class RelayTests
             Assert.Equal(runtime.GatewayName, (await ProveRegistrationAsync(control, stop)).ServerName);
             await RelayProtocol.SendAsync(control, new("registered", ServerName: serverName), stop);
             Assert.False(await finished.Task.WaitAsync(stop));
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            await running;
+        }
+    }
+
+    [Fact]
+    public async Task RuntimeLogsDroppedGatewayStreamsAtMostOncePerMinute()
+    {
+        DaemonTestHome.Ensure();
+        using var estate = new TestEstate(2);
+        using EstateService service = EstateService.Open(estate.Root);
+        using var relay = new RuntimeRelayWire();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        deadline.CancelAfter(GatewayTestDeadline);
+        CancellationToken stop = deadline.Token;
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        var warnings = new ConcurrentQueue<string>();
+        using var runtime = new RuntimeRelay(RelayStateDirectory(estate), new Uri("https://relay.invalid"), service, clock, message =>
+        {
+            if (message.Contains("public MCP gateway stream", StringComparison.Ordinal)) warnings.Enqueue(message);
+        }, relay.ConnectAsync, GatewayDomain);
+        runtime.EnableGatewayMcp();
+        await using RelayListener listener = runtime.GatewayListener!;
+        Task running = runtime.RunAsync(stop);
+        try
+        {
+            using WebSocket control = await relay.NextAsync(stop);
+            string name = Assert.IsType<string>((await ProveRegistrationAsync(control, stop)).ServerName);
+            await RelayProtocol.SendAsync(control, new("registered", ServerName: name), stop);
+
+            await CheckDroppedStreamAsync(null);
+            Assert.Contains("no valid source address", Assert.Single(warnings), StringComparison.Ordinal);
+
+            clock.Advance(TimeSpan.FromSeconds(59));
+            await CheckDroppedStreamAsync("not an IP address");
+            Assert.Single(warnings);
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await CheckDroppedStreamAsync(null);
+            Assert.Equal(2, warnings.Count);
+
+            async Task CheckDroppedStreamAsync(string? address)
+            {
+                await RelayProtocol.SendAsync(control, new RelayMessage("gateway-stream", Nonce: RelayProtocol.RandomId(), ServerName: name)
+                {
+                    SourceAddress = address,
+                }, stop);
+
+                // Accept the following valid stream to ensure the runtime has handled the bad address.
+                string nonce = RelayProtocol.RandomId();
+                await RelayProtocol.SendAsync(control, new RelayMessage("gateway-stream", Nonce: nonce, ServerName: name)
+                {
+                    SourceAddress = "192.0.2.1",
+                }, stop);
+                using WebSocket stream = await relay.NextAsync(stop);
+                RelayMessage accepted = Assert.IsType<RelayMessage>(await RelayProtocol.ReceiveAsync(stream, stop));
+                Assert.Equal("gateway-accept", accepted.Kind);
+                Assert.Equal(nonce, accepted.Nonce);
+                await using ConnectionContext connection = Assert.IsAssignableFrom<ConnectionContext>(await listener.AcceptAsync(stop));
+            }
         }
         finally
         {

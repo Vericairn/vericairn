@@ -4,22 +4,14 @@
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Vericairn.Relay;
 
 /// <summary>The public port is a TCP listener. Only the separate relay control endpoint uses HTTPS at the gateway.</summary>
-internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : BackgroundService
+internal sealed partial class GatewayListener(TcpListener listener, RelayServer relay, ILogger<GatewayListener> logger) : BackgroundService
 {
     private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(100);
-    private readonly TcpListener listener = new(endpoint);
-
-    internal IPEndPoint BoundEndpoint => (IPEndPoint)listener.LocalEndpoint;
-
-    public override Task StartAsync(CancellationToken cancellationToken)
-    {
-        listener.Start();
-        return base.StartAsync(cancellationToken);
-    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -29,7 +21,7 @@ internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : 
         {
             while (!stop.IsCancellationRequested)
             {
-                TcpClient client = await AcceptWithRetryAsync(listener.AcceptTcpClientAsync, stop.Token).ConfigureAwait(false);
+                TcpClient client = await AcceptWithRetryAsync(listener.AcceptTcpClientAsync, logger, stop.Token).ConfigureAwait(false);
                 active.RemoveWhere(task => task.IsCompleted);
                 active.Add(ServeAsync(client, stop.Token));
             }
@@ -46,7 +38,7 @@ internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : 
     }
 
     internal static async ValueTask<TcpClient> AcceptWithRetryAsync(Func<CancellationToken, ValueTask<TcpClient>> accept,
-        CancellationToken cancellationToken)
+        ILogger logger, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -55,9 +47,10 @@ internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : 
             {
                 return await accept(cancellationToken).ConfigureAwait(false);
             }
-            catch (SocketException)
+            catch (SocketException error)
             {
                 // A transient failure in the accept queue or exhausted descriptors must not stop the relay host.
+                LogAcceptRetry(logger, error.SocketErrorCode);
                 await Task.Delay(AcceptRetryDelay, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -81,9 +74,6 @@ internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : 
         }
     }
 
-    public override void Dispose()
-    {
-        base.Dispose();
-        listener.Stop();
-    }
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Public MCP gateway accept failed ({SocketError}). Retrying.")]
+    private static partial void LogAcceptRetry(ILogger logger, SocketError socketError);
 }
