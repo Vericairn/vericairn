@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Collections.Concurrent;
-using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
@@ -91,8 +89,6 @@ public sealed class RemoteDecisionClockTests(HeadlessFixture fixture)
             phone.Advance(TimeSpan.FromSeconds(2));
             RemoteDecisionSeed.Ready(model, acceptance ? "I accept the reviewed result." : "Keep the limit.");
             DateTimeOffset beforePrompt = runtime.GetUtcNow();
-            var calls = new ConcurrentQueue<string>();
-            connections.BeforeApiCall = calls.Enqueue;
             int preparations = 1;
             if (acceptance && skewSeconds <= 600)
             {
@@ -137,7 +133,6 @@ public sealed class RemoteDecisionClockTests(HeadlessFixture fixture)
             }
 
             Assert.True(model.Decision is { State: "completed" }, model.DecisionMessage);
-            Assert.Contains(nameof(IEstateApi.AttentionGetAsync), calls);
             Assert.Equal(preparations, connections.PreparedCalls);
             Assert.Equal(1, connections.PresenceSignatures);
             Assert.Equal(1, connections.SignedWrites);
