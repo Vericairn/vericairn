@@ -1177,12 +1177,12 @@ person. The signed observation pins each exact settlement and closes those runs 
 that lists the signing device pins the earlier reconciliation when its runtime has seen it. Readers without
 that pin or trustworthy write order treat the two records as possibly overlapping.
 
-From a paired connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as the
-paired principal. Use `vericairn --json run reconcile --settled --connection <id>` to prepare the exact observation
-for that connection's presence device. The output includes the record, hash and plan for the paired device to review,
-sign and submit to `POST /v1/records/signed` with its own request key. An SDK client can perform this sequence with
-`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. Android phones qualify with verified key attestation. iOS
-reports presence as declared, which the runtime refuses for reconciliation.
+From a paired CLI connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as
+the paired principal. A CLI connection's device has declared presence and cannot sign a reconciliation batch.
+For 0.9.5, use a separately enrolled presence device that no open run lists and sign through the SDK's
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can sign once REMOTE-13 pairs it
+with verified presence. Reading runs stay open until a batch can be signed from one of those devices or the runs
+are reconciled individually.
 
 To reconcile a run outside the batch, confirm that its harness ended, then revise the operation from a verified
 presence device unlisted by every open unconfined run. Explain how you confirmed the end in `reconciliation`.
