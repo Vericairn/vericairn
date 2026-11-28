@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
@@ -25,12 +26,13 @@ internal static class WorkspaceScopeAudit
     public static WorkspaceSnapshot Capture(string workspace) => WorkspaceScopeProbe.Capture(workspace, Deadline);
 
     internal static WorkspaceSnapshot CaptureLocal(string workspace, TimeSpan deadline, string? branch = null, string? baseline = null, string? gitDirectory = null, bool includeGit = false,
-        string? startExclude = null, Func<string, string>? instructionLookup = null)
+        string? startExclude = null, bool checkInstructionBoundaries = false, Func<string, string>? instructionLookup = null)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         string? problem = null;
         string? instructionProblem = null;
+        string? boundary = null;
         string? identity = null;
         string? head = null;
         var watch = Stopwatch.StartNew();
@@ -45,6 +47,7 @@ internal static class WorkspaceScopeAudit
             }
 
             identity = DirectoryIdentity(workspace);
+            if (checkInstructionBoundaries) boundary = WorkspacePaths.Canonical(workspace);
             try
             {
                 if (branch is null) gitDirectory = WorkspaceGitScope.DirectoryOf(workspace);
@@ -69,6 +72,7 @@ internal static class WorkspaceScopeAudit
                 }
             }
             Visit(workspace, "");
+            if (boundary is not null && instructionProblem is null) CheckAncestors(boundary);
             // Excluded output is not inventoried, but a repository there still needs its own audit.
             long searched = 0;
             foreach (string excluded in exclusions?.IgnoredDirectories ?? [])
@@ -169,6 +173,7 @@ internal static class WorkspaceScopeAudit
                     FileAttributes attributes = File.GetAttributes(path);
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                     {
+                        if (checkAliases && boundary is not null && instructionProblem is null) CheckLink(path, name, boundary);
                         inventory[name] = "link:" + Hash(Encoding.UTF8.GetBytes(new FileInfo(path).LinkTarget ?? "unreadable-link"));
                     }
                     else if ((attributes & FileAttributes.Directory) != 0)
@@ -232,6 +237,67 @@ internal static class WorkspaceScopeAudit
                 InstructionMismatch(prefix + canonical);
             }
         }
+
+        void CheckLink(string path, string name, string root)
+        {
+            // Resolve through intermediate links too, without opening the target's content.
+            string reason;
+            try
+            {
+                string target = WorkspacePaths.Canonical(path);
+                string prefix = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+                if (target == root || target.StartsWith(prefix, StringComparison.Ordinal)) return;
+                reason = "resolves outside the workspace";
+            }
+            catch (ProviderRefusedException)
+            {
+                reason = "has a target that could not be verified";
+            }
+            instructionProblem = $"The prepared workspace link {JsonSerializer.Serialize(name)} {reason}. "
+                + "Remove the link or point it to a verified target within the workspace before preparing a fresh checkout.";
+        }
+
+        void CheckAncestors(string root)
+        {
+            int scanned = 0;
+            string? directory = Path.GetDirectoryName(root);
+            try
+            {
+                string home = VericairnHome.Path();
+                if (Directory.Exists(home)) home = WorkspacePaths.Canonical(home);
+                for (; directory is not null; directory = Path.GetDirectoryName(directory))
+                {
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+                    {
+                        CheckDeadline();
+                        if (++scanned > 100_000) throw new IOException("The ancestor inventory reached its work limit.");
+                        if (!RepositoryInstructionReview.IsInstruction(Path.GetFileName(entry))) continue;
+                        AncestorInstruction(entry);
+                        return;
+                    }
+                    foreach (string canonical in RepositoryInstructionReview.CanonicalNames)
+                    {
+                        CheckDeadline();
+                        string lookup = Path.Combine(directory, canonical);
+                        if (!Path.Exists(lookup)) continue;
+                        AncestorInstruction(lookup);
+                        return;
+                    }
+
+                    // A configured workspace root outside the active home has a different ancestor chain.
+                    if (directory == home) return;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException)
+            {
+                instructionProblem = $"The prepared workspace's instruction files could not be checked in workspace ancestor {JsonSerializer.Serialize(directory)}. "
+                    + "Make the ancestor readable or choose a workspace root with a readable ancestry.";
+            }
+        }
+
+        void AncestorInstruction(string path) =>
+            instructionProblem = $"The instruction file {JsonSerializer.Serialize(path)} in a workspace ancestor is outside the reviewed commit. "
+                + "Move it out of the workspace's ancestry or choose a workspace root without ancestor instruction files.";
 
         void InstructionMismatch(string name) => instructionProblem ??=
             $"The prepared workspace's instruction files differ from the reviewed commit at {JsonSerializer.Serialize(name)}. "

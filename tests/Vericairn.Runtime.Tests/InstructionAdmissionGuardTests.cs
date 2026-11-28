@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -178,6 +181,77 @@ public sealed class InstructionAdmissionGuardTests
         });
 
         Assert.Null(GitWorktreeWorkspaces.PreparedInstructionProblem(observed, expected));
+    }
+
+    [Fact]
+    public void ACommittedLinkToASiblingWorkspaceRefusesDuringPreparation()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Symbolic-link creation requires a Windows privilege not granted by this fixture.");
+        using var run = new RunEstate(recordFormat: 3);
+        string sibling = Directory.CreateDirectory(Path.Combine(WorkspaceParent(run), "work-a")).FullName;
+        File.WriteAllText(Path.Combine(sibling, "CLAUDE.md"), Instructions);
+        File.CreateSymbolicLink(Path.Combine(run.Clone, "peer"), "../work-a");
+        RunEstate.Git(run.Clone, "add", "peer");
+        RunEstate.Git(run.Clone, "commit", "-qm", "Link to a sibling workspace");
+
+        RunResponse response = PrepareRefusal(run);
+
+        Assert.Equal("operation.exposure-unknown", response.Problem?.Code);
+        Assert.Contains("link \"peer\" resolves outside the workspace", response.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+    }
+
+    [Fact]
+    public void ACommittedLinkWithAVerifiedTargetInsideTheWorkspacePasses()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Symbolic-link creation requires a Windows privilege not granted by this fixture.");
+        using var run = new RunEstate(recordFormat: 3);
+        File.CreateSymbolicLink(Path.Combine(run.Clone, "local-readme"), "README.md");
+        RunEstate.Git(run.Clone, "add", "local-readme");
+        RunEstate.Git(run.Clone, "commit", "-qm", "Link within the workspace");
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        string root = Path.Combine(run.Scratch, "prepared");
+        PreparedWorkspace workspace = provider.PrepareClean(run.Clone, "work/instructions", null, Path.Combine(root, "workspace"), root);
+
+        Assert.Null(provider.CheckPreparedInstructions(workspace, new Dictionary<string, string>(StringComparer.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void AnInstructionInAWorkspaceAncestorRefusesDuringPreparation(int parents)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var directory = new DirectoryInfo(WorkspaceParent(run));
+        for (int i = 0; i < parents; i++) directory = directory.Parent!;
+        directory.Create();
+        string instruction = Path.Combine(WorkspacePaths.Canonical(directory.FullName), "CLAUDE.md");
+        File.WriteAllText(instruction, Instructions);
+        try
+        {
+            RunResponse response = PrepareRefusal(run);
+
+            Assert.Equal("operation.exposure-unknown", response.Problem?.Code);
+            Assert.Contains("workspace ancestor", response.Message, StringComparison.Ordinal);
+            Assert.Contains(JsonSerializer.Serialize(instruction), response.Message, StringComparison.Ordinal);
+            Assert.Empty(run.Service.Runs().Runs);
+        }
+        finally { File.Delete(instruction); }
+    }
+
+    private static string WorkspaceParent(RunEstate run) => Path.Combine(VericairnHome.Path(), "estates",
+        run.Service.Session.Manifest.Estate, "workspaces");
+
+    private static RunResponse PrepareRefusal(RunEstate run)
+    {
+        var admission = RunAdmissionServiceTests.Admission(run, new object());
+        var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
+            Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("instructions")) });
+        RunResponse? response = admission.Prepare(request, null, out var admitted, out _);
+
+        Assert.True(admitted is null, "An unreviewed path was admitted.");
+        return Assert.IsType<RunResponse>(response);
     }
 
     [Fact]

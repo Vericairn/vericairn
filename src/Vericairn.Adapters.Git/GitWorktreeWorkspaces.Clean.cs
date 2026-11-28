@@ -207,13 +207,14 @@ public sealed partial class GitWorktreeWorkspaces
 
     /// <inheritdoc />
     public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) =>
-        PreparedInstructionProblem(CheckPrepared(workspace), instructions);
+        PreparedInstructionProblem(CheckPrepared(workspace, checkInstructionBoundaries: true), instructions);
 
-    private WorkspaceSnapshot CheckPrepared(PreparedWorkspace workspace)
+    private WorkspaceSnapshot CheckPrepared(PreparedWorkspace workspace, bool checkInstructionBoundaries = false)
     {
         if (!reviews.TryGetValue(workspace, out Review? review) || review.PreparedGit is not { Problem: null, Identity: not null } before)
             throw new ProviderRefusedException("The clean workspace's Git administration was not inventoried before setup.");
-        WorkspaceSnapshot after = WorkspaceScopeProbe.Capture(workspace.Path, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true);
+        WorkspaceSnapshot after = WorkspaceScopeProbe.Capture(workspace.Path, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true,
+            checkInstructionBoundaries: checkInstructionBoundaries);
         if (after.Problem is not null || after.Identity != before.Identity
             || GitFiles(before).Any(file => after.Files.GetValueOrDefault(file.Key) != file.Value)
             || GitFiles(after).Any(file => !before.Files.ContainsKey(file.Key)))
