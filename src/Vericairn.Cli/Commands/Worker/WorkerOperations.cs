@@ -199,7 +199,7 @@ internal sealed class WorkerOperations(CommandContext context)
 
         foreach (RunRow row in response.Runs)
         {
-            RunConsole.PrintRun(context, row, summarizeExposure: true);
+            RunConsole.PrintRun(context, row);
         }
 
         if (response.ReadingRunsByMachine.Count > 0)
@@ -214,7 +214,7 @@ internal sealed class WorkerOperations(CommandContext context)
             foreach (ExposureStopRow stop in response.ExposureStops)
             {
                 context.Output.WriteLine(RunExposurePresentation.Stop(stop));
-                foreach (string fact in RunExposurePresentation.Facts(stop.Exposure)) context.Output.WriteLine("    " + fact);
+                RunConsole.PrintExposure(context, stop.Exposure, "    ");
             }
         }
 

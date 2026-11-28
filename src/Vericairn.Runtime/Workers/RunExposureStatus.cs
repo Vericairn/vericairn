@@ -136,7 +136,9 @@ internal static class RunExposureStatus
             foreach (ExposureStopRow stop in stops)
             {
                 text.Append(RunExposurePresentation.Stop(stop)).Append('\n');
-                foreach (string fact in RunExposurePresentation.Facts(stop.Exposure)) text.Append("    ").Append(fact).Append('\n');
+                (IReadOnlyList<string> lines, bool truncated) = RunExposureCard.RecordedText(stop.Exposure);
+                foreach (string line in lines) text.Append("    ").Append(line).Append('\n');
+                if (truncated) text.Append("    Use vericairn --json status for every exposure fact.\n");
             }
         }
 

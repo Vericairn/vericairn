@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli;
 
@@ -52,30 +53,21 @@ internal static class RunConsole
             return;
         }
 
-        PrintRun(context, row, summarizeExposure: false);
+        PrintRun(context, row);
         if (row.Status is "dispatched" or "not-started" or "uncertain")
         {
             context.Output.WriteLine("  The run is no longer observed by a worker here; it stays in flight, charged at its cap, until a worker observes its end. A lost connection is not a stopped run. Once the worker that supervised it and its harness are gone, with nothing observed for longer than its stall limit, worker stop or worker settle settles it as exited without observation.");
         }
     }
 
-    public static void PrintRun(CommandContext context, RunRow row, bool summarizeExposure)
+    public static void PrintRun(CommandContext context, RunRow row)
     {
         context.Output.WriteLine($"run {row.Run}  {row.Status}  {row.Launcher} as {row.Agent}  assignment {row.Assignment}  goal {row.Goal}");
         context.Output.WriteLine($"  workspace {row.Workspace}");
         if (row.Machine is string machine) context.Output.WriteLine($"  worker installation {machine}");
         JsonElement? exposure = row.Execution is { ValueKind: JsonValueKind.Object } execution && execution.TryGetProperty("exposure", out JsonElement report)
             ? report : null;
-        if (summarizeExposure)
-        {
-            (IReadOnlyList<string> lines, bool truncated) = Vericairn.Runtime.Workers.RunExposureCard.RecordedText(exposure);
-            foreach (string line in lines) context.Output.WriteLine("  " + line);
-            if (truncated) context.Output.WriteLine("  Use vericairn --json worker runs for every exposure fact and hand-off.");
-        }
-        else
-        {
-            foreach (string line in RunExposurePresentation.Facts(exposure)) context.Output.WriteLine("  " + line);
-        }
+        PrintExposure(context, exposure, "  ");
         context.Output.WriteLine($"  cap {Units(row.Cap)}");
         context.Output.WriteLine(row.Usage is JsonElement usage ? $"  usage {Units(usage)}" : "  usage: not settled yet, so charged at its cap");
         context.Output.WriteLine($"  charged {Units(row.Charged)}");
@@ -100,6 +92,13 @@ internal static class RunConsole
         {
             context.Output.WriteLine("  " + Vericairn.Runtime.Workers.IAgentLauncher.GenericLabel);
         }
+    }
+
+    internal static void PrintExposure(CommandContext context, JsonElement? exposure, string indent)
+    {
+        (IReadOnlyList<string> lines, bool truncated) = RunExposureCard.RecordedText(exposure);
+        foreach (string line in lines) context.Output.WriteLine(indent + line);
+        if (truncated) context.Output.WriteLine(indent + "Use vericairn --json worker runs for every exposure fact and hand-off.");
     }
 
     internal static void PrintRefusals(CommandContext context, IReadOnlyList<ExposureRefusalRow> refusals)

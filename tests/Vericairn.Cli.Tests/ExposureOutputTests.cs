@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
@@ -54,6 +55,78 @@ public sealed class ExposureOutputTests
         Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(runs, ProtocolJson.Options), json.Json));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FollowedRunsSummarizeSettledExposureAndPreserveEveryFactInJson(bool goalStep)
+    {
+        const int count = 60;
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        JsonElement execution = PolicyFixture.Element(new JsonObject { ["exposure"] = new JsonObject
+            { ["verdict"] = "pass", ["facts"] = Facts(count) } });
+        JsonElement cap = JsonSerializer.SerializeToElement(new { wallMinutes = 10 });
+        string goal = Ulid.NewUlid().Value;
+        string assignment = Ulid.NewUlid().Value;
+        string run = Ulid.NewUlid().Value;
+        var row = new RunRow(run, run, "stand-in", estate.BuilderId, assignment, goal, "workspace", "observed-success",
+            cap, cap, cap, null, null, false, false, Execution: execution);
+        var started = new RunResponse(run, "dispatched", "The fixture launched.", true, Cap: cap, Workspace: "workspace");
+        var step = new GoalStepResponse(goal, "run", "The fixture took a step.", true, Step: "draft", Route: "agent", Run: started);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, FixedRunsApi>();
+        var proxy = (FixedRunsApi)api;
+        proxy.Target = service;
+        proxy.Response = new RunsResponse([row], []);
+        proxy.Started = started;
+        proxy.Step = step;
+        string[] command = goalStep
+            ? ["goal", "step", goal, "--by", estate.OperatorId]
+            : ["worker", "run", assignment, "--launcher", "generic", "--agent", estate.BuilderId,
+                "--by", estate.OperatorId, "--repository", Ulid.NewUlid().Value];
+
+        CliHarness.Outcome text = CliHarness.RunWithApi(api, null, ["--estate", estate.Root, .. command]);
+        Assert.Equal(0, text.Code);
+        Assert.Contains($"run {run}  observed-success", text.Out, StringComparison.Ordinal);
+        AssertExposureSummary(text.Out, "worker runs");
+        Assert.InRange(text.Out.Split('\n').Length, 1, 35);
+
+        CliHarness.Outcome json = CliHarness.RunWithApi(api, null, ["--estate", estate.Root, "--json", .. command]);
+        Assert.Equal(0, json.Code);
+        JsonElement settled = goalStep ? json.Json.GetProperty("settled") : json.Json;
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(row, ProtocolJson.Options), settled));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StopTextSummarizesExposureAndJsonPreservesIt(bool status)
+    {
+        const int count = 60;
+        _ = CliHarness.Run("--help");
+        using var fixture = new PolicyFixture();
+        JsonObject body = ExposureStopFixture.Operation();
+        body["exposure"]!["facts"] = Facts(count);
+        RecordEnvelope operation = fixture.Add("operation", body);
+        RecordEnvelope request = fixture.Add("operator-request", ExposureStopFixture.Request(fixture.Estate), subject: operation.Reference);
+        var findings = fixture.Estate.Load().Findings;
+        Assert.False(findings.HasErrors, string.Join('\n', findings));
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        string[] command = status ? ["status"] : ["worker", "runs"];
+        string root = fixture.Estate.Root;
+
+        CliHarness.Outcome text = CliHarness.RunWithApi(service, null, ["--estate", root, .. command]);
+        Assert.Equal(0, text.Code);
+        Assert.Contains("Exposure stops", text.Out, StringComparison.Ordinal);
+        Assert.Contains(ExposureStopFixture.Reason, text.Out, StringComparison.Ordinal);
+        AssertExposureSummary(text.Out, status ? "status" : "worker runs");
+
+        CliHarness.Outcome json = CliHarness.RunWithApi(service, null, ["--estate", root, "--json", .. command]);
+        Assert.Equal(0, json.Code);
+        JsonElement stop = Assert.Single(json.Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(request.Id, stop.GetProperty("request").GetProperty("id").GetString());
+        Assert.True(JsonElement.DeepEquals(operation.Body.GetProperty("exposure"), stop.GetProperty("exposure")));
+    }
+
     [Fact]
     public void StatusAndWorkerRunsPrintOpenReadingRunsLocalRefusalsAndCodedFences()
     {
@@ -95,15 +168,37 @@ public sealed class ExposureOutputTests
         }
     }
 
+    private static JsonArray Facts(int count)
+    {
+        string[] kinds = ["holds", "reads", "sends"];
+        return new(Enumerable.Range(0, count).Select(index => (JsonNode)new JsonObject
+        {
+            ["kind"] = kinds[index % kinds.Length], ["name"] = $"fact-{index}", ["state"] = "present", ["source"] = "operator fixture",
+        }).ToArray());
+    }
+
+    private static void AssertExposureSummary(string text, string command)
+    {
+        string[] lines = text.Split('\n');
+        foreach (string kind in new[] { "holds", "reads", "sends" })
+            Assert.Equal(4, lines.Count(line => line.TrimStart().StartsWith($"{kind} fact-", StringComparison.Ordinal)));
+        Assert.Contains("Exposure fact counts holds 20, reads 20, sends 20", text, StringComparison.Ordinal);
+        Assert.Contains("vericairn --json " + command, text, StringComparison.Ordinal);
+    }
+
     public class FixedRunsApi : DispatchProxy
     {
         internal IEstateApi Target { get; set; } = null!;
         internal RunsResponse Response { get; set; } = null!;
+        internal RunResponse? Started { get; set; }
+        internal GoalStepResponse? Step { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod!.Name switch
         {
             nameof(IEstateApi.Runs) => Response,
             nameof(IEstateApi.RunsAsync) => Task.FromResult(Response),
+            nameof(IEstateApi.RunStartAsync) when Started is { } started => Task.FromResult(started),
+            nameof(IEstateApi.GoalStepAsync) when Step is { } step => Task.FromResult(step),
             _ => targetMethod.Invoke(Target, args),
         };
     }
