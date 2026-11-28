@@ -39,6 +39,77 @@ public sealed class RemoteEventRouteTests
         Assert.Equal((fixture.Estate.OperatorId, own.Id), (received.To, received.Subject.Id));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task EachDecisionUsesOneAskSlotOnTheUnfilteredPhoneStream(bool catchUp, bool requests)
+    {
+        await using var fixture = new DeliveryRoute();
+        string principal = fixture.Estate.OperatorId;
+        var (observer, problem) = fixture.Service.OpenEvents(null, null, principal);
+        Assert.Null(problem);
+        Assert.NotNull(observer);
+        using var observing = observer.Listen();
+        string checkpoint = observer.Cursor;
+        string kind = requests ? "request" : "ask";
+        var askTimer = TestTiming.Signal();
+        fixture.Time.TimerCreated = due => { if (due == TimeSpan.FromSeconds(1)) askTimer.TrySetResult(); };
+
+        RecordEnvelope[] RecordDecisions()
+        {
+            RecordEnvelope? order = requests ? OperatorRequestTests.Work(fixture.Estate) : null;
+            RecordEnvelope[] decisions = Enumerable.Range(1, 4).Select(number => order is null
+                ? fixture.Ask(principal)
+                : fixture.Estate.Add("operator-request", fixture.Estate.BuilderId, OperatorRequestTests.Body(fixture.Estate, number).ToJsonString(), order.Reference))
+                .ToArray();
+            fixture.Service.DeriveEvents();
+            return decisions;
+        }
+
+        RecordEnvelope[]? history = catchUp ? RecordDecisions() : null;
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["decision-needed", "incident"], token, catchUp ? checkpoint : null));
+        Assert.False((await phone.NextAsync()).Reset);
+        Assert.False((await phone.NextAsync()).DeliveryUnavailable);
+        if (!catchUp) Assert.Equal(new RemoteNotificationBacklog(0, 0), (await phone.NextAsync()).NotificationBacklog);
+        RecordEnvelope[] recorded = history ?? RecordDecisions();
+
+        // The journal really contains both projections for the first delivered decision.
+        var journal = fixture.Service.Events(after: checkpoint, filter: new EventFilter(Categories: ["decision-needed"]), principal: principal);
+        Assert.Contains(journal.Events, e => e.Kind == kind && e.Subject.Id == recorded[0].Id);
+        Assert.Contains(journal.Events, e => e.Kind == "attention" && e.Subject.Id == recorded[0].Id);
+
+        var received = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < 3; i++)
+        {
+            EventEnvelope alert = await phone.NextEventAsync();
+            Assert.Equal("decision-needed", alert.Category);
+            Assert.True(received.Add(alert.Subject.Id), "A decision already used an ask slot in this delivery.");
+        }
+        await askTimer.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(received.Add((await phone.NextEventAsync()).Subject.Id));
+        Assert.Equal(recorded.Select(record => record.Id).Order(), received.Order());
+
+        if (requests)
+        {
+            // The queue's unbound Attention summary is a separate notice.
+            EventEnvelope queue = Assert.IsType<EventEnvelope>((await phone.NextAsync()).Event);
+            Assert.Equal(("attention", "operator-request", null), (queue.Kind, queue.Subject.Type, queue.Subject.Hash));
+        }
+
+        // The last ask releases the checkpoint. A later wake must have no second alert for any of the four.
+        EventStreamItem drained = await phone.NextAsync();
+        Assert.Null(drained.Event);
+        Assert.NotEqual(checkpoint, drained.Cursor);
+        fixture.Time.Advance(RemoteNoticeRate.Window);
+        PendingEvent marker = fixture.Notice("incident", 'a');
+        fixture.Append(marker);
+        Assert.Equal(marker.Key, (await phone.NextEventAsync()).Key);
+        Assert.Null((await phone.NextAsync()).Event);
+    }
+
     [Fact]
     public async Task ABreakthroughKeepsTheHeldCheckpointAndAResumedStreamWakesAtTheEndOfQuietHours()
     {
