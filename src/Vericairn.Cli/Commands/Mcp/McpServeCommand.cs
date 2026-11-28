@@ -50,7 +50,6 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
             Console.InputEncoding = utf8;
             Console.OutputEncoding = utf8;
             return Serve(context, api, Console.In, root, actingAs, run, ticket);
-            // Judge each call afresh for the life of the server (FIX-148).
         }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket, mcpServing: true, mcpPrincipal: actingAs);
     }
 

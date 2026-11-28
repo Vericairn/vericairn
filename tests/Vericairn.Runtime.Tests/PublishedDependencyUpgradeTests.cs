@@ -58,6 +58,7 @@ public sealed class PublishedDependencyUpgradeTests
     public void TheEstatesOwnProductWithTheSameVersionDoesNotStandInForVericairn(bool published)
     {
         using var estate = new TestEstate(3);
+        estate.AdmitFileSigner();
         RecordEnvelope product = estate.Add("product", estate.OperatorId,
             """{"name":"Example","slug":"example","summary":"The estate's own product.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""");
         var body = new JsonObject
@@ -95,6 +96,7 @@ public sealed class PublishedDependencyUpgradeTests
     public void SourcePinUpgradesAcrossEveryKnownFormatAndKeepsHistoricalBytes(long fromFormat)
     {
         using var estate = new TestEstate(fromFormat);
+        estate.AdmitFileSigner();
         using var fixture = new PublishedReleaseFixture();
         using var client = new HttpClient(fixture);
         using EstateService service = Open(estate, fixture, client);
@@ -195,6 +197,7 @@ public sealed class PublishedDependencyUpgradeTests
     public void OfflineUpgradeNeverConsultsTheRegisteredNetworkSource()
     {
         using var estate = new TestEstate(2);
+        estate.AdmitFileSigner();
         using var fixture = new PublishedReleaseFixture();
         string directory = Path.Combine(estate.Root, "download");
         fixture.WriteDirectory(directory);
@@ -260,6 +263,7 @@ public sealed class PublishedDependencyUpgradeTests
     public void FirstApplyCreatesStorageOnlyAfterTheArchiveAndTagVerify()
     {
         using var estate = new TestEstate(2);
+        estate.AdmitFileSigner();
         using var fixture = new PublishedReleaseFixture();
         using var client = new HttpClient(fixture);
         string live = Path.GetDirectoryName(EstateSession.LiveStorePath(estate.Root, estate.Estate.Id, "repository-synced"))!;
@@ -300,6 +304,7 @@ public sealed class PublishedDependencyUpgradeTests
     public void FailedRecordJudgmentDoesNotLeaveAnObservationBehind()
     {
         using var estate = new TestEstate(2);
+        estate.AdmitFileSigner(estate.BuilderId, estate.AdmitFileSigner());
         using var fixture = new PublishedReleaseFixture();
         using var client = new HttpClient(fixture);
         using EstateService service = Open(estate, fixture, client);
@@ -335,6 +340,7 @@ public sealed class PublishedDependencyUpgradeTests
     public void InterruptedManifestMoveResumesTheSameObservationAndMigration()
     {
         using var estate = new TestEstate(2);
+        estate.AdmitFileSigner();
         using var fixture = new PublishedReleaseFixture();
         using var client = new HttpClient(fixture);
         using (EstateService service = Open(estate, fixture, client))
