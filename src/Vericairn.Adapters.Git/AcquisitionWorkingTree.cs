@@ -45,7 +45,7 @@ internal static partial class AcquisitionWorkingTree
         try
         {
             string[] names = RelativeNames(root, source, allowRoot: true);
-            using OpenedDirectory start = OpenRoot(root);
+            using OpenedDirectory start = OpenUnredirectedRoot(root);
             Directory.CreateDirectory(destination);
             Enter(start, names, 0);
             CheckTime();
@@ -209,7 +209,7 @@ internal static partial class AcquisitionWorkingTree
     private static SafeFileHandle? OpenRegularCore(string root, string path, bool missingOk)
     {
         string[] names = RelativeNames(root, path, allowRoot: false);
-        using OpenedDirectory directory = OpenRoot(root);
+        using OpenedDirectory directory = OpenUnredirectedRoot(root);
         try { return Open(directory, 0); }
         catch (Exception error) when (missingOk && error is FileNotFoundException or DirectoryNotFoundException) { return null; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

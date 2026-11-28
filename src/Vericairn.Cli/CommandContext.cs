@@ -10,6 +10,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Sdk;
@@ -47,7 +48,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
         try { return invocation.Invoke(action); }
-        catch (EstatePathRefusedException exception)
+        catch (IOException exception) when (exception is EstatePathRefusedException or RegularFileHandle.RootOpenException)
         {
             return Fail(exception.Message);
         }

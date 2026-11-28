@@ -18,7 +18,7 @@ internal static partial class RegularFileHandle
         && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
         && (!OperatingSystem.IsWindows() || name[^1] is not ('.' or ' '));
 
-    internal static OpenedDirectory OpenRoot(string root)
+    internal static OpenedDirectory OpenUnredirectedRoot(string root)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (OperatingSystem.IsMacOS()) full = ResolveMacSystemAlias(full);
@@ -27,7 +27,7 @@ internal static partial class RegularFileHandle
         var current = new OpenedDirectory(filesystem, windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem));
         try
         {
-            // The caller resolved the selected boundary. Pin its full ancestry so a newly introduced link above it is refused too.
+            // The caller has already resolved its boundary. Reject a replacement anywhere along its ancestry.
             foreach (string component in full[filesystem.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
             {
                 OpenedDirectory child = current.OpenDirectory(component, retainParent: windows);
@@ -68,6 +68,15 @@ internal static partial class RegularFileHandle
         private int Descriptor => handle.DangerousGetHandle().ToInt32();
 
         private string FullPath => path;
+
+        internal bool MatchesWindowsDirectory(SafeFileHandle other)
+        {
+            return GetFileInformationByHandle(handle, out WindowsFileInfo opened)
+                && GetFileInformationByHandle(other, out WindowsFileInfo selected)
+                && opened.Volume == selected.Volume
+                && opened.IndexHigh == selected.IndexHigh
+                && opened.IndexLow == selected.IndexLow;
+        }
 
         internal bool HasEntry(string leaf)
         {
@@ -234,11 +243,12 @@ internal static partial class RegularFileHandle
             : UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.CloseOnExec | flags.NonBlock | flags.NoControllingTerminal;
     }
 
-    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1)
+    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1, bool followLinks = false)
     {
         const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
         SafeFileHandle handle = CreateFileW(ExtendedWindowsPath(path),
-            directory ? 0x81u : 0x80000000u, directory ? 3u : fileShare, 0, 3, openReparsePoint | (directory ? backupSemantics : 0u), 0);
+            directory ? 0x81u : 0x80000000u, directory ? 3u : fileShare, 0, 3,
+            (followLinks ? 0u : openReparsePoint) | (directory ? backupSemantics : 0u), 0);
         string error = directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.";
         try
         {

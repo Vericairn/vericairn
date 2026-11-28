@@ -97,7 +97,7 @@ public sealed class EstateLinkJourneyTests
         }
     }
 
-    private static void CreateDirectoryLink(string path, string target)
+    internal static void CreateDirectoryLink(string path, string target)
     {
         if (!OperatingSystem.IsWindows())
         {

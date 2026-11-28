@@ -12,7 +12,7 @@ internal static partial class AcquisitionWorkingTree
     internal static void CreateDirectories(string root, string path)
     {
         string[] names = RelativeNames(root, path, allowRoot: true);
-        using OpenedDirectory directory = OpenRoot(root);
+        using OpenedDirectory directory = OpenUnredirectedRoot(root);
         Create(directory, 0);
 
         void Create(OpenedDirectory parent, int index)
@@ -47,7 +47,7 @@ internal static partial class AcquisitionWorkingTree
     {
         string[] sourceNames = RelativeNames(root, from, allowRoot: false);
         string[] targetNames = RelativeNames(root, to, allowRoot: false);
-        using OpenedDirectory directory = OpenRoot(root);
+        using OpenedDirectory directory = OpenUnredirectedRoot(root);
         AtParent(directory, sourceNames, (source, oldLeaf) =>
             AtParent(directory, targetNames, (target, newLeaf) => source.Move(oldLeaf, target, newLeaf, overwrite)));
     }
@@ -59,7 +59,7 @@ internal static partial class AcquisitionWorkingTree
     private static void AtParent(string root, string path, Action<OpenedDirectory, string> action)
     {
         string[] names = RelativeNames(root, path, allowRoot: false);
-        using OpenedDirectory directory = OpenRoot(root);
+        using OpenedDirectory directory = OpenUnredirectedRoot(root);
         AtParent(directory, names, action);
     }
 
