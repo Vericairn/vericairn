@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Packs.Software;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -259,7 +260,7 @@ public class WorkspaceScopeTests
             catch (TimeoutException)
             {
                 // A regression must fail without leaving a blocked reader in the test worker. An O_RDWR writer releases it.
-                int descriptor = open(path, OperatingSystem.IsMacOS() ? 2 | 4 : 2 | 0x800);
+                int descriptor = open(path, UnixFileOpenFlags.ReadWrite | UnixFileOpenFlags.Current.NonBlock);
                 Assert.True(descriptor >= 0);
                 _ = close(descriptor);
             }

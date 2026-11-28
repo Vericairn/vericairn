@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using Vericairn.Records.Processes;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -27,16 +28,14 @@ internal static class WorkspaceMetadata
         }
         else
         {
-            int noFollow = OperatingSystem.IsMacOS() ? 0x100 : 0x20000;
-            int directory = OperatingSystem.IsMacOS() ? 0x100000 : 0x10000;
-            int closeOnExec = OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000;
-            using SafeFileHandle root = OpenAt(-1, workspace, noFollow | directory | closeOnExec);
+            UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+            using SafeFileHandle root = OpenUnixDirectory(-1, workspace);
             if (mkdirat(root, ".vericairn", 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17) // 0700, EEXIST
             {
                 throw Failure();
             }
 
-            using SafeFileHandle metadata = OpenAt((int)root.DangerousGetHandle(), ".vericairn", noFollow | directory | closeOnExec);
+            using SafeFileHandle metadata = OpenUnixDirectory((int)root.DangerousGetHandle(), ".vericairn");
             RefuseLinks(own, recurse: true);
             ReplaceUnix(".gitignore", "*\n");
             ReplaceUnix("brief.md", brief);
@@ -44,8 +43,7 @@ internal static class WorkspaceMetadata
             void ReplaceUnix(string name, string content)
             {
                 int parent = (int)metadata.DangerousGetHandle();
-                int nonblock = OperatingSystem.IsMacOS() ? 4 : 0x800;
-                int existing = openat(parent, name, noFollow | nonblock | closeOnExec, 0);
+                int existing = openat(parent, name, UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.NonBlock | flags.CloseOnExec, 0);
                 if (existing >= 0)
                 {
                     using var prior = new SafeFileHandle(existing, ownsHandle: true);
@@ -56,10 +54,10 @@ internal static class WorkspaceMetadata
                 }
 
                 string temporary = ".worker-" + Guid.NewGuid().ToString("N");
-                int create = OperatingSystem.IsMacOS() ? 0x200 | 0x800 : 0x40 | 0x80;
+                int create = UnixFileOpenFlags.WriteOnly | flags.Create | flags.Exclusive | flags.NoFollow | flags.CloseOnExec;
                 try
                 {
-                    using (SafeFileHandle file = OpenAt(parent, temporary, 1 | create | noFollow | closeOnExec))
+                    using (SafeFileHandle file = OpenAt(parent, temporary, create))
                     using (var stream = new FileStream(file, FileAccess.Write))
                     {
                         stream.Write(Encoding.UTF8.GetBytes(content));
@@ -129,6 +127,9 @@ internal static class WorkspaceMetadata
             }
         }
     }
+
+    internal static SafeFileHandle OpenUnixDirectory(int parent, string name) =>
+        OpenAt(parent, name, UnixFileOpenFlags.Current.DirectoryNoFollow);
 
     private static SafeFileHandle OpenAt(int parent, string name, int flags)
     {

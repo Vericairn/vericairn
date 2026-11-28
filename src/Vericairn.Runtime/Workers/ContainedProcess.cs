@@ -483,7 +483,7 @@ internal sealed class ContainedProcess
             Check(posix_spawn_file_actions_addchdir_np(actions, info.WorkingDirectory));
             int[] output = Pipe();
             int[] error = Pipe();
-            Check(posix_spawn_file_actions_addopen(actions, 0, "/dev/null", 0, 0));
+            Check(posix_spawn_file_actions_addopen(actions, 0, "/dev/null", UnixFileOpenFlags.ReadOnly, 0));
             Redirect(output, 1);
             Redirect(error, 2);
             nint argv = Vector(new[] { program }.Concat(info.ArgumentList));

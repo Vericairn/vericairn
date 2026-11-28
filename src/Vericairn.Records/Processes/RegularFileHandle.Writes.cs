@@ -39,9 +39,9 @@ internal static partial class RegularFileHandle
             }
             else
             {
-                const int writeOnly = 1;
-                (int create, int exclusive) = OperatingSystem.IsMacOS() ? (0x200, 0x800) : (0x40, 0x80);
-                int flags = UnixOpenFlags(directory: false) | writeOnly | create | exclusive;
+                UnixFileOpenFlags nativeFlags = UnixFileOpenFlags.Current;
+                int flags = UnixFileOpenFlags.WriteOnly | nativeFlags.Create | nativeFlags.Exclusive | nativeFlags.NoFollow
+                    | nativeFlags.CloseOnExec | nativeFlags.NonBlock | nativeFlags.NoControllingTerminal;
                 int descriptor = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64
                     ? OpenCreateAtMacArm64(Descriptor, leaf, flags, 0, 0, 0, 0, 0, (long)mode)
                     : OpenCreateAt(Descriptor, leaf, flags, (int)mode);

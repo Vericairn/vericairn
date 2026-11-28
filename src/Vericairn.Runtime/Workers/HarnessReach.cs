@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 
@@ -264,7 +265,8 @@ internal static class HarnessReach
         {
             // Opening for reading tests access and reads nothing. The open never blocks: a named pipe or device at a conventional path
             // would otherwise hold run admission until something wrote to it.
-            int descriptor = open(path, ReadOnly | (OperatingSystem.IsMacOS() ? 0x0004 | 0x20000 : 0x0800 | 0x0100));
+            UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+            int descriptor = open(path, UnixFileOpenFlags.ReadOnly | flags.NonBlock | flags.NoControllingTerminal);
             if (descriptor < 0) return false;
             _ = close(descriptor);
             return true;
@@ -281,10 +283,7 @@ internal static class HarnessReach
         }
     }
 
-    private const int ReadOnly = 0;
-
 #pragma warning disable SYSLIB1054 // Runtime marshalling avoids requiring unsafe code in the project, as ContainedProcess does.
-    // O_NONBLOCK and O_NOCTTY: 0x0004 and 0x20000 on macOS, 0x0800 and 0x0100 on Linux.
     [System.Runtime.InteropServices.DllImport("libc", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     private static extern int open(string path, int flags);
 

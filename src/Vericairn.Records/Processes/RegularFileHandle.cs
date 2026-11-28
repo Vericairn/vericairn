@@ -229,18 +229,9 @@ internal static partial class RegularFileHandle
 
     private static int UnixOpenFlags(bool directory)
     {
-        // Native O_RDONLY is zero on all supported platforms. The other bits come from XNU's sys/fcntl.h
-        // and the Linux UAPI asm/fcntl.h for the running process architecture.
-        const int readOnly = 0;
-        (int noFollow, int closeOnExec, int directoryOnly, int nonBlock, int noControllingTerminal) =
-            (OperatingSystem.IsMacOS(), OperatingSystem.IsLinux(), RuntimeInformation.ProcessArchitecture) switch
-            {
-                (true, _, Architecture.X64 or Architecture.Arm64) => (0x100, 0x01000000, 0x100000, 0x4, 0x20000),
-                (_, true, Architecture.X64) => (0x20000, 0x80000, 0x10000, 0x800, 0x100),
-                (_, true, Architecture.Arm64) => (0x8000, 0x80000, 0x4000, 0x800, 0x100),
-                _ => throw new IOException("this platform cannot safely open repository files."),
-            };
-        return readOnly | noFollow | closeOnExec | (directory ? directoryOnly : nonBlock | noControllingTerminal);
+        UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+        return directory ? flags.DirectoryNoFollow
+            : UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.CloseOnExec | flags.NonBlock | flags.NoControllingTerminal;
     }
 
     private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1)
