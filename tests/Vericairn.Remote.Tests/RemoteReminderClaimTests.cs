@@ -32,9 +32,7 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
             Assert.True(storage.RememberReminder(phone, Key(retired)));
             Assert.True(storage.RememberReminder(another, Key(retired)));
 
-            byte[] pairing = JsonSerializer.SerializeToUtf8Bytes(
-                new { phone.Id, phone.Estate, phone.Principal, phone.Identity, phone.Device }, ProtocolJson.Options);
-            DirectoryInfo legacy = home.CreateSubdirectory(Path.Combine("remote-notifications", Convert.ToHexStringLower(SHA256.HashData(pairing))));
+            DirectoryInfo legacy = LegacyClaimDirectory(home, phone);
             File.WriteAllText(Path.Combine(legacy.FullName, Key(legacyCurrent)[7..]), string.Empty);
             File.WriteAllText(Path.Combine(legacy.FullName, Key(legacyRetired)[7..]), string.Empty);
 
@@ -204,6 +202,26 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ALegacyReminderClaimSuppressesARetryBeforeMigration()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-legacy-claims-");
+        try
+        {
+            var storage = new LocalNetworkConnections(home.FullName, new FileKeyStore(home.FullName));
+            WindowReminder alreadyClaimed = Reminder(1).Reminder!;
+            DirectoryInfo legacy = LegacyClaimDirectory(home, phone);
+            File.WriteAllText(Path.Combine(legacy.FullName, alreadyClaimed.EventKey[7..]), string.Empty);
+
+            Assert.False(storage.RememberReminder(phone, alreadyClaimed));
+            Assert.True(storage.RememberReminder(phone, Reminder(2).Reminder!));
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ACheckedReadWithoutAnInventoryKeepsLegacyClaimsAcrossRepair()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -215,9 +233,7 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
             var storage = new LocalNetworkConnections(home.FullName, new FileKeyStore(home.FullName));
             Assert.True(storage.RememberReminder(phone, Key(1)));
 
-            byte[] pairing = JsonSerializer.SerializeToUtf8Bytes(
-                new { phone.Id, phone.Estate, phone.Principal, phone.Identity, phone.Device }, ProtocolJson.Options);
-            DirectoryInfo legacy = home.CreateSubdirectory(Path.Combine("remote-notifications", Convert.ToHexStringLower(SHA256.HashData(pairing))));
+            DirectoryInfo legacy = LegacyClaimDirectory(home, phone);
             File.WriteAllText(Path.Combine(legacy.FullName, Key(2)[7..]), string.Empty);
 
             DateTimeOffset now = new TestClock().Now;
@@ -261,6 +277,13 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
             }
             finally { model.Selected = null; }
         });
+    }
+
+    private static DirectoryInfo LegacyClaimDirectory(DirectoryInfo home, RuntimeConnection phone)
+    {
+        byte[] pairing = JsonSerializer.SerializeToUtf8Bytes(
+            new { phone.Id, phone.Estate, phone.Principal, phone.Identity, phone.Device }, ProtocolJson.Options);
+        return home.CreateSubdirectory(Path.Combine("remote-notifications", Convert.ToHexStringLower(SHA256.HashData(pairing))));
     }
 
     private static string Key(int id) => $"sha256:{id:x64}";
