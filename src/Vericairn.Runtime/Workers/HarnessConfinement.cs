@@ -29,8 +29,11 @@ internal sealed class HarnessConfinement
     internal RecordEnvelope Qualification { get; }
     internal JsonObject Document => new() { ["record"] = Qualification.Id, ["hash"] = Qualification.ComputedHash };
 
-    internal bool Keys => HarnessConfinementRecord.KeyCustodies(Text(measurement, "platform")) is { IsEmpty: false } keys
-        && keys.All(key => Text(measurement.GetProperty("keyCustody"), key) == "blocked");
+    internal bool Keys => HasBlockedKeys(measurement);
+
+    internal static bool HasBlockedKeys(JsonElement measurement) =>
+        HarnessConfinementRecord.KeyCustodies(Text(measurement, "platform")) is { IsEmpty: false } keys
+        && Object(measurement, "keyCustody", out JsonElement custody) && keys.All(key => Text(custody, key) == "blocked");
     internal bool Reads => Keys && Blocked("reads");
     internal bool Writes => Keys && Blocked("writes");
     internal bool Commands => Reads && Writes && Blocked("sockets") && Blocked("cli") && Blocked("network");

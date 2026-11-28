@@ -121,6 +121,7 @@ public class ContextJourneyTests
             info.ArgumentList.Add(argument);
         }
 
+        CliChildCustody.Isolate(info);
         using Process process = Process.Start(info)!;
         using var output = new MemoryStream();
         Task copied = process.StandardOutput.BaseStream.CopyToAsync(output, TestContext.Current.CancellationToken);
