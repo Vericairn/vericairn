@@ -599,6 +599,7 @@ internal static partial class FakeHarness
                 string url = scenario == "claude-fetch" ? "https://example.org/guide" : "http://127.0.0.1/guide";
                 Emit(JsonSerializer.Serialize(new { type = "assistant", message = new { content = new[] { new { type = "tool_use", id = "fetch", name = "WebFetch", input = new { url } } } } }));
                 if (scenario == "claude-fetch-local") { WaitForFile(report + ".finish"); return 0; }
+                Emit("""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"fetch","content":"A synthetic retained page."}]}}""");
                 goto case "claude";
             case "claude":
                 Emit("""{"type":"system","subtype":"init","session_id":"stand-in","mcp_servers":[{"name":"vericairn","status":"connected"}]}""");

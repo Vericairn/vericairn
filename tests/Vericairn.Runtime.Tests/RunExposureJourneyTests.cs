@@ -73,6 +73,10 @@ public sealed class RunExposureJourneyTests
         {
             Assert.Equal("observed-success", settled.Status);
             Assert.DoesNotContain(settled.Signals ?? [], signal => signal.Code == "network");
+            string pin = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<string>>(settled.RetainedSourcePins));
+            ContextReadResponse read = run.Service.ContextRead(pin);
+            Assert.Equal("mcp.exposure", read.Problem?.Code);
+            Assert.Null(read.Content);
         }
         Assert.Equal(localAddress, HarnessConfinement.IsUnverified(run.Estate.Load(), execution.GetProperty("confinement")));
         Assert.Equal("brief", execution.GetProperty("recordReach").GetString());

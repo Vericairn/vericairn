@@ -1020,6 +1020,10 @@ public sealed record RunRow(string Run, string Identity, string Launcher, string
     /// <summary>The agent's reporting status beside, never substituted for, worker liveness.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RequestedProgress? RequestedProgress { get; init; }
+
+    /// <summary>Pins for locally retained public retrieval originals, independent of access to their bytes.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RetainedSourcePins { get; init; }
 }
 
 /// <summary>One unit of a goal's ledger.</summary>

@@ -57,8 +57,19 @@ public sealed class McpExposureTests
         Assert.True(note.Ok, note.Problem?.Message);
         Assert.Contains(Distinctive, JsonSerializer.Serialize(service.WorkProgressGet(attempt.Id), ProtocolJson.Options), StringComparison.Ordinal);
 
-        using IDisposable mcp = service.ForMcpRequest();
-        Assert.DoesNotContain(Distinctive, JsonSerializer.Serialize(service.WorkProgressGet(attempt.Id), ProtocolJson.Options), StringComparison.Ordinal);
+        RequestedProgress original = Assert.IsType<RequestedProgress>(service.WorkProgressGet(attempt.Id));
+        string pin = Assert.IsType<string>(original.ClaimPin);
+        Assert.Equal(Distinctive, JsonSerializer.Deserialize<WorkProgressClaim>(service.ContextRead(pin).Content!, ProtocolJson.Options)!.Note);
+        using (service.ForMcpRequest())
+        {
+            RequestedProgress withheld = Assert.IsType<RequestedProgress>(service.WorkProgressGet(attempt.Id));
+            Assert.Equal(pin, withheld.ClaimPin);
+            Assert.Null(withheld.Claim);
+            Assert.Equal("mcp.exposure", service.ContextRead(pin).Problem?.Code);
+        }
+        Assert.True(service.WorkProgress(new(attempt.Id, estate.BuilderId, "exploration", "A replacement note.")).Ok);
+        Assert.Null(service.ContextRead(pin).Content);
+        Assert.NotEqual(pin, service.WorkProgressGet(attempt.Id)?.ClaimPin);
     }
 
     [Theory]

@@ -10,7 +10,12 @@ namespace Vericairn.Protocol;
 public sealed record RequestedProgress(string Assignment, string? Attempt, string By, string Agent, string? Run,
     WorkProgressClaim? Claim, JsonElement? Request, AttentionReference? Source, string Freshness, string AsOf,
     long QuietSeconds, long? CadenceSeconds, bool Overdue, bool Closed, RunLiveness? Liveness, bool WorkerObserved,
-    string? Problem = null);
+    string? Problem = null)
+{
+    /// <summary>Exact pin of the current interim claim, when retained on this runtime; the pin confers no authority.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClaimPin { get; init; }
+}
 
 /// <summary>Shared wording for requested status. Optional narration preferences never hide this status or worker liveness.</summary>
 public static class ProgressClaimPresentation

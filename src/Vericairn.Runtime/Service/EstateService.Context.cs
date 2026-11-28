@@ -253,7 +253,7 @@ public sealed partial class EstateService
                         && RunExposure.Child(source, "bytes").TryGetInt64(out long bytes) && bytes == retainedSize))
                         return Unavailable(null);
                     exact = settlement;
-                    if (McpActive) outside = settlement;
+                    outside = settlement;
                     original = RunSources.ReadOriginal(WorkerOptions.OpenRunDirectory(model.Manifest!.Estate, owner.Id), byteHash, retainedSize);
                 }
 

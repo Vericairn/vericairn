@@ -231,7 +231,10 @@ internal sealed partial class RunDispatchService(
                 run.Latest.Body.TryGetProperty("scope", out JsonElement scope) ? JsonSerializer.Deserialize<RunScope>(scope, ProtocolJson.Options) : null,
                 signals,
                 run.Intent.Body.TryGetProperty("execution", out JsonElement execution) ? execution.Clone() : null,
-                run.Latest.Body.TryGetProperty("executionObserved", out JsonElement executionObserved) ? executionObserved.Clone() : observed?.Execution));
+                run.Latest.Body.TryGetProperty("executionObserved", out JsonElement executionObserved) ? executionObserved.Clone() : observed?.Execution)
+            {
+                RetainedSourcePins = includeLocalObservations ? ContextRetrieval.RetainedSources(run.Latest, session.Manifest.Estate) : null,
+            });
         }
 
         var ledgers = new List<LedgerRow>();
