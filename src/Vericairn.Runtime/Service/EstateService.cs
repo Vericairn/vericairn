@@ -1418,18 +1418,24 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refuse(string.Join(" ", refusals.Select(r => r.Message)));
             }
 
-            var draft = new RecordDraft("goal", request.By, request.Body, null, request.Supersedes);
-            if (TJson.Object(TJson.Object(request.Body, "plan"), "flow").ValueKind == JsonValueKind.Object)
+            JsonElement body = request.Body;
+            if (TJson.Object(TJson.Object(body, "plan"), "flow").ValueKind == JsonValueKind.Object)
             {
                 // Derive against the unsigned goal before asking for any signature.
-                var candidate = new RecordEnvelope("goal", Ulid.NewUlid().Value, RecordParser.FormatTimestamp(FlowClock.GetUtcNow()),
-                    request.By, null, request.Supersedes, request.Body, string.Empty, string.Empty, [], model.Manifest?.RecordFormat ?? RecordFormats.Current);
-                if (FlowPathRefusal(model, candidate) is Problem paths)
+                string id = Ulid.NewUlid().Value;
+                string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
+                long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
+                RecordEnvelope Candidate(JsonElement value) =>
+                    new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
+
+                body = GoalInstanceNames(model, Candidate(body), previous);
+                if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
                 {
                     return WriteOutcome.Fail(paths);
                 }
             }
 
+            var draft = new RecordDraft("goal", request.By, body, null, request.Supersedes);
             return WriteLocked(draft, model);
         }
     }
