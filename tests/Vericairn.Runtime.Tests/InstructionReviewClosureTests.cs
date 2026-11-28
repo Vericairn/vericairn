@@ -129,6 +129,36 @@ public sealed class InstructionReviewClosureTests
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
     }
 
+    [Fact]
+    public void TheExactInventoryCanCloseAfterTheRepositoryResourceIsResaved()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+
+        presence.Write(run, Review(run, commit));
+        Assert.True(InstructionReviewUpgrade.Settled(run.Estate.Load(), request));
+        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
+        RunEstate.Ok(service.NewRecord(new("resource", run.Estate.BuilderId, resource.Body, null, resource.Id)));
+        Assert.False(InstructionReviewUpgrade.Settled(run.Estate.Load(), request));
+
+        presence.Write(run, Review(run, commit));
+        EstateModel model = run.Estate.Load();
+        Assert.True(InstructionReviewUpgrade.Settled(model, request));
+        Assert.Equal("settled", Assert.Single(OperatorRequests.WaitingOf(model, run.Estate.OperatorId, DateTimeOffset.UtcNow).Withdrawn).State);
+        Close(run, service, request);
+
+        resource = run.Estate.Load().Latest(resource);
+        RunEstate.Ok(service.NewRecord(new("resource", run.Estate.BuilderId, resource.Body, null, resource.Id)));
+        model = run.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.Single(OperatorRequests.Closures(model, request));
+    }
+
     private static void Reconcile(RunEstate run, EstateService service, RunExposureJourneyTests.PresenceDevice presence, string runId)
     {
         RunReconcileResponse preview = service.RunReconcile(new());
@@ -147,7 +177,8 @@ public sealed class InstructionReviewClosureTests
 
     private static NewRecordRequest Review(RunEstate run, string commit)
     {
-        var resource = run.Estate.Load().ById[run.Resource];
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope resource = model.Latest(model.ById[run.Resource]);
         return new("review", run.Estate.OperatorId, RunEstate.Json($$"""
             {"independence":"self","outcome":"pass","summary":"Read the exact instructions.","findings":[],
              "files":[{"path":"AGENTS.md","hash":"{{RepositoryInstructionAdmissionTests.Hash(Instruction)}}","commit":"{{commit}}"}]}

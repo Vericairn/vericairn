@@ -66,14 +66,25 @@ public static class InstructionReviewUpgrade
             if (text == Empty) return true;
             if (Parse(text) is not { } item || !model.ById.TryGetValue(item.Repository.Id, out RecordEnvelope? repository)
                 || item.Repository != repository.Reference) return false;
-            if (!passing.TryGetValue(item.Repository, out HashSet<RepositoryInstructionReview>? pins))
+            // The request pins the reviewed bytes, while a review pins the resource revision.
+            // Follow a re-saved resource only within the same repository identity and still
+            // require a passing review of the original path, hash and commit.
+            repository = model.Chain(model.Latest(repository)).Reverse().Select(id => model.ById[id])
+                .FirstOrDefault(revision => RepositoryInstructionReview.CurrentAt(model, revision, before));
+            if (repository is null || EstateModel.BodyString(repository, "kind") != "repository"
+                || !SameRepository(model.ById[item.Repository.Id], repository)) return false;
+            if (!passing.TryGetValue(repository.Reference, out HashSet<RepositoryInstructionReview>? pins))
             {
                 pins = RepositoryInstructionReview.Passing(model, repository, before, canCut).Select(review => review.File).ToHashSet();
-                passing.Add(item.Repository, pins);
+                passing.Add(repository.Reference, pins);
             }
             return pins.Contains(item.Pin);
         });
     }
+
+    private static bool SameRepository(RecordEnvelope first, RecordEnvelope current) =>
+        RepositoryReviewRange.RemoteOf(first) == RepositoryReviewRange.RemoteOf(current)
+        && RepositoryReviewRange.RootOf(first) == RepositoryReviewRange.RootOf(current);
 
     // An inventory revision can remove review work. An unattended migration key cannot make that decision.
     internal static bool UnauthorizedRevision(EstateModel model, RecordEnvelope request) =>

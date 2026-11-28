@@ -157,7 +157,7 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     private static JsonElement Child(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty(key, out JsonElement child) ? child : default;
 
-    private static bool CurrentAt(EstateModel model, RecordEnvelope record, RecordEnvelope? before) => model.Counts(record)
+    internal static bool CurrentAt(EstateModel model, RecordEnvelope record, RecordEnvelope? before) => model.Counts(record)
         && (before is null ? model.IsCurrent(record) : GoalRules.Before(record, before)
             && (!model.SupersededBy.TryGetValue(record.Id, out string? next) || !GoalRules.Before(model.ById[next], before)));
 
@@ -184,11 +184,11 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     private static string? Label(EstateModel model, RecordEnvelope review, RecordEnvelope repository)
     {
         if (!GoalRules.IsPerson(model, review.By)) return null;
+        // A later revision cannot erase authorship of this resource.
+        bool author = model.Chain(repository).Any(id => model.ById[id].By == review.By);
         if (model.HasRoleAt(review.By, Roles.Operator, review))
-            return repository.By == review.By ? "self" : "operator";
-
-        // A later revision cannot make an earlier author independent of this resource.
-        return model.Chain(repository).Any(id => model.ById[id].By == review.By) ? null : "independent-person";
+            return author ? "self" : "operator";
+        return author ? null : "independent-person";
     }
 
     internal static bool Validate(ValidationContext context, RecordEnvelope? subject, string? independence)
