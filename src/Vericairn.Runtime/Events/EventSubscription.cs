@@ -22,6 +22,9 @@ public sealed record EventBatch(IReadOnlyList<EventEnvelope> Events, string? Ref
     /// </summary>
     public IReadOnlyList<IReadOnlyList<int>> Selected { get; init; } = [];
 
+    /// <summary>The number of Remote events at the start of this batch that belong to catch-up.</summary>
+    internal int RemoteCatchUpCount { get; init; }
+
     /// <summary>From 0.9.2: one entry per delivered event, as <see cref="Selected"/> has it, or empty entries when no selector was named.</summary>
     public IReadOnlyList<IReadOnlyList<int>> SelectedPerEvent => Selected.Count == Events.Count ? Selected : [.. Events.Select(_ => (IReadOnlyList<int>)[])];
 }
@@ -59,6 +62,7 @@ public sealed class EventSubscription
     private readonly string? profile;
     private readonly EventMatcher matcher;
     private readonly long openingHead;
+    private long remoteCatchUpThrough;
     private long position;
 
     internal EventSubscription(EstateService service, EventJournal journal, string principal, string? device, string? devicePublicKey, string? profile,
@@ -72,6 +76,7 @@ public sealed class EventSubscription
         this.matcher = matcher;
         this.position = position;
         openingHead = journal.Head;
+        remoteCatchUpThrough = openingHead;
         Principal = principal;
         Reset = reset;
     }
@@ -137,6 +142,12 @@ public sealed class EventSubscription
             return new EventBatch([], refusal);
         }
 
+        int catchUpCount = 0;
+        // A connected device that fell more than a journal page behind also has a catch-up interval.
+        // Fix its end as we do on opening, so new arrivals can pass it.
+        long head = journal.Head;
+        if (remoteDelivery && from >= remoteCatchUpThrough && head - from > max)
+            remoteCatchUpThrough = head;
         var delivered = new List<EventEnvelope>();
         var selected = new List<IReadOnlyList<int>>();
         foreach (JournalEntry entry in entries)
@@ -150,6 +161,7 @@ public sealed class EventSubscription
                     // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
                     string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
                     envelope = envelope with { Occurrence = journal.Name("remote-occurrence", identity) };
+                    if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
                 }
                 delivered.Add(envelope);
                 if (!remoteDelivery) service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
@@ -169,7 +181,7 @@ public sealed class EventSubscription
             }
         }
 
-        return new EventBatch(delivered) { Selected = selectors.Count > 0 ? selected : [] };
+        return new EventBatch(delivered) { Selected = selectors.Count > 0 ? selected : [], RemoteCatchUpCount = catchUpCount };
     }
 }
 

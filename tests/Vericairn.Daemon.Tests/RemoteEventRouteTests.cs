@@ -194,6 +194,79 @@ public sealed class RemoteEventRouteTests
         Assert.NotEqual(checkpoint, drained.Cursor);
     }
 
+    [Fact]
+    public async Task AResumedRemoteRoutePacesReplayAndSendsLiveNoticesWhileItDrains()
+    {
+        await using var fixture = new DeliveryRoute();
+        int page = RemoteEventDelivery.CatchUpPerPass;
+        PendingEvent[] notices = Enumerable.Range(0, page + 1).Select(n => fixture.Notice("incident", 'a') with
+        {
+            Key = "sha256:" + n.ToString("x64", CultureInfo.InvariantCulture),
+            Subject = new("notice", n.ToString(CultureInfo.InvariantCulture)),
+        }).ToArray();
+        string checkpoint;
+        await using (var follower = new EventFollower(token => fixture.FollowAsync(["incident"], token)))
+        {
+            checkpoint = (await follower.NextAsync()).Cursor;
+            fixture.Append(notices);
+            foreach (PendingEvent notice in notices)
+                Assert.Equal(notice.Key, (await follower.NextEventAsync()).Key);
+        }
+
+        TaskCompletionSource timer = TestTiming.Signal();
+        fixture.Time.TimerCreated = due => { if (due == RemoteEventDelivery.CatchUpGap) timer.TrySetResult(); };
+        await using var resumed = new EventFollower(token => fixture.FollowAsync(["incident"], token, checkpoint));
+        foreach (PendingEvent notice in notices.Take(page))
+        {
+            EventEnvelope replayed = await resumed.NextEventAsync();
+            Assert.Equal(notice.Key, replayed.Key);
+            Assert.Equal(checkpoint, replayed.Cursor);
+        }
+
+        await timer.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        PendingEvent live = fixture.Notice("incident", 'b');
+        fixture.Append(live);
+        Assert.Equal(live.Key, (await resumed.NextEventAsync()).Key);
+
+        fixture.Time.Advance(RemoteEventDelivery.CatchUpGap);
+        Assert.Equal(notices[^1].Key, (await resumed.NextEventAsync()).Key);
+        Assert.NotEqual(checkpoint, (await resumed.NextAsync()).Cursor);
+    }
+
+    [Fact]
+    public async Task ADeviceResumingUnadmittedHistoryLeavesTheAllowanceForTheLiveDevice()
+    {
+        await using var fixture = new DeliveryRoute();
+        AuthenticatedDevice tablet = fixture.AddDevice();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent[] neverAdmitted = Enumerable.Range(0, 24).Select(n => fixture.Notice("failed-check", 'a') with
+        {
+            Key = "sha256:" + n.ToString("x64", CultureInfo.InvariantCulture),
+            Subject = new("notice", n.ToString(CultureInfo.InvariantCulture)),
+        }).ToArray();
+        fixture.Append(neverAdmitted);
+
+        await using (var live = new EventFollower(token => fixture.FollowAsync(["information"], token)))
+        {
+            Assert.False((await live.NextAsync()).Reset);
+            TaskCompletionSource timer = TestTiming.Signal();
+            fixture.Time.TimerCreated = due => { if (due == RemoteEventDelivery.CatchUpGap) timer.TrySetResult(); };
+            await using var resumed = new EventFollower(token => fixture.FollowAsync(["failed-check", "information"], token, checkpoint, fromDevice: tablet));
+            Assert.Equal(checkpoint, (await resumed.NextAsync()).Cursor);
+            await timer.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+
+            PendingEvent notice = fixture.Notice("information", 'b');
+            fixture.Append(notice);
+            Assert.Equal(notice.Key, (await live.NextEventAsync()).Key);
+            Assert.Equal(notice.Key, (await resumed.NextEventAsync()).Key);
+        }
+
+        // A device following alone can still get an initial admission for older notices.
+        fixture.Time.Advance(RemoteNoticeRate.Window);
+        await using var alone = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint, fromDevice: tablet));
+        Assert.Equal(neverAdmitted[0].Key, (await alone.NextEventAsync()).Key);
+    }
+
     [Theory]
     [InlineData("answered")]
     [InlineData("withdrawn")]
@@ -337,6 +410,12 @@ public sealed class RemoteEventRouteTests
         public EstateService Service { get; }
         public ManualTime Time { get; }
 
+        public AuthenticatedDevice AddDevice()
+        {
+            DeviceStanding standing = Admit(Estate.OperatorId, policies: null);
+            return new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
+        }
+
         private DeviceStanding Admit(string principal, PolicyFixture? policies)
         {
             const string note = "Fixture admission.";
@@ -404,7 +483,7 @@ public sealed class RemoteEventRouteTests
         }
 
         public async IAsyncEnumerable<EventStreamItem> FollowAsync(string[] categories, [EnumeratorCancellation] CancellationToken cancellationToken,
-            string? after = null, string? to = null, string? kind = null)
+            string? after = null, string? to = null, string? kind = null, AuthenticatedDevice? fromDevice = null)
         {
             var context = new DefaultHttpContext { RequestServices = services, RequestAborted = cancellationToken };
             context.Request.Method = "GET";
@@ -416,7 +495,7 @@ public sealed class RemoteEventRouteTests
             if (kind is not null) query.Add(new("kind", kind));
             context.Request.QueryString = QueryString.Create(query);
             context.Request.Headers.Accept = EventVocabulary.StreamMediaType;
-            context.Items[RequestAuthenticator.DeviceItem] = device;
+            context.Items[RequestAuthenticator.DeviceItem] = fromDevice ?? device;
             var body = new Pipe();
             using var output = body.Writer.AsStream(leaveOpen: true);
             context.Response.Body = output;
