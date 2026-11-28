@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Immutable;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -18,7 +19,7 @@ public sealed class DeviceType : IRecordType
     public static readonly ImmutableArray<string> Platforms = ["windows", "linux", "macos", "ios", "android", "other"];
 
     /// <summary>Whether each signature needs the owner's presence, from record format 2.</summary>
-    public static readonly ImmutableArray<string> Presences = ["required", "none"];
+    public static readonly ImmutableArray<string> Presences = ["required", "declared", "none"];
 
     /// <summary>Ordinary signing, the operator's offline recovery, or a launched agent's run device (format 3).</summary>
     public static readonly ImmutableArray<string> Purposes = ["signing", "recovery", "run"];
@@ -45,7 +46,8 @@ public sealed class DeviceType : IRecordType
         new("algorithm", RecordSigning.Algorithm, true, "Signature algorithm."),
         new("publicKey", "string", true, "Base64url SubjectPublicKeyInfo of the P-256 public key."),
         new("profiles", "string[]", true, "Permitted connectivity profiles: embedded, local-socket, loopback, local-network, relay."),
-        new("presence", string.Join('|', Presences), true, "Whether each signature needs the owner's presence; required only where the custody enforces it, and never for an agent's or a service's device.", 2),
+        new("presence", string.Join('|', Presences), true, "Whether each signature needs the owner's presence, or the device only declared that it does. Required or declared only for a person's device.", 2),
+        new("presenceVerification", DeviceRecords.AndroidKeyAttestation, false, "How the runtime verified that a paired presence key requires per-use hardware authentication.", 2),
         new("purpose", string.Join('|', Purposes), true, "Signing for ordinary work, recovery for the operator's offline recovery device, or run for an agent run device (format 3).", 2),
     ];
 
@@ -56,12 +58,13 @@ public sealed class DeviceType : IRecordType
         BodyReader body = context.Body;
         string? principal = body.Ulid("principal", true);
         body.Text("name", true, 200);
-        body.Enum("platform", true, Platforms);
+        string? platform = body.Enum("platform", true, Platforms);
         string? custody = body.Enum("custody", true, context.Format >= 2 ? DeviceKeyStores.Format2Kinds : DeviceKeyStores.Kinds);
         body.Enum("algorithm", true, RecordSigning.Algorithm);
         string? publicKey = body.Text("publicKey", true, 400);
         IReadOnlyList<string>? profiles = body.StringArray("profiles", true, allowEmpty: false, maxItemLength: 50);
         string? presence = body.Since(2, "presence") ? body.Enum("presence", true, Presences) : null;
+        string? presenceVerification = body.Since(2, "presenceVerification") ? body.Enum("presenceVerification", false, DeviceRecords.AndroidKeyAttestation) : null;
         string? purpose = body.Since(2, "purpose") ? body.Enum("purpose", true, context.Format >= 3 ? Purposes : ["signing", "recovery"]) : null;
         body.NoOtherKeys();
         if (publicKey is not null && !RecordSigning.IsPublicKey(publicKey))
@@ -86,12 +89,12 @@ public sealed class DeviceType : IRecordType
         }
 
         // Custody never claims presence it cannot enforce, and an agent's or a service's device signs unattended.
-        if (presence == "required" && custody is not null && DeviceKeyStores.PresenceKinds.IndexOf(custody) < 0)
+        if (presence is "required" or "declared" && custody is not null && DeviceKeyStores.PresenceKinds.IndexOf(custody) < 0)
         {
             context.Error("device.presence", $"{custody} custody cannot enforce its owner's presence, so the device cannot claim it.");
         }
 
-        if (presence == "required" && owner is not null && EstateModel.BodyString(owner, "kind") != "human")
+        if (presence is "required" or "declared" && owner is not null && EstateModel.BodyString(owner, "kind") != "human")
         {
             context.Error("device.presence", "An agent's or a service's device signs unattended and never claims presence.");
         }
@@ -104,6 +107,11 @@ public sealed class DeviceType : IRecordType
         if (purpose == "run" && (profiles ?? []).Any(profile => profile is not ("embedded" or "local-socket")))
         {
             context.Error("device.purpose", "A run device has only embedded or local-socket profiles.");
+        }
+
+        if (presenceVerification is not null && (presence != "required" || platform != "android" || custody != DeviceKeyStores.AndroidKeystoreKind))
+        {
+            context.Error("device.presence-verification", "Android key attestation describes an Android Keystore device requiring presence.");
         }
 
         if (purpose == "recovery" && !context.HasRole(principal, Roles.Operator))
@@ -140,9 +148,15 @@ public sealed class DeviceType : IRecordType
                 context.Error("device.rotation", "A new key is signed both by the device's previous key and by the new one.");
             }
 
-            if (!keyChanged && (EstateModel.BodyString(previous!, "custody") != custody || (EstateModel.BodyString(previous!, "presence") ?? "none") != presence))
+            if (keyChanged && presenceVerification is not null)
             {
-                context.Error("device.custody", "A device's custody and presence change only with its key, by a rotation.");
+                context.Error("device.presence-verification", "Pair a new device to verify a new Android presence key.");
+            }
+
+            if (!keyChanged && (EstateModel.BodyString(previous!, "custody") != custody || (EstateModel.BodyString(previous!, "presence") ?? "none") != presence
+                || EstateModel.BodyString(previous!, "presenceVerification") != presenceVerification))
+            {
+                context.Error("device.custody", "A device's custody, presence and verification change only with its key, by a rotation.");
             }
         }
         else
