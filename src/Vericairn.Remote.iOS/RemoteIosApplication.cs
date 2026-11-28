@@ -15,9 +15,12 @@ namespace Vericairn.Remote.iOS;
 [Register("AppDelegate")]
 public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
 {
+    private NSObject? clockChanges;
+
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
+        clockChanges ??= UIApplication.Notifications.ObserveSignificantTimeChange(static (_, _) => RemoteApp.ObservePhoneClockChange());
         var notifications = new IosNotifications();
         UNUserNotificationCenter.Current.Delegate = notifications;
         RemoteApp.NotificationPresenter = notifications;
@@ -28,10 +31,10 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
     }
 
     /// <inheritdoc />
-    public override void ApplicationSignificantTimeChange(UIApplication application)
+    protected override void Dispose(bool disposing)
     {
-        base.ApplicationSignificantTimeChange(application);
-        RemoteApp.ObservePhoneClockChange();
+        if (disposing) clockChanges?.Dispose();
+        base.Dispose(disposing);
     }
 
     /// <summary>
