@@ -433,7 +433,6 @@ public sealed partial class RemoteViewModel : Observable
         {
             ConnectionStatus status = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
             estate.Connection = status.Connection;
-            CloseClient(estate);
             if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
             {
                 IEstateApi api = OpenClient(estate);
@@ -453,6 +452,7 @@ public sealed partial class RemoteViewModel : Observable
                 estate.Current = true;
                 Keep(estate);
             }
+            else SetClient(estate, null);
             if (Selected == estate)
             {
                 Show(estate);
@@ -550,17 +550,25 @@ public sealed partial class RemoteViewModel : Observable
         NotifyInspectionCommands();
     }
 
-    private void CloseClient(RemoteEstate estate)
+    private void SetClient(RemoteEstate estate, IEstateApi? client)
     {
-        if (Selected == estate) ObserveClient(null);
-        (estate.Client as IDisposable)?.Dispose();
-        estate.Client = null;
+        IEstateApi? previous = estate.Client;
+        if (ReferenceEquals(previous, client)) return;
+        estate.Client = client;
+        if (Selected == estate) ObserveClient(client);
+        (previous as IDisposable)?.Dispose();
     }
 
     private IEstateApi OpenClient(RemoteEstate estate)
     {
-        IEstateApi api = estate.Client = connections.Connect(estate.Connection);
-        if (Selected == estate) ObserveClient(api);
+        IEstateApi api;
+        try { api = connections.Connect(estate.Connection); }
+        catch
+        {
+            SetClient(estate, null);
+            throw;
+        }
+        SetClient(estate, api);
         return api;
     }
 

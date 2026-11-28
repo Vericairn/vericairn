@@ -14,6 +14,7 @@
 > the runtime's local network. Remote and Workbench show the path their paired client takes beside the connection state.
 > `connections list` shows the path of its check. On Workbench's opening screen, choose a connection already paired on this
 > machine to reach its estate.
+> Remote checks the paired runtime before reading a policy or preparing its read-only desktop handoff on either path.
 
 ## docs/limitations-and-platforms.md
 

@@ -96,7 +96,7 @@ public sealed partial class RemoteViewModel
             estate.Connection = connection.Connection;
             if (connection.State is not (ConnectionStates.Current or ConnectionStates.Partial))
             {
-                CloseClient(estate);
+                SetClient(estate, null);
                 estate.Current = false;
                 if (Selected == estate)
                 {
@@ -108,7 +108,6 @@ public sealed partial class RemoteViewModel
                 return;
             }
             if (Selected != estate || epoch != policyEpoch) return;
-            CloseClient(estate);
             IEstateApi api = OpenClient(estate);
             ShowNode(estate, connection.State, connection.Message);
             string observedAt = Now;
