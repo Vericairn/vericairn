@@ -37,7 +37,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     private readonly Interval[] intervals = Intervals(model, observed, supervisedExit, reportedPresence);
 
-    internal IEnumerable<AgentRuns.Run> OpenRuns() =>
+    internal IEnumerable<AgentRuns.Run> OpenRunIntervals() =>
         intervals.Where(interval => interval.Settlement is null).Select(interval => interval.Run);
 
     internal IEnumerable<AgentRuns.Run> OpenReadingRuns(Func<AgentRuns.Run, bool> subsequentlyRead) =>
