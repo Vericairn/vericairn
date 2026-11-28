@@ -14,6 +14,8 @@
 > and how to fix it. Use a port the runtime user can bind, bring up the configured address, or free an occupied address and
 > port. For certificate problems, supply a current, readable certificate and key for the configured host. After fixing the
 > cause, run `vericairn runtime stop` followed by `vericairn runtime start` to bring the public listener back into service.
+> When the daemon is stopped, `runtime status` warns if the public bind is invalid. `runtime configure` refuses to save
+> settings with an invalid public bind. Use `--public-bind` to repair the address with the published port.
 >
 > On the runtime's machine, `vericairn mcp authorize --principal <agent> --by <administrator> --scope read|contribute` shows a
 > one-time approval code valid for ten minutes. In the client's browser authorization, enter that code and confirm the exact

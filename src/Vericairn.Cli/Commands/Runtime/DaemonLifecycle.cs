@@ -278,6 +278,11 @@ internal sealed class DaemonLifecycle(CommandContext context)
             RuntimeSettings settings = RuntimeSettings.Load(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!);
             configured = settings.LocalNetwork;
             mcpConfigured = settings.Mcp;
+            if (!alive)
+            {
+                _ = settings.PublicEndpoint?.BindAddress();
+            }
+
             publicMcpConfigured = settings.PublicEndpoint?.Issuer;
         }
         catch (InvalidOperationException exception)

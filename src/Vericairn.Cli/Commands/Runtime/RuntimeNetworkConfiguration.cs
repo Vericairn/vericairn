@@ -127,11 +127,15 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                         return context.Fail("Configure public MCP with --public-endpoint <host:port>, --public-certificate <PEM file> and --public-key <PEM file>.");
 
                     next = new McpPublicEndpoint(authority, Path.GetFullPath(certificate), Path.GetFullPath(key), publicBind ?? settings.PublicEndpoint?.Bind);
-                    _ = next.BindAddress();
-                    using var checkedCertificate = next.LoadCertificate(DateTimeOffset.UtcNow);
                 }
 
                 settings = settings with { PublicEndpoint = next };
+            }
+
+            var configuredBind = settings.PublicEndpoint?.BindAddress();
+            if (changePublic && settings.PublicEndpoint is { } candidate)
+            {
+                using var checkedCertificate = candidate.LoadCertificate(DateTimeOffset.UtcNow);
             }
 
             bool changed = localNetwork is not null || serveMcp is not null || allowed is not null || relay is not null || changePublic;
@@ -175,7 +179,7 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                 : $"the runtime registers with {settings.Relay} from its next start");
 
             if (settings.PublicEndpoint is { } configured)
-                context.Output.WriteLine($"  public MCP configured at {configured.Issuer}/mcp, bound to {configured.BindAddress()}; MCP must be on");
+                context.Output.WriteLine($"  public MCP configured at {configured.Issuer}/mcp, bound to {configuredBind}; MCP must be on");
             if (alive)
             {
                 context.Output.WriteLine(served is null ? $"  daemon {running!.ProcessId} serves no local-network profile now" : $"  daemon {running!.ProcessId} serves it now at {served}");
