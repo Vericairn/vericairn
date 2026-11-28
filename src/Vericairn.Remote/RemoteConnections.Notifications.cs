@@ -4,7 +4,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
@@ -121,14 +120,14 @@ public sealed partial class LocalNetworkConnections
         File.Exists(PhoneNotificationPath) &&
         JsonSerializer.Deserialize<PhoneNotification>(File.ReadAllText(PhoneNotificationPath), ProtocolJson.Options) == new PhoneNotification(Binding(connection), tap);
 
-    private static void SaveNotificationFile(string path, string content)
+    private static void SaveNotificationFile(string path, string content, bool overwrite = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllText(temporary, content);
-            File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite);
         }
         finally
         {
@@ -152,13 +151,10 @@ public sealed partial class LocalNetworkConnections
         string fileName = key[7..];
         if (File.Exists(Path.Combine(NotificationDirectory, Binding(connection), fileName))) return false;
 
-        string directory = ReminderClaimsPath(connection);
-        Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, fileName);
+        string path = Path.Combine(ReminderClaimsPath(connection), fileName);
         try
         {
-            using var claim = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            if (closing is not null) claim.Write(Encoding.UTF8.GetBytes(closing));
+            SaveNotificationFile(path, closing ?? string.Empty, overwrite: false);
             return true;
         }
         catch (IOException) when (File.Exists(path))
