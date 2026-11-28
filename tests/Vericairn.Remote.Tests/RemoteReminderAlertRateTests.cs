@@ -263,8 +263,10 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
         });
     }
 
-    [Fact]
-    public async Task AQueuedLiveMissAlertsWhenItsPhoneSlotFreesWithoutANewFrame()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQueuedLiveMissChecksCurrentAttentionWhenItsPhoneSlotFrees(bool acknowledged)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
@@ -297,13 +299,24 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                     Kind = "due",
                     Subject = new("reminder-missed", "occurrence-99"),
                 }));
+                await stream.Writer.WriteAsync(new("next", LiveEvent(phone, 100, "information")));
                 await stream.Writer.WriteAsync(new("sentinel", LiveEvent(phone, 200, "incident")));
                 Assert.Equal(Key(200), await presenter.NextAsync());
                 Assert.Contains(model.Notifications, item => item.Key == Key(99));
+                Assert.Equal("first", connections.LoadNotificationCheckpoint(phone));
 
+                if (acknowledged)
+                    connections.NotificationAttention = connections.NotificationAttention with
+                    {
+                        Items = [missed with { AcknowledgedAt = "2026-11-23T19:01:58Z" }],
+                    };
+
+                // Advance the phone allowance without any new frame from the runtime.
                 clock.Elapse(TimeSpan.FromSeconds(2));
-                Assert.Equal(Key(99), await presenter.NextAsync());
-                Assert.Single(model.Notifications, item => item.Key == Key(99));
+                if (!acknowledged) Assert.Equal(Key(99), await presenter.NextAsync());
+                Assert.Equal(Key(100), await presenter.NextAsync());
+                Assert.Equal(acknowledged ? 0 : 1, model.Notifications.Count(item => item.Key == Key(99)));
+                Assert.Equal("sentinel", connections.LoadNotificationCheckpoint(phone));
                 return true;
             }
             finally { model.Selected = null; }
