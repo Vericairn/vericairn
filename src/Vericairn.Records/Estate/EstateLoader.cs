@@ -201,6 +201,7 @@ public static class EstateLoader
         var model = new EstateModel(root, records, byId, supersededBy, findings)
         {
             ObjectReader = objects ?? FileObjects(root),
+            AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
             AuthorityAtRecordTime = authorityAtRecordTime,
             Signatures = signatures,

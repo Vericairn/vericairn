@@ -52,7 +52,7 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
 
     private static bool PortableCut(EstateModel model, RecordEnvelope review)
     {
-        if (!SignatureChecks.SignedWithHumanPresence(model, review, device => PortablePresence(model, device))) return false;
+        if (!SignatureChecks.SignedWithHumanPresence(model, review, device => DevicePresence.Historical(model, device))) return false;
 
         string home = VericairnHome.Path();
         string? estate = model.Manifest?.Estate;
@@ -91,21 +91,6 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
                     && model.ById.TryGetValue(settlement[10..separator], out RecordEnvelope? terminal)
                     && terminal.Reference.ToString() == settlement && model.Chain(terminal)[0] == intent.Id);
         }
-    }
-
-    private static string? PortablePresence(EstateModel model, RecordEnvelope device)
-    {
-        RecordEnvelope initial = model.ById[model.Chain(device)[0]];
-        // Paired presence needs the runtime's verification. A claim in a device record alone cannot establish it.
-        if (EstateModel.BodyString(device, "platform") is "android" or "ios"
-            || EstateModel.BodyString(initial, "platform") is "android" or "ios"
-            || EstateModel.BodyString(device, "custody") is DeviceKeyStores.AndroidKeystoreKind or DeviceKeyStores.IosSecureEnclaveKind
-            || EstateModel.BodyString(initial, "custody") is DeviceKeyStores.AndroidKeystoreKind or DeviceKeyStores.IosSecureEnclaveKind
-            || model.About(initial.Id, "admission").Any(admission =>
-                EstateModel.BodyString(admission, "note")?.StartsWith(DeviceRecords.PairingAdmissionNote, StringComparison.Ordinal) == true
-                && SignatureChecks.Counts(model, admission)))
-            return null;
-        return EstateModel.BodyString(device, "presence");
     }
 
     // A portable check has no runtime receipt to establish when a listed key signed. An exact handoff in
