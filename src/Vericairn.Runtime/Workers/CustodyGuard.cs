@@ -36,7 +36,7 @@ public static class CustodyGuard
     }
 
     internal static IReadOnlyList<(string Device, string Reason)> Exposed(
-        EstateModel model, IEnumerable<(string Principal, string Role)> principals, Func<string, bool, string?> unattendedCustody, string user)
+        EstateModel model, IEnumerable<(string Principal, string Role)> principals, Func<string, bool, string?> unattendedCustody, string user, Func<string, string, IEnumerable<string>>? locations = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(principals);
@@ -62,7 +62,9 @@ public static class CustodyGuard
                 string custody = EstateModel.BodyString(device, "presence") == "required"
                     ? $"its record requires its owner's presence, but this machine holds its key in {kind} custody, which cannot enforce it"
                     : $"this machine holds its key in {kind} custody without its owner's presence";
-                refusals.Add((identity, $"Device {identity} ({EstateModel.BodyString(device, "name") ?? "unnamed"}, {admitted}) of {name} ({principal}), {role}: {custody}, so any process of the operating-system user {user}, the user the worker runs as, can sign with it, and the agent the worker would launch could sign as {name}. Rotate the key into custody that requires its owner's presence (vericairn devices rotate {identity} --custody secure-enclave --presence), or run the worker as an operating-system user that cannot read the key."));
+                string[] paths = locations?.Invoke(identity, kind).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() ?? [];
+                string location = paths.Length == 0 ? "" : " at " + string.Join(", ", paths.Select(path => $"'{path}'"));
+                refusals.Add((identity, $"Device {identity} ({EstateModel.BodyString(device, "name") ?? "unnamed"}, {admitted}) of {name} ({principal}), {role}: {custody}{location}, so any process of the operating-system user {user}, the user the worker runs as, can sign with it, and the agent the worker would launch could sign as {name}. Rotate the key into custody that requires its owner's presence (vericairn devices rotate {identity} --custody secure-enclave --presence), or run the worker as an operating-system user that cannot read the key."));
             }
         }
 

@@ -26,7 +26,6 @@ public class StandingDutyJourneyTests
         string op = run.Estate.OperatorId;
         RecordEnvelope policy = DeclareDuty(run);
         string goal = StandingAgentRoutingTests.Standing(run, triggers: new JsonArray(DutyTrigger(policy)), role: "duty-carrier");
-        StandingAgentRoutingTests.AllowStandInWithFixtureKey(run, goal);
         string key = $"duty/{policy.Id}:{run.Estate.Estate.Id}:{{\"kind\":\"interval\",\"number\":0}}";
 
         AssertOwed();
@@ -37,12 +36,19 @@ public class StandingDutyJourneyTests
         // standing.duplicate refusal is tested separately by StandingRoleTests.ADutyCarrierCarriesTheDutyOccurrencesOwnKeyAndLeavesReservedActionsToTheOperator.
         using var start = new Barrier(2);
         CancellationToken cancellation = TestContext.Current.CancellationToken;
-        GoalStepResponse[] arrivals = await Task.WhenAll(Enumerable.Range(0, 2).Select(index =>
-            Task.Factory.StartNew(() =>
-            {
-                Assert.True(start.SignalAndWait(TestTiming.HangTimeout, cancellation));
-                return StandingAgentRoutingTests.Step(run, goal, $"duty-delivery-{index}", key, "ack-stop");
-            }, cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+        // Both launches race under the same custody check, with the operator's unattended key off the worker.
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        GoalStepResponse[] arrivals;
+        try
+        {
+            arrivals = await Task.WhenAll(Enumerable.Range(0, 2).Select(index =>
+                Task.Factory.StartNew(() =>
+                {
+                    Assert.True(start.SignalAndWait(TestTiming.HangTimeout, cancellation));
+                    return StandingAgentRoutingTests.Step(run, goal, $"duty-delivery-{index}", key, "ack-stop");
+                }, cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+        }
+        finally { restore(); }
         GoalStepResponse dispatched = Assert.Single(arrivals, response => response.Outcome == "run");
         Assert.Single(AgentRuns.All(run.Estate.Load()), candidate => candidate.Goal == goal);
         Assert.Equal(key, dispatched.Step);
@@ -59,13 +65,15 @@ public class StandingDutyJourneyTests
         AssertOwed();
 
         run.Reopen();
-        GoalStepResponse failed = StandingAgentRoutingTests.Step(run, goal, "retry-that-fails", key, "claude-fails");
+        GoalStepResponse failed = RunEstate.WithFixtureKeysOffWorker(
+            () => StandingAgentRoutingTests.Step(run, goal, "retry-that-fails", key, "claude-fails"), run.OperatorDevice);
         Assert.True(failed.Ok, failed.Message);
         Assert.Equal("known-failure", run.Settled(failed.Run!.Run).Status);
         Assert.Equal((key, "due"), Occurrence(run, goal, key));
         AssertOwed();
 
-        GoalStepResponse retried = StandingAgentRoutingTests.Step(run, goal, "retry-that-succeeds", key);
+        GoalStepResponse retried = RunEstate.WithFixtureKeysOffWorker(
+            () => StandingAgentRoutingTests.Step(run, goal, "retry-that-succeeds", key), run.OperatorDevice);
         Assert.True(retried.Ok, retried.Message);
         Assert.Equal("run", retried.Outcome);
         Assert.Equal("observed-success", run.Settled(retried.Run!.Run).Status);
@@ -108,7 +116,6 @@ public class StandingDutyJourneyTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         RecordEnvelope policy = DeclareDuty(run);
         string goal = StandingAgentRoutingTests.Standing(run, triggers: new JsonArray(DutyTrigger(policy)), role: "duty-carrier");
-        StandingAgentRoutingTests.AllowStandInWithFixtureKey(run, goal);
 
         const string report = "duty-publication";
         const string destination = "the estate's monthly notes";
@@ -133,7 +140,9 @@ public class StandingDutyJourneyTests
         Assert.Empty(run.Estate.Load().OfType("operator-request"));
 
         string key = $"duty/{policy.Id}:{run.Estate.Estate.Id}:{{\"kind\":\"interval\",\"number\":0}}";
-        GoalStepResponse step = StandingAgentRoutingTests.Step(run, goal, report, key, "mcp-tool");
+        // The operator's unattended key must be off the worker during admission, even for a publication draft.
+        GoalStepResponse step = RunEstate.WithFixtureKeysOffWorker(
+            () => StandingAgentRoutingTests.Step(run, goal, report, key, "mcp-tool"), run.OperatorDevice);
         Assert.True(step.Ok, step.Message);
         Assert.Equal("run", step.Outcome);
         string assignment = step.Assignment!.Id;

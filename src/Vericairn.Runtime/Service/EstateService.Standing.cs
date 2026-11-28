@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Runtime.Workers;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -109,7 +110,7 @@ public sealed partial class EstateService
     /// request names, never later than this runtime's clock; the failure pause asked of the sponsor first; a period cap's ask recorded once
     /// in each period; then the occurrence named, a request made now, or the oldest due one, routed by the role of the flow's work step.
     /// </summary>
-    private (Taken? Taken, GoalStepResponse? Response) StandingTaken(EstateModel model, RecordEnvelope current, GoalStepRequest request)
+    private (Taken? Taken, GoalStepResponse? Response) StandingTaken(EstateModel model, RecordEnvelope current, GoalStepRequest request, Lazy<MachineDeviceInventory> custody)
     {
         // From 0.9.4 (FIX-159): a standing agent's goal step records, asks and dispatches nothing while the estate reports an error.
         if (ActingRefusal.BeforeActing(model, "taking a step of standing agent " + current.Id) is Problem invalid)
@@ -146,7 +147,7 @@ public sealed partial class EstateService
             return (null, StepProblem(current.Id, "refused", $"Standing agent {current.Id} is {agent.State}: {agent.Reason}. Nothing was recorded."));
         }
 
-        NextEligible.StandingRoutes routes = NextEligible.Standing(model, agent, Machine(model));
+        NextEligible.StandingRoutes routes = NextEligible.Standing(model, agent, Machine(model, custody));
         string title = EstateModel.BodyString(current, "title") ?? current.Id;
         if (routes.Failure is NextEligible.AttentionRoute failure)
         {
@@ -179,7 +180,7 @@ public sealed partial class EstateService
             // A request is an occurrence of its own, keyed by its time and requester, routed and gated as every due one.
             StandingAgents.Occurrence asked = StandingAgents.Request(model.Chain(current)[0], trigger, request.By, DateTimeOffset.FromUnixTimeSeconds(SessionNow().ToUnixTimeSeconds()));
             StandingAgents.Agent with = StandingAgents.With(agent, asked);
-            routes = NextEligible.Standing(model, with, Machine(model));
+            routes = NextEligible.Standing(model, with, Machine(model, custody));
             agent = with;
             NextEligible.OccurrenceRoute? found = routes.Occurrences.FirstOrDefault(o => o.Occurrence.Occurrence.Key == asked.Key);
             chosenState = found?.Occurrence ?? with.Occurrences.FirstOrDefault(o => o.Occurrence.Key == asked.Key);

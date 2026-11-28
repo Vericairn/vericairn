@@ -919,7 +919,7 @@ reuse; the worker does not silently convert them. This live qualification is lim
 
 The worker contract, `vericairn.worker/1` (the estate's `design/goals.md` § 7), carries one assignment with a coding agent
 toward its work order's exit question. It lives in the runtime; the launchers that start a harness (contract
-`vericairn.launcher.agent/1`, `IAgentLauncher`) and the workspaces it works in (contract `vericairn.workspace/1`,
+`vericairn.launcher.agent/1`, `IAgentLauncher`) and the workspaces it works in (contract `vericairn.workspace/2`,
 `IWorkspaceProvider`) are providers the host registers, listed as the release providers are: `vericairn worker
 launchers` lists the launchers, and `vericairn release providers` lists them with every other implementation. The
 Software Domain Pack ships three launchers and the Git workspace provider (whose historical id remains `git-worktree`):
@@ -929,6 +929,10 @@ Software Domain Pack ships three launchers and the Git workspace provider (whose
 | `claude-code` | `claude -p "/goal <condition>" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's MCP configuration> --strict-mcp-config --setting-sources "" --settings '{"hooks":{},"enabledPlugins":{}}' --tools Bash,Read,Write,Edit,Glob,Grep,TaskOutput,TaskStop,EndConversation`, in the workspace, with a fresh configuration directory and only its approved login imported. From 0.9.4 a run whose brief permits retrieval adds `WebFetch,WebSearch` to `--tools` and allows exactly those two in `--settings` (RUN-04). It watches provisional message tokens and settles tokens from the stream's complete final result. |
 | `codex` | `codex exec --json --cd <canonical workspace> --sandbox workspace-write -c 'mcp_servers={vericairn={...}}' -c 'projects={"<canonical workspace>"={trust_level="untrusted"}}' -c 'sandbox_workspace_write={writable_roots=["<canonical workspace>/.git"]}' --ignore-rules <qualified feature overrides> "/goal <condition>"`, with a fresh configuration home. Before a run is recorded, `codex features list` must show `goals` enabled. Before launch, an effective `codex mcp list --json` probe must match exactly the approved server and transport. It adds up the input and output tokens of each completed turn. |
 | `generic` | Describes the command its `command` setting names, then the arguments its `arguments` setting names (a JSON array) with `{condition}`, `{brief}`, `{mcp-config}` and `{workspace}` replaced. Worker dispatch remains refused because the generic launcher has no complete inventory qualification. |
+
+From 0.9.5, launch requires `vericairn.workspace/2` and its `PrepareClean` operation. A provider implementing
+`vericairn.workspace/1` can still prepare a workspace without launching a harness. Upgrade the provider to the
+clean-workspace contract or select the built-in Git workspace provider to launch.
 
 The condition is the work order's exit question, with the assignment's review criteria and an attempt and its result
 recorded through the MCP tools as its checks, and the brief's prohibited effects, the goal's constraints and only the
@@ -1121,7 +1125,11 @@ described below.
 operating-system user. Before launch the worker inventories Vericairn device keys accessible to that user. It refuses
 when custody lets the agent sign for a person without presence, including on keys held here for another estate. An
 unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
-this check. A key that still exists can sign records with earlier dates. The refusal names the devices and their custody.
+this check. A key that still exists can sign records with earlier dates. The refusal names the devices, their custody
+and the discovered file paths. The worker checks the active and default homes, homes registered on first writable
+runtime use and homes within or linked into the user profile. For an external home first used on an older release,
+open an estate once for writable runtime use there to register it. If the worker names an unreadable store, restore
+read access to it or use an operating-system account whose custody stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
 
@@ -1133,6 +1141,23 @@ records a cancellation before dispatch and charges no run usage.
 For a bound run, first create a device with `vericairn devices create --purpose run` for its agent and admit the device
 on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. Brief and triage
 runs require that binding. Estate-reach runs can still use ordinary agent signing, which carries unknown session exposure.
+
+Records from before the exposure upgrade can have unknown outside-derived provenance. When a signed record lacks
+an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
+worker counts it as a read. A step that reads it cannot route to a live session. Assign the step to a person, or use
+a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
+repository commits. Cutting the earlier records themselves awaits GOAL-15.
+
+A reading run stays open for exposure until a supervised settlement with an observed exit or a presence-signed
+reconciliation. The settlement must use the worker's signing device from the intent. A terminal revision from the
+run principal or signed by a listed device leaves the interval open. The same applies to ordinary terminal revisions
+from older builds without an exit witness. After confirming that the harness exited, a person can revise the current
+operation from an unlisted device with verified presence, such as a Mac Secure Enclave device. Keep the existing terminal status and subject, and add a `reconciliation`
+explaining how the end was confirmed. Use `records new operation --by <person> --body <file> --subject <subject>
+--supersedes <current-revision>` with the updated body and the operation's original subject reference.
+
+If a record write reports an unavailable exposure receipt, it gives the record identity. Restore writable, undamaged
+exposure-write state in the runtime home before retrying.
 
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's

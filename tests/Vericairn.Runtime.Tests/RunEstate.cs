@@ -117,6 +117,14 @@ internal sealed class RunEstate : IDisposable
         };
     }
 
+    /// <summary>Runs a fixture action while the given keys are absent from the worker's home.</summary>
+    public static T WithFixtureKeysOffWorker<T>(Func<T> run, params string[] ids)
+    {
+        Action restore = WithholdFixtureKeys(ids);
+        try { return run(); }
+        finally { restore(); }
+    }
+
     /// <summary>Starts a run through a launcher with the stand-in in a scenario.</summary>
     public RunResponse Start(string launcher, string scenario, string report, long? wallMinutes = null, IReadOnlyDictionary<string, string>? settings = null, string? by = null, string? branch = null)
     {

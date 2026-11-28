@@ -7,6 +7,7 @@ using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -56,6 +57,85 @@ public sealed class MachineDeviceInventoryTests
         {
             MachineDeviceInventory.Profile.Value = null;
         }
+    }
+
+    [Fact]
+    public void CustodyDiscoveryFindsLinkedHomesAndRegistersExternalHomesAtFirstUse()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string profile = Path.Combine(run.Scratch, "profile");
+        string registry = Path.Combine(run.Scratch, "registry");
+        string outside = Path.Combine(run.Scratch, "other-volume", "vericairn-home");
+        string linked = Path.Combine(run.Scratch, "elsewhere", "linked-home");
+        string inside = Path.Combine(profile, "work", "old-home");
+        Directory.CreateDirectory(profile);
+        string external = Ulid.NewUlid().Value, link = Ulid.NewUlid().Value, visible = Ulid.NewUlid().Value;
+        new FileKeyStore(outside).Create(external);
+        new FileKeyStore(linked).Create(link);
+        new FileKeyStore(inside).Create(visible);
+        WorkspaceCleanupTests.DirectoryLink(Path.Combine(profile, "vericairn"), linked);
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(profile, registry, null, () => new([], []));
+        try
+        {
+            var inventory = MachineDeviceInventory.Read();
+            Assert.DoesNotContain(external, inventory.Held);
+            Assert.Contains(link, inventory.Held);
+            Assert.Contains(visible, inventory.Held);
+
+            // The external home already has a key. Merely opening an estate for use there remembers
+            // the home on this machine without creating or rotating a device.
+            using (EstateSession.Open(run.Estate.Root, readOnly: false, outside)) { }
+            inventory.Refresh();
+            Assert.Contains(external, inventory.Held);
+
+            var refusals = inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId);
+            Assert.Contains(refusals, refusal => refusal.Device == external && refusal.Reason.Contains(outside, StringComparison.Ordinal));
+            Assert.Contains(refusals, refusal => refusal.Device == link && refusal.Reason.Contains(linked, StringComparison.Ordinal));
+            Assert.DoesNotContain(refusals, refusal => refusal.Device == "unknown");
+        }
+        finally { MachineDeviceInventory.SourceOverride.Value = previous; }
+    }
+
+    [Fact]
+    public void AProfileWalkStopsAtItsBoundAndExplainsTheRefusal()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string profile = Path.Combine(run.Scratch, "big-profile");
+        for (int i = 0; i < 200; i++)
+            for (int j = 0; j < 100; j++)
+                Directory.CreateDirectory(Path.Combine(profile, "directory-" + i, "child-" + j));
+
+        var previous = MachineDeviceInventory.Profile.Value;
+        MachineDeviceInventory.Profile.Value = profile;
+        try
+        {
+            MachineDeviceInventory inventory = MachineDeviceInventory.Read();
+            Assert.Contains(inventory.Refusals(run.Estate.Load(), run.Estate.BuilderId),
+                refusal => refusal.Device == "unknown" && refusal.Reason.Contains(profile, StringComparison.Ordinal)
+                    && refusal.Reason.Contains("discovery exceeded", StringComparison.Ordinal));
+        }
+        finally { MachineDeviceInventory.Profile.Value = previous; }
+    }
+
+    [Fact]
+    public void ALaunchUsesOneNativeSnapshotUntilItsFinalCustodyCheck()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var previous = MachineDeviceInventory.NativeSource.Value;
+        int reads = 0;
+        MachineDeviceInventory.NativeSource.Value = () => { reads++; return new([], []); };
+        int readsAtDispatch = 0;
+        HookedLauncher.Install(run, command: () => readsAtDispatch = reads);
+        try
+        {
+            RunResponse response = run.Start("claude-code", "claude", run.Report("one-custody-snapshot"));
+            Assert.True(response.Ok, response.Message);
+            run.Settled(response.Run);
+            Assert.Equal(1, readsAtDispatch);
+            Assert.Equal(2, reads);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previous; }
     }
 
     [Theory]
@@ -173,6 +253,51 @@ public sealed class MachineDeviceInventoryTests
         }, knownBus: true);
         Assert.Equal(new[] { unlocked, locked }.Order(StringComparer.Ordinal), inventory.Keys.Select(key => key.Device).Order(StringComparer.Ordinal));
         Assert.Empty(inventory.Unavailable);
+    }
+
+    [Theory]
+    [InlineData(0, "([unexpected], [unexpected])")]
+    [InlineData(1, "org.freedesktop.DBus.Error.AccessDenied")]
+    public void BrokenOrInaccessibleSecretServiceMetadataRefusesLaunch(int code, string response)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var previous = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => LinuxDeviceInventory.Inspect((_, _, _) => (code, response), knownBus: true);
+        try
+        {
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
+                .Prepare(Request(run), null, out var admitted, out _);
+            Assert.Null(admitted);
+            Assert.Contains("linux-secret-service", refused?.Problem?.Message, StringComparison.Ordinal);
+            Assert.Contains("gdbus", refused?.Problem?.Message, StringComparison.Ordinal);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previous; }
+    }
+
+    [Fact]
+    public void CngReadsOnlyDeviceNamesAndRefusesAnUnreadableProvider()
+    {
+        string software = Ulid.NewUlid().Value, hardware = Ulid.NewUlid().Value;
+        NativeDeviceInventory Probe(bool readable) => WindowsDeviceInventory.Inspect(["Software", "Hardware"], provider => provider == "Software"
+            ? (true, [WindowsDeviceInventory.DeviceNamePrefix + software, "unrelated-" + hardware, WindowsDeviceInventory.DeviceNamePrefix + "malformed"])
+            : (readable, [WindowsDeviceInventory.DeviceNamePrefix + hardware, WindowsDeviceInventory.DeviceNamePrefix + software]));
+        Assert.Equal(new[] { software, hardware }.Order(StringComparer.Ordinal), Probe(true).Keys.Select(key => key.Device).Order(StringComparer.Ordinal));
+        Assert.Empty(Probe(true).Unavailable);
+
+        using var run = new RunEstate(recordFormat: 3);
+        var previous = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => Probe(false);
+        try
+        {
+            MachineDeviceInventory.Remember(software, person: false, presence: false, "windows-cng");
+            MachineDeviceInventory.Remember(hardware, person: false, presence: false, "windows-cng");
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
+                .Prepare(Request(run), null, out var admitted, out _);
+            Assert.Null(admitted);
+            Assert.Contains("windows-cng provider 'Hardware'", refused?.Problem?.Message, StringComparison.Ordinal);
+            Assert.Contains("Restore read access", refused?.Problem?.Message, StringComparison.Ordinal);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previous; }
     }
 
     [Fact]

@@ -75,6 +75,9 @@ public sealed record DaemonOptions
 
     /// <summary>How soon after starting the daemon first reads declared security reports, so a daemon that was not running catches up.</summary>
     internal TimeSpan SecurityReportsFirstRead { get; init; } = TimeSpan.FromSeconds(30);
+
+    // In-process hosts can run side by side with independent scratch homes in daemon tests.
+    internal Func<IDisposable>? EnterRequestScope { get; init; }
 }
 
 /// <summary>
@@ -256,8 +259,8 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             settings = RuntimeSettings.Load(directory);
             localNetwork = options.LocalNetwork ?? settings.LocalNetworkEndPoint();
-            certificates = loopback || localNetwork is not null ? new RuntimeCertificates(directory) : null;
             identity = localNetwork is null ? null : RuntimeIdentity.LoadOrCreate(directory, options.IdentityStore, options.Log);
+            certificates = loopback || localNetwork is not null ? new RuntimeCertificates(directory) : null;
         }
         catch
         {
@@ -366,13 +369,24 @@ public sealed class DaemonHost : IAsyncDisposable
         });
         WebApplication app = builder.Build();
         host.app = app;
+        if (options.EnterRequestScope is { } enterRequestScope)
+        {
+            app.Use(async (context, next) =>
+            {
+                using IDisposable scope = enterRequestScope();
+                await next(context);
+            });
+        }
         app.Use(host.HandleRequestAsync);
         // Network MCP (MCP-03) is served once its request is authenticated; it runs each tool's operation through the routes below.
         app.Use(host.Mcp.InvokeAsync);
         // Every route is reached through one group, whose filter holds a device-signed request to its device's principal once bound.
         RouteGroupBuilder routes = app.MapGroup(string.Empty);
         routes.AddEndpointFilter(new RequestScope(service, new LocalNetworkLedger(directory), host.Log, () => host.BeforeDeviceWrite?.Invoke()));
-        ApiRoutes.Map(routes, service, () => _ = Task.Run(host.StopAsync));
+        string serverObserverFallback = Guid.NewGuid().ToString("N");
+        ApiRoutes.Map(routes, service, () => _ = Task.Run(host.StopAsync), () =>
+            new RevocationObserver("server", service.RevocationJournalIdentity ?? serverObserverFallback, "write-served",
+                RecordParser.FormatTimestamp(host.Time.GetUtcNow())));
         DaemonRoutes.Map(routes, host);
         EventRoutes.Map(routes, host);
         try
