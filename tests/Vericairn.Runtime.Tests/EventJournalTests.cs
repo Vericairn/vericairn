@@ -216,6 +216,41 @@ public sealed class EventJournalTests : IDisposable
     }
 
     [Fact]
+    public void RemoteDecisionFilterTurnsAnAskClosingIntoAClearingOfTheWaitingNotice()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        service.EnableEvents(directory);
+        var (subscription, problem) = service.OpenEvents(null,
+            new EventFilter(Kinds: ["ask"], Categories: ["decision-needed"]), estate.OperatorId);
+        Assert.Null(problem);
+        Assert.NotNull(subscription);
+        using var listening = subscription.Listen();
+        string body = JsonSerializer.Serialize(new
+        {
+            to = estate.OperatorId, question = "Continue?", recommendation = "Review first.",
+            consequence = "The work waits.", state = "open",
+        });
+        var ask = estate.Add("ask", estate.BuilderId, body);
+        service.DeriveEvents();
+        EventEnvelope waiting = Assert.Single(subscription.ReadForRemoteDelivery().Events);
+        Assert.Equal(("raised", "decision-needed", ask.Id), (waiting.Change, waiting.Category, waiting.Subject.Id));
+
+        string beforeClosing = subscription.Cursor;
+        var withdrawn = System.Text.Json.Nodes.JsonNode.Parse(body)!.AsObject();
+        withdrawn["state"] = "withdrawn";
+        var closing = estate.Add("ask", estate.BuilderId, withdrawn.ToJsonString(), supersedes: ask.Id);
+        service.DeriveEvents();
+
+        EventEnvelope raw = Assert.Single(service.Events(after: beforeClosing, filter: new EventFilter(Kinds: ["ask"]),
+            principal: estate.OperatorId).Events);
+        Assert.Equal(("changed", null, closing.Id), (raw.Change, raw.Category, raw.Subject.Id));
+        EventEnvelope clearing = Assert.Single(subscription.ReadForRemoteDelivery().Events);
+        Assert.Equal(("cleared", "decision-needed", ask.Id), (clearing.Change, clearing.Category, clearing.Subject.Id));
+        Assert.Equal(RemoteNoticeIdentity.Of(waiting), RemoteNoticeIdentity.Of(clearing));
+    }
+
+    [Fact]
     public void TheFirstPassObservesSilentlyAndARegistrationRaisesItsPrincipalsItemsOnce()
     {
         using var estate = new TestEstate(3);

@@ -109,7 +109,8 @@ up to 32 older occurrences per second. Live notices go first. Each device has it
 notices other than asks. Catch-up summarizes excess history by category and releases it from the stream.
 Open Attention to see the current state.
 Catch-up delivers the latest state for each notice and skips notices the history clears or acknowledges.
-Each notice keeps its journal identity when another notice on the same record shares its category.
+An ask or operator request and its matching Attention item use one alert and one ask slot in both live
+delivery and catch-up. Other notices on the same record keep their own journal identities.
 
 Off-network wakes are planned for `REMOTE-08`.
 

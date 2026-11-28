@@ -65,6 +65,28 @@ public sealed class RemoteCatchUpAllowanceTests
         Assert.False(device.Holding);
     }
 
+    [Fact]
+    public void CatchUpAsksLeaveAReservedSlotForALaterRead()
+    {
+        EventEnvelope[] asks = Enumerable.Range(0, 12).Select(n => Notice(n, "decision-needed", "ask")).ToArray();
+        var device = new RemoteEventDelivery(device: "returning");
+        var sent = new List<EventEnvelope>();
+        for (int second = 0; second < 4; second++)
+        {
+            sent.AddRange(device.Advance(second == 0 ? asks : [], Profile, Opened.AddSeconds(second),
+                _ => true, catchUpCount: second == 0 ? asks.Length : 0));
+        }
+
+        RemoteNotificationBacklog? overflow = device.Summary;
+        Assert.False(device.Holding);
+
+        EventEnvelope failure = Notice(12, "failed-check");
+        Assert.Equal(failure, Assert.Single(device.Advance([failure], Profile, Opened.AddSeconds(4), _ => true, catchUpCount: 1)));
+        Assert.Null(device.Summary);
+        Assert.Equal(asks.Take(11), sent);
+        Assert.Equal(1, overflow?.CatchUp?["decision-needed"]);
+    }
+
     private static EventEnvelope Notice(int n, string category, string kind = "attention")
     {
         string key = "notice-" + n;

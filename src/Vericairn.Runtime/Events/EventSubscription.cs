@@ -239,6 +239,21 @@ public sealed class EventSubscription
             if (!matcher.Matches(notice, Principal, service))
                 continue;
 
+            if (DecisionProjectionForAttention(notice) is string primary && matcher.Admits(primary))
+            {
+                // The ask or request projection already reports this decision. Attention can change just
+                // because the queue moved, so its mirror must not use another notification or ask slot.
+                if (notice.Change != "acknowledged") continue;
+
+                // Acknowledging the mirror also resolves the waiting notice for this decision.
+                notice = notice with
+                {
+                    Kind = primary,
+                    ProjectionItem = primary + "\n" + (notice.Related.Count > 0 ? notice.Related[0] : notice.Subject.Id),
+                    PredecessorKey = null,
+                };
+            }
+
             // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
             string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
             EventEnvelope envelope = EstateService.Envelope(journal, notice, Principal) with
@@ -251,6 +266,23 @@ public sealed class EventSubscription
             else if (!closesAsk) readableLiveCount++;
             delivered.Add(envelope);
         }
+    }
+
+    private static string? DecisionProjectionForAttention(JournalEntry entry)
+    {
+        if (entry is not { Kind: "attention", Category: "decision-needed", Subject.Hash: not null }) return null;
+
+        (string projection, string attentionKind) = entry.Subject.Type switch
+        {
+            "ask" => ("ask", "required-decision"),
+            "operator-request" => ("request", "operator-request"),
+            _ => (string.Empty, string.Empty),
+        };
+        if (projection.Length == 0) return null;
+        return entry.ProjectionItem is null ||
+            entry.ProjectionItem == $"attention:{entry.To}\n{attentionKind}:{entry.Subject.Type}:{entry.Subject.Id}"
+            ? projection
+            : null;
     }
 
     private EventBatch ResetAtHead()
