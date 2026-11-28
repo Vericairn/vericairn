@@ -1881,7 +1881,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // migration; a member that differs in any other way was edited, stays as it is, and the estate check keeps reporting it.
             ImmutableArray<GeneratedMemberUpgrade> regenerated = GeneratedDocumentUpgrade.Prepare(model);
             // From 0.9.4 (FIX-145): whether the release pinned before reads the estate after, decided before anything is applied.
-            bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat);
+            // A migration recorded before its manifest moved names the move this upgrade continues.
+            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
+            bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat, pending);
             UpgradeReadability readability = UpgradeReturns.Check(model, plan, EstateUpgrade.ManifestAfter(session.Manifest, plan),
                 [.. dependency is null ? Array.Empty<string>() : ["record:observation/vericairn-release"],
                  .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
@@ -1894,8 +1896,6 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             string manifestPath = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            // A migration recorded before its manifest moved names the move this upgrade continues; another release waits for it.
-            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
             if (pending is not null && (EstateModel.BodyString(pending, "toPin") != plan.ToPin || EstateModel.BodyString(pending, "release") != plan.Release.Id))
             {
                 return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
@@ -1965,7 +1965,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     EnableUpgradeWrites();
                     if (instructionRequestNeeded)
                     {
-                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending, resuming: true);
+                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending);
                         if (instruction is null) return (null, refusal);
                         (IReadOnlyList<RecordWritten> recorded, Problem? problem) = StoreTogetherLocked([instruction],
                             "Record the upgrade instruction-file review request.", null);
