@@ -103,7 +103,7 @@ public sealed class RunExposureJourneyTests
                 var routed = run.Service.ForRunMcpOperation(ticket, "POST /v1/work/attempt");
                 using (routed.Scope) routeRefusal = routed.Problem;
                 using IDisposable? binding = run.Service.ForRunMcp(ticket);
-                RecordEnvelope intent = run.Estate.Load().ById[directory.Run];
+                RecordEnvelope intent = run.Estate.Load().ById[directory.Read()!.Run];
                 string assignment = RunExposure.Text(intent.Body.GetProperty("target"), "assignment")!;
                 writeRefusal = run.Service.Attempt(new(assignment, run.Estate.BuilderId, "Fixture", "An ordinary attempt.")).Problem;
             },
