@@ -166,7 +166,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, ChecksWithBatches(model), sections), observe);
             IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
             RunExposureRow[] exposures = runs.Select(RunExposureStatus.Of).ToArray();
-            IReadOnlyList<ReadingRunsRow> reading = RunExposureStatus.ReadingRuns(runs);
+            IReadOnlyList<ReadingRunsRow> reading = RunExposureStatus.ReadingRuns(runAdmission.Origins(model));
             IReadOnlyList<ExposureStopRow> stops = RunExposureStatus.Stops(model);
             JsonObject json = MeasureStatus("status-json", () =>
             {
@@ -177,8 +177,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 result["exposureStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
                 return result;
             }, observe);
-            // Status is portable: neither the progress projection nor the run projection may read local worker state, and nothing in its
-            // canonical JSON reads the clock: a run's operator requests are delivered as of the records' own time.
+            // The attention projection is record-derived and uses the records' own time. The reading-run projection above
+            // also uses this runtime's durable supervision evidence, so an unobserved terminal revision keeps its interval open.
             json["attention"] = MeasureStatus("attention", () => JsonSerializer.SerializeToNode(RequiredAttention(model,
                 () => new ProgressResponse(string.Empty, JsonSerializer.Deserialize<JsonElement>(ProgressReport.RenderJson(model, null)), model.Findings.HasErrors),
                 includeLocalObservations: false, requestsAt: FlowStops.RecordedTime(model)), ProtocolJson.Options), observe);

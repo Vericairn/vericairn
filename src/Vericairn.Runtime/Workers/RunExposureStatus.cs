@@ -41,10 +41,9 @@ internal static class RunExposureStatus
 
     internal static string? Machine(AgentRuns.Run run) => WorkerInstallation.ValidId(run.Target("machine"));
 
-    internal static IReadOnlyList<ReadingRunsRow> ReadingRuns(IReadOnlyList<AgentRuns.Run> runs, Func<AgentRuns.Run, bool>? readHere = null) =>
-        [.. runs.Where(run => run.InFlight && (ExposureOrigins.Counted(Child(Child(run.Intent.Body, "execution"), "exposure"), "reads")
-            || Items(Child(run.Latest.Body, "signals")).Any(signal => Text(signal, "code") == "outside-read")
-            || readHere?.Invoke(run) == true))
+    internal static IReadOnlyList<ReadingRunsRow> ReadingRuns(ExposureOrigins origins, Func<AgentRuns.Run, bool>? readHere = null) =>
+        [.. origins.OpenReadingRuns(run => Items(Child(run.Latest.Body, "signals")).Any(signal => Text(signal, "code") == "outside-read")
+            || readHere?.Invoke(run) == true)
             .GroupBy(Machine, StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new ReadingRunsRow(group.Key, group.Select(run => run.Id).ToArray()))];

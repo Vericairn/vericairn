@@ -157,7 +157,7 @@ internal sealed partial class RunDispatchService(
         }
     }
 
-    // Caller holds the service gate. Canonical status uses records alone; progress also reads this worker's observations.
+    // Caller holds the service gate. The exposure interval uses durable evidence; progress also reads live worker observations.
     internal RunsResponse Runs(EstateModel model, bool includeLocalObservations = true)
     {
         string estate = session.Manifest.Estate;
@@ -260,7 +260,7 @@ internal sealed partial class RunDispatchService(
 
         return new RunsResponse(rows, ledgers)
         {
-            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(runs, includeLocalObservations
+            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(runAdmission.Origins(model), includeLocalObservations
                 ? run => ObservedMcpWrites.HasRead(WorkerOptions.OpenRunDirectory(estate, run.Id)) : null),
             ExposureStops = RunExposureStatus.Stops(model),
             ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],

@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -34,6 +36,26 @@ public sealed class RunExposureStatusTests
             Assert.Equal(machine, group.GetProperty("machine").GetString());
             Assert.Equal(admitted.Run, Assert.Single(group.GetProperty("runs").EnumerateArray()).GetString());
         }
+    }
+
+    [Fact]
+    public void ATerminalRevisionWithoutSupervisionKeepsTheReadingRunVisible()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var admitted = RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object()));
+        RecordEnvelope intent = run.Estate.Load().ById[admitted.Intent.Id];
+        JsonObject ended = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+        ended["status"] = "canceled";
+        ended["observed"] = new JsonObject { ["summary"] = "Cancellation recorded before supervision was tracked.", ["at"] = intent.At };
+        run.Estate.SetClock(intent.AtTime);
+        run.Estate.Add("operation", intent.By, ended.ToJsonString(), intent.Subject, intent.Id);
+
+        // The ledger carries the terminal revision. Both exposure surfaces still show the reading interval as open.
+        RunsResponse runs = run.Service.Runs();
+        Assert.Equal("canceled", Assert.Single(runs.Runs).Status);
+        Assert.Equal(admitted.Run, Assert.Single(Assert.Single(runs.ReadingRunsByMachine!).Runs));
+        JsonElement status = Assert.Single(run.Service.Status().Json.GetProperty("readingRunsByMachine").EnumerateArray());
+        Assert.Equal(admitted.Run, Assert.Single(status.GetProperty("runs").EnumerateArray()).GetString());
     }
 
     [Theory]
