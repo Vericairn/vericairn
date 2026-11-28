@@ -125,7 +125,7 @@ public sealed partial class RemoteViewModel
     private void InitializeDecisionCommands()
     {
         RefreshDecisionCommand = Command(() => OpenDecisionAsync(decision!.Review.Subject.Id), () => !Busy && Selected?.Current == true && decision is not null);
-        SubmitDecisionCommand = Command(SubmitDecisionAsync, CanSubmitDecision);
+        SubmitDecisionCommand = SigningCommand(SubmitDecisionAsync, CanSubmitDecision);
         ReconcileDecisionCommand = Command(ReconcileDecisionAsync, () => !Busy && Selected?.Current == true && decision?.Attempted == true);
         OpenDraftCommand = Command(() =>
         {
@@ -311,8 +311,7 @@ public sealed partial class RemoteViewModel
 
     private async Task SubmitDecisionAsync()
     {
-        if (!CanSubmitDecision() || Selected is not { Client: { } api } estate || decision is not { } original) return;
-        Busy = true;
+        if (Selected is not { Client: { } api } estate || decision is not { } original) return;
         int epoch = decisionEpoch;
         RemoteDecisionDraft retained = original;
         RemoteDecisionReview? changed = null;
@@ -338,14 +337,14 @@ public sealed partial class RemoteViewModel
                 { changed = checkedAgain; return false; }
                 return epoch == Volatile.Read(ref decisionEpoch);
             }
-            WriteOutcome outcome = await Task.Run(async () => await connections.WriteSignedAsync(estate.Connection, request, StillCurrent, prepared =>
+            WriteOutcome outcome = await WriteWithSigningStatusAsync(estate.Connection, request, StillCurrent, prepared =>
             {
                 if (!StillCurrent(prepared)) return false;
                 RemoteDecisionDraft pending = retained with { Prepared = prepared, State = "uncertain", Message = "Submission may be in flight. Reconcile the original record; never send it again." };
                 connections.SaveDecision(estate.Connection, pending);
                 retained = pending;
                 return true;
-            }).ConfigureAwait(false)).ConfigureAwait(true);
+            }).ConfigureAwait(true);
             if (!retained.Attempted && (epoch != decisionEpoch || Selected != estate)) return;
 
             // Retain a receipt before any fallible persistence or correlation read. A display failure cannot erase a write.
@@ -385,7 +384,6 @@ public sealed partial class RemoteViewModel
                 decision = retained; materialReviewed = false; decisionCurrent = changed is not null;
                 DecisionMessage = retained.Message; NotifyDecision();
             }
-            Busy = false;
         }
     }
 

@@ -18,6 +18,13 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), Keys(), PresenceKeys());
+        // Avalonia's iOS bridge does not announce live regions. Publish signing progress to VoiceOver directly.
+        RemoteApp.AnnounceSigningStatus = status =>
+        {
+            if (!UIAccessibility.IsVoiceOverRunning) return;
+            using var announcement = new NSString(status);
+            UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement, announcement);
+        };
         // Dynamic Type: the body text style's size against its default of 17 points.
         RemoteApp.TextScale = (UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Body)?.PointSize ?? 17) / 17;
         return base.CustomizeAppBuilder(builder);

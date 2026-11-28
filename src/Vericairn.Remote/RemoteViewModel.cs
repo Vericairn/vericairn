@@ -170,7 +170,7 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>Whether there is a home to return to from the pairing form.</summary>
     public bool HasEstates => Estates.Count > 0;
 
-    /// <summary>Whether a check or a pairing is in flight.</summary>
+    /// <summary>Whether a command holding Remote's shared operation lock is in flight.</summary>
     public bool Busy
     {
         get => busy;

@@ -85,7 +85,7 @@ public sealed partial class RemoteViewModel
     private void InitializeAnswerCommands()
     {
         ReadAnswersCommand = Command(ReadAnswersAsync, () => !Busy && Selected?.Current == true);
-        SignAnswersCommand = Command(SignAnswersAsync, CanSignAnswers);
+        SignAnswersCommand = SigningCommand(SignAnswersAsync, CanSignAnswers);
     }
 
     private bool CanSignAnswers() => !Busy && Selected?.Current == true && answersCurrent && AnswersReviewed && HasPresenceKey &&
@@ -138,10 +138,9 @@ public sealed partial class RemoteViewModel
 
     private async Task SignAnswersAsync()
     {
-        if (!CanSignAnswers() || Selected is not { Client: { } api } estate) return;
+        if (Selected is not { Client: { } api } estate) return;
         OperatorAnswerItem[] chosen = [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
         string principal = estate.Connection.Principal;
-        Busy = true;
         var receipts = new List<string>();
         try
         {
@@ -167,7 +166,7 @@ public sealed partial class RemoteViewModel
                 // and recommendation as shown. The runtime checks both again when it writes.
                 bool StillCurrent(RecordPrepared prepared) => PreparedMatches(prepared, request) &&
                     Unchanged(api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item);
-                WriteOutcome outcome = await Task.Run(() => connections.WriteSignedAsync(estate.Connection, request, StillCurrent, StillCurrent)).ConfigureAwait(true);
+                WriteOutcome outcome = await WriteWithSigningStatusAsync(estate.Connection, request, StillCurrent, StillCurrent).ConfigureAwait(true);
                 if (outcome.Written is { } written && outcome.Problem is null)
                 {
                     receipts.Add("Decision " + written.Id + " at " + written.Hash + " answers ask " + item.Ask.Id);
@@ -191,15 +190,14 @@ public sealed partial class RemoteViewModel
         finally
         {
             AnswerReceipts = receipts;
-            Busy = false;
             if (Selected == estate && estate.Client is not null)
             {
                 try
                 {
                     OperatorAnswerCandidatesResponse after = await api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    SetAnswerChoices(after.Ok ? after.Items : [], after.Ok);
+                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok);
                 }
-                catch (Exception exception) when (DecisionFailure(exception)) { SetAnswerChoices([], false); }
+                catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetAnswerChoices([], false); }
             }
         }
     }
