@@ -89,6 +89,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         Summary = null;
         var limitedBreakthroughs = new List<RemoteNoticeIdentity>();
         var limitedOrdinary = new List<RemoteNoticeIdentity>();
+        var catchUpOverflow = new Dictionary<string, int>(StringComparer.Ordinal);
+        int catchUpOrdinary = 0;
+        int catchUpBreakthrough = 0;
         int asks = 0;
         var pendingNotices = waiting.OrderByDescending(p => IsBreakthrough(profile, p.Key.Category))
             .ThenBy(p => IsBreakthrough(profile, p.Key.Category) ? 0 : CategoryPriority(p.Value.Envelope))
@@ -124,13 +127,23 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
                 continue;
             }
 
-            if (rate.AdmitCatchUp(profile.Recipient!, device, replay, now) is DateTimeOffset retryAt)
+            if (rate.AdmitCatchUp(profile.Recipient!, device, replay, breakthrough, ask, now, out bool summarize) is DateTimeOffset retryAt)
             {
                 WakeAt(retryAt);
                 break;
             }
             RemoveCatchUp(next);
-            Delivered(replay, ask, historical: true);
+            if (summarize)
+            {
+                string category = replay.Category!;
+                catchUpOverflow[category] = catchUpOverflow.GetValueOrDefault(category) + 1;
+                if (breakthrough) catchUpBreakthrough++;
+                else catchUpOrdinary++;
+            }
+            else
+            {
+                Delivered(replay, ask, historical: true);
+            }
         }
 
         TrimWaiting(profile);
@@ -138,8 +151,11 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             profile.Unavailable is null && AvailabilityRules.DeliverAt(profile.QuietHours, "decision-needed", now) <= now);
         int breakthroughCount = Summarize(limitedBreakthroughs, now, ref nextBreakthroughSummary, ref overflowedBreakthroughAsks,
             includeOverflow: true);
-        if (ordinary > 0 || breakthroughCount > 0)
-            Summary = new(ordinary, breakthroughCount);
+        if (ordinary > 0 || breakthroughCount > 0 || catchUpOverflow.Count > 0)
+            Summary = new(ordinary + catchUpOrdinary, breakthroughCount + catchUpBreakthrough)
+            {
+                CatchUp = catchUpOverflow.Count == 0 ? null : catchUpOverflow,
+            };
 
         return due;
 
@@ -286,7 +302,7 @@ internal sealed class RemoteNoticeRate
     private readonly Dictionary<string, List<DeliveredNotice>> people = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Person, string Key, string Id), DateTimeOffset> admittedOccurrences = [];
     private readonly Queue<(string Person, string Key, string Id)> admittedOrder = new();
-    private readonly Dictionary<(string Person, string Device), (DateTimeOffset Until, int Count)> catchUpPasses = [];
+    private readonly Dictionary<(string Person, string Device), CatchUpAllowance> catchUp = [];
 
     internal bool IsAdmitted(EventEnvelope occurrence, DateTimeOffset? admittedBy = null)
     {
@@ -299,44 +315,59 @@ internal sealed class RemoteNoticeRate
     private static (string Person, string Key, string Id) Identity(EventEnvelope occurrence)
         => (occurrence.To!, occurrence.Key, occurrence.Occurrence ?? occurrence.At);
 
-    internal DateTimeOffset? AdmitCatchUp(string person, string device, EventEnvelope occurrence, DateTimeOffset now)
+    internal DateTimeOffset? AdmitCatchUp(string person, string device, EventEnvelope occurrence, bool breakthrough, bool ask,
+        DateTimeOffset now, out bool summarize)
     {
         lock (people)
         {
+            summarize = false;
             var key = (person, device);
-            DateTimeOffset? retryAt = CatchUpRetryAt(key, now);
-            if (retryAt is null)
+            if (!catchUp.TryGetValue(key, out CatchUpAllowance? allowance))
             {
-                CountCatchUp(key, now);
-                RememberAdmission(Identity(occurrence), now);
+                foreach (var expired in catchUp.Where(p => p.Value.Expires <= now).Select(p => p.Key).ToArray())
+                    catchUp.Remove(expired);
+                catchUp.Add(key, allowance = new());
             }
-            return retryAt;
-        }
-    }
 
-    private DateTimeOffset? CatchUpRetryAt((string Person, string Device) key, DateTimeOffset now)
-    {
-        if (catchUpPasses.TryGetValue(key, out var pass) && pass.Until > now)
-            return pass.Count >= RemoteEventDelivery.CatchUpPerPass ? pass.Until : null;
-        return catchUpPasses.Count >= MaxPeople && catchUpPasses.Values.All(p => p.Until > now)
-            ? catchUpPasses.Values.Min(p => p.Until)
-            : null;
-    }
+            var identity = Identity(occurrence);
+            allowance.Deliveries.RemoveAll(notice => notice.Until <= now);
+            bool replay = allowance.Deliveries.Any(notice => notice.Identity == identity);
+            if (!replay)
+            {
+                int limit = breakthrough ? BreakthroughsPerWindow : NoticesPerWindow;
+                int spent = 0;
+                int asksSpent = 0;
+                foreach (CatchUpAdmission notice in allowance.Deliveries)
+                {
+                    if (notice.Breakthrough != breakthrough) continue;
+                    spent++;
+                    if (notice.Ask) asksSpent++;
+                }
 
-    private void CountCatchUp((string Person, string Device) key, DateTimeOffset now)
-    {
-        if (catchUpPasses.TryGetValue(key, out var pass) && pass.Until > now)
-        {
-            catchUpPasses[key] = (pass.Until, pass.Count + 1);
-            return;
-        }
+                if (spent >= limit || ask && asksSpent >= limit - 1)
+                {
+                    summarize = true;
+                    return null;
+                }
+            }
 
-        if (catchUpPasses.Count >= MaxPeople)
-        {
-            foreach (var expired in catchUpPasses.Where(p => p.Value.Until <= now).Select(p => p.Key).ToArray())
-                catchUpPasses.Remove(expired);
+            if (allowance.PassUntil <= now)
+            {
+                allowance.PassUntil = now + RemoteEventDelivery.CatchUpGap;
+                allowance.PassCount = 0;
+            }
+            if (allowance.PassCount >= RemoteEventDelivery.CatchUpPerPass)
+                return allowance.PassUntil;
+
+            allowance.PassCount++;
+            if (!replay)
+            {
+                allowance.Expires = now + Window;
+                allowance.Deliveries.Add(new(identity, breakthrough, ask, allowance.Expires));
+            }
+            RememberAdmission(identity, now);
+            return null;
         }
-        catchUpPasses[key] = (now + RemoteEventDelivery.CatchUpGap, 1);
     }
 
     internal bool HasDeliveredState(string person, RemoteNoticeIdentity subject, DateTimeOffset now)
@@ -408,6 +439,16 @@ internal sealed class RemoteNoticeRate
         if (admittedOrder.Count > EventJournal.DefaultCapacity)
             admittedOccurrences.Remove(admittedOrder.Dequeue());
     }
+
+    private sealed class CatchUpAllowance
+    {
+        internal List<CatchUpAdmission> Deliveries { get; } = [];
+        internal DateTimeOffset Expires { get; set; }
+        internal DateTimeOffset PassUntil { get; set; }
+        internal int PassCount { get; set; }
+    }
+
+    private sealed record CatchUpAdmission((string Person, string Key, string Id) Identity, bool Breakthrough, bool Ask, DateTimeOffset Until);
 
     private sealed record DeliveredNotice(RemoteNoticeIdentity Subject, bool Breakthrough, bool Ask, DateTimeOffset Until);
 }

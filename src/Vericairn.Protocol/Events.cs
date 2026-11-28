@@ -107,10 +107,15 @@ public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null,
     public RemoteNotificationBacklog? NotificationBacklog { get; init; }
 }
 
-/// <summary>Counts of readable notifications waiting at the Remote delivery rate limits.</summary>
-/// <param name="Ordinary">Ordinary notifications waiting.</param>
-/// <param name="Breakthrough">Breakthrough notifications waiting.</param>
-public sealed record RemoteNotificationBacklog(int Ordinary, int Breakthrough);
+/// <summary>Counts of readable notifications held or summarized at the Remote delivery limits.</summary>
+/// <param name="Ordinary">Ordinary notifications held or summarized.</param>
+/// <param name="Breakthrough">Breakthrough notifications held or summarized.</param>
+public sealed record RemoteNotificationBacklog(int Ordinary, int Breakthrough)
+{
+    /// <summary>Counts by category of catch-up notices included in the totals and released from the stream.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, int>? CatchUp { get; init; }
+}
 
 /// <summary>The vocabulary of the event envelope and its filters.</summary>
 public static class EventVocabulary
