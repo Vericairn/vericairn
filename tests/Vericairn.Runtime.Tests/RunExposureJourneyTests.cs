@@ -520,6 +520,16 @@ public sealed class RunExposureJourneyTests
             Assert.Equal(listedChecks, listedStore.Reasons.Count);
             EstateModel model = run.Service.Session.Load();
             Assert.Equal(external, Assert.Single(model.ById[written.Id].Signatures).Device);
+            JsonElement limitations = model.ById[written.Id].Body.GetProperty("limitations");
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "An unconfined agent runs as the same user and can alter the tracking record in the run's state.json.",
+                StringComparison.Ordinal));
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
+                StringComparison.Ordinal));
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "A state file from before RUN-06 has no start time, so only the process ID is matched.",
+                StringComparison.Ordinal));
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.All(ids, id => Assert.False(origins.IsOpenReadingRun(id)));
             Assert.Empty(run.Service.RunReconcile(new()).Runs);

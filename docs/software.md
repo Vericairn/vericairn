@@ -1162,10 +1162,13 @@ from intent.
 
 An unconfined run stays open after settlement. For a reading run, signatures from its listed devices count as outside-derived
 during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
-recorded exit observation and the result of the runtime's process liveness check. The runtime checks on this machine
-that the worker's recorded processes are gone, matching process identities and start times. A worker's own settlement
-and a settlement from before RUN-06 are eligible when the runtime can observe that those processes are gone.
-A process that escaped the worker's tracking is outside this check.
+recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
+that the worker's recorded processes are gone. It compares process identities and start times when the state file
+records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched,
+with a launch-time window to check for reuse. A settlement is eligible regardless of who wrote it if the runtime
+can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
+tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
+or a process that escaped the worker's tracking is outside that protection.
 
 Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
 presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
@@ -1174,12 +1177,12 @@ person. The signed observation pins each exact settlement and closes those runs 
 that lists the signing device pins the earlier reconciliation when its runtime has seen it. Readers without
 that pin or trustworthy write order treat the two records as possibly overlapping.
 
-From a paired connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as the
-paired principal. Use `vericairn --json run reconcile --settled --connection <id>` to prepare the exact observation
-for that connection's presence device. The output includes the record, hash and plan for the paired device to review,
-sign and submit to `POST /v1/records/signed` with its own request key. An SDK client can perform this sequence with
-`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. Android phones qualify with verified key attestation. iOS
-reports presence as declared, which the runtime refuses for reconciliation.
+From a paired CLI connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as
+the paired principal. A CLI connection's device has declared presence and cannot sign a reconciliation batch.
+For 0.9.5, use a separately enrolled presence device that no open run lists and sign through the SDK's
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can sign once REMOTE-13 pairs it
+with verified presence. Reading runs stay open until a batch can be signed from one of those devices or the runs
+are reconciled individually.
 
 To reconcile a run outside the batch, confirm that its harness ended, then revise the operation from a verified
 presence device unlisted by every open unconfined run. Explain how you confirmed the end in `reconciliation`.
