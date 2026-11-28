@@ -371,7 +371,7 @@ public partial interface IEstateApi
 
     /// <summary>The cancellable counterpart of <see cref="RunReconcile"/>.</summary>
     Task<RunReconcileResponse> RunReconcileAsync(RunReconcileRequest request, CancellationToken cancellationToken = default) =>
-        ClientOperation.RunSynchronousAsync(nameof(RunReconcile), () => RunReconcile(request), request.Settlements is not null,
+        ClientOperation.RunSynchronousAsync(nameof(RunReconcile), () => RunReconcile(request), request is { Settlements: not null, PresenceDevice: null },
             this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="RunSettle"/>; cancellation does not undo a recorded settlement.</summary>

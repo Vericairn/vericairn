@@ -760,7 +760,7 @@ public static class OpenApiDocument
             {
                 "/v1/runs/prepare" => "RunResponse: status prepared and the workspace's location on the runtime's machine, with no operation and no cap; a problem inside when it was refused.",
                 "/v1/runs" => "RunResponse: what was recorded and launched; a problem inside when nothing was launched.",
-                "/v1/runs/reconcile" => "RunReconcileResponse: the open settled reading runs and their observations, or the single record that reconciles the exact preview.",
+                "/v1/runs/reconcile" => "RunReconcileResponse: the open settled reading runs and their observations, or the prepared or written record that reconciles the exact preview.",
                 "/v1/runs/{id}/settle" => "RunSettleResponse: the recorded settlement, or a problem explaining why recovery was refused or remains unresolved.",
                 _ => "RunStopResponse: the stop's facts as observed; a problem inside when no stop was asked.",
             } };
@@ -964,10 +964,11 @@ public static class OpenApiDocument
         actReceipt["properties"]!["record"] = Object(("path", "string"), ("id", "string"), ("hash", "string"));
         JsonObject actResponse = Object(("act", "string"), ("written", "array"), ("ok", "boolean"), ("problem", "object"));
         actResponse["properties"]!["written"]!["items"] = SchemaReference("OperatorActReceipt");
-        JsonObject reconcileRequest = Object(("by", "string"), ("settlements", "array"));
+        JsonObject reconcileRequest = Object(("by", "string"), ("settlements", "array"), ("presenceDevice", "string"));
         reconcileRequest["properties"]!["settlements"]!["items"] = new JsonObject { ["type"] = "string" };
         JsonObject reconcileResponse = Object(("by", "string"), ("runs", "array"), ("written", "object"), ("problem", "object"), ("ok", "boolean"));
         reconcileResponse["properties"]!["runs"]!["items"] = SchemaReference("RunReconcileItem");
+        reconcileResponse["properties"]!["prepared"] = SchemaReference("RecordPrepared");
 
 
         JsonObject requestWrite = Object(("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("expected", "string"));

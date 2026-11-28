@@ -891,7 +891,11 @@ public sealed record RunSettleResponse(string Run, string Status, string Message
 /// <summary>List settled open reading runs, or reconcile the complete list at its exact settlement pins.</summary>
 /// <param name="By">The person acting, or the root operator when omitted.</param>
 /// <param name="Settlements">Omit to preview. To reconcile, supply every exact settlement pin from that preview.</param>
-public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string>? Settlements = null);
+public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string>? Settlements = null)
+{
+    /// <summary>On a device-authenticated connection, prepare the pinned observation for this verified presence device.</summary>
+    public string? PresenceDevice { get; init; }
+}
 
 /// <summary>A settled run with an open reading interval and its recorded exit observation.</summary>
 /// <param name="Run">The run's original id.</param>
@@ -912,7 +916,10 @@ public sealed record RunReconcileItem(string Run, string Status, string Settleme
 /// <param name="Problem">The reason the request was refused or could not finish.</param>
 public sealed record RunReconcileResponse(string? By, IReadOnlyList<RunReconcileItem> Runs, RecordWritten? Written = null, Problem? Problem = null)
 {
-    /// <summary>Whether the requested preview or write completed.</summary>
+    /// <summary>The exact observation a paired presence device can sign through the signed-record route.</summary>
+    public RecordPrepared? Prepared { get; init; }
+
+    /// <summary>Whether the requested preview, preparation or write completed.</summary>
     public bool Ok => Problem is null;
 }
 

@@ -93,6 +93,13 @@ public sealed partial class EstateService
             if (string.IsNullOrEmpty(request.Signature) || !RecordSigning.Verify(key, RecordSigning.Digest(plan.Hash), request.Signature))
                 return Refuse($"The signature does not verify with device {signer}'s key over the prepared record; nothing was written.");
 
+            if (plan.ReconciliationDevice is string presenceDevice)
+            {
+                if (!string.Equals(signer, presenceDevice, StringComparison.Ordinal))
+                    return WriteOutcome.Fail(ReconciliationDeviceProblem());
+                return StoreReconciliationLocked(plan.Draft, model, new PresignedSigner(signer, plan.Hash, request.Signature));
+            }
+
             // The basis a decision states is observed again: the repository may have moved while the person reviewed and signed.
             if (DecisionBasisRefusal(plan.Draft) is string basis) return Refuse(basis + " Nothing was written.");
 
@@ -103,5 +110,5 @@ public sealed partial class EstateService
 
     private static RecordPrepareResponse Unprepared(string code, string message) => new(false, Problem: new Problem(code, message, []));
 
-    private sealed record PreparedRecord(string Device, RecordDraft Draft, string Hash, DateTimeOffset ExpiresAt);
+    private sealed record PreparedRecord(string Device, RecordDraft Draft, string Hash, DateTimeOffset ExpiresAt, string? ReconciliationDevice);
 }

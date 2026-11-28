@@ -192,7 +192,7 @@ public sealed partial class EstateService
     /// Prepares a draft whose id and time are fixed for a device's signature: the authoring checks every write runs, with no
     /// signature, and the plan kept for that device alone until it lapses. Writes nothing. Caller holds the gate.
     /// </summary>
-    private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now)
+    private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now, string? reconciliationDevice = null)
     {
         draft = draft with { Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
         if (IsPolicyWrite(draft) || IsDutyEvidence(draft, model))
@@ -256,7 +256,7 @@ public sealed partial class EstateService
 
         string plan = Ulid.NewUlid(now).Value;
         DateTimeOffset expires = now + PreparedLifetime;
-        preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires);
+        preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires, reconciliationDevice);
         using JsonDocument unsigned = JsonDocument.Parse(record.Bytes);
         return (new RecordPrepared(plan, record.Envelope.Id, record.Envelope.At, record.Envelope.ComputedHash, RecordParser.FormatTimestamp(expires), unsigned.RootElement.Clone()), null);
     }
