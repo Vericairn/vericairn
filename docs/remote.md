@@ -338,7 +338,9 @@ your own Apple signing; Remote is not distributed through the App Store or Googl
 - No real-device qualification is recorded; simulator and CI builds prove neither, including the presence prompt on iPhone and
   Android.
 - Pair on the runtime's local network. With a relay configured, Remote tries that local address first and uses the
-  relay when the direct network path is unavailable. The path appears beside the connection state on Home and Nodes.
-  Remote checks for a replacement ticket over its authenticated connection within an hour of expiry. If the ticket expires
-  while the phone is disconnected, return to the runtime's local network to renew it.
+  relay when that address does not reach the paired runtime. The path Remote's client takes appears beside the connection state
+  on Home and Nodes. A successful check over either authenticated path renews a 24-hour ticket once eight hours have passed since
+  issue. If the ticket expires while the phone is disconnected, return to the runtime's local network to renew it.
+- A device paired without the relay profile must pair again on the runtime's local network to use the relay. Revocation closes
+  the device's relay path. A revoked device away from the runtime's local network sees **unavailable**.
 - The shared libraries are not trim-safe yet, so the phone apps trim only the platform's own assemblies.

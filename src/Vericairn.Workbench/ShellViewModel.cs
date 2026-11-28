@@ -276,7 +276,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// <summary>Whether this session can use Workbench's machine-local runtime controls.</summary>
     public bool CanManageRuntime => connection is not PairedEstateConnection;
 
-    internal bool RelayRefreshDue => connection is PairedEstateConnection paired && paired.Connection.RelayRefreshDue(DateTimeOffset.UtcNow);
+    internal bool RelayRefreshDue => connection is PairedEstateConnection paired && paired.Connection.RelayRefreshDue(pairedConnections.Clock.GetUtcNow());
 
     /// <summary>Where the daemon serves.</summary>
     public string RuntimeWhere => connection?.Where ?? string.Empty;

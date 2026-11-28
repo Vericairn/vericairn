@@ -210,6 +210,8 @@ public sealed partial class RemoteViewModel : Observable
 
     private string ConnectionWithPath => connectionPath is null ? ConnectionLabel : $"{ConnectionLabel} · {connectionPath}";
 
+    internal bool RelayRefreshDue => Selected?.Connection.RelayRefreshDue(clock.GetUtcNow()) == true;
+
     /// <summary>Attention, most urgent first, as the runtime's status derives it.</summary>
     public IReadOnlyList<AttentionItem> Attention { get => attention; private set { if (Set(ref attention, value)) Raise(nameof(AttentionEmpty)); } }
 

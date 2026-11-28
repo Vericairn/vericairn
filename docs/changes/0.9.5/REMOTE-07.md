@@ -6,22 +6,28 @@
 
 > From 0.9.5 (REMOTE-07), pairing takes place on the local network. A runtime with an active relay registration gives a
 > device permitted the relay profile its first ticket, relay address and URL. A paired client tries the runtime's local-network
-> address first, then the relay if the direct network path is unavailable. The client's check renews the ticket over the
-> authenticated connection when expiry is within an hour. Remote, Workbench and `connections list` show the path beside the
-> connection state. On Workbench's opening screen, choose a connection already paired on this machine to reach its estate.
+> address first, then the relay if that address does not reach the paired runtime. A successful check over either authenticated
+> path renews a 24-hour ticket once eight hours have passed since issue. A device paired without the relay profile must pair again
+> on the local network to use the relay. When revocation closes a device's relay path, the device sees `unavailable` away from
+> the runtime's local network. Remote and Workbench show the path their paired client takes beside the connection state.
+> `connections list` shows the path of its check. On Workbench's opening screen, choose a connection already paired on this
+> machine to reach its estate.
 
 ## docs/limitations-and-platforms.md
 
 ### In the platform summary, after the paragraph ending "they ship in no release artifact"
 
-> Remote's paired connection may use a relay from 0.9.5 (REMOTE-07). A relay path that cannot reach its runtime is unavailable;
-> a prior view may still be shown with its cached time. Initial pairing and recovery after the last ticket expires require the
-> runtime's local network. Headless tests and mobile builds establish separate evidence from a run on a phone.
+> Remote's paired connection may use a relay from 0.9.5 (REMOTE-07). A relay path that cannot reach its paired runtime is
+> unavailable. A prior view may still be shown with its cached time. Initial pairing and recovery after the last ticket expires
+> require the runtime's local network. Headless tests and mobile builds establish separate evidence from a run on a phone.
 
 ## docs/api-v1.md
 
 ### In "Pairing and connections on the command line", after the paragraph beginning "Connections are kept"
 
 > From 0.9.5 (REMOTE-07), paired connection checks try the direct path first and may fall back to the relay. `connections list`
-> shows the path beside the state, and its JSON output gives `path` as `direct` or `relayed` when known. An unreachable runtime
-> on the relay path is `unavailable`. The local-network authorization rules apply to relayed requests.
+> shows the path beside the state, and its JSON output gives `path` as `direct` or `relayed` when known. A relay check is
+> `unavailable` when it cannot authenticate the paired runtime. Only an authenticated refusal from that runtime is `denied`.
+> A refusal sent by an older runtime before it proves its identity appears as `unavailable`. The local-network authorization
+> rules apply to relayed requests. A paired SDK client's `Transport` reports `direct` or `relayed` once it has selected a path.
+> When opening a relay stream, an existing SDK client can use a newer ticket kept by a connection check.

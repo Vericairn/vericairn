@@ -19,8 +19,9 @@ public partial class MainWindow : Window
 {
     private readonly ShellViewModel shell;
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
-    private readonly DispatcherTimer ticketTimer = new() { Interval = TimeSpan.FromMinutes(15) };
     private readonly DispatcherTimer updatesTimer = new() { Interval = TimeSpan.FromHours(1) };
+
+    internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
 
     /// <summary>The shell over the production connection and runtime manager.</summary>
     public MainWindow() : this(new ShellViewModel(root => new DaemonConnection(root), new CliRuntimeManager(), new Preferences()))
@@ -45,16 +46,16 @@ public partial class MainWindow : Window
         ApplyLayout();
         Closing += OnClosing;
         progressTimer.Tick += (_, _) => _ = shell.RefreshProgressAsync();
-        ticketTimer.Tick += (sender, args) => { if (shell.RelayRefreshDue) _ = shell.RefreshAsync(); };
+        TicketTimer.Tick += (_, _) => { if (shell.RelayRefreshDue) _ = shell.RefreshAsync(); };
         updatesTimer.Tick += async (_, _) => await shell.RefreshUpdatesAsync().ConfigureAwait(true);
         Opened += async (_, _) =>
         {
             progressTimer.Start();
             updatesTimer.Start();
-            ticketTimer.Start();
+            TicketTimer.Start();
             await shell.RefreshUpdatesAsync().ConfigureAwait(true);
         };
-        Closed += (_, _) => { progressTimer.Stop(); ticketTimer.Stop(); updatesTimer.Stop(); shell.Dispose(); };
+        Closed += (_, _) => { progressTimer.Stop(); TicketTimer.Stop(); updatesTimer.Stop(); shell.Dispose(); };
     }
 
     /// <summary>The view model.</summary>

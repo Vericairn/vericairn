@@ -40,14 +40,6 @@ public partial class RemoteApp : Application
             ApplyTextScale(Resources, TextScale);
             var model = new RemoteViewModel(connections);
             var view = new RemoteView { DataContext = model };
-            var ticketCheck = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
-            ticketCheck.Tick += async (_, _) =>
-            {
-                if (model.Selected?.Connection.RelayRefreshDue(DateTimeOffset.UtcNow) == true)
-                    await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true);
-            };
-            view.AttachedToVisualTree += (_, _) => ticketCheck.Start();
-            view.DetachedFromVisualTree += (_, _) => ticketCheck.Stop();
             single.MainView = view;
             // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
             if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
