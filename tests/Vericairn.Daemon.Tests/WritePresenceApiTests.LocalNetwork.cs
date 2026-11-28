@@ -11,6 +11,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
 
@@ -30,6 +31,27 @@ public sealed partial class WritePresenceApiTests
         using var desktop = new WritePresenceSigner(fixture.Estate, fixture.Api, "desktop", charterPresence: null);
 
         await AssertLocalNetworkRefusal(fixture.Estate, fixture.Api, phone, desktop, path, request, status);
+    }
+
+    [Fact]
+    public async Task TheSdkReceivesTheStructuredRefusalForADirectLocalNetworkAcceptance()
+    {
+        using var fixture = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords step = fixture.Add("READY-1");
+        RecordEnvelope ask = OperatorAnswerTests.Ask(fixture, "Continue?", "Continue with the reviewed work.");
+        (_, object request, _, _) = Draft(fixture, step, ask, "record-acceptance");
+        using var phone = new WritePresenceSigner(fixture.Estate, fixture.Api, "none", charterPresence: null, holdKey: false);
+        using var desktop = new WritePresenceSigner(fixture.Estate, fixture.Api, "desktop", charterPresence: null);
+        var requesting = new AuthenticatedDevice(phone.Device, fixture.Estate.OperatorId, phone.PublicKey, LocalNetwork: true);
+        using HttpClient http = Client(fixture.Estate, fixture.Api, requesting);
+        using var sdk = new VericairnClient(http);
+        int before = fixture.Estate.Load().Records.Count;
+
+        WriteOutcome refused = await sdk.NewRecordAsync(Assert.IsType<NewRecordRequest>(request), TestContext.Current.CancellationToken);
+
+        Assert.Equal("presence-required", refused.Problem?.Code);
+        Assert.Null(refused.Written);
+        Assert.Equal(before, fixture.Estate.Load().Records.Count);
     }
 
     [Fact]

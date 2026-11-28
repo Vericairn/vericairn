@@ -26,7 +26,10 @@ public sealed class RemoteDecisionJourneyTests
         var ordinary = new NewRecordRequest("acceptance", journey.Person,
             JsonSerializer.SerializeToElement(new { statement = "Accept this result.", basis = new[] { journey.Review.Id }, self = false }),
             Subject: "result:" + result.Id + ":" + result.ComputedHash);
-        await Assert.ThrowsAsync<ClientRefusedException>(() => client.NewRecordAsync(ordinary, TestContext.Current.CancellationToken));
+        WriteOutcome direct = await client.NewRecordAsync(ordinary, TestContext.Current.CancellationToken);
+        Assert.Equal("presence-required", direct.Problem?.Code);
+        Assert.Null(direct.Written);
+        Assert.Empty(journey.Harness.Estate.Load().Current("acceptance"));
 
         await journey.Open(ask);
         Assert.Contains(ask.ComputedHash, remote.DecisionIdentity, StringComparison.Ordinal);
