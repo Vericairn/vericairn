@@ -35,7 +35,7 @@
 > `readingRunsByMachine` and `exposureStops`, `RunRow` adds `machine`, and `LedgerRow` adds coded `refusals`.
 > Interval membership uses this runtime's local evidence. `statusHash` continues to hash the record-derived status.
 
-## docs/record-format-v3.md
+## docs/api-compatibility-0.9.5.md
 
 ### In the description of agent-run intents
 
