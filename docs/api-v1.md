@@ -442,8 +442,9 @@ the declared requirements, exact-head gate, scan and reconciliation rules.
 Status and progress JSON add a compact `attention` array, independent of response
 depth and recipient settings. Each item preserves the source type, id and complete
 hash, subject, current state, recorded freshness, reason and inspection command.
-It carries no envelope. Status JSON remains identical on every machine for the
-same records; its attention reads records alone. Progress additionally includes
+It carries no envelope. Status attention reads records alone. From 0.9.5, status
+also includes run exposure intervals and stops that depend on the serving runtime's
+local evidence. Progress additionally includes
 runtime-local worker concerns, labelled `Local worker observations`, as do human
 status and Workbench. API, SDK, MCP and CLI machine reads share these projections;
 record reads remain complete. [Required attention](required-attention.md) specifies
