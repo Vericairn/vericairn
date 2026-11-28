@@ -35,20 +35,26 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
         string? localSession = null;
+        string? localPrincipal = null;
         bool localMcp = false;
         if (DaemonHost.OverLocalSocket(context.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items)
             && context.HttpContext.Request.Headers[Vericairn.Sdk.VericairnClient.McpScopeHeader] is { Count: 1 } values
             && values[0] is { } marker)
         {
             localMcp = marker == "session";
-            if (marker.StartsWith("session:", StringComparison.Ordinal) && Guid.TryParseExact(marker.AsSpan(8), "N", out Guid identity))
+            if (marker.StartsWith("session:", StringComparison.Ordinal))
             {
-                localMcp = true;
-                localSession = identity.ToString("N");
+                string[] parts = marker.Split(':', 3);
+                if (Guid.TryParseExact(parts[1], "N", out Guid identity))
+                {
+                    localMcp = true;
+                    localSession = identity.ToString("N");
+                    if (parts.Length == 3 && global::Vericairn.Records.Identity.Ulid.IsValid(parts[2])) localPrincipal = parts[2];
+                }
             }
         }
         bool servingMcp = localMcp || context.HttpContext.Items.ContainsKey(SigningItem);
-        using IDisposable? mcp = servingMcp ? service.ForMcpRequest(localSession: localSession) : null;
+        using IDisposable? mcp = servingMcp ? service.ForMcpRequest(principal: localPrincipal, localSession: localSession) : null;
         try { return await InvokeScopedAsync(context, next).ConfigureAwait(false); }
         catch (McpExposureRefusal refusal)
         {
