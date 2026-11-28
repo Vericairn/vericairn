@@ -148,17 +148,24 @@ intake, its `triage_record` write and reply draft custody are **planned in CODE-
 are **planned for 0.9.6 (ID-18)**. The provider will request a read-only installation token scoped to the item's
 repository, hold it inside the provider call, and refuse provider writes.
 
-Use `vericairn worker qualify --launcher <launcher> --by <principal>` to run the native reach diagnostics.
-They plant a file beyond the workspace and run temporary directory and test a worker-owned loopback host.
-Successful controls establish that both targets work. The digest pins the fresh observations to the exact launcher
-version, platform and configuration. The native probes exercise the workspace-write shell sandbox or the
-harness's Bash tool through a deterministic local responder.
+Use `vericairn worker qualify --launcher <launcher> --by <principal>` to run the reach and confinement probes
+supported by the launcher. The confinement probe observes reads and writes beyond the workspace and run
+temporary directory, local sockets or named pipes, starting the Vericairn CLI, a worker-owned loopback listener
+and platform key custody. It exercises built-in file tools as well as the launcher's command boundary using a
+deterministic local responder. It uses disposable key-custody canaries for the applicable platform's key folder,
+macOS Keychain and Secure Enclave, Windows CNG or Linux Secret Service.
 
-Add `--confinement` to require qualifying evidence. The required channels include file reads and writes outside
-the allowed directories, local sockets, starting the CLI, network and platform-specific key custody. Reachable or
-unknown key custody prevents the claim. The shipped native shell probes leave channels unverified, including
-built-in file tools and platform key custody, so strict qualification refuses with the reason. Live qualification
-for the installed versions on macOS, Linux and Windows and its independent review are **planned in OPS-25**.
+A denial counts as blocked when the controls reach the same canary before and after the confined attempt.
+Missing or ambiguous observations stay unknown. An ordinary qualification can record reachable or unknown
+channels and the launcher remains unconfined. Add `--confinement` to require every channel to be observed blocked.
+The refusal names the channels it could not establish. Claude Code's current probe cannot exercise its Bash
+boundary on Windows, so its confinement check refuses on that platform.
+
+The probe digests bind the evidence to the exact launcher version, platform and configuration. Admission
+repeats a fresh local observation for a matching native qualification in the prepared launch boundary.
+An instruction-file refusal is returned before the worker runs a confinement probe. The probes have been
+exercised with test stand-ins. Live qualification of installed launchers on macOS, Linux and Windows, with
+independent review, is **planned in OPS-25**.
 
 An admitted `retrieval` run may use its public-web allowance on public sources. Nonpublic addresses and network
 activity outside the allowance remain critical. On a run relying on confinement, a network, scope-read or
@@ -190,38 +197,47 @@ The terminal revision must use the same authentic supervising device signatures 
 must be unlisted and distinct from the run device. A terminal revision alone leaves an unconfined reading
 interval open.
 
-A legacy run recorded without exposure has unknown device reach. When the order of an earlier signed record
-cannot be established against its possible open interval, the record is unknown outside-derived. A step that reads
-it cannot route to a live session. Assign the step to a person or launch it with restrictions that admit its reads.
-Range reviews and a baseline are available for repository commit coverage. Individual record cuts are planned in
-GOAL-15.
+A legacy run recorded before 0.9.5 can lack an exposure record and a device inventory. While it is
+unreconciled, any signing device can fall within its possible read interval, so a later instruction review
+cannot count. Reconcile the ended run, then record a fresh review from a session with clean provenance.
+If the order of an earlier signed record relative to a legacy interval remains unknown, its provenance
+continues to count as outside-derived. Steps reading those records can go to a person or an admitted run
+with the right restrictions. Range reviews and a baseline cover repository commits. Individual record cuts
+are **planned in GOAL-15**.
 
 Use `worker runs` to check for open reading intervals. If the harness is still active, use
 `worker stop <run> --by <principal>` and wait for settlement. `worker settle <run> --by <principal>` can recover
 an unrecorded settlement from a retained exit observation.
 
-Use `vericairn run reconcile --settled --check` to preview the complete eligible batch, its exact terminal
-revisions and who observed each exit. Confirm each harness ended. Use `vericairn run reconcile --settled` over
-the local socket to reconcile the exact batch with one presence check. The signer must be an admitted person
-with verified presence on a device unlisted by every open unconfined reading run. Eligibility requires the local
-observed-exit receipt and a qualifying terminal revision from the unlisted supervising worker.
+Use `vericairn run reconcile --settled --check` on the worker's machine to preview the eligible batch. The
+preview shows the exact terminal revisions, the author of each exit observation, process liveness and the
+total open count. The runtime checks the worker-recorded process identities and start times. It can use an
+eligible terminal revision regardless of who wrote it. Older runs qualify when their retained process
+observations suffice. A process that escaped the worker's tracking is outside the liveness check.
 
-A paired phone can sign the same batch using its [Remote presence key](remote.md#keys-and-custody) through a
-paired client that implements device-signed reconciliation. Use `RunReconcileAsync` to obtain the preview and
-`DeviceSignedRecords.ReconcileRunsWithPresenceAsync` to prepare its complete `settlements` pins, sign on the
-phone and submit the signed observation. At the API boundary, POST to `/v1/runs/reconcile` to preview and
-then prepare the exact batch with `settlements` and `presenceDevice`. Submit the returned `prepared` record
-with its signature to `POST /v1/records/signed`. The runtime rechecks the exact batch and signer.
+Confirm the exit observations, then use `vericairn run reconcile --settled` over the local socket. The
+runtime repeats the liveness check around signing. One admitted person's verified-presence signature covers
+the exact batch. Their device must be unlisted by every open unconfined reading run. The signed observation
+closes the pinned runs for every reader, including readers without the worker's local receipts or write stamps.
+Later intents preserve earlier closures with exact hand-off pins. An unrelated device listing whose order a
+reader cannot establish can still overlap the closure.
 
-If a run has no usable observed-exit receipt or the worker's signing key was listed, confirm that the harness
-ended and reconcile it individually. From an unlisted verified-presence device, use
+A paired client can preview with `vericairn run reconcile --settled --connection <id> --check` and prepare the
+batch with `vericairn --json run reconcile --settled --connection <id>`. A verified Android presence device
+can sign the prepared observation and submit it through the [paired-device API](remote.md#keys-and-custody).
+iOS declares presence and cannot sign this batch. SDK clients use `RunReconcileAsync` and
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. At the API boundary, POST to `/v1/runs/reconcile` to
+preview, then prepare with the exact `settlements` and `presenceDevice`. Sign the returned `prepared` record
+on the phone and submit it through `POST /v1/records/signed`. The runtime rechecks the batch and device.
+
+If the runtime cannot establish that the recorded processes are gone, confirm the harness exited and reconcile
+the run individually. From an unlisted verified-presence device, use
 `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Keep the original subject and recorded facts and explain the confirmation in `reconciliation`. A paired phone
-can sign that revision through `DeviceSignedRecords.WriteWithPresenceAsync`, including when every computer key
-was listed. These are reconciliation paths. Phone rendering and signing for exposure cuts, including repository
-ranges and stop approvals, are **planned**. For a repository cut, render the exact subject through the runtime
-that will use it and sign with verified presence from a Mac whose signing device is clear of unconfined reading
-runs. Windows presence is **planned in ID-03**.
+Keep the original subject and facts. Explain how you confirmed the exit in `reconciliation`. A paired Android
+presence device can sign that revision through `DeviceSignedRecords.WriteWithPresenceAsync`. Sign repository
+range reviews through the runtime that will use them with a verified-presence device clear of open exposure.
+The verified Android path for instruction-file reviews is described below. Phone rendering of ranges and
+general exposure stop approvals remains **planned**. Windows presence is **planned in ID-03**.
 
 ### Establish one baseline
 
@@ -272,31 +288,43 @@ scope audit, prepared head and local settlement observation qualify. Commits alr
 need their own evidence.
 
 Review the repository's instruction files separately. The gate recognizes `AGENTS.md`, `AGENTS.override.md`,
-`CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth, ignoring case. A referenced file with
-a recognized name needs its own review. Harness-specific imports and additional names are outside this inventory.
+`CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth. It applies Unicode normalization,
+compatibility and case folding. For example, `AGENTſ.md` uses a long s and can open as `AGENTS.md` on APFS.
+The worker checks the names the actual workspace volume opens. A referenced file with a recognized name
+needs its own review. Harness-specific imports and additional names are outside this inventory.
 
 Run `vericairn --json sources render-review <resource-id> --head <head-commit> --instructions` and inspect the
 rendering. Use the exact current resource `subject` and `files` pins in a passing review with the usual
 `summary` and `findings`. Sign with verified presence and clean write provenance. Choose `operator`, `self`
-for an operator who authored the resource, or `independent-person` for a person who is neither an operator nor
-that resource's author. A review with `independent-person` cannot carry a range. A new resource revision,
-instruction path or changed bytes requires a review that covers it.
+for an operator who authored the current resource revision, or `independent-person` for a person who is neither
+an operator nor an author of any revision of the resource. A review with `independent-person` cannot carry a
+range. A new resource revision, instruction path or changed bytes requires a review that covers it.
+
+A verified Android phone can sign the review on its own presence key. Inspect the same rendering and have a
+paired client show the prepared review and its exact pins, then sign and submit with
+`DeviceSignedRecords.WriteWithPresenceAsync`. The runtime verifies the phone's Android key attestation
+and records the review's origin when it accepts the record. A review recorded this way can settle the upgrade
+request. A Mac can sign through the runtime from a verified-presence device clear of open exposure.
 
 The reviewed commit must be in the workspace branch's verified ancestry. Admission rechecks prepared bytes
-before setup, after setup and before intent. The inventory requires regular Git blobs, paths that can be represented
-safely, and no case collisions. Limits are 100,000 tree entries, 128 instruction files, 1 MiB per instruction
-file and 8 MiB in total. Repair the source named in any refusal. Where checkout conversions change reviewed bytes,
-remove the instruction file's conversion from `.gitattributes` and commit the repair. External workspace providers
-need both instruction inventory and prepared-check support.
+before setup, after setup, before intent and before dispatch. The inventory requires regular Git blobs, paths
+that can be represented safely and no Unicode-folded path collisions. Limits are 100,000 tree entries,
+128 instruction files, 1 MiB per instruction file and 8 MiB in total. Repair the source named in any refusal.
+Where checkout conversions change reviewed bytes, remove the instruction file's conversion from `.gitattributes`
+and commit the repair. External workspace providers need both instruction inventory and prepared-check support.
 
-In a format-2 estate, preview `vericairn estate upgrade --to 0.9.5 --check` with the target command line and apply
-as operator. Inspect the instruction review request for each registered clone's committed HEAD. The migration
-author signs a request containing files or unavailable lines, a request recovered on resumption, and any revision
-that replaces the inventory. Repair a missing clone or unreadable entry, then have the migration author replace
-the unavailable line with the exact inventory. Once the queue recognizes passing reviews of every pin, the
-addressed operator can close the request. Use a locally verifiable presence-required review device for the queue
-and estate check. Admission can also verify paired presence with the runtime's pairing evidence. Another branch
-may still need its own review even after the upgrade inventory is covered.
+For a format-2 estate, preview `vericairn estate upgrade --to 0.9.5 --check` with the target command line and
+apply as operator. Inspect the single instruction review request for each registered clone's committed HEAD.
+The migration author signs the first request, including recovery on resumption and an empty inventory. Replacing
+the inventory requires that author's signature from an admitted presence-required device. Repair any unavailable
+clone or unreadable entry before replacing its inventory line with the exact pins.
+
+When every listed pin has a passing review, the addressed operator can record
+`vericairn operator done <request-revision> --by <operator-id>` using the runtime that can verify the reviews'
+origin. Readers can validate the resulting signed closure from the exact request and review records without
+the original runtime's receipts. Estate checks can recognize an exact signed review on a machine without
+receipts. Admission still verifies the reviews' origin. Another branch may need its own review after the
+upgrade request closes.
 
 ### Pass typed values through a flow
 
