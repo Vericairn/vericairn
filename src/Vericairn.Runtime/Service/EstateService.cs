@@ -748,20 +748,31 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             EstateModel model = session.Load();
             IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-            string? boundDevice = null;
+            RunMcpBinding? binding = null;
+            bool briefOnly = false;
             if (runMcpTicket.Value is string ticket)
             {
                 if (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound) return [];
-                if (RunMcpBinding.BriefOnly(bound.Run)) boundDevice = bound.Binding.Device;
+                binding = bound.Binding;
+                briefOnly = RunMcpBinding.BriefOnly(bound.Run);
             }
 
-            return model.Current("device").Where(record => (boundDevice is null || model.Chain(record)[0] == boundDevice)
-                && McpCanServe(model, record)).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
+            return model.Current("device").Where(record => !briefOnly || model.Chain(record)[0] == binding!.Device)
+                .OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
             {
+                string identity = model.Chain(device)[0];
+                RunMcpBinding? own = binding?.Device == identity ? binding : null;
+                if (!McpCanServe(model, device))
+                {
+                    // The tool registry needs to know whether this authenticated binding may write. Its
+                    // identity and admission do not disclose the source device record's authored text.
+                    return own is null ? null : new DeviceRow(own.Device, own.Principal, null, null, null, null,
+                        "admitted", stores.Any(store => store.Has(own.Device)), Purpose: "run");
+                }
+
                 RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
                 if (admission is not null && !McpCanServe(model, admission)) admission = null;
                 string principal = EstateModel.BodyString(device, "principal") ?? "?";
-                string identity = model.Chain(device)[0];
                 return new DeviceRow(
                     identity,
                     principal,
@@ -769,12 +780,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     EstateModel.BodyString(device, "name"),
                     EstateModel.BodyString(device, "platform"),
                     EstateModel.BodyString(device, "custody"),
-                    admission is null ? "not admitted" : EstateModel.BodyString(admission, "status") ?? "?",
+                    own is not null ? "admitted" : admission is null ? "not admitted" : EstateModel.BodyString(admission, "status") ?? "?",
                     stores.Any(s => s.Has(identity)),
                     ReportedPresence(model, device),
                     EstateModel.BodyString(device, "purpose"),
                     ProfilesOf(device));
-            }).ToList();
+            }).OfType<DeviceRow>().ToList();
         }
     }
 
