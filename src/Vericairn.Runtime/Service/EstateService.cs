@@ -2925,6 +2925,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return new WriteOutcome(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash),
                     new Problem("reconcile-required", $"Record {record.Envelope.Id} was stored. Companion publication stopped; its batch journal retains the pending outputs. Reopen the estate or run docs regenerate to recover before retrying the change.", []));
             outputJournal?.Close();
+            if (exception is ExposureWriteReceipts.WriteFailure receipt) return Refuse(receipt.Message);
             return Refuse(outputJournal is null ? exception.Message : "The prepared record and companion batch could not be stored; no record was written.");
         }
 
@@ -3138,6 +3139,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 {
                     journal.Close();
                 }
+
+                if (exception is ExposureWriteReceipts.WriteFailure receipt)
+                    return (written, new Problem("refused", receipt.Message, []));
 
                 // Described by its kind and type, never by its message, which may name a path on this machine and reaches skip reasons.
                 return (written, new Problem("refused", $"Not written: {record.Envelope.Type} record {record.Envelope.Id} could not be stored ({FailureKind(exception)}).", []));

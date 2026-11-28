@@ -1156,6 +1156,9 @@ operation from an unlisted device with verified presence, such as a Mac Secure E
 explaining how the end was confirmed. Use `records new operation --by <person> --body <file> --subject <subject>
 --supersedes <current-revision>` with the updated body and the operation's original subject reference.
 
+If a record write reports an unavailable exposure receipt, it gives the record identity. Restore writable, undamaged
+exposure-write state in the runtime home before retrying.
+
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's
 `workspace-write` sandbox confines only its shell commands' writes and network, never their reads or the harness process

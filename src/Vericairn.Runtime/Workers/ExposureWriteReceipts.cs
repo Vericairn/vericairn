@@ -18,6 +18,10 @@ internal static class ExposureWriteReceipts
     internal sealed record Receipt(long Stamp, IReadOnlyList<RecordReference> Settlements, IReadOnlyList<ExposureOrigins.Evidence> Evidence,
         RecordReference? SupervisedExit = null);
 
+    internal sealed class WriteFailure(string id, Exception? cause = null) : IOException(
+        $"The exposure write receipt for record {id} could not be prepared. Restore writable, undamaged exposure-writes state in the runtime home before retrying.",
+        cause);
+
     // A clock rollback or equal wall times must not mark a preexisting cut as concurrent with a later local run.
     internal static long? NextStamp(string home, string estate, long utcTicks)
     {
@@ -33,6 +37,8 @@ internal static class ExposureWriteReceipts
             long stamp = utcTicks;
             if (File.Exists(path))
             {
+                if (OwnerOnlyState.IsOwnRegularFile(path) == false || !OperatingSystem.IsWindows() && File.GetUnixFileMode(path) != OwnerOnlyState.FileMode)
+                    return null;
                 byte[] previous = File.ReadAllBytes(path);
                 if (previous.Length != sizeof(long) || BinaryPrimitives.ReadInt64LittleEndian(previous) is <= 0 or long.MaxValue)
                     return null;
@@ -66,18 +72,24 @@ internal static class ExposureWriteReceipts
         }
     }
 
-    internal static void Remember(string home, string estate, RecordEnvelope record, Receipt receipt)
+    // Returns the newly published path so a refused record write can discard its observation.
+    internal static string? Remember(string home, string estate, RecordEnvelope record, Receipt receipt)
     {
-        if (PathFor(home, estate, record) is not string path || File.Exists(path)) return;
+        string path = PathFor(home, estate, record) ?? throw new WriteFailure(record.Id);
+        if (File.Exists(path)) return Reuse();
         OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(path)!, home);
         try
         {
             Publish(path, JsonSerializer.SerializeToUtf8Bytes(receipt, ProtocolJson.Options), overwrite: false);
+            return path;
         }
         catch (IOException) when (File.Exists(path))
         {
             // Another writer already observed these exact signed bytes. Keep the first observation.
+            return Reuse();
         }
+
+        string? Reuse() => Read(home, estate, record) is not null ? null : throw new WriteFailure(record.Id);
     }
 
     private static void Publish(string path, ReadOnlySpan<byte> bytes, bool overwrite)

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -22,11 +23,16 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
 
     private static string WriteRepository(RunEstate run, string title)
     {
-        string name = "probe-" + Vericairn.Records.Identity.Ulid.NewUlid().Value.ToLowerInvariant();
-        WriteOutcome written = run.Service.NewRecord(new("resource", run.Estate.OperatorId,
-            RunEstate.Json($$"""{"kind":"repository","name":"{{name}}","role":"A probe.","location":{"rootCommit":"{{new string('a', 40)}}"},"visibility":"private"}""")));
+        WriteOutcome written = run.Service.NewRecord(Repository(run));
         Assert.True(written.Ok, $"{title}: {written.Problem?.Message} {string.Join(" | ", written.Problem?.Findings.Select(f => f.Message) ?? [])}");
         return written.Written!.Id;
+    }
+
+    private static NewRecordRequest Repository(RunEstate run, string? id = null)
+    {
+        string name = "probe-" + Ulid.NewUlid().Value.ToLowerInvariant();
+        return new("resource", run.Estate.OperatorId,
+            RunEstate.Json($$"""{"kind":"repository","name":"{{name}}","role":"A probe.","location":{"rootCommit":"{{new string('a', 40)}}"},"visibility":"private"}"""), Id: id);
     }
 
     private string[] Of(RunEstate run, string id)
@@ -165,6 +171,34 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
         ReadingRunListingTheOperator(run, null);
         string after = WriteRepository(run, "after settlement, no daemon journal");
         Assert.Empty(Of(run, after));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AReceiptFailureRefusesTheNamedRecordAndItCanBeRetried(bool damageClock)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        ReadingRunListingTheOperator(run, null);
+        Assert.Empty(Of(run, WriteRepository(run, "with writable receipts")));
+        string id = Ulid.NewUlid().Value;
+        NewRecordRequest request = Repository(run, id);
+        string clock = Path.Combine(Receipts(run), "clock");
+        string collision = Path.Combine(Receipts(run), id[..2], id);
+        byte[] beforeDamage = File.ReadAllBytes(clock);
+        File.WriteAllBytes(damageClock ? clock : collision, [1, 2, 3]);
+
+        WriteOutcome refused = run.Service.NewRecord(request);
+
+        Assert.False(refused.Ok);
+        Assert.Contains($"exposure write receipt for record {id}", refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.False(run.Service.Session.Load().ById.ContainsKey(id));
+
+        if (damageClock) File.WriteAllBytes(clock, beforeDamage);
+        else File.Delete(collision);
+        RecordWritten retry = RunEstate.Ok(run.Service.NewRecord(request));
+        Assert.Equal(id, retry.Id);
+        Assert.Empty(Of(run, id));
     }
 
     [Fact]

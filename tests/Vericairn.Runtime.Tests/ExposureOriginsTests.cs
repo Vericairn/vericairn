@@ -104,6 +104,25 @@ public sealed class ExposureOriginsTests
     }
 
     [Fact]
+    public void TheReceiptClockHandlesForwardJumpsAndRefusesDamagedState()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        string home = Path.Combine(estate.Root, "local-state");
+        string id = estate.Estate.Id;
+        Assert.Equal(1000, ExposureWriteReceipts.NextStamp(home, id, 1000));
+        Assert.Equal(1001, ExposureWriteReceipts.NextStamp(home, id, 500));
+        Assert.Equal(1002, ExposureWriteReceipts.NextStamp(home, id, 500));
+        Assert.Equal(9_000_000, ExposureWriteReceipts.NextStamp(home, id, 9_000_000));
+        Assert.Equal(9_000_001, ExposureWriteReceipts.NextStamp(home, id, 2000));
+        string path = Path.Combine(home, "estates", id, "exposure-writes", "clock");
+        File.Delete(path);
+        Assert.Equal(2001, ExposureWriteReceipts.NextStamp(home, id, 2001));
+        File.WriteAllBytes(path, [1, 2, 3]);
+        Assert.Null(ExposureWriteReceipts.NextStamp(home, id, 3000));
+        Assert.Null(ExposureWriteReceipts.NextStamp(home, id, 4000));
+    }
+
+    [Fact]
     public void LocalWriteReceiptsKeepTheirOrderAcrossClockRollbackAndBindTheSignatures()
     {
         using var estate = new TestEstate(recordFormat: 3);
