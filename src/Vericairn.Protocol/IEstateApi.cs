@@ -75,6 +75,9 @@ public partial interface IEstateApi
     /// <summary>Current status as human text and canonical JSON, identical on every machine for the same records. Attention is derived from records alone.</summary>
     StatusResponse Status();
 
+    /// <summary>Status, optionally including exposure summaries for closed run intervals.</summary>
+    StatusResponse Status(bool includeRunHistory) => Status();
+
     /// <summary>Record that a person explicitly observed this estate's status; ordinary reads never advance this timestamp.</summary>
     WriteOutcome ObserveEstate(EstateObserveRequest request);
 

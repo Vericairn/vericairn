@@ -31,7 +31,8 @@ public sealed class RunExposureStatusTests
         Assert.Equal("pass", recorded.GetProperty("exposure").GetProperty("verdict").GetString());
         Assert.Contains(recorded.GetProperty("exposure").GetProperty("facts").EnumerateArray(),
             fact => fact.GetProperty("kind").GetString() == "reads" && fact.GetProperty("source").GetString() is { Length: > 0 });
-        Assert.Equal(recorded.GetProperty("exposure").GetRawText(), worker.GetProperty("execution").GetProperty("exposure").GetRawText());
+        Assert.Equal(worker.GetProperty("execution").GetProperty("exposure").GetProperty("facts").GetArrayLength(),
+            recorded.GetProperty("exposure").GetProperty("factCount").GetInt32());
         foreach (JsonElement surface in new[] { status, listed })
         {
             JsonElement group = Assert.Single(surface.GetProperty("readingRunsByMachine").EnumerateArray());
@@ -110,6 +111,39 @@ public sealed class RunExposureStatusTests
         Assert.Contains("The push carries outside text and private material.", status.Text, StringComparison.Ordinal);
         JsonElement worker = JsonSerializer.SerializeToElement(run.Service.Runs(), ProtocolJson.Options);
         Assert.Equal(open.Id, Assert.Single(worker.GetProperty("exposureStops").EnumerateArray()).GetProperty("request").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void StatusShowsClosedIntervalsOnlyWhenHistoryIsRequested()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        var admitted = RunEstate.WithFixtureKeysOffWorker(() =>
+            RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object())), run.OperatorDevice);
+        RecordEnvelope intent = run.Estate.Load().ById[admitted.Intent.Id];
+        JsonObject ended = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+        ended["status"] = "canceled";
+        ended["observed"] = new JsonObject { ["summary"] = "Never dispatched.", ["at"] = intent.At };
+        ended["reconciliation"] = "I verified this run never dispatched.";
+        run.Service.PreparedClock = new SteppedClock(intent.AtTime.AddSeconds(1));
+        presence.Write(run, new NewRecordRequest("operation", intent.By, JsonSerializer.SerializeToElement(ended),
+            $"{intent.Subject!.Type}:{intent.Subject.Id}:{intent.Subject.Hash}", intent.Id));
+
+        JsonElement status = run.Service.Status().Json;
+        Assert.Empty(status.GetProperty("agentRuns").EnumerateArray());
+        Assert.Empty(status.GetProperty("readingRunsByMachine").EnumerateArray());
+        Assert.Equal(admitted.Run, Assert.Single(run.Service.Status(includeRunHistory: true).Json.GetProperty("agentRuns").EnumerateArray())
+            .GetProperty("run").GetString());
+    }
+
+    [Fact]
+    public void UnknownMachineLineShowsTheCountWithoutPrintingEveryLegacyId()
+    {
+        var row = new ReadingRunsRow(null, Enumerable.Range(0, 128).Select(n => n.ToString("D26", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+        string text = RunExposurePresentation.ReadingRuns(row);
+        Assert.StartsWith("  Machine unknown: ", text, StringComparison.Ordinal);
+        Assert.Contains("128", text, StringComparison.Ordinal);
+        Assert.True(text.Length < 300);
     }
 
     [Theory]

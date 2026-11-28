@@ -48,8 +48,12 @@ public static class RunExposurePresentation
     }
 
     /// <summary>One line identifying a machine's open runs, including runs without an attributable machine.</summary>
-    public static string ReadingRuns(ReadingRunsRow row) =>
-        $"  {row.Machine ?? "Machine unknown"}: {string.Join(", ", row.Runs)}";
+    public static string ReadingRuns(ReadingRunsRow row)
+    {
+        const int maxShown = 8;
+        return $"  {row.Machine ?? "Machine unknown"}: {string.Join(", ", row.Runs.Take(maxShown))}"
+            + (row.Runs.Count > maxShown ? $" (+{row.Runs.Count - maxShown} more of {row.Runs.Count})" : "");
+    }
 
     /// <summary>Identifies a recorded outward effect and the request that is waiting on a person.</summary>
     public static string Stop(ExposureStopRow row) =>

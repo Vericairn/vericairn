@@ -141,6 +141,14 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) => ForwardAsync(token => inner.StatusAsync(cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) =>
+        inner.StatusAsync(includeRunHistory, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<StatusResponse> StatusAsync(bool includeRunHistory, CancellationToken cancellationToken = default) =>
+        ForwardAsync(token => inner.StatusAsync(includeRunHistory, token), cancellationToken);
+
+    /// <inheritdoc />
     public WriteOutcome ObserveEstate(EstateObserveRequest request) => inner.ObserveEstateAsync(request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />

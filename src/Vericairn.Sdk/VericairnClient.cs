@@ -278,6 +278,11 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IDispo
     public StatusResponse Status() => Get<StatusResponse>("/v1/status")!;
 
     /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) => Get<StatusResponse>(StatusPath(includeRunHistory))!;
+
+    private static string StatusPath(bool includeRunHistory) => includeRunHistory ? "/v1/status?runHistory=true" : "/v1/status";
+
+    /// <inheritdoc />
     public WriteOutcome ObserveEstate(EstateObserveRequest request) => Post<EstateObserveRequest, WriteOutcome>("/v1/status/observations", request)!;
 
     /// <inheritdoc />

@@ -152,10 +152,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         { BoundRun = runMcpTicket.Value?[..26] };
 
     /// <inheritdoc />
-    public StatusResponse Status() => Status(null);
+    public StatusResponse Status() => Status(includeRunHistory: false);
+
+    /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) => Status(null, includeRunHistory);
 
     // The observer measures disjoint phases for the performance fixture without changing the response contract.
-    internal StatusResponse Status(Action<string, TimeSpan>? observe)
+    internal StatusResponse Status(Action<string, TimeSpan>? observe, bool includeRunHistory = false)
     {
         lock (gate)
         {
@@ -166,7 +169,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model), sections), observe);
             IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
             ExposureOrigins? origins = McpActive ? null : runAdmission.Origins(model);
-            RunExposureRow[] exposures = origins is null ? [] : runs.Select(RunExposureStatus.Of).ToArray();
+            RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRuns())
+                .Select(RunExposureStatus.Summary).ToArray();
             IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
             IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
             JsonObject json = MeasureStatus("status-json", () =>

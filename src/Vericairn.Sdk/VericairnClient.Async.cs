@@ -144,6 +144,10 @@ public sealed partial class VericairnClient
     public Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) =>
         RunOperationAsync<StatusResponse>(nameof(Status), async token => (await GetAsync<StatusResponse>("/v1/status", cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(Status)), cancellationToken);
 
+    /// <inheritdoc />
+    public Task<StatusResponse> StatusAsync(bool includeRunHistory, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<StatusResponse>(nameof(Status), async token => (await GetAsync<StatusResponse>(StatusPath(includeRunHistory), cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(Status)), cancellationToken);
+
     /// <summary>The cancellable ObserveEstate operation, with a deadline covering the complete response.</summary>
     public Task<WriteOutcome> ObserveEstateAsync(EstateObserveRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<WriteOutcome>(nameof(ObserveEstate), async token => (await PostAsync<EstateObserveRequest, WriteOutcome>("/v1/status/observations", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ObserveEstate)), cancellationToken);

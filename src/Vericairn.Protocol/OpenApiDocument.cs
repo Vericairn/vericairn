@@ -302,6 +302,10 @@ public static class OpenApiDocument
                     ["schema"] = new JsonObject { ["type"] = name is "favorites" or "includeUnavailable" ? "boolean" : "string" },
                 }).ToArray());
             }
+            if (method == "GET" && path == "/v1/status")
+                operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "runHistory", ["in"] = "query", ["required"] = false,
+                    ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "Include summaries of closed run exposure intervals." });
+
             if (method == "GET" && path == "/v1/goals/{id}/next")
                 operation["parameters"] = new JsonArray(
                     new JsonObject { ["name"] = "exposureStep", ["in"] = "query", ["required"] = false,

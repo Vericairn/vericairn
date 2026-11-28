@@ -23,6 +23,14 @@ internal static class RunExposureStatus
             RecordedSignals(recorded));
     }
 
+    internal static RunExposureRow Summary(AgentRuns.Run run)
+    {
+        RunExposureRow row = Of(run);
+        return RunExposureCard.Recorded(row.Exposure) is { } report
+            ? row with { Exposure = JsonSerializer.SerializeToElement(report, ProtocolJson.Options) }
+            : row;
+    }
+
     internal static RunSignal[] RecordedSignals(JsonElement recorded)
     {
         var signals = new List<RunSignal>();

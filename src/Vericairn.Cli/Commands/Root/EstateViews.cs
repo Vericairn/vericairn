@@ -12,7 +12,7 @@ namespace Vericairn.Cli;
 
 internal sealed class EstateViews(CommandContext context)
 {
-    public int Status(string root, bool json, bool observe = false, string? by = null, CommunicationSelection? presentation = null)
+    public int Status(string root, bool json, bool observe = false, string? by = null, CommunicationSelection? presentation = null, bool includeRunHistory = false)
     {
         if (observe || by is not null)
         {
@@ -29,7 +29,7 @@ internal sealed class EstateViews(CommandContext context)
                     return context.ReportOutcome(written, json);
                 }
 
-                StatusResponse observed = api.Status();
+                StatusResponse observed = includeRunHistory ? api.Status(true) : api.Status();
                 context.ReleaseNoticePin = observed.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default(JsonElement);
                 WriteStatus(api, observed, json, presentation);
                 return observed.HasErrors ? HasErrors : Clean;
@@ -48,7 +48,7 @@ internal sealed class EstateViews(CommandContext context)
 
         return context.WithApi(root, api =>
         {
-            StatusResponse status = api.Status();
+            StatusResponse status = includeRunHistory ? api.Status(true) : api.Status();
             context.ReleaseNoticePin = status.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default(JsonElement);
             WriteStatus(api, status, json, presentation);
             return status.HasErrors ? HasErrors : Clean;
@@ -57,7 +57,7 @@ internal sealed class EstateViews(CommandContext context)
 
     /// <summary>
     /// Status as the runtime derived it. When a daemon served it, human status ends with that daemon's release against the estate's
-    /// pin and any mismatch (OPS-05), labelled as this machine's; JSON stays the canonical document, with a mismatch on stderr.
+    /// pin and any mismatch (OPS-05), labelled as this machine's; JSON prints the status document, with a release mismatch on stderr.
     /// </summary>
     private void WriteStatus(IEstateApi api, StatusResponse status, bool json, CommunicationSelection? presentation)
     {

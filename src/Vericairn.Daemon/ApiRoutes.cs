@@ -64,7 +64,7 @@ public static class ApiRoutes
             Results.Json(service.Communication(recipient, assignment, new CommunicationValues(progress, status, decision, result, handoff)), ProtocolJson.Options));
         app.MapPost($"{v}/communication", (CommunicationSetRequest request) => Outcome(service.CommunicationSet(request)));
         app.MapPost($"{v}/communication/delegations", (CommunicationDelegateRequest request) => Outcome(service.CommunicationDelegate(request)));
-        app.MapGet($"{v}/status", () => Results.Json(service.Status(), ProtocolJson.Options));
+        app.MapGet($"{v}/status", (bool? runHistory) => Results.Json(service.Status(runHistory == true), ProtocolJson.Options));
         app.MapPost($"{v}/status/observations", (EstateObserveRequest request) => Outcome(service.ObserveEstate(request)));
         app.MapGet($"{v}/progress", () => Results.Json(service.Progress(), ProtocolJson.Options));
         app.MapGet($"{v}/attention", IResult (string? principal) =>

@@ -89,9 +89,13 @@ public partial interface IEstateApi
     Task<WriteOutcome> CommunicationDelegateAsync(CommunicationDelegateRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(CommunicationDelegate), () => CommunicationDelegate(request), true, this as IClientOperationLifetime, cancellationToken);
 
-    /// <summary>The cancellable counterpart of <see cref="Status"/>; a stopped observation does not undo an effect.</summary>
+    /// <summary>The cancellable counterpart of <see cref="Status()"/>; a stopped observation does not undo an effect.</summary>
     Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(Status), () => Status(), false, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>Status with optional closed run intervals, read with the caller's cancellation.</summary>
+    Task<StatusResponse> StatusAsync(bool includeRunHistory, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(Status), () => Status(includeRunHistory), false, this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="ObserveEstate"/>; a stopped observation does not undo an effect.</summary>
     Task<WriteOutcome> ObserveEstateAsync(EstateObserveRequest request, CancellationToken cancellationToken = default) =>
