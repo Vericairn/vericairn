@@ -9,6 +9,24 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class RunMcpBindingTests
 {
+    [Theory]
+    [InlineData("loopback")]
+    [InlineData("local-network")]
+    [InlineData("relay")]
+    public void RunDeviceCreationRejectsNonLocalProfilesBeforeProvisioning(string profile)
+    {
+        using var estate = new RunEstate(recordFormat: 3);
+        int devices = estate.Service.Devices().Count;
+        WriteOutcome refused = estate.Service.DeviceCreate(new(estate.Estate.BuilderId, "Run device", "file", ["embedded", profile])
+        {
+            Purpose = "run",
+        });
+
+        Assert.False(refused.Ok);
+        Assert.Contains("Run devices require", refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.Equal(devices, estate.Service.Devices().Count);
+    }
+
     [Fact]
     public void SettlementRemovesTheTicketAndEndsItsAuthority()
     {
