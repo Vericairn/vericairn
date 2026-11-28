@@ -169,7 +169,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model), sections), observe);
             IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
             ExposureOrigins? origins = McpActive ? null : runAdmission.Origins(model);
-            RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRuns())
+            RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRunIntervals())
                 .Select(RunExposureStatus.Summary).ToArray();
             IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
             IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
