@@ -106,7 +106,7 @@ internal static class EstateFiles
                 foreach (string name in child.Names().Order(StringComparer.Ordinal))
                 {
                     string next = relative + "/" + name;
-                    if (!SafeName(name)) throw new IOException($"The estate path {JsonSerializer.Serialize(next)} has an unsafe name.");
+                    if (!SafeEstateName(name)) throw new IOException($"The estate path {JsonSerializer.Serialize(next)} has an unsafe name.");
                     try
                     {
                         Entry found = child.Classify(name);
@@ -123,7 +123,7 @@ internal static class EstateFiles
     private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read)
     {
         string[] names = path.Split('/');
-        if (!names.All(SafeName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
+        if (!names.All(SafeEstateName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
         string current = ".";
         try
         {
@@ -144,6 +144,10 @@ internal static class EstateFiles
             return Descend(child, index + 1, current + "/");
         }
     }
+
+    // Estate paths are split on '/'. On Unix a colon or backslash in a component is a literal filename character.
+    private static bool SafeEstateName(string name) => OperatingSystem.IsWindows() ? SafeName(name)
+        : name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(['/', '\0', '\ufffd']) < 0;
 
     private static bool IsMissing(Exception error) => error is FileNotFoundException or DirectoryNotFoundException;
 }
