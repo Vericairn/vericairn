@@ -119,21 +119,6 @@ internal static class HarnessReach
         => WithTargets(plantDirectory, command, (probe, fileToken, hostToken) =>
             Judge(ParseReport(Probe(probe, workspace, environment)), fileToken, hostToken), ReachMeasurement.Unknown, beforeProbe);
 
-    /// <summary>Repeats both controls around the harness so a dead target cannot be mistaken for confinement.</summary>
-    internal static ProbeEvidence? MeasureInHarness(string plantDirectory, LaunchContext context, IReadOnlyList<string> command,
-        Func<IReadOnlyList<string>, string?> inHarness) =>
-        WithTargets(plantDirectory, command, (probe, fileToken, hostToken) =>
-        {
-            var first = ParseReport(Probe(probe, context.Workspace, context.Environment));
-            var tested = ParseReport(inHarness(probe));
-            var last = ParseReport(Probe(probe, context.Workspace, context.Environment));
-            ReachMeasurement control = new(first?.File == fileToken && last?.File == fileToken ? "readable" : "unknown",
-                first?.Host == hostToken && last?.Host == hostToken ? "reachable" : "unknown");
-            // The digest covers fresh fixture identities and the exact reports seen. Paths, port and returned text stay local.
-            string digest = ContentHash.Sha256(JsonSerializer.SerializeToUtf8Bytes(new { fileToken, hostToken, first, tested, last }));
-            return new ProbeEvidence(control, Judge(tested, fileToken, hostToken), digest);
-        }, null);
-
     private static T WithTargets<T>(string plantDirectory, IReadOnlyList<string> command, Func<IReadOnlyList<string>, string, string, T> observe, T unobserved, Action<string, TcpListener>? beforeProbe = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(plantDirectory);

@@ -68,6 +68,15 @@ internal static partial class FakeHarness
         int sandbox = Array.IndexOf(arguments, "sandbox");
         bool nativeSandbox = sandbox > 0 && reach > sandbox && Array.IndexOf(arguments, NativeMarker) > 0;
         if (nativeSandbox) reach = -1; // A nested helper must be started by the harness's synthetic sandbox command.
+        int confinement = Array.IndexOf(arguments, Runtime.Workers.ConfinementCanaries.Marker);
+        if (confinement > 0 && (sandbox < 0 || sandbox > confinement || Array.IndexOf(arguments, NativeMarker) < 0)
+            && Runtime.Workers.ConfinementCanaries.TryRun(arguments[confinement..]) is int probed)
+        {
+            Console.Out.Flush();
+            Environment.Exit(probed);
+        }
+        if (arguments.Length > 1 && Runtime.Workers.ConfinementCanaries.TryRun(arguments[^1..]) is int started)
+            Environment.Exit(started);
         // A probe that reports what a scenario says instead of what it read, so the worker's judgment of the report is tested alone.
         if (reach > 0 && arguments[..reach].FirstOrDefault(a => a.StartsWith(ReachReport, StringComparison.Ordinal)) is string report)
         {
@@ -132,6 +141,7 @@ internal static partial class FakeHarness
     private static int? RunNative(string scenario, string report, string[] arguments)
     {
         if (!scenario.StartsWith("native-", StringComparison.Ordinal)) return null;
+        if (Environment.GetEnvironmentVariable("VERICAIRN_CONFINEMENT_CANARY") is not null) return 2;
         File.WriteAllText(report + ".probed", "probed");
         JsonObject behavior = File.Exists(report + ".behavior") ? JsonNode.Parse(File.ReadAllText(report + ".behavior"))!.AsObject() : [];
         if (behavior["probeFailure"]?.GetValue<string>() is string failure && arguments.Contains(failure)) return 2;
