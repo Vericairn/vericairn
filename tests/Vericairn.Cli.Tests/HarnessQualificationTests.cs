@@ -18,7 +18,7 @@ public class HarnessQualificationTests
     {
         CliHarness.Outcome result = CliHarness.Run("worker", "qualify", "--help");
         Assert.Equal(0, result.Code);
-        foreach (string word in new[] { "--launcher", "--by", "human", "exact", "probe", "Remote" })
+        foreach (string word in new[] { "--launcher", "--by", "--confinement", "human", "exact", "probe", "Remote" })
             Assert.Contains(word, result.Out, StringComparison.Ordinal);
     }
 

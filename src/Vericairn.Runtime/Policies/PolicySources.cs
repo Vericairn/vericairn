@@ -69,7 +69,7 @@ internal static class PolicySources
             ?? new(request.SourceCommit, repository.Revision, request.Paths, false))] };
     }
 
-    internal static PolicyRepository Estate(EstateModel model)
+    internal static PolicyRepository Estate(EstateModel model, IReadOnlySet<string>? withheld = null)
     {
         List<PolicyFile> files = [];
         bool complete = true;
@@ -87,6 +87,7 @@ internal static class PolicySources
                 foreach (string path in Directory.EnumerateFileSystemEntries(full).Order(StringComparer.Ordinal))
                 {
                     string name = relative + "/" + Path.GetFileName(path);
+                    if (withheld?.Contains(name) == true) { complete = false; continue; }
                     FileAttributes attributes = File.GetAttributes(path);
                     if ((attributes & FileAttributes.ReparsePoint) != 0) { complete = false; continue; }
                     if ((attributes & FileAttributes.Directory) != 0) { Read(name); continue; }

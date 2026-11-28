@@ -25,6 +25,8 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (model.Findings.HasErrors) return Refuse("The estate has validation errors; no qualification probes were run.");
             if (session.Manifest.RecordFormat < 2) return Refuse("Harness qualification requires record format 2.");
+            if (request.RequireConfinement && session.Manifest.RecordFormat < 3)
+                return Refuse("Harness confinement requires record format 3.");
             if (!HarnessQualificationType.Authorized(model, request.By, DateTimeOffset.UtcNow))
                 return Refuse("Only a human operator or a human explicitly granted qualify may qualify a harness; agents and services never may.");
         }
@@ -64,10 +66,15 @@ public sealed partial class EstateService
             };
             if (session.Manifest.RecordFormat >= 3)
             {
-                if (HarnessConfinementProbe.Measure(launcher, prepared, observed, body) is JsonObject confinement)
+                JsonObject? confinement = HarnessConfinementProbe.Measure(launcher, prepared, observed, body, scratch, WorkerOptions.VericairnCommand());
+                if (request.RequireConfinement)
                 {
-                    body["confinement"] = confinement;
+                    string? problem = (launcher as IHarnessConfinementProbe)?.ConfinementProblem;
+                    if (problem is not null) return Refuse(problem);
+                    if (confinement is null || !HarnessConfinementRecord.FullyBlocked(Element(confinement)))
+                        return Refuse("The installed harness did not prove blocked reads, writes, local sockets, CLI execution, network and every key custodian on this platform.");
                 }
+                if (confinement is not null) body["confinement"] = confinement;
                 // From 0.9.4 (CODE-82): a marker outside the workspace and a test host, read by a probe in the harness's place, with the
                 // harness's environment and working directory; the scratch root holds the workspace and the temporary directory, so the
                 // marker planted there is outside both.

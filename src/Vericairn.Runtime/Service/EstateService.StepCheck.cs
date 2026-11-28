@@ -122,7 +122,10 @@ public sealed partial class EstateService
                 facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
             targetHead = facts.WorkspaceBase;
             workspaceContract ??= facts.WorkspaceContractProblem;
-            if (launches && targetHead is null) localProblem ??= InspectionProblem("The target workspace's committed head could not be established.");
+            if (launches && facts.CheckoutProblem is string checkoutProblem)
+                localProblem ??= InspectionProblem($"The workspace could not be prepared: {checkoutProblem}");
+            if (launches && targetHead is null)
+                localProblem ??= InspectionProblem("The target workspace's committed head could not be established.");
             Problem? runEffects = facts.Refusal;
             if (includeBasis && launches && request.Search is { Count: > 0 })
             {

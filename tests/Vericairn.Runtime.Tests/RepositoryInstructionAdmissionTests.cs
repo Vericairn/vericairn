@@ -11,6 +11,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -79,9 +80,7 @@ public sealed class RepositoryInstructionAdmissionTests
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
         string commit = Commit(run, "AGENTS.md", Instruction);
-        string person = run.Estate.Add("principal", run.Estate.OperatorId, """{"kind":"human","name":"Reviewing participant","roles":["contributor"]}""").Id;
-        string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(person, "Review fixture device", "file"))).Id;
-        RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, run.Estate.OperatorId, "An admitted fixture reviewer.")));
+        string person = AddReviewer(run);
 
         AssertRejected("review.independence", Review(run, run.Estate.OperatorId, "operator", "AGENTS.md", commit, Hash(Instruction)));
         AssertRejected("review.independence", Review(run, run.Estate.OperatorId, "independent-person", "AGENTS.md", commit, Hash(Instruction)));
@@ -95,6 +94,88 @@ public sealed class RepositoryInstructionAdmissionTests
             $"resource:{resource.Id}:{resource.ComputedHash}")));
         WriteReview(run, person, "independent-person", "AGENTS.md", commit, Hash(Instruction));
         Assert.Single(RepositoryInstructionReview.Passing(run.Estate.Load(), resource));
+    }
+
+    [Fact]
+    public void AResourceRevisionCannotKeepTheEarlierReviewOfItsAuthor()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = Commit(run, "AGENTS.md", Instruction);
+        string person = AddReviewer(run);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave", person);
+        RecordEnvelope original = run.Estate.Load().ById[run.Resource];
+        var request = ReviewRequest(run, person, "independent-person", "AGENTS.md", commit, Hash(Instruction), original);
+        presence.Write(run, request);
+        Assert.Single(RepositoryInstructionReview.Passing(run.Estate.Load(), original));
+
+        string revision = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", person, original.Body, null, original.Id))).Id;
+        RecordEnvelope current = run.Estate.Load().ById[revision];
+        AssertRejected("review.independence", run.Service.NewRecord(request with { Subject = $"resource:{current.Id}:{current.ComputedHash}" }));
+        presence.Write(run, request);
+
+        EstateModel model = run.Estate.Load();
+        Assert.Empty(RepositoryInstructionReview.Passing(model, current));
+        Assert.Empty(RepositoryInstructionReview.Passing(model, original));
+        Assert.Contains(EstateChecks.Run(model), finding => finding.Code == "instructions.repository");
+    }
+
+    [Fact]
+    public void AFileCustodySignatureCannotApproveTheInstructionBytes()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = Commit(run, "AGENTS.md", Instruction);
+        string review = RunEstate.Ok(Review(run, run.Estate.OperatorId, "self", "AGENTS.md", commit, Hash(Instruction))).Id;
+        EstateModel model = run.Estate.Load();
+        Assert.True(SignatureChecks.IsAuthentic(model, model.ById[review]));
+        Assert.Empty(RepositoryInstructionReview.Passing(model, model.ById[run.Resource]));
+        Assert.Contains(EstateChecks.Run(model), finding => finding.Code == "instructions.repository");
+
+        RunResponse refused = RefuseWithoutOperatorKey(run, "file-custody");
+        Assert.Equal("operation.exposure", refused.Problem?.Code);
+        Assert.Contains(Hash(Instruction), refused.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(run.Report("file-custody")));
+    }
+
+    [Fact]
+    public void AnOutsideDerivedPresenceSignatureCannotApproveTheInstructionBytes()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        using var listed = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        using var clean = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(listed.DeviceId, "macos-secure-enclave")], []);
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        try
+        {
+            var admission = RunAdmissionServiceTests.Admission(run, new object());
+            var admitted = RunAdmissionServiceTests.Prepare(run, admission);
+            string commit = Commit(run, "AGENTS.md", Instruction);
+            var request = ReviewRequest(run, run.Estate.OperatorId, "self", "AGENTS.md", commit, Hash(Instruction));
+            string review = listed.Write(run, request);
+
+            EstateModel model = run.Estate.Load();
+            ExposureOrigins origins = admission.Origins(model);
+            Assert.Contains(origins.Of(model.ById[review]), origin => origin.Run?.Id == admitted.Run && origin.Reads);
+            Assert.Empty(RepositoryInstructionReview.Passing(model, model.ById[run.Resource]));
+            Assert.True(Preview(run, admission, model).HasInstructionRefusal);
+
+            string cleanReview = clean.Write(run, request);
+            model = run.Estate.Load();
+            Assert.Equal(cleanReview, Assert.Single(RepositoryInstructionReview.Passing(model, model.ById[run.Resource])).Review.Id);
+            Assert.False(Preview(run, admission, model).HasInstructionRefusal);
+        }
+        finally
+        {
+            restore();
+            MachineDeviceInventory.NativeSource.Value = previousInventory;
+        }
+    }
+
+    private static RunExposure Preview(RunEstate run, RunAdmissionService admission, EstateModel model)
+    {
+        RecordEnvelope assignment = model.ById[run.Assignment];
+        return admission.Exposure(model, assignment, model.ById[assignment.Subject!.Id], model.ById[run.Goal], model.Latest(model.ById[run.Resource]),
+            new ReportedLauncher(new GenericLauncher()) { StandardToolsSend = false }, run.Clone, "work/instruction-review");
     }
 
     [Fact]
@@ -136,12 +217,31 @@ public sealed class RepositoryInstructionAdmissionTests
 
     internal static string Hash(string text) => ContentHash.Sha256(Encoding.UTF8.GetBytes(text));
 
-    internal static void WriteReview(RunEstate run, string by, string independence, string path, string commit, string hash) =>
-        RunEstate.Ok(Review(run, by, independence, path, commit, hash));
-
-    private static WriteOutcome Review(RunEstate run, string by, string independence, string path, string commit, string hash)
+    internal static void WriteReview(RunEstate run, string by, string independence, string path, string commit, string hash)
     {
-        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
+        using var device = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave", by);
+        device.Write(run, ReviewRequest(run, by, independence, path, commit, hash));
+    }
+
+    private static string AddReviewer(RunEstate run)
+    {
+        string person = run.Estate.Add("principal", run.Estate.OperatorId, """{"kind":"human","name":"Reviewing participant","roles":["contributor"]}""").Id;
+        string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(person, "Review fixture device", "file"))).Id;
+        RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, run.Estate.OperatorId, "An admitted fixture reviewer.")));
+        return person;
+    }
+
+    private static WriteOutcome Review(RunEstate run, string by, string independence, string path, string commit, string hash) =>
+        run.Service.NewRecord(ReviewRequest(run, by, independence, path, commit, hash));
+
+    private static NewRecordRequest ReviewRequest(RunEstate run, string by, string independence, string path, string commit, string hash,
+        RecordEnvelope? resource = null)
+    {
+        if (resource is null)
+        {
+            EstateModel model = run.Estate.Load();
+            resource = model.Latest(model.ById[run.Resource]);
+        }
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
             independence,
@@ -150,7 +250,7 @@ public sealed class RepositoryInstructionAdmissionTests
             findings = Array.Empty<string>(),
             files = new[] { new { path, hash, commit } },
         });
-        return run.Service.NewRecord(new("review", by, body, $"resource:{resource.Id}:{resource.ComputedHash}"));
+        return new("review", by, body, $"resource:{resource.Id}:{resource.ComputedHash}");
     }
 
     private static void AssertRejected(string code, WriteOutcome outcome)

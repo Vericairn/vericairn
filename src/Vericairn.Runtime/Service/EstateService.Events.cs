@@ -181,7 +181,6 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (McpViewProblem(model) is { } exposure) return (null, exposure);
             if (EventReader(model, ref principal, device, devicePublicKey, profile) is Problem denied)
             {
                 return (null, denied);
@@ -245,7 +244,6 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (McpViewProblem(model) is { } exposure) return (null, exposure);
             try
             {
                 DeriveEventsLocked(model, new EventPass());
@@ -380,7 +378,6 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (McpViewProblem(model) is { } exposure) return (null, exposure);
             if (EventReader(model, ref principal, device, devicePublicKey, profile) is Problem denied)
             {
                 return (null, denied);
@@ -466,6 +463,7 @@ public sealed partial class EstateService
 
     internal bool CanReadEventReference(string principal, EventReference reference) => EventReadRule?.Invoke(principal, reference) ?? true;
 
+    // Event delivery exposes identities and journal vocabulary. Record bodies are served separately under the read boundary.
     internal static EventEnvelope Envelope(EventJournal events, JournalEntry entry, string principal) =>
         new(EventVocabulary.Format, entry.Key, events.Seal(entry.Position, principal), entry.Kind, entry.Change, entry.At, entry.Subject, entry.Sources, entry.To, entry.Category);
 

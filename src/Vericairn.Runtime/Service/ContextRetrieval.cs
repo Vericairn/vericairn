@@ -4,6 +4,9 @@
 using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Model;
+using static Vericairn.Runtime.Workers.RunExposure;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 
@@ -19,6 +22,34 @@ internal static class ContextRetrieval
         var value = new JsonObject { ["estate"] = estate, ["source"] = identity.DeepClone() };
         byte[] bytes = CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(value));
         return "vc1_" + Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    internal static string ProgressNote(RecordEnvelope attempt, WorkProgressClaim claim, string estate)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(claim, ProtocolJson.Options);
+        return Pin(new JsonObject
+        {
+            ["kind"] = "progress-note", ["attempt"] = attempt.Id, ["hash"] = attempt.ComputedHash,
+            ["byteHash"] = ContentHash.Sha256(bytes), ["bytes"] = bytes.LongLength,
+        }, estate);
+    }
+
+    internal static IReadOnlyList<string>? RetainedSources(RecordEnvelope settlement, string estate)
+    {
+        var pins = new List<string>();
+        foreach (JsonElement source in Items(Child(Child(settlement.Body, "sourcesObserved"), "sources")))
+        {
+            if (Child(source, "retained").ValueKind != JsonValueKind.True
+                || Text(source, "hash") is not string hash || !ContentHash.IsValid(hash)
+                || Child(source, "bytes") is not { ValueKind: JsonValueKind.Number } bytes || !bytes.TryGetInt64(out long size))
+                continue;
+            pins.Add(Pin(new JsonObject
+            {
+                ["kind"] = "retained-source", ["operation"] = settlement.Id, ["hash"] = settlement.ComputedHash,
+                ["byteHash"] = hash, ["bytes"] = size,
+            }, estate));
+        }
+        return pins.Count == 0 ? null : pins.Distinct(StringComparer.Ordinal).ToArray();
     }
 
     internal static JsonElement Decode(string pin, string estate)

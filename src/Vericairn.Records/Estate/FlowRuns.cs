@@ -733,11 +733,7 @@ public static class FlowRuns
     /// <summary>The instances a run's subject list field names, in order.</summary>
     internal static IReadOnlyList<string> Items(EstateModel model, RecordEnvelope goal, string field)
     {
-        List<string> items = TJson.Strings(TJson.Object(Plan(goal), "subject"), field).ToList();
-        if (items.Count == 0) return items;
-        // The ordinal stays stable while its producing agent run settles and is read on another machine.
-        bool agentSupplied = model.CurrentPrincipal(goal.By) is { } author && EstateModel.BodyString(author, "kind") == "agent";
-        return agentSupplied ? items.Select((_, index) => "item-" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray() : items;
+        return TJson.Strings(TJson.Object(Plan(goal), "subject"), field).ToArray();
     }
 
     /// <summary>A predicate with the run's bindings put in; a binding the run does not have leaves a value no record holds.</summary>

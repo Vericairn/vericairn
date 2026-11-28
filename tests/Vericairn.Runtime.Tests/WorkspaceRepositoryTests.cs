@@ -269,6 +269,45 @@ public class WorkspaceRepositoryTests
     }
 
     [Fact]
+    public void GoalStepCheckRequiresTheSameExactConfigurationReviewAsLaunch()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string goal = FlowStepRoutingTests.Run(run);
+        string config = Path.Combine(run.Clone, ".git", "config");
+        File.AppendAllText(config, "[future]\n\tsetting = inert-test-data\n");
+        var request = new GoalStepRequest(run.Estate.OperatorId, run.Resource) { Check = true };
+        Action restoreOperatorKey = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        int records = run.Estate.Load().ById.Count;
+
+        GoalStepResponse refused = run.Service.GoalStep(goal, request);
+        Assert.False(refused.Ok);
+        Assert.Contains("signed review", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("future.setting", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(records, run.Estate.Load().ById.Count);
+        Assert.Empty(run.Service.Runs().Runs);
+
+        restoreOperatorKey();
+        string subject = $"resource:{run.Resource}:{run.Service.Record(run.Resource)!.Hash}";
+        RepositoryObservation observation = new GitCommandAdapter().Inspect(run.Clone);
+        var review = RunEstate.Json($$$"""
+            {"independence":"self","outcome":"pass","summary":"Read the exact configuration.","findings":[],
+             "repositoryConfiguration":{"config":"{{{observation.ConfigurationHash}}}"}}
+            """);
+        RunEstate.Ok(run.Service.NewRecord(new("review", run.Estate.OperatorId, review, subject)));
+        RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+
+        GoalStepResponse accepted = run.Service.GoalStep(goal, request);
+        Assert.True(accepted.Ok, accepted.Message);
+        Assert.Empty(run.Service.Runs().Runs);
+
+        File.AppendAllText(config, "# new bytes invalidate the review\n");
+        GoalStepResponse stale = run.Service.GoalStep(goal, request);
+        Assert.False(stale.Ok);
+        Assert.Contains("signed review", stale.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+    }
+
+    [Fact]
     public void AnIgnoredSettingRequiresReviewOfTheExactConfigurationBytes()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);

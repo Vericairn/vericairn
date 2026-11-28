@@ -58,10 +58,10 @@ internal sealed class WorkerOperations(CommandContext context)
     });
 
     /// <summary>Records a human's exact-version native harness qualification from local probes, without launching an agent.</summary>
-    public int WorkerQualify(string root, string launcher, string by, string[] options, bool json)
+    public int WorkerQualify(string root, string launcher, string by, string[] options, bool json, bool requireConfinement)
     {
         Dictionary<string, string>? settings = CommandSettings.Parse(options, out string? problem);
-        return settings is null ? context.Fail(problem!) : context.WithApi(root, api => context.ReportOutcome(api.QualifyHarness(new(launcher, by, settings)), json));
+        return settings is null ? context.Fail(problem!) : context.WithApi(root, api => context.ReportOutcome(api.QualifyHarness(new(launcher, by, settings) { RequireConfinement = requireConfinement }), json));
     }
 
     /// <summary>

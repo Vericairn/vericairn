@@ -280,14 +280,10 @@ public sealed partial class EstateService
 
     private SearchSnapshot McpSearchSnapshot(EstateModel model, IReadOnlyDictionary<string, RecordFile> files)
     {
-        RecordEnvelope[] visible = model.Records.Where(record => !McpWithholds(model, record)).ToArray();
-        var view = new EstateModel(model.Root, visible, visible.ToDictionary(record => record.Id, StringComparer.Ordinal),
-            model.SupersededBy, new FindingList()) { Manifest = model.Manifest };
-        HashSet<string> unreadable = visible.Where(record => !model.Counts(record)).Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
-        view.ApplyCounting(model.Trust, unreadable, model.SupersededBy);
-        var paths = visible.Select(record => record.ExpectedPath).ToHashSet(StringComparer.Ordinal);
+        EstateModel view = McpReadView(model);
+        var paths = view.Records.Select(record => record.ExpectedPath).ToHashSet(StringComparer.Ordinal);
         var safeFiles = files.Where(pair => paths.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal);
-        IReadOnlyList<KeywordIndex.Pin> pins = SearchSnapshot.CurrentPins(model).Where(pin => visible.Any(record => record.Id == pin.Revision)).ToArray();
+        IReadOnlyList<KeywordIndex.Pin> pins = SearchSnapshot.CurrentPins(model).Where(pin => view.ById.ContainsKey(pin.Revision)).ToArray();
         return new SearchSnapshot(view, safeFiles, pins, pin => ContextSelection.LocalOriginal(model.Root, pin.Path, pin.ByteHash, null, pin.HashMode));
     }
 

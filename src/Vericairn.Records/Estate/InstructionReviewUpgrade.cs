@@ -39,14 +39,14 @@ public static class InstructionReviewUpgrade
     /// <summary>An exact repository revision, path, commit and content digest for which upgrade asks for a review.</summary>
     public sealed record File(RecordReference Repository, RepositoryInstructionReview Pin);
 
-    /// <summary>Formats the operator request's individual inventory items without including repository text.</summary>
-    public static string Text(File file) => $"resource:{file.Repository.Id}:{file.Repository.Hash} {file.Pin.Commit} {file.Pin.Hash} {file.Pin.Path}";
+    /// <summary>Formats an exact pin with the repository path quoted as a JSON string.</summary>
+    public static string Text(File file) => $"resource:{file.Repository.Id}:{file.Repository.Hash} {file.Pin.Commit} {file.Pin.Hash} {JsonSerializer.Serialize(file.Pin.Path)}";
 
     /// <summary>The plain-text item used when the inventory finds no files.</summary>
     public static string EmptyText => Empty;
 
     /// <summary>Names a repository for which this machine cannot establish the instruction inventory.</summary>
-    public static string UnavailableText(string repository) => Unavailable + repository;
+    public static string UnavailableText(string repository, string problem) => $"{Unavailable}{repository}. {problem}";
 
     /// <summary>Whether every inventory item has a passing review of its exact pin.</summary>
     public static bool Settled(EstateModel model, RecordEnvelope request, RecordEnvelope? before = null)
@@ -55,7 +55,7 @@ public static class InstructionReviewUpgrade
         var passing = new Dictionary<RecordReference, HashSet<RepositoryInstructionReview>>();
         return Content(request).All(text =>
         {
-            if (text == Empty || text.StartsWith(Unavailable, StringComparison.Ordinal) && Ulid.IsValid(text[Unavailable.Length..])) return true;
+            if (text == Empty) return true;
             if (Parse(text) is not { } item || !model.ById.TryGetValue(item.Repository.Id, out RecordEnvelope? repository)
                 || item.Repository != repository.Reference) return false;
             if (!passing.TryGetValue(item.Repository, out HashSet<RepositoryInstructionReview>? pins))
@@ -86,7 +86,8 @@ public static class InstructionReviewUpgrade
             context.Error("operator-request.instructions", "An estate has one upgrade instruction review request.");
         foreach (string text in Content(request))
         {
-            if (text == Empty || text.StartsWith(Unavailable, StringComparison.Ordinal) && Ulid.IsValid(text[Unavailable.Length..])) continue;
+            if (text == Empty || UnavailableResource(text) is string id && context.Find(id) is { Type: "resource" } unavailable
+                && EstateModel.BodyString(unavailable, "kind") == "repository") continue;
             if (Parse(text) is not { } item || context.Find(item.Repository.Id) is not { Type: "resource" } repository
                 || repository.Reference != item.Repository || EstateModel.BodyString(repository, "kind") != "repository")
                 context.Error("operator-request.instructions", "Each inventory line gives an exact repository resource, commit, and instruction path and hash.");
@@ -98,13 +99,30 @@ public static class InstructionReviewUpgrade
             ? entries.EnumerateArray().Select(entry => entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("text", out JsonElement text)
                 && text.ValueKind == JsonValueKind.String ? text.GetString()! : "") : [""];
 
+    private static string? UnavailableResource(string text)
+    {
+        if (!text.StartsWith(Unavailable, StringComparison.Ordinal)) return null;
+        string detail = text[Unavailable.Length..];
+        int end = detail.IndexOf(". ", StringComparison.Ordinal);
+        string id = end < 0 ? detail : detail[..end];
+        return Ulid.IsValid(id) ? id : null;
+    }
+
     private static File? Parse(string text)
     {
         string[] parts = text.Split(' ', 4);
         if (parts.Length != 4) return null;
         string[] resource = parts[0].Split(':', 3);
         if (resource.Length != 3 || resource[0] != "resource" || !Ulid.IsValid(resource[1]) || !Hashing.ContentHash.IsValid(resource[2])
-            || !Patterns.GitObjectId.IsMatch(parts[1]) || !Hashing.ContentHash.IsValid(parts[2]) || !RepositoryInstructionReview.ValidPath(parts[3])) return null;
-        return new(new RecordReference("resource", resource[1], resource[2]), new(parts[3], parts[2], parts[1]));
+            || !Patterns.GitObjectId.IsMatch(parts[1]) || !Hashing.ContentHash.IsValid(parts[2])) return null;
+        string? path = parts[3];
+        // Existing request records may have unquoted paths. A valid unquoted path ends in the instruction file name.
+        if (path.EndsWith('"'))
+        {
+            try { path = JsonSerializer.Deserialize<string>(path); }
+            catch (JsonException) { return null; }
+        }
+        return path is not null && RepositoryInstructionReview.ValidPath(path)
+            ? new(new RecordReference("resource", resource[1], resource[2]), new(path, parts[2], parts[1])) : null;
     }
 }

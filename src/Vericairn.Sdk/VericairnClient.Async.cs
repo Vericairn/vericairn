@@ -440,7 +440,7 @@ public sealed partial class VericairnClient
     public Task<RunReconcileResponse> RunReconcileAsync(RunReconcileRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<RunReconcileResponse>(nameof(RunReconcile), async token =>
             (await PostAsync<RunReconcileRequest, RunReconcileResponse>("/v1/runs/reconcile", request, cancellationToken: token).ConfigureAwait(false))!,
-            request?.Settlements is not null, OperationTimeout?.Invoke(nameof(RunReconcile)), cancellationToken);
+            request is { Settlements: not null, PresenceDevice: null }, OperationTimeout?.Invoke(nameof(RunReconcile)), cancellationToken);
 
     /// <summary>The cancellable settlement recovery operation, with a deadline covering the complete response.</summary>
     public Task<RunSettleResponse> RunSettleAsync(string run, RunSettleRequest request, CancellationToken cancellationToken = default) =>

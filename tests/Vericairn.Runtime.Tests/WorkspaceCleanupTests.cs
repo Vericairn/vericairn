@@ -122,7 +122,7 @@ public class WorkspaceCleanupTests
         File.SetAttributes(marker, File.GetAttributes(marker) | FileAttributes.ReadOnly);
         FileAttributes original = File.GetAttributes(marker);
         string name = Path.Combine(workspace, "hard-link");
-        Assert.True(OperatingSystem.IsWindows() ? CreateHardLinkW(name, marker, 0) : link(marker, name) == 0);
+        HardLink(name, marker);
 
         WorkspaceCleanup.Delete(workspace);
 
@@ -130,6 +130,9 @@ public class WorkspaceCleanupTests
         Assert.Equal("widget\n", File.ReadAllText(marker));
         Assert.Equal(original, File.GetAttributes(marker));
     }
+
+    internal static void HardLink(string name, string existing) =>
+        Assert.True(OperatingSystem.IsWindows() ? CreateHardLinkW(name, existing, 0) : link(existing, name) == 0);
 
     internal static void DirectoryLink(string name, string target)
     {

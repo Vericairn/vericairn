@@ -29,7 +29,7 @@ internal sealed class RunCommand : Command
                 if (!list.Ok || check || list.Runs.Count == 0) return Render(list, printRuns: !json);
 
                 foreach (RunReconcileItem run in list.Runs)
-                    (json ? context.Error : context.Output).WriteLine($"{run.Run} {run.Status} {run.ObservedAt} {run.Observation}");
+                    (json ? context.Error : context.Output).WriteLine($"{run.Run} {run.Status} {run.ObservedAt} observed by {run.ObservedBy} {run.Observation}");
                 RunReconcileResponse response = api.RunReconcile(new RunReconcileRequest(list.By, [.. list.Runs.Select(run => run.Settlement)]));
                 return Render(response, printRuns: false);
             }, readOnly: check, presence: !check);
@@ -41,7 +41,7 @@ internal sealed class RunCommand : Command
                 {
                     if (printRuns)
                         foreach (RunReconcileItem run in response.Runs)
-                            context.Output.WriteLine($"{run.Run} {run.Status} {run.ObservedAt} {run.Observation}");
+                            context.Output.WriteLine($"{run.Run} {run.Status} {run.ObservedAt} observed by {run.ObservedBy} {run.Observation}");
                     if (response.Written is { } written) context.Output.WriteLine($"Reconciled {response.Runs.Count} runs in {written.Id}.");
                     if (response.Problem is { } problem) context.Error.WriteLine(problem.Message);
                     else if (response.Runs.Count == 0) context.Output.WriteLine("No settled reading runs need reconciliation.");

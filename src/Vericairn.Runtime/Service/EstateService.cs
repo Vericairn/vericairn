@@ -160,14 +160,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             using IDisposable stage = ClientOperationActivity.Stage("deriving status");
-            EstateModel model = MeasureStatus("load-and-validate", session.Load, observe);
-            RefuseMcpView(model);
+            EstateModel judged = MeasureStatus("load-and-validate", session.Load, observe);
+            EstateModel model = McpReadView(judged);
             PolicySections sections = SharedPolicySections(model, observe);
-            FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, ChecksWithBatches(model), sections), observe);
+            FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model), sections), observe);
             IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
-            RunExposureRow[] exposures = runs.Select(RunExposureStatus.Of).ToArray();
-            IReadOnlyList<ReadingRunsRow> reading = RunExposureStatus.ReadingRuns(runAdmission.Origins(model));
-            IReadOnlyList<ExposureStopRow> stops = RunExposureStatus.Stops(model);
+            RunExposureRow[] exposures = McpActive ? [] : runs.Select(RunExposureStatus.Of).ToArray();
+            IReadOnlyList<ReadingRunsRow> reading = McpActive ? [] : RunExposureStatus.ReadingRuns(runAdmission.Origins(model));
+            IReadOnlyList<ExposureStopRow> stops = McpActive ? [] : RunExposureStatus.Stops(model);
             JsonObject json = MeasureStatus("status-json", () =>
             {
                 JsonObject result = JsonNode.Parse(EstateStatus.RenderJson(model, checks))!.AsObject();
@@ -197,7 +197,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
             }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
-            return journal is null ? status : status with { EventsCursor = EventsCursorLocked(model, null, new EventPass()) };
+            return journal is null ? status : status with { EventsCursor = EventsCursorLocked(judged, null, new EventPass()) };
         }
     }
 
@@ -229,12 +229,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RefuseMcpView(model);
-            ProgressResponse progress = SharedProgress(model);
+            EstateModel judged = session.Load();
+            EstateModel model = McpReadView(judged);
+            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model)) : SharedProgress(model);
             JsonObject json = JsonNode.Parse(progress.Json.GetRawText())!.AsObject();
             json["attention"] = JsonSerializer.SerializeToNode(RequiredAttention(model, () => progress), ProtocolJson.Options);
-            return progress with { Json = Element(json), EventsCursor = EventsCursorLocked(model, null, new EventPass { Runs = true }) };
+            return progress with { Json = Element(json), EventsCursor = EventsCursorLocked(judged, null, new EventPass { Runs = true }) };
         }
     }
 
@@ -308,11 +308,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RefuseMcpView(model);
+            EstateModel judged = session.Load();
+            EstateModel model = McpReadView(judged);
             PolicySections sections = ReadPolicySections(model);
             var all = new FindingList();
-            foreach (Finding finding in model.Findings.Concat(SectionChecks(model, ChecksWithBatches(model), sections)))
+            foreach (Finding finding in model.Findings.Concat(SectionChecks(model, McpChecks(judged, model), sections)))
             {
                 all.Add(finding);
             }
@@ -382,7 +382,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             if (McpWithholds(model, record) && !McpOwnWrite(model, record))
-                throw new McpExposureRefusal(McpExposure("This record is outside-derived and requires an exact context pin."));
+                throw new McpExposureRefusal(McpOutsideRecord(record));
             if (McpAccountPrivateRead(model, record) is { } exposure) throw new McpExposureRefusal(exposure);
             RecordFile? file = session.LoadedFile(record.ExpectedPath);
             using JsonDocument document = JsonDocument.Parse(file?.Bytes ?? []);
@@ -413,7 +413,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             var rows = new List<RecordResponse>();
             if (runMcpTicket.Value is string ticket && (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound
                 || RunMcpBinding.BriefOnly(bound.Run))) return rows;
-            foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => !McpWithholds(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
+            foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => McpCanServe(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 using JsonDocument document = JsonDocument.Parse(session.LoadedFile(record.ExpectedPath)?.Bytes ?? []);
                 rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone()));
@@ -618,6 +618,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             RefuseMcpWorkView(model, order);
+            model = McpReadView(model);
             JsonObject json = JsonNode.Parse(WorkView.RenderBriefJson(model, order))!.AsObject();
             List<RequestedProgress> progress = CurrentRequestedProgress(model, order);
             json["requestedProgress"] = JsonSerializer.SerializeToNode(progress, ProtocolJson.Options);
@@ -749,15 +750,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 if (RunMcpBinding.BriefOnly(bound.Run)) boundDevice = bound.Binding.Device;
             }
 
-            return model.Current("device").Where(record => boundDevice is null || model.Chain(record)[0] == boundDevice).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
+            return model.Current("device").Where(record => (boundDevice is null || model.Chain(record)[0] == boundDevice)
+                && McpCanServe(model, record)).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
             {
                 RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
+                if (admission is not null && !McpCanServe(model, admission)) admission = null;
                 string principal = EstateModel.BodyString(device, "principal") ?? "?";
                 string identity = model.Chain(device)[0];
                 return new DeviceRow(
                     identity,
                     principal,
-                    model.CurrentPrincipal(principal) is RecordEnvelope p ? EstateModel.BodyString(p, "name") : null,
+                    model.CurrentPrincipal(principal) is RecordEnvelope p && McpCanServe(model, p) ? EstateModel.BodyString(p, "name") : null,
                     EstateModel.BodyString(device, "name"),
                     EstateModel.BodyString(device, "platform"),
                     EstateModel.BodyString(device, "custody"),
@@ -1189,8 +1192,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RefuseMcpView(model);
+            EstateModel model = McpReadView(session.Load());
             return LivingDocuments.Derive(model).Select(d => new DocumentRow(
                 d.Path,
                 d.Repository,
@@ -1434,18 +1436,24 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refuse(string.Join(" ", refusals.Select(r => r.Message)));
             }
 
-            var draft = new RecordDraft("goal", request.By, request.Body, null, request.Supersedes);
-            if (TJson.Object(TJson.Object(request.Body, "plan"), "flow").ValueKind == JsonValueKind.Object)
+            JsonElement body = request.Body;
+            if (TJson.Object(TJson.Object(body, "plan"), "flow").ValueKind == JsonValueKind.Object)
             {
                 // Derive against the unsigned goal before asking for any signature.
-                var candidate = new RecordEnvelope("goal", Ulid.NewUlid().Value, RecordParser.FormatTimestamp(FlowClock.GetUtcNow()),
-                    request.By, null, request.Supersedes, request.Body, string.Empty, string.Empty, [], model.Manifest?.RecordFormat ?? RecordFormats.Current);
-                if (FlowPathRefusal(model, candidate) is Problem paths)
+                string id = Ulid.NewUlid().Value;
+                string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
+                long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
+                RecordEnvelope Candidate(JsonElement value) =>
+                    new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
+
+                body = GoalInstanceNames(model, Candidate(body), previous);
+                if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
                 {
                     return WriteOutcome.Fail(paths);
                 }
             }
 
+            var draft = new RecordDraft("goal", request.By, body, null, request.Supersedes);
             return WriteLocked(draft, model);
         }
     }
@@ -1831,7 +1839,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<ReleaseRow> Releases() => releaseCoordination.Releases();
+    public IReadOnlyList<ReleaseRow> Releases() => releaseCoordination.Releases(McpActive ? McpCanServe : null);
 
     /// <inheritdoc />
     IReadOnlyList<ProviderRow> IEstateApi.Providers() => ProviderRows();
@@ -2002,7 +2010,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     EnableUpgradeWrites();
                     if (instructionRequestNeeded)
                     {
-                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending);
+                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending, resuming: true);
                         if (instruction is null) return (null, refusal);
                         (IReadOnlyList<RecordWritten> recorded, Problem? problem) = StoreTogetherLocked([instruction],
                             "Record the upgrade instruction-file review request.", null);
