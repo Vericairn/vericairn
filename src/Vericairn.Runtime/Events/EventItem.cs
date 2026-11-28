@@ -41,6 +41,12 @@ internal readonly record struct RemoteNoticeIdentity(string Kind, string Type, s
     internal static RemoteNoticeIdentity Of(EventEnvelope envelope) =>
         Of(envelope.Kind, envelope.Subject, envelope.Category!, envelope.Key, envelope.ProjectionItem);
 
+    // Retained rows written before projection identities can still match an explicitly named predecessor.
+    internal static (RemoteNoticeIdentity Identity, string Key)? LegacyPredecessorOf(EventEnvelope envelope) =>
+        envelope is { ProjectionItem: not null, PredecessorKey: string predecessor }
+            ? (Of(envelope.Kind, envelope.Subject, envelope.Category!, predecessor, null), predecessor)
+            : null;
+
     internal static RemoteNoticeIdentity Of(string kind, EventReference subject, string category, string key, string? projectionItem) =>
         new(kind, subject.Type, kind == "due" ? key : projectionItem ?? subject.Id, category);
 }

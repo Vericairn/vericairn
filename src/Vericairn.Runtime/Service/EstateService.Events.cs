@@ -635,7 +635,10 @@ public sealed partial class EstateService
                 if (!silent)
                 {
                     string change = before is null ? "raised" : before.State + ":acknowledged" == item.State ? "acknowledged" : "changed";
-                    derived.Add((projection + "\n" + key, new PendingEvent(item.Key(item.State), item.Kind, change, item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related)));
+                    derived.Add((projection + "\n" + key, new PendingEvent(item.Key(item.State), item.Kind, change, item.Subject, item.Sources, item.To, item.Category, item.Private, item.Related)
+                    {
+                        PredecessorKey = before?.Key(before.State),
+                    }));
                 }
             }
 
@@ -646,7 +649,10 @@ public sealed partial class EstateService
                     removed.Add(key);
                     if (!silent)
                     {
-                        derived.Add((projection + "\n" + key, new PendingEvent(before.Key("cleared"), before.Kind, "cleared", before.Subject, before.Sources, before.To, before.Category, before.Private, before.Related)));
+                        derived.Add((projection + "\n" + key, new PendingEvent(before.Key("cleared"), before.Kind, "cleared", before.Subject, before.Sources, before.To, before.Category, before.Private, before.Related)
+                        {
+                            PredecessorKey = before.Key(before.State),
+                        }));
                     }
                 }
             }

@@ -57,6 +57,14 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             if (catchUpByNotice.TryGetValue(notice, out var superseded))
                 RemoveCatchUp(superseded);
 
+            if (RemoteNoticeIdentity.LegacyPredecessorOf(envelope) is { } predecessor)
+            {
+                if (catchUpByNotice.TryGetValue(predecessor.Identity, out var replay) && replay.Value.Envelope.Key == predecessor.Key)
+                    RemoveCatchUp(replay);
+                if (waiting.TryGetValue(predecessor.Identity, out PendingNotice? pending) && pending.Envelope.Key == predecessor.Key)
+                    waiting.Remove(predecessor.Identity);
+            }
+
             if (resolved)
             {
                 waiting.Remove(notice);

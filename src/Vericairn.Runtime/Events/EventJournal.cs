@@ -30,6 +30,9 @@ internal sealed record JournalEntry(long Position, string At, string Key, string
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProjectionItem { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PredecessorKey { get; init; }
 }
 
 /// <summary>A projection's changed items, as a derivation pass found them: those now derived, and those no longer derived.</summary>
@@ -40,6 +43,7 @@ internal sealed record PendingEvent(string Key, string Kind, string Change, Even
     string? To, string? Category, bool Private, IReadOnlyList<string> Related)
 {
     public string? ProjectionItem { get; init; }
+    public string? PredecessorKey { get; init; }
 }
 
 /// <summary>
@@ -386,6 +390,7 @@ internal sealed class EventJournal : IDisposable
                 var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related)
                 {
                     ProjectionItem = pending.ProjectionItem,
+                    PredecessorKey = pending.PredecessorKey,
                 };
                 using SqliteCommand insert = connection.CreateCommand();
                 insert.Transaction = transaction;

@@ -459,6 +459,32 @@ public sealed class RemoteEventRouteTests
     }
 
     [Theory]
+    [InlineData("changed")]
+    [InlineData("cleared")]
+    public async Task LegacyHistoryStillRecognizesItsExactJournalSuccessor(string change)
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent legacy = fixture.Notice("failed-check", 'a');
+        PendingEvent independent = fixture.Notice("failed-check", 'b') with { ProjectionItem = "unknown-check" };
+        PendingEvent successor = fixture.Notice("failed-check", 'c') with
+        {
+            Change = change,
+            ProjectionItem = "failed-check",
+            PredecessorKey = legacy.Key,
+        };
+        fixture.Append(legacy, independent, successor);
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint));
+
+        Assert.Equal(independent.Key, (await phone.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+        if (change == "changed")
+            Assert.Equal(successor.Key, (await phone.NextEventAsync(timeout: TimeSpan.FromSeconds(10))).Key);
+        EventStreamItem next = await phone.NextAsync();
+        Assert.Null(next.Event);
+        Assert.NotEqual(checkpoint, next.Cursor);
+    }
+
+    [Theory]
     [InlineData("blocked", "raised")]
     [InlineData("information", "changed")]
     [InlineData("information", "cleared")]

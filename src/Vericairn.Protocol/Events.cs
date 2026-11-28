@@ -39,6 +39,9 @@ public sealed record EventEnvelope(string Format, string Key, string Cursor, str
 
     [JsonIgnore]
     internal string? ProjectionItem { get; init; }
+
+    [JsonIgnore]
+    internal string? PredecessorKey { get; init; }
 }
 
 /// <summary>

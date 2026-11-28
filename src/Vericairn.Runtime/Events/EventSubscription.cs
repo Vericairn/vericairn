@@ -244,6 +244,7 @@ public sealed class EventSubscription
             {
                 Occurrence = journal.Name("remote-occurrence", identity),
                 ProjectionItem = notice.ProjectionItem,
+                PredecessorKey = notice.PredecessorKey,
             };
             if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
             else if (!closesAsk) readableLiveCount++;
