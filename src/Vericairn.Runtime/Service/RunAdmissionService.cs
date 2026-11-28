@@ -229,7 +229,7 @@ internal sealed partial class RunAdmissionService(
             configuredRoot = new WorkerConfigurationStore().ReadWorkspaceRoot();
             string root = configuredRoot ?? Path.Combine(VericairnHome.Path(), "estates", plan.Estate, "workspaces");
             string path = configuredRoot is null ? Path.Combine(root, Slug(plan.Branch)) : Path.Combine(root, plan.Estate, Slug(plan.Branch));
-            IReadOnlyList<RepositoryConfigurationReview> configurationReviews = ConfigurationReviews(session.Load(), plan);
+            IReadOnlyList<RepositoryConfigurationReview> configurationReviews = ConfigurationReviews(session.Load(), plan.Resource);
             workspace = prepareOnly ? workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews)
                 : workspaces.PrepareClean(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews);
             brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
@@ -530,9 +530,9 @@ internal sealed partial class RunAdmissionService(
         provider.Descriptor.Contract == IWorkspaceProvider.Contract ? null : new Problem("operation.workspace-contract",
             $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract}. Launch requires a clean checkout: upgrade the provider to {IWorkspaceProvider.Contract} or select the built-in Git workspace provider. Nothing was recorded.", []);
 
-    private static List<RepositoryConfigurationReview> ConfigurationReviews(EstateModel model, RunPlan plan)
+    private static List<RepositoryConfigurationReview> ConfigurationReviews(EstateModel model, string resourceId)
     {
-        if (!model.ById.TryGetValue(plan.Resource, out RecordEnvelope? resource)) return [];
+        if (!model.ById.TryGetValue(resourceId, out RecordEnvelope? resource)) return [];
         resource = model.Latest(resource);
         var reviews = new List<RepositoryConfigurationReview>();
         foreach (RecordEnvelope review in model.Current("review"))

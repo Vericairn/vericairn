@@ -102,6 +102,10 @@ public interface IWorkspaceProvider
     WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
         new(null, [], [], "This workspace provider does not implement CheckHistory for a clean checkout.") { MissingCheckHistory = true };
 
+    /// <summary>Reads the exact history using the same source configuration reviews as clean preparation.</summary>
+    WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot,
+        IReadOnlyList<RepositoryConfigurationReview> configurationReviews) => CheckHistory(clone, branch, baseReference, directory, workspaceRoot);
+
     /// <summary>Reads commit history through the source's object store, without inspecting the working tree.</summary>
     WorkspaceHistory CheckCommitHistory(string clone, string head) =>
         new(null, [], [], "This workspace provider cannot verify the exact commits of a repository review.");
