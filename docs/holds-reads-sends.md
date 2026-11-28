@@ -62,8 +62,9 @@ authored device record is withheld.
 A launched run can read an allowed exact context pin subject to its binding and exposure. The runtime accounts
 for outside and private reads before serving them, including private material that a run reads through a list.
 The run's own observed writes remain addressable under its brief. A request for outside words that a session
-cannot receive, or that would bring a run to holds, reads and sends, returns `mcp.exposure` (HTTP 403 on the
-marked local MCP path).
+cannot receive, or that would bring a run to holds, reads and sends, returns `mcp.exposure`. A direct record
+read refused on the marked local MCP path answers HTTP 403. The context read carries its refusal in the
+response's problem field.
 
 ## Preview and act on a refusal
 
