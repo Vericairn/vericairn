@@ -27,38 +27,39 @@ public class WorkspaceRootJourneyTests
     [InlineData(true, "claude-code")]
     public async Task AStockNativeRunStillChecksExposureWhenTheWorkspaceRootMovesOutsideTheUsersHome(bool daemon, string launcher)
     {
+        if (daemon) CliHarness.RequireDaemonTransport(tls: false);
         await using var journey = new Journey(launcher);
         await journey.Configure();
-        if (daemon)
-        {
-            CliHarness.RequireDaemonTransport(tls: false);
-            await using DaemonHost daemonHost = await DaemonHost.StartAsync(journey.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
-            await CheckRoot();
-            return;
-        }
+        await using DaemonHost? host = daemon
+            ? await DaemonHost.StartAsync(journey.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken)
+            : null;
+        using EstateService? embedded = daemon ? null : EstateService.Open(journey.Root);
+        EstateService service = host?.Service ?? embedded!;
+        using VericairnClient? client = host is null ? null : new VericairnClient(host.Endpoint);
+        IEstateApi api = client is null ? service : client;
 
-        await CheckRoot();
+        // Use the shipped providers with an isolated in-process home so the custody check cannot query a real native store.
+        var providers = new ProviderRegistry();
+        Composition.Register(providers);
+        service.Providers = providers;
+        service.WorkerOptions = new WorkerOptions { Environment = journey.WorkerVariables };
+        AssertExposureRefusal(journey.Run(api, native: true));
 
-        async Task CheckRoot()
-        {
-            AssertExposureRefusal(await journey.Run());
+        CliHarness.Outcome invalid = await journey.Binary("worker", "configure", "--workspaces", Path.Combine(journey.User, "workspaces"));
+        Assert.Equal(2, invalid.Code);
+        Assert.Contains(".codex", invalid.Err, StringComparison.Ordinal);
+        Assert.Contains(".claude", invalid.Err, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(journey.User, "workspaces")));
+        Success(await journey.Binary("worker", "configure", "--workspaces", journey.Workspaces));
+        Assert.Equal(Path.Combine(journey.CanonicalScratch, "workspaces"), Success(await journey.Binary("--json", "worker", "configure")).Json.GetProperty("root").GetString());
 
-            CliHarness.Outcome invalid = await journey.Binary("worker", "configure", "--workspaces", Path.Combine(journey.User, "workspaces"));
-            Assert.Equal(2, invalid.Code);
-            Assert.Contains(".codex", invalid.Err, StringComparison.Ordinal);
-            Assert.Contains(".claude", invalid.Err, StringComparison.Ordinal);
-            Assert.False(Directory.Exists(Path.Combine(journey.User, "workspaces")));
-            Success(await journey.Binary("worker", "configure", "--workspaces", journey.Workspaces));
-            Assert.Equal(Path.Combine(journey.CanonicalScratch, "workspaces"), Success(await journey.Binary("--json", "worker", "configure")).Json.GetProperty("root").GetString());
-
-            AssertExposureRefusal(await journey.Run());
-            Assert.False(File.Exists(journey.Report));
-            Assert.False(File.Exists(journey.Report + ".probed"));
-            Assert.Empty(Directory.EnumerateFileSystemEntries(journey.Workspaces));
-            Assert.Empty(Success(await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
-            AssertNoRecordedPaths(journey);
-            Success(await journey.Binary("estate", "check"));
-        }
+        AssertExposureRefusal(journey.Run(api, native: true));
+        Assert.False(File.Exists(journey.Report));
+        Assert.False(File.Exists(journey.Report + ".probed"));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(journey.Workspaces));
+        Assert.Empty(Success(await journey.Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
+        AssertNoRecordedPaths(journey);
+        Success(await journey.Binary("estate", "check"));
 
         static void AssertExposureRefusal(CliHarness.Outcome refused)
         {
@@ -95,14 +96,7 @@ public class WorkspaceRootJourneyTests
         };
         providers.Register(launcher);
         service.Providers = providers;
-        service.WorkerOptions = new WorkerOptions
-        {
-            Environment = new Dictionary<string, string>(WorkerEnvironment.Current(), WorkerEnvironment.Names)
-            {
-                ["HOME"] = journey.User, ["USERPROFILE"] = journey.User, ["CODEX_HOME"] = Path.Combine(journey.User, ".codex"),
-                ["CLAUDE_CONFIG_DIR"] = Path.Combine(journey.User, ".claude"),
-            },
-        };
+        service.WorkerOptions = new WorkerOptions { Environment = journey.WorkerVariables };
         using VericairnClient? client = host is null ? null : new VericairnClient(host.Endpoint);
         IEstateApi api = client is null ? service : client;
 
@@ -178,12 +172,15 @@ public class WorkspaceRootJourneyTests
         public string Workspaces { get; }
         public string Report { get; }
         public string Clone => Path.Combine(Scratch, "widget");
+        public IReadOnlyDictionary<string, string> WorkerVariables => new Dictionary<string, string>(WorkerEnvironment.Current(), WorkerEnvironment.Names)
+        {
+            ["HOME"] = User, ["USERPROFILE"] = User, ["CODEX_HOME"] = Path.Combine(User, ".codex"), ["CLAUDE_CONFIG_DIR"] = Path.Combine(User, ".claude"),
+        };
 
         public async Task Configure() => Success(await Binary("worker", "configure", "--launcher", launcher, "--model", "model-a", "--effort", "high"));
-        public Task<CliHarness.Outcome> Run() => Binary(run);
 
-        public CliHarness.Outcome Run(IEstateApi api) => CliHarness.RunWithApi(api, null,
-            ["--estate", Root, .. run[..^2], "--setting", "command=" + FakeHarness.Setting(launcher, Report)]);
+        public CliHarness.Outcome Run(IEstateApi api, bool native = false) => CliHarness.RunWithApi(api, null,
+            ["--estate", Root, .. run[..^2], "--setting", native ? run[^1] : "command=" + FakeHarness.Setting(launcher, Report)]);
 
         public async Task<CliHarness.Outcome> Binary(params string[] arguments)
         {

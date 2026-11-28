@@ -383,6 +383,12 @@ internal sealed partial class RunAdmissionService(
                 return Refused(RunProblem(pending, "not-started", "refused", held + " Nothing was recorded."));
             }
 
+            RunWatchSettings watch = goal is null ? plan.Watch! : RunWatchSettings.Resolve(model, goal, launcher);
+            if (watch.Refusal is string watchRefusal)
+            {
+                return Refused(RunProblem(pending, "not-started", "refused", watchRefusal + " Nothing was recorded."));
+            }
+
             HarnessConfinement? confinement = UsableConfinement(model, launcher, preflight, now);
             MachineDeviceInventory intentCustody = plan.Exposure!.Custody!;
             intentCustody.Refresh();
@@ -430,12 +436,6 @@ internal sealed partial class RunAdmissionService(
             if (RetrievalChanged(model, plan) is string retrievalChanged)
             {
                 return Refused(RunProblem(pending, "not-started", "refused", retrievalChanged + " Nothing was recorded."));
-            }
-
-            RunWatchSettings watch = RunWatchSettings.Resolve(model, goal!, launcher);
-            if (watch.Refusal is string watchRefusal)
-            {
-                return Refused(RunProblem(pending, "not-started", "refused", watchRefusal + " Nothing was recorded."));
             }
 
             plan = plan with { StallSeconds = StallSeconds(model, goal!, settings, launcher), Watch = watch,
