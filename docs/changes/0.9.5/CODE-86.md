@@ -27,7 +27,8 @@
 > be rendered. A stop clears after the addressed operator records a valid completion of the exact request or a valid
 > terminal operation revision. Either change requires an authentic signature, verified presence and a clean origin
 > observed by the runtime. The same checks govern a revision of the displayed request. Revisions that fail these
-> checks leave the stop visible.
+> checks leave the stop visible. Divergent revisions and duplicate-operation or duplicate-request findings do not hide
+> the original stop.
 
 ## docs/api-v1.md
 

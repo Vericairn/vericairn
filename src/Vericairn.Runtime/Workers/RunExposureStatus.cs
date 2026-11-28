@@ -63,7 +63,7 @@ internal static class RunExposureStatus
         {
             if (opened.Supersedes is not null || opened.Subject is not { Type: "operation", Hash: { } hash } subject
                 || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.ComputedHash != hash
-                || !OutwardExposure.IsStop(operation) || !Valid(model, operation) || !Valid(model, opened))
+                || !OutwardExposure.IsStop(operation) || !ValidRoot(model, operation) || !ValidRoot(model, opened))
                 continue;
 
             string? addressed = EstateModel.BodyString(opened, "to");
@@ -97,13 +97,15 @@ internal static class RunExposureStatus
         revision.By == addressed && model.HasRoleAt(revision.By, Roles.Operator, revision) && HasNoErrors(model, revision)
         && origins.CanCut(revision);
 
-    private static bool Valid(EstateModel model, RecordEnvelope record) =>
-        HasNoErrors(model, record) && SignatureChecks.IsAuthentic(model, record);
+    // A fork or duplicate is a ledger finding, even when reported at the original's path. It cannot clear an authentic stop.
+    private static bool ValidRoot(EstateModel model, RecordEnvelope record) =>
+        HasNoErrors(model, record, root: true) && SignatureChecks.IsAuthentic(model, record);
 
-    private static bool HasNoErrors(EstateModel model, RecordEnvelope record)
+    private static bool HasNoErrors(EstateModel model, RecordEnvelope record, bool root = false)
     {
         string path = record.ExpectedPath;
         return !model.Findings.Any(finding => finding.Severity == Severity.Error
+            && (!root || finding.Code is not ("reconcile.successors" or "operation.duplicate-identity" or "operator-request.duplicate"))
             && (finding.Location == path || finding.Location.StartsWith(path + "#", StringComparison.Ordinal)));
     }
 
