@@ -258,6 +258,28 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void ErrorsSilenceOnlyTheRemindersWhoseOwnSourcesFail()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("14:59:59"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+        fixture.Estate.WriteFile("records/decision/2026-10/unreadable.json", "{");
+        Assert.True(fixture.Estate.Load().Findings.HasErrors);
+
+        clock.Now = Utc("15:00:00");
+        AttentionNotice stillShown = Assert.Single(Reminders(service, principal));
+        EventEnvelope advance = Assert.Single(service.Events(after: before, filter: Due).Events);
+        Assert.Equal(advance.Key, stillShown.Reminder!.EventKey);
+
+        fixture.Estate.WriteFile(fixture.Goal.ExpectedPath, "{");
+        clock.Now = Utc("16:00:00");
+        Assert.Empty(Reminders(service, principal));
+        Assert.Empty(service.Events(after: advance.Cursor, filter: Due).Events);
+    }
+
+    [Fact]
     public void AProjectedMissedReminderCountsAsObservedOnlyWhenTheNetworkDeliveryWritesIt()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
@@ -308,8 +330,10 @@ public sealed class WindowReminderTests
         Assert.Single(service.Events(after: before, filter: Due).Events);
     }
 
-    [Fact]
-    public void DatedDutyUsesItsExactScheduleAndCompletesOnlyWithEvidence()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DatedDutyUsesItsExactScheduleAndCompletesOnlyWithEvidence(bool unrelatedError)
     {
         using var fixture = new PolicyFixture();
         RecordEnvelope credential = fixture.Add("credential-reference",
@@ -324,6 +348,11 @@ public sealed class WindowReminderTests
         };
         RecordEnvelope policy = fixture.Policy(body);
         fixture.AssertValid();
+        if (unrelatedError)
+        {
+            fixture.Estate.WriteFile("records/decision/2026-10/unreadable.json", "{");
+            Assert.True(fixture.Estate.Load().Findings.HasErrors);
+        }
 
         string principal = fixture.Estate.OperatorId;
         var clock = new ReminderClock(Utc("14:59:59"));

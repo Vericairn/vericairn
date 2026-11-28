@@ -64,13 +64,11 @@ public sealed partial class EstateService
             ? JsonSerializer.Deserialize<Dictionary<string, KeptWindow>>(kept, ProtocolJson.Options) ?? []
             : [];
 
-    private static IEnumerable<ReminderWindow> FlowReminderWindows(EstateModel model, DateTimeOffset now, string estateOperator)
+    private static IEnumerable<ReminderWindow> FlowReminderWindows(EstateModel model, DateTimeOffset now, string estateOperator, IReadOnlySet<string> errors)
     {
-        if (model.Findings.HasErrors) yield break;
-
         foreach (RecordEnvelope goal in model.Current("goal").Where(FlowRuns.IsRun))
         {
-            if (goal.AtTime > now || GoalRules.Status(model, goal) != "active") continue;
+            if (!ReminderGoalCurrent(model, goal, errors) || goal.AtTime > now) continue;
 
             (FlowDefinition? flow, _) = FlowRuns.Resolve(model, goal);
             if (flow is null) continue;
@@ -95,6 +93,7 @@ public sealed partial class EstateService
                 RecordEnvelope? timing = config.Values.GetValueOrDefault(FlowTiming.WhenOption + step.Step.Key)?.Record;
                 RecordEnvelope? zoneSetting = config.Values.GetValueOrDefault(FlowTiming.ZoneOption)?.Record;
                 RecordEnvelope[] pins = [.. new[] { goal, from, timing, zoneSetting }.OfType<RecordEnvelope>().DistinctBy(record => record.Id)];
+                if (pins.Any(record => !ReminderRecordUsable(model, record, errors))) continue;
                 string key = Digest(JsonSerializer.Serialize(new
                 {
                     kind = "step", step = step.Name, flow = flow.Pin.Hash, zone, opening, closing,
@@ -109,9 +108,10 @@ public sealed partial class EstateService
         }
     }
 
-    private IEnumerable<ReminderWindow> DutyReminderWindows(EstateModel model, DateTimeOffset now, string estateOperator)
+    private IEnumerable<ReminderWindow> DutyReminderWindows(EstateModel model, DateTimeOffset now, string estateOperator, IReadOnlySet<string> errors)
     {
-        var schedules = model.Current("estate-policy").Where(policy => EstateModel.BodyString(policy, "state") == "active")
+        var schedules = model.Current("estate-policy").Where(policy => EstateModel.BodyString(policy, "state") == "active" &&
+                ReminderRecordUsable(model, policy, errors))
             .SelectMany(policy => PolicyRecords.Items(PolicyRecords.Property(policy.Body, "rules")).Where(DutyRecords.IsDuty)
                 .Select(rule => (Policy: policy, Rule: rule, Reminders: PolicyRecords.Property(
                     PolicyRecords.Property(PolicyRecords.Property(rule, "parameters"), "schedule"), "reminders"))))
@@ -119,12 +119,12 @@ public sealed partial class EstateService
         if (schedules.Length == 0) yield break;
 
         PolicyBasis basis = PolicySnapshot(model, PolicySources.Registry(), RecordParser.FormatTimestamp(now), preview: true);
-        if (basis.UnavailableReason() is not null) yield break;
         foreach (var (policy, rule, reminders) in schedules)
         {
             if (FlowTiming.ReminderOffsets(reminders) is not { } offsets || PolicyRecords.Text(reminders, "zone") is not { } zone) continue;
             var context = new PolicyRuleContext(basis, policy, rule);
             RecordEnvelope origin = DutyRecords.Origin(model, policy, context.Key);
+            if (origin.AtTime > now || !ReminderRecordUsable(model, origin, errors)) continue;
             DutyOccurrence? occurrence;
             PolicyFinding? evaluated;
             try
@@ -148,6 +148,9 @@ public sealed partial class EstateService
             string key = PolicyBasis.Hash(new { kind = "duty", origin.ComputedHash, context.Key, duty.SubjectIdentity, duty.Occurrence, zone, opening, closing });
             var source = new EventReference(origin.Type, origin.Id, origin.ComputedHash);
             RecordEnvelope declaredSubject = RecurringDuty.Subject(model, occurrence.Parameters);
+            if (!ReminderRecordUsable(model, declaredSubject, errors) ||
+                evaluated.Evidence.Any(reference => !ReminderSourceUsable(model, reference.Id, reference.Hash, errors)))
+                continue;
             var subject = new EventReference(declaredSubject.Type, declaredSubject.Id, declaredSubject.ComputedHash);
             yield return new(key, estateOperator, EstateModel.BodyString(policy, "title") ?? context.Key, opening, closing, zone,
                 activation, DutyRecords.Time(duty.CompletedAt), offsets, [source, subject], [identity, origin.Id, subject.Id], context.Key);
@@ -158,8 +161,8 @@ public sealed partial class EstateService
     {
         if (model.CurrentEstate is not { } charter || EstateModel.BodyString(charter, "operator") is not { } estateOperator) return ([], static () => { });
 
-        if (model.Findings.HasErrors) return ([], static () => { });
-        var windows = FlowReminderWindows(model, now, estateOperator).Concat(DutyReminderWindows(model, now, estateOperator))
+        HashSet<string> errors = ReminderRecordErrors(model);
+        var windows = FlowReminderWindows(model, now, estateOperator, errors).Concat(DutyReminderWindows(model, now, estateOperator, errors))
             .ToDictionary(window => window.Occurrence, StringComparer.Ordinal);
         Dictionary<string, KeptWindow> kept = ReadReminders();
         var pending = new List<PendingEvent>();
@@ -326,29 +329,52 @@ public sealed partial class EstateService
 
     private static string ReminderAttentionKind(ReminderNotice notice) => notice.Kind == ReminderMissed ? "blocker" : "information";
 
-    private static bool ReminderSourceCurrent(EstateModel model, ReminderWindow window)
+    private static HashSet<string> ReminderRecordErrors(EstateModel model) =>
+        model.Findings.Where(finding => finding.Severity == Severity.Error)
+            .Select(finding => finding.Location.Split('#', 2)[0]).ToHashSet(StringComparer.Ordinal);
+
+    private static bool ReminderRecordUsable(EstateModel model, RecordEnvelope record, IReadOnlySet<string> errors) =>
+        model.Counts(record) && !errors.Contains(record.ExpectedPath);
+
+    private static bool ReminderSourceUsable(EstateModel model, string id, string? hash, IReadOnlySet<string> errors) =>
+        model.ById.TryGetValue(id, out RecordEnvelope? record) && record.ComputedHash == hash && ReminderRecordUsable(model, record, errors);
+
+    private static bool ReminderSourcesUsable(EstateModel model, ReminderWindow window, IReadOnlySet<string> errors) =>
+        window.Sources.Count > 0 && window.Sources.All(source => ReminderSourceUsable(model, source.Id, source.Hash, errors));
+
+    private static bool ReminderGoalCurrent(EstateModel model, RecordEnvelope goal, IReadOnlySet<string> errors)
     {
-        if (window.Sources.Count == 0 || !model.ById.TryGetValue(window.Sources[0].Id, out RecordEnvelope? basis)) return false;
-        if (basis.Type == "goal") return model.IsCurrent(basis) && GoalRules.Status(model, basis) == "active";
+        if (!ReminderRecordUsable(model, goal, errors) || !model.IsCurrent(goal) || GoalRules.Status(model, goal) != "active")
+            return false;
+        IReadOnlyList<RecordEnvelope> statuses = GoalRules.Statuses(model, goal);
+        return statuses.Count > 0 && ReminderRecordUsable(model, statuses[^1], errors);
+    }
+
+    private static bool ReminderSourceCurrent(EstateModel model, ReminderWindow window, IReadOnlySet<string> errors)
+    {
+        if (!ReminderSourcesUsable(model, window, errors)) return false;
+        RecordEnvelope basis = model.ById[window.Sources[0].Id];
+        if (basis.Type == "goal") return ReminderGoalCurrent(model, basis, errors);
         if (basis.Type != "estate-policy") return false;
         RecordEnvelope policy = model.Latest(basis);
-        return EstateModel.BodyString(policy, "state") == "active" && DutyRecords.IsDuty(DutyRecords.Rule(policy, window.DutyRule)) &&
+        return ReminderRecordUsable(model, policy, errors) && EstateModel.BodyString(policy, "state") == "active" && DutyRecords.IsDuty(DutyRecords.Rule(policy, window.DutyRule)) &&
             DutyRecords.Origin(model, policy, window.DutyRule).Id == basis.Id;
     }
 
     private bool MissedReminderReadable(EstateModel model, JournalEntry entry) =>
         entry.Change == "raised" && ReadReminders().GetValueOrDefault(entry.Subject.Id) is { Active: true } state &&
-        eventClock.GetUtcNow() >= state.Window.Closing && ReminderSourceCurrent(model, state.Window) &&
+        eventClock.GetUtcNow() >= state.Window.Closing && ReminderSourceCurrent(model, state.Window, ReminderRecordErrors(model)) &&
         state.Notices.Values.Any(notice => notice.Kind == ReminderMissed && ReminderItem(state.Window, notice).Key(notice.Name) == entry.Key);
 
     private IEnumerable<AttentionNotice> ReminderAttention(EstateModel model, string principal)
     {
-        if (journal is null || model.Findings.HasErrors) yield break;
+        if (journal is null) yield break;
+        HashSet<string> errors = ReminderRecordErrors(model);
         DateTimeOffset now = eventClock.GetUtcNow();
         foreach (KeptWindow state in ReadReminders().Values)
         {
             ReminderWindow window = state.Window;
-            if (!state.Active || window.To != principal || !ReminderSourceCurrent(model, window)) continue;
+            if (!state.Active || window.To != principal || !ReminderSourceCurrent(model, window, errors)) continue;
             foreach (ReminderNotice notice in state.Notices.Values)
             {
                 if (notice.Kind == ReminderMissed && now < window.Closing) continue;
