@@ -32,7 +32,8 @@ internal sealed class RuntimeRelay : IDisposable
     private long revocations;
     private readonly string publicKey;
     private readonly int? gatewayAcmePort;
-    private const int StreamLimit = DaemonHost.ConcurrentConnections / 2;
+    private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
+    private const int GatewayStreamLimit = McpPublicConnections.TotalLimit;
 
     internal RuntimeRelay(string directory, Uri url, EstateService service, TimeProvider clock, Action<string> log, Func<Uri, CancellationToken, Task<WebSocket>>? connect,
         string? gatewayDomain = null, int? gatewayAcmePort = null, bool gatewayMcp = false)
@@ -213,7 +214,8 @@ internal sealed class RuntimeRelay : IDisposable
         RelayMessage[] revoked;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Channel<RelayMessage> messages = Channel.CreateBounded<RelayMessage>(128);
-        var active = new HashSet<Task>();
+        var pairedStreams = new HashSet<Task>();
+        var gatewayStreams = new HashSet<Task>();
         Task sending = Task.CompletedTask;
         Task working = Task.CompletedTask;
         try
@@ -260,22 +262,21 @@ internal sealed class RuntimeRelay : IDisposable
                     break;
                 }
 
-                active.RemoveWhere(task => task.IsCompleted);
-                if (active.Count >= StreamLimit)
-                {
-                    continue;
-                }
-
                 if (message is { Kind: "stream", Ticket: { } ticket })
                 {
-                    active.Add(OpenAsync(join, ticket, stop.Token));
+                    pairedStreams.RemoveWhere(task => task.IsCompleted);
+                    if (pairedStreams.Count < PairedStreamLimit)
+                    {
+                        pairedStreams.Add(OpenAsync(join, ticket, stop.Token));
+                    }
                 }
                 else if (message.Kind == "gateway-stream" && GatewayName is { } name && message.ServerName == name)
                 {
-                    if ((GatewayListener is not null || gatewayAcmePort is not null)
+                    gatewayStreams.RemoveWhere(task => task.IsCompleted);
+                    if (gatewayStreams.Count < GatewayStreamLimit && (GatewayListener is not null || gatewayAcmePort is not null)
                         && IPAddress.TryParse(message.SourceAddress, out IPAddress? sourceAddress))
                     {
-                        active.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
+                        gatewayStreams.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
                     }
                 }
                 else
@@ -295,7 +296,7 @@ internal sealed class RuntimeRelay : IDisposable
             await stop.CancelAsync().ConfigureAwait(false);
             try
             {
-                await Task.WhenAll(active.Append(sending).Append(working)).ConfigureAwait(false);
+                await Task.WhenAll(pairedStreams.Concat(gatewayStreams).Append(sending).Append(working)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {

@@ -64,7 +64,7 @@ internal sealed partial class RelayServer
 
                 gateway = candidate;
                 nonce = RelayProtocol.RandomId();
-                if (!registration.Requests.Writer.TryWrite(new("gateway-stream", Nonce: nonce, ServerName: gateway.Name)
+                if (!registration.TryRequest(new("gateway-stream", Nonce: nonce, ServerName: gateway.Name)
                     { SourceAddress = sourceAddress.ToString() }))
                 {
                     return;
@@ -115,7 +115,7 @@ internal sealed partial class RelayServer
         }
     }
 
-    private async Task AcceptGatewayAsync(WebSocket socket, RelayMessage message, CancellationToken cancellationToken)
+    private async Task AcceptGatewayAsync(WebSocket socket, RelayMessage message, Action releaseSocket, CancellationToken cancellationToken)
     {
         if (message.Address is not string address || !RelayProtocol.IsId(address)
             || message.Nonce is not string nonce || !RelayProtocol.IsId(nonce))
@@ -133,6 +133,9 @@ internal sealed partial class RelayServer
             {
                 return;
             }
+
+            // A proven accept is already bounded by the public stream's lease. Release its general WebSocket slot.
+            releaseSocket();
         }
 
         await stream.Ended.Task.WaitAsync(cancellationToken).ConfigureAwait(false);

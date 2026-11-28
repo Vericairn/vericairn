@@ -54,6 +54,7 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
     /// </summary>
     internal async Task HandleAsync(WebSocket socket, string peer, CancellationToken cancellationToken)
     {
+        bool held = true;
         lock (gate)
         {
             if (sockets >= SocketLimit || peerSockets.GetValueOrDefault(peer) >= PeerSocketLimit) return;
@@ -63,19 +64,26 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
 
         try
         {
-            await ServeAsync(socket, peer, cancellationToken).ConfigureAwait(false);
+            await ServeAsync(socket, peer, ReleaseSocket, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
+            ReleaseSocket();
+        }
+
+        void ReleaseSocket()
+        {
             lock (gate)
             {
+                if (!held) return;
+                held = false;
                 sockets--;
                 if (--peerSockets[peer] == 0) peerSockets.Remove(peer);
             }
         }
     }
 
-    private async Task ServeAsync(WebSocket socket, string peer, CancellationToken cancellationToken)
+    private async Task ServeAsync(WebSocket socket, string peer, Action releaseSocket, CancellationToken cancellationToken)
     {
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         setup.CancelAfter(SetupTimeout);
@@ -94,7 +102,7 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
                     await AcceptAsync(socket, message.Address, message.Nonce, cancellationToken).ConfigureAwait(false);
                     break;
                 case "gateway-accept":
-                    await AcceptGatewayAsync(socket, message, cancellationToken).ConfigureAwait(false);
+                    await AcceptGatewayAsync(socket, message, releaseSocket, cancellationToken).ConfigureAwait(false);
                     break;
             }
         }
@@ -199,10 +207,14 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
         }
     }
 
-    private static async Task SendRequestsAsync(WebSocket socket, Registration registration, CancellationToken cancellationToken)
+    private async Task SendRequestsAsync(WebSocket socket, Registration registration, CancellationToken cancellationToken)
     {
         await foreach (RelayMessage request in registration.Requests.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
+            lock (gate)
+            {
+                registration.RequestDequeued(request);
+            }
             await RelayProtocol.SendAsync(socket, request, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -242,7 +254,7 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
             nonce = RelayProtocol.RandomId();
             pending = new Join(ticket);
             registration.Joins.Add(nonce, pending);
-            if (!registration.Requests.Writer.TryWrite(new("stream", Nonce: nonce, Ticket: ticket)))
+            if (!registration.TryRequest(new("stream", Nonce: nonce, Ticket: ticket)))
             {
                 registration.Joins.Remove(nonce);
                 pending.Dispose();
@@ -319,12 +331,28 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
         private int calls;
         private int unverified;
         private readonly Dictionary<string, int> unverifiedFrom = new(StringComparer.Ordinal);
-
+        private int queuedPaired;
+        private int queuedGateway;
 
         internal string Key { get; } = key;
         internal GatewayRegistration? Gateway { get; } = gateway;
 
-        internal Channel<RelayMessage> Requests { get; } = Channel.CreateBounded<RelayMessage>(AddressLimit);
+        internal Channel<RelayMessage> Requests { get; } = Channel.CreateBounded<RelayMessage>(gateway is null ? AddressLimit : 2 * AddressLimit);
+
+        // The control channel has room for each class even when the other has filled its queue.
+        internal bool TryRequest(RelayMessage request)
+        {
+            ref int queued = ref (request.Kind == "gateway-stream" ? ref queuedGateway : ref queuedPaired);
+            if (queued >= AddressLimit || !Requests.Writer.TryWrite(request)) return false;
+            queued++;
+            return true;
+        }
+
+        internal void RequestDequeued(RelayMessage request)
+        {
+            if (request.Kind == "gateway-stream") queuedGateway--;
+            else queuedPaired--;
+        }
 
         internal Dictionary<string, Join> Joins { get; } = new(StringComparer.Ordinal);
 
