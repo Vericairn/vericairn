@@ -297,7 +297,6 @@ internal static class EventRoutes
             // The opening message carries where the stream starts, so a client that sees no event before a drop still resumes there.
             // A validated Remote resume keeps the receipt interval identified by the cursor it supplied.
             string checkpoint = remote is not null && !subscription.Reset && after is not null ? after : subscription.Cursor;
-            if (subscription.CaughtUpOnOpen) delivery?.FollowLive(subscription.Principal);
             await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
             QuietHoursSetting? lastQuietHours = null;
             bool? deliveryUnavailable = null;
@@ -323,11 +322,9 @@ internal static class EventRoutes
                 if (batch.Reset)
                 {
                     checkpoint = subscription.Cursor;
-                    delivery?.Dispose();
                     if (remote is not null)
                     {
                         delivery = new(host.RemoteNoticeRate, remote.Identity);
-                        delivery.FollowLive(subscription.Principal);
                     }
                     backlogAnnounced = false;
                     deliveredSinceCheckpoint = false;
@@ -393,8 +390,8 @@ internal static class EventRoutes
                 // All initial pages share the receipt interval of the supplied checkpoint.
                 if (delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen)
                 {
-                    delivery.FollowLive(subscription.Principal);
-                    bool advance = deliveredSinceCheckpoint || wasHolding;
+                    bool scannedHistory = batch.Events.Take(batch.RemoteCatchUpCount).Any(envelope => envelope.Category is not null);
+                    bool advance = deliveredSinceCheckpoint || wasHolding || scannedHistory;
                     if (advance) checkpoint = subscription.Cursor;
                     if (backlogAnnounced && backlog is null)
                     {
@@ -449,10 +446,6 @@ internal static class EventRoutes
         catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException)
         {
             // The client left, the 60 minutes ended or the daemon is stopping: the stream ends, and a client resumes from its last id.
-        }
-        finally
-        {
-            delivery?.Dispose();
         }
     }
 

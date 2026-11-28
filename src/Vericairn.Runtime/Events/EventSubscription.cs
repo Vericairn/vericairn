@@ -111,7 +111,7 @@ public sealed class EventSubscription
     /// </summary>
     public EventBatch Read(int max = 256) => Read(max, []);
 
-    /// <summary>Reads Remote delivery candidates with stable identities. Remote records observation when the stream writes an admitted reminder.</summary>
+    /// <summary>Reads Remote delivery candidates and state changes that invalidate history. The route observes reminders when written.</summary>
     internal EventBatch ReadForRemoteDelivery() => Read(256, [], remoteDelivery: true);
 
     /// <summary>
@@ -130,7 +130,8 @@ public sealed class EventSubscription
         }
 
         long from = Interlocked.Read(ref position);
-        IReadOnlyList<JournalEntry> entries = journal.After(from, max);
+        // Take one bounded snapshot for Remote, so a later state in it can suppress an earlier one before delivery.
+        IReadOnlyList<JournalEntry> entries = journal.After(from, remoteDelivery ? EventJournal.DefaultCapacity : max);
         if (entries.Count > 0 ? entries[0].Position != from + 1 : !journal.Holds(from))
         {
             Interlocked.Exchange(ref position, journal.Head);
@@ -142,12 +143,9 @@ public sealed class EventSubscription
             return new EventBatch([], refusal);
         }
 
-        int catchUpCount = 0;
-        // A connected device that fell more than a journal page behind also has a catch-up interval.
-        // Fix its end as we do on opening, so new arrivals can pass it.
-        long head = journal.Head;
-        if (remoteDelivery && from >= remoteCatchUpThrough && head - from > max)
-            remoteCatchUpThrough = head;
+        if (remoteDelivery)
+            return ReadRemoteEntries(entries, max);
+
         var delivered = new List<EventEnvelope>();
         var selected = new List<IReadOnlyList<int>>();
         foreach (JournalEntry entry in entries)
@@ -155,16 +153,8 @@ public sealed class EventSubscription
             Interlocked.Exchange(ref position, entry.Position);
             if (service.EventReadable(Principal, entry) && matcher.Matches(entry, Principal, service))
             {
-                EventEnvelope envelope = EstateService.Envelope(journal, entry, Principal);
-                if (remoteDelivery)
-                {
-                    // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
-                    string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
-                    envelope = envelope with { Occurrence = journal.Name("remote-occurrence", identity) };
-                    if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
-                }
-                delivered.Add(envelope);
-                if (!remoteDelivery && entry.Change == "raised") service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
+                delivered.Add(EstateService.Envelope(journal, entry, Principal));
+                if (entry.Change == "raised") service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();
@@ -181,7 +171,50 @@ public sealed class EventSubscription
             }
         }
 
-        return new EventBatch(delivered) { Selected = selectors.Count > 0 ? selected : [], RemoteCatchUpCount = catchUpCount };
+        return new EventBatch(delivered) { Selected = selectors.Count > 0 ? selected : [] };
+    }
+
+    private EventBatch ReadRemoteEntries(IReadOnlyList<JournalEntry> entries, int pageSize)
+    {
+        var delivered = new List<EventEnvelope>();
+        int readableLiveCount = 0;
+        int catchUpCount = 0;
+        foreach (JournalEntry entry in entries)
+        {
+            Interlocked.Exchange(ref position, entry.Position);
+            if (entry.To != Principal || !service.EventReadable(Principal, entry))
+                continue;
+
+            EventEnvelope envelope;
+            if (matcher.Matches(entry, Principal, service))
+            {
+                // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
+                string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
+                envelope = EstateService.Envelope(journal, entry, Principal) with { Occurrence = journal.Name("remote-occurrence", identity) };
+                if (entry.Position > remoteCatchUpThrough) readableLiveCount++;
+            }
+            else if (entry.Change is "changed" or "cleared" or "acknowledged" || entry.Category is not null && entry.Change == "raised")
+            {
+                // A readable state outside the filter can invalidate queued history without becoming a delivery candidate.
+                envelope = EstateService.Envelope(journal, entry, Principal) with { Category = null };
+            }
+            else
+            {
+                continue;
+            }
+
+            if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
+            delivered.Add(envelope);
+        }
+
+        // For a connected device, only entries the stream could send can start a new catch-up interval.
+        if (readableLiveCount > pageSize)
+        {
+            remoteCatchUpThrough = entries[^1].Position;
+            catchUpCount = delivered.Count;
+        }
+
+        return new EventBatch(delivered) { RemoteCatchUpCount = catchUpCount };
     }
 }
 

@@ -135,6 +135,38 @@ public sealed class EventJournalTests : IDisposable
         await closing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData(256, 0)]
+    [InlineData(257, 257)]
+    public void ConnectedRemoteCatchUpStartsOnlyBeyondAReadablePage(int readable, int historical)
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        service.EnableEvents(Path.Combine(directory, "service"));
+        using EventJournal journal = EventJournal.Open(Path_);
+        Assert.Null(EventMatcher.Create(new EventFilter(Categories: ["incident"]), out EventMatcher? matcher));
+        var subscription = new EventSubscription(service, journal, estate.OperatorId, null, null, null, matcher!, journal.Head, false);
+
+        var notice = new PendingEvent("key", "attention", "raised", new("notice", "subject"), [], estate.OperatorId, "incident", true, []);
+        PendingEvent[] entries = [
+            .. Enumerable.Repeat(notice with { To = estate.BuilderId }, 256),
+            .. Enumerable.Repeat(notice with { Category = "information" }, 256),
+            .. Enumerable.Repeat(notice, readable),
+        ];
+        journal.Commit("2026-11-07T12:00:00Z", entries, [], [], [], []);
+
+        EventBatch batch = subscription.ReadForRemoteDelivery();
+        Assert.Null(batch.Refusal);
+        Assert.Equal(readable, batch.Events.Count(e => e.Category == "incident"));
+        Assert.Equal(historical, batch.Events.Take(batch.RemoteCatchUpCount).Count(e => e.Category == "incident"));
+        Assert.All(batch.Events, e => Assert.Equal(estate.OperatorId, e.To));
+
+        journal.Commit("2026-11-07T12:00:01Z", [notice], [], [], [], []);
+        EventBatch live = subscription.ReadForRemoteDelivery();
+        Assert.Single(live.Events);
+        Assert.Equal(0, live.RemoteCatchUpCount);
+    }
+
     [Fact]
     public void TheFirstPassObservesSilentlyAndARegistrationRaisesItsPrincipalsItemsOnce()
     {

@@ -103,7 +103,12 @@ contains generic text and an opaque event key. Opening it checks your current ac
 The app needs permission from the phone's operating system to show system alerts. Delivery depends on
 the running app and the local connection. Open Remote and refresh Attention for current state.
 
+Live notice admission is shared across a person's devices. Each device catches up independently at
+up to 32 older occurrences per second without using that shared live allowance. Live notices go first.
+Catch-up delivers the latest state for each subject and skips notices the history clears or acknowledges.
+
 Off-network wakes are planned for `REMOTE-08`.
+
 ### Persistent reminders
 
 From 0.9.5 (WATCH-04), supervised steps opt in with `remindBefore` in the step's
