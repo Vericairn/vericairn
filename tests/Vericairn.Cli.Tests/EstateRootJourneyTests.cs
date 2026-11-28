@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Security.AccessControl;
+using System.Security.Principal;
+
 namespace Vericairn.Cli.Tests;
 
 [Collection("cli")]
@@ -60,6 +63,45 @@ public sealed class EstateRootJourneyTests
             finally
             {
                 File.SetUnixFileMode(parent, previous);
+            }
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    [Fact]
+    public void EstateCommandsCanUseATraverseOnlyWindowsAncestor()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows ACLs are required.");
+            return;
+        }
+
+        string scratch = CliHarness.TempDirectory("estate-traverse-windows");
+        var parent = new DirectoryInfo(Path.Combine(scratch, "parent"));
+        string root = Path.Combine(parent.FullName, "clone");
+        try
+        {
+            Initialize(root);
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            SecurityIdentifier user = identity.User!;
+            DirectorySecurity previous = parent.GetAccessControl(AccessControlSections.Access);
+            DirectorySecurity restricted = parent.GetAccessControl(AccessControlSections.Access);
+            restricted.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.Traverse, AccessControlType.Allow));
+            restricted.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.ListDirectory | FileSystemRights.ReadAttributes,
+                AccessControlType.Deny));
+            parent.SetAccessControl(restricted);
+            try
+            {
+                Assert.Throws<UnauthorizedAccessException>(() => parent.EnumerateFileSystemInfos().ToArray());
+                AssertReadable(root, scratch);
+            }
+            finally
+            {
+                parent.SetAccessControl(previous);
             }
         }
         finally

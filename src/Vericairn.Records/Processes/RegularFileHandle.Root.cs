@@ -14,7 +14,12 @@ internal static partial class RegularFileHandle
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         try
         {
-            if (OperatingSystem.IsWindows()) return OpenResolvedWindowsRoot(full, forWrites);
+            if (OperatingSystem.IsWindows())
+            {
+                if (forWrites) return OpenWindowsWriteRoot(full);
+                // The kernel traverses the ancestors while opening the selected root. No ancestor is opened for listing.
+                return new OpenedDirectory(full, OpenWindows(full, directory: true, followLinks: true), windowsRelativeReads: true);
+            }
 
             // Only this lookup follows links. The kernel opens the resolved root without opening its parents for reading.
             UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
@@ -28,23 +33,23 @@ internal static partial class RegularFileHandle
         }
     }
 
-    private static OpenedDirectory OpenResolvedWindowsRoot(string full, bool forWrites)
+    private static OpenedDirectory OpenWindowsWriteRoot(string full)
     {
         using SafeFileHandle selected = OpenWindows(full, directory: true, followLinks: true);
-        char[] buffer = new char[32768];
-        uint length = GetFinalPathNameByHandleW(selected, buffer, (uint)buffer.Length, 0);
-        if (length == 0) throw NativeFailure("the resolved directory path could not be read.");
-        if (length >= buffer.Length) throw new IOException("the resolved directory path is too long.");
+        string physical = GetWindowsPhysicalPath(selected) ?? throw NativeFailure("the resolved directory path could not be read.");
 
-        // Windows child opens use paths. Hold the canonical ancestry without delete sharing and confirm it still names the selected root.
-        OpenedDirectory resolved = OpenUnredirectedRoot(new string(buffer, 0, (int)length));
-        if (resolved.MatchesWindowsDirectory(selected))
-        {
-            if (!forWrites) resolved.UseWindowsHandleRelativeReads();
-            return resolved;
-        }
+        // The restore destination uses Windows path-based writes. Hold all of its resolved ancestors without delete sharing.
+        OpenedDirectory resolved = OpenUnredirectedRoot(physical);
+        if (resolved.MatchesWindowsDirectory(selected)) return resolved;
         resolved.Dispose();
         throw new IOException("the selected directory changed while it was being resolved.");
+    }
+
+    private static string? GetWindowsPhysicalPath(SafeFileHandle directory)
+    {
+        char[] buffer = new char[32768];
+        uint length = GetFinalPathNameByHandleW(directory, buffer, (uint)buffer.Length, 0);
+        return length > 0 && length < buffer.Length ? new string(buffer, 0, (int)length) : null;
     }
 
     internal sealed class RootOpenException(IOException cause) : IOException("The selected directory could not be opened.", cause);

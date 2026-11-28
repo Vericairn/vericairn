@@ -72,8 +72,6 @@ internal static partial class RegularFileHandle
 
         private SafeFileHandle DirectoryHandle => handle;
 
-        internal void UseWindowsHandleRelativeReads() => windowsRelativeReads = true;
-
         internal bool MatchesWindowsDirectory(SafeFileHandle other)
         {
             return GetFileInformationByHandle(handle, out WindowsFileInfo opened)
