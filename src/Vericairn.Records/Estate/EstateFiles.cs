@@ -7,13 +7,105 @@ using static Vericairn.Records.Processes.RegularFileHandle;
 namespace Vericairn.Records.Estate;
 
 /// <summary>A refusal identifies the entry in the clone, without describing its target.</summary>
-internal sealed class EstatePathRefusedException(string path, string reason = "symbolic links and reparse points are not permitted.")
-    : IOException($"Refusing estate path {JsonSerializer.Serialize(path)}: {reason}");
+internal sealed class EstatePathRefusedException(string path, string? reason = null)
+    : IOException($"Refusing estate path {JsonSerializer.Serialize(path)}: {reason ?? "symbolic links and reparse points are not permitted."}")
+{
+    internal string Path { get; } = path;
+    internal bool IsLink { get; } = reason is null;
+}
 
 /// <summary>Reads repository-relative files through pinned directories, without traversing links.</summary>
-internal static class EstateFiles
+internal static partial class EstateFiles
 {
     private static readonly string[] ProtectedTrees = ["estate", EstateLayout.ObjectsDirectory, EstateLayout.RecordsDirectory];
+
+    private static readonly AsyncLocal<ReadScope?> Current = new();
+
+    /// <summary>Holds the resolved directory for one operation, including any nested reads of the same root.</summary>
+    internal static IDisposable Pin(string root)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        return new ReadScope(KeepRoot(full) ?? new ReadRoot(full));
+    }
+
+    private static ReadRoot? KeepRoot(string full)
+    {
+        for (ReadScope? scope = Current.Value; scope is not null; scope = scope.Previous)
+        {
+            if (scope.Root.Path == full && scope.Root.TryKeep()) return scope.Root;
+        }
+
+        return null;
+    }
+
+    private sealed class ReadScope : IDisposable
+    {
+        internal ReadScope(ReadRoot root)
+        {
+            Root = root;
+            Previous = Current.Value;
+            Current.Value = this;
+        }
+
+        internal ReadRoot Root { get; }
+        internal ReadScope? Previous { get; }
+
+        public void Dispose()
+        {
+            Current.Value = Previous;
+            Root.Release();
+        }
+    }
+
+    // An embedded command can wait on an operation running on another thread. Its deadline can end the outer scope
+    // first, so a nested operation keeps its own share of the handle until it actually finishes.
+    private sealed class ReadRoot
+    {
+        private int users = 1;
+
+        internal ReadRoot(string path)
+        {
+            Path = path;
+            try { Directory = OpenRoot(path); }
+            catch (Exception error) when (IsMissing(error)) { Missing = error; }
+        }
+
+        internal string Path { get; }
+        internal OpenedDirectory? Directory { get; }
+        internal Exception? Missing { get; }
+
+        internal bool TryKeep()
+        {
+            int count = Volatile.Read(ref users);
+            while (count > 0)
+            {
+                int previous = Interlocked.CompareExchange(ref users, count + 1, count);
+                if (previous == count) return true;
+                count = previous;
+            }
+
+            return false;
+        }
+
+        internal void Release()
+        {
+            if (Interlocked.Decrement(ref users) == 0) Directory?.Dispose();
+        }
+    }
+
+    private static T AtRoot<T>(string root, Func<OpenedDirectory, T> read)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        ReadRoot? pinned = KeepRoot(full);
+        if (pinned is null)
+        {
+            using OpenedDirectory directory = OpenRoot(full);
+            return read(directory);
+        }
+
+        try { return pinned.Directory is { } held ? read(held) : throw pinned.Missing!; }
+        finally { pinned.Release(); }
+    }
 
     internal static bool IsProtected(string path) => ProtectedTrees.Contains(path.Split('/')[0], StringComparer.OrdinalIgnoreCase);
 
@@ -23,14 +115,14 @@ internal static class EstateFiles
     {
         try
         {
-            using OpenedDirectory directory = OpenRoot(root);
-            return [.. directory.Names().Order(StringComparer.Ordinal)];
+            return AtRoot(root, directory => directory.Names().Order(StringComparer.Ordinal).ToArray());
         }
         catch (LinkRefusedException) { throw new EstatePathRefusedException("."); }
     }
 
     internal static void ValidateTree(string root)
     {
+        using IDisposable pin = Pin(root);
         foreach (string path in ProtectedTrees) Walk(root, path, recursive: true, static (_, _, _) => { });
     }
 
@@ -60,6 +152,10 @@ internal static class EstateFiles
     internal static bool Exists(string root, string path) => Visit(root, path, static (_, _, entry) => entry.Type == RegularMode);
 
     internal static bool EntryExists(string root, string path) => Visit(root, path, static (_, _, _) => true);
+
+    internal static int? EntryType(string root, string path, bool exactCase = false) =>
+        Visit<int?>(root, path, (_, _, entry) => entry.Type is RegularMode or DirectoryMode
+            ? entry.Type : throw RefuseType(path), exactCase);
 
     internal static byte[]? TryReadAllBytes(string root, string path, bool exactCase = false, bool missingForDirectory = false)
     {
@@ -136,8 +232,7 @@ internal static class EstateFiles
         if (!names.All(SafeEstateName)) throw new IOException($"The estate path {JsonSerializer.Serialize(path)} has an unsafe name.");
         try
         {
-            using OpenedDirectory directory = OpenRoot(root);
-            return Descend(directory, 0, string.Empty);
+            return AtRoot(root, directory => Descend(directory, 0, string.Empty));
         }
         catch (LinkRefusedException) { throw new EstatePathRefusedException("."); }
         catch (Exception error) when (IsMissing(error)) { return default; }

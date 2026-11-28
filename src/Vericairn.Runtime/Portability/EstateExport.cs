@@ -63,6 +63,7 @@ public static class EstateExport
         }
 
         string root = session.Root;
+        using IDisposable pin = EstateFiles.Pin(root);
         EstateFiles.ValidateTree(root);
         IReadOnlyList<string> instructions = OwnerInstructionFiles(root);
         IReadOnlyList<RecordFile> records = session.Files();
@@ -331,7 +332,7 @@ public static class EstateExport
         string[] destinationParts = relativeDestination == "." ? [] : relativeDestination.Split('/');
         try
         {
-            using OpenedDirectory anchor = OpenRoot(ancestor);
+            using OpenedDirectory anchor = OpenRoot(ancestor, forWrites: true);
             ThroughDirectories(anchor, destinationParts, destinationParts.Length, ExtractMembers);
         }
         catch (LinkRefusedException link) { throw new EstatePathRefusedException(Path.GetFileName(link.Path)); }
@@ -428,21 +429,16 @@ public static class EstateExport
                 continue;
             }
 
-            string entry = Path.Combine(root, name);
-            var info = new FileInfo(entry);
-            if (info.LinkTarget is not null)
+            try
             {
-                throw new InvalidOperationException($"{name} at the estate root is a link, not a file. The owner's agent instruction files travel in an export only as files, and a restore never makes a link; replace the link with the file's own content and export again. Nothing was written.");
+                if (EstateFiles.EntryType(root, name) != Records.Processes.RegularFileHandle.RegularMode) continue;
             }
-
-            if (Directory.Exists(entry))
+            catch (EstatePathRefusedException refused)
             {
-                continue;
-            }
-
-            if (Records.Signing.OwnerOnlyState.IsRegularFile(entry) == false || (info.Attributes & FileAttributes.Device) != 0)
-            {
-                throw new InvalidOperationException($"{name} at the estate root is not a regular file. The owner's agent instruction files travel in an export only as regular files; replace it with a file holding its content and export again. Nothing was written.");
+                string remedy = refused.IsLink
+                    ? "a link, not a file. The owner's agent instruction files travel in an export only as files, and a restore never makes a link; replace the link with the file's own content"
+                    : "not a regular file. The owner's agent instruction files travel in an export only as regular files; replace it with a file holding its content";
+                throw new InvalidOperationException($"{name} at the estate root is {remedy} and export again. Nothing was written.", refused);
             }
 
             files.Add(name);

@@ -217,6 +217,20 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     }
 
     /// <summary>A bare records directory without a manifest is still validated from its files; no live state is involved.</summary>
+    // Pin across startup, the operation and its reads of the response for check, status and export.
+    public int WithPinnedRoot(string root, Func<int> operation)
+    {
+        try
+        {
+            using IDisposable pin = EstateFiles.Pin(root);
+            return operation();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            return Fail(exception.Message);
+        }
+    }
+
     public int WithFiles(string root, Func<EstateModel, int> operation)
     {
         try

@@ -136,18 +136,22 @@ public static partial class GeneratedDocumentVerification
         string? destination = pattern is null ? EstateModel.BodyString(declaration, "path") : DocumentPatterns.Prefix(pattern).TrimEnd('/');
         if (destination is null) return new(DocumentGenerationStatus.Error, [], null, "The declaration has no destination.");
         var files = ImmutableArray.CreateBuilder<DocumentFile>();
-        string target = SafeFile(root, destination);
+        ValidateDestination(destination);
+        using IDisposable pin = EstateFiles.Pin(root);
+        int? type = EstateFiles.EntryType(root, destination, exactCase: true);
         if (pattern is null)
         {
-            if (Directory.Exists(target)) return new(DocumentGenerationStatus.Error, [], null, "A file destination is occupied by a directory.");
+            if (type == Processes.RegularFileHandle.DirectoryMode)
+                return new(DocumentGenerationStatus.Error, [], null, "A file destination is occupied by a directory.");
             Read(destination);
         }
-        else if (File.Exists(target)) return new(DocumentGenerationStatus.Error, [], null, "A register directory is occupied by a file.");
+        else if (type == Processes.RegularFileHandle.RegularMode)
+            return new(DocumentGenerationStatus.Error, [], null, "A register directory is occupied by a file.");
         else
         {
             foreach (string relative in EstateFiles.EnumerateFiles(root, destination))
             {
-                _ = SafeFile(root, relative);
+                ValidateDestination(relative);
                 Read(relative);
             }
         }
@@ -155,7 +159,7 @@ public static partial class GeneratedDocumentVerification
 
         void Read(string relative)
         {
-            using FileStream? file = EstateFiles.TryOpen(root, relative);
+            using FileStream? file = EstateFiles.TryOpen(root, relative, exactCase: true);
             if (file is null) return;
             if (file.Length > EstateLayout.MaxFileBytes) throw new InvalidOperationException("An owned file exceeds the repository size bound.");
             files.Add(new(relative, [.. EstateFiles.ReadAllBytes(file)]));

@@ -156,6 +156,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             using IDisposable stage = ClientOperationActivity.Stage("deriving status");
             EstateModel model = MeasureStatus("load-and-validate", session.Load, observe);
             PolicySections sections = SharedPolicySections(model, observe);
@@ -287,6 +288,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateFiles.ValidateTree(session.Root);
             EstateModel model = session.Load();
             PolicySections sections = ReadPolicySections(model);
@@ -2145,6 +2147,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is Problem denied)
             {

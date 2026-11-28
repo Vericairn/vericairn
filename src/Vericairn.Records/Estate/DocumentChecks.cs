@@ -63,6 +63,8 @@ public static partial class DocumentChecks
         IEnumerable<string> names = declaration.Body.TryGetProperty("checks", out JsonElement checks) && checks.ValueKind == JsonValueKind.Array
             ? checks.EnumerateArray().Select(c => c.GetString() ?? string.Empty)
             : [];
+        using IDisposable? pin = root is not null && names.Contains("links-resolve", StringComparer.Ordinal)
+            ? EstateFiles.Pin(root) : null;
         foreach (string name in names)
         {
             outcomes.Add(name switch

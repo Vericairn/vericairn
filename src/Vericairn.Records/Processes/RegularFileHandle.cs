@@ -43,7 +43,7 @@ internal static partial class RegularFileHandle
         }
     }
 
-    private static string ResolveMacSystemAlias(string full)
+    internal static string ResolveMacSystemAlias(string full)
     {
         // macOS supplies these aliases even for paths created by the system temporary directory API.
         int end = full.IndexOf('/', 1);
@@ -63,11 +63,16 @@ internal static partial class RegularFileHandle
         return OpenUnixFile(-1, full, full, singleLink: false, out _);
     }
 
-    internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null) : IDisposable
+    internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
+        bool windowsRelativeReads = false) : IDisposable
     {
         private int Descriptor => handle.DangerousGetHandle().ToInt32();
 
         private string FullPath => path;
+
+        private SafeFileHandle DirectoryHandle => handle;
+
+        internal void UseWindowsHandleRelativeReads() => windowsRelativeReads = true;
 
         internal bool MatchesWindowsDirectory(SafeFileHandle other)
         {
@@ -89,6 +94,7 @@ internal static partial class RegularFileHandle
             string full = Path.Combine(path, leaf);
             if (OperatingSystem.IsWindows())
             {
+                if (windowsRelativeReads) return ClassifyWindowsRelative(leaf, full);
                 FileAttributes attributes = File.GetAttributes(full);
                 if ((attributes & FileAttributes.ReparsePoint) != 0) throw new LinkRefusedException(full);
                 return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1);
@@ -100,8 +106,10 @@ internal static partial class RegularFileHandle
         internal OpenedDirectory OpenDirectory(string leaf, bool retainParent = false)
         {
             string child = Path.Combine(path, leaf);
-            return new OpenedDirectory(child, OperatingSystem.IsWindows() ? OpenWindows(child, directory: true) : OpenUnix(Descriptor, leaf, directory: true, child),
-                retainParent ? this : null);
+            SafeFileHandle directory = !OperatingSystem.IsWindows() ? OpenUnix(Descriptor, leaf, directory: true, child)
+                : windowsRelativeReads ? OpenWindowsRelativeDirectory(leaf, child)
+                : OpenWindows(child, directory: true);
+            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeReads);
         }
 
         internal SafeFileHandle OpenFile(string leaf, Entry before, out int mode, bool singleLink = true)
@@ -110,6 +118,7 @@ internal static partial class RegularFileHandle
             string full = Path.Combine(path, leaf);
             if (!OperatingSystem.IsWindows()) return OpenUnixFile(Descriptor, leaf, full, singleLink, out mode);
             mode = RegularMode;
+            if (windowsRelativeReads) return OpenWindowsRelativeFile(leaf, full, singleLink);
             return OpenWindows(full, directory: false, singleLink: singleLink);
         }
 
@@ -117,9 +126,9 @@ internal static partial class RegularFileHandle
         {
             if (OperatingSystem.IsWindows())
             {
-                // Ancestor directory handles stay open without delete sharing while their children are opened.
-                foreach (string entry in Directory.EnumerateFileSystemEntries(path))
-                    yield return Path.GetFileName(entry);
+                IEnumerable<string> names = windowsRelativeReads ? EnumerateWindowsRelative()
+                    : Directory.EnumerateFileSystemEntries(path).Select(entry => Path.GetFileName(entry));
+                foreach (string name in names) yield return name;
                 yield break;
             }
 

@@ -9,12 +9,12 @@ namespace Vericairn.Records.Processes;
 internal static partial class RegularFileHandle
 {
     /// <summary>Resolves the operator-selected directory and pins it before looking up any of its entries.</summary>
-    internal static OpenedDirectory OpenRoot(string root)
+    internal static OpenedDirectory OpenRoot(string root, bool forWrites = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         try
         {
-            if (OperatingSystem.IsWindows()) return OpenResolvedWindowsRoot(full);
+            if (OperatingSystem.IsWindows()) return OpenResolvedWindowsRoot(full, forWrites);
 
             // Only this lookup follows links. The kernel opens the resolved root without opening its parents for reading.
             UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
@@ -28,7 +28,7 @@ internal static partial class RegularFileHandle
         }
     }
 
-    private static OpenedDirectory OpenResolvedWindowsRoot(string full)
+    private static OpenedDirectory OpenResolvedWindowsRoot(string full, bool forWrites)
     {
         using SafeFileHandle selected = OpenWindows(full, directory: true, followLinks: true);
         char[] buffer = new char[32768];
@@ -38,7 +38,11 @@ internal static partial class RegularFileHandle
 
         // Windows child opens use paths. Hold the canonical ancestry without delete sharing and confirm it still names the selected root.
         OpenedDirectory resolved = OpenUnredirectedRoot(new string(buffer, 0, (int)length));
-        if (resolved.MatchesWindowsDirectory(selected)) return resolved;
+        if (resolved.MatchesWindowsDirectory(selected))
+        {
+            if (!forWrites) resolved.UseWindowsHandleRelativeReads();
+            return resolved;
+        }
         resolved.Dispose();
         throw new IOException("the selected directory changed while it was being resolved.");
     }

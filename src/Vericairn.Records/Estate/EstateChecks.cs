@@ -33,6 +33,7 @@ public static partial class EstateChecks
         ArgumentNullException.ThrowIfNull(model);
         var findings = new FindingList();
         string root = model.Root;
+        using IDisposable pin = EstateFiles.Pin(root);
         foreach (string name in EstateFiles.RootNames(root))
         {
             if (!ProtectedTopLevel.Contains(name) && ignoredTopLevel?.Contains(name) == true) continue;

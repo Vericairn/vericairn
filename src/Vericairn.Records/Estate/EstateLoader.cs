@@ -19,6 +19,7 @@ public static class EstateLoader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         root = Path.GetFullPath(root);
+        using IDisposable pin = EstateFiles.Pin(root);
         return Load(root, EnumerateRecordFiles(root));
     }
 
@@ -119,6 +120,7 @@ public static class EstateLoader
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(files);
         root = Path.GetFullPath(root);
+        using IDisposable pin = EstateFiles.Pin(root);
         var findings = new FindingList();
         var records = new List<RecordEnvelope>();
         var byId = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);

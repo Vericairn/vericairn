@@ -283,7 +283,11 @@ public sealed class EstateSession : IDisposable
     // Submission checks read the canonical source without refreshing or touching the live cache.
     internal IReadOnlyList<RecordFile> ReadFiles() => Profile == "repository-synced" ? EstateLoader.EnumerateRecordFiles(Root) : Live.Files();
 
-    internal EstateModel Read() => EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments);
+    internal EstateModel Read()
+    {
+        using IDisposable pin = EstateFiles.Pin(Root);
+        return EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments);
+    }
 
     /// <summary>
     /// The estate's objects by content hash, for reading history checkpoint inventories: null when an object is absent, unreadable or not
@@ -317,6 +321,7 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal (EstateModel Model, IReadOnlyDictionary<string, RecordFile> Files) LoadIdentities()
     {
+        using IDisposable pin = EstateFiles.Pin(Root);
         if (readOnly)
         {
             IReadOnlyList<RecordFile> files = ReadFiles();
@@ -347,7 +352,11 @@ public sealed class EstateSession : IDisposable
     /// file's path, size and modification time, as the live store's sync compares them, and the manifest's. A tree changing while it is
     /// stamped gives a stamp equal to no other.
     /// </summary>
-    internal CanonicalStamp TreeStamp() => new(0, FilesStamp(Root), FileStamp(Root, EstateLayout.ManifestPath));
+    internal CanonicalStamp TreeStamp()
+    {
+        using IDisposable pin = EstateFiles.Pin(Root);
+        return new(0, FilesStamp(Root), FileStamp(Root, EstateLayout.ManifestPath));
+    }
 
     /// <summary>The canonical record files as they are now, read as <see cref="Read"/> reads them; the caller holds this session's lock.</summary>
     internal IReadOnlyList<RecordFile> CanonicalFiles() => Profile == "repository-synced" ? EstateLoader.EnumerateRecordFiles(Root) : Live.Snapshot().Files;
@@ -411,6 +420,7 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal (EstateModel Model, IReadOnlyList<RecordFile> Files) LoadWithFiles()
     {
+        using IDisposable pin = EstateFiles.Pin(Root);
         Loads++;
         if (readOnly) return ReadOnlyJudgment();
 
@@ -478,6 +488,7 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal (EstateModel Model, IReadOnlyList<RecordFile> Files) JudgeAfresh()
     {
+        using IDisposable pin = EstateFiles.Pin(Root);
         if (readOnly) return ReadOnlyJudgment();
         using IDisposable stage = ClientOperationActivity.Stage(ReadingStage);
         if (Profile == "repository-synced") Live.SyncFromDirectory(Root);

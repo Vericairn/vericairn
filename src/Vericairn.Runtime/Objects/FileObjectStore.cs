@@ -72,6 +72,7 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
     /// <inheritdoc />
     public IReadOnlyList<string> List()
     {
+        using IDisposable pin = EstateFiles.Pin(root);
         IEnumerable<string> paths = relativeDirectory.Length == 0
             ? EstateFiles.RootNames(root).Where(name => EstateFiles.Exists(root, name))
             : EstateFiles.EnumerateFiles(root, relativeDirectory, recursive: false);

@@ -112,11 +112,11 @@ internal sealed class EstateOperations(CommandContext context)
         }
     }
 
-    public int Check(string root, bool json, string? expect = null) =>
+    public int Check(string root, bool json, string? expect = null) => context.WithPinnedRoot(root, () =>
         IsEstate(root)
             ? context.WithApi(root, api => context.ReportFindings(Expecting(api.Check(), expect, () => ExpectedCandidates(api, expect), root), json))
             : context.WithFiles(root, model => context.ReportFindings(Expecting(ToFindings(Combined(model), $"{model.Records.Count} records"), expect,
-                () => model.Records.Where(r => r.Type == "history-checkpoint").Select(r => (r.Id, r.ComputedHash, r.ExpectedPath, model.Counts(r))).ToList(), null), json));
+                () => model.Records.Where(r => r.Type == "history-checkpoint").Select(r => (r.Id, r.ComputedHash, r.ExpectedPath, model.Counts(r))).ToList(), null), json)));
 
     /// <summary>
     /// The check with an expected checkpoint (design/signed-history.md § 9): an error refuses a copy that lacks it, so a fresh machine
@@ -274,7 +274,7 @@ internal sealed class EstateOperations(CommandContext context)
             context.Output.WriteLine($"{bootstrap.Status,-9} {bootstrap.Path}");
     }
 
-    public int Export(string root, string output, string? by, bool json) => context.WithApi(root, api =>
+    public int Export(string root, string output, string? by, bool json) => context.WithPinnedRoot(root, () => context.WithApi(root, api =>
     {
         (ExportResponse? export, Problem? problem) = api.Export(new ExportRequest(Path.GetFullPath(output), by));
         if (export is null)
@@ -298,7 +298,7 @@ internal sealed class EstateOperations(CommandContext context)
         }
 
         return Clean;
-    });
+    }));
 
     /// <summary>
     /// Rebuilds this clone's derived cache from the repository's record files (FIX-93). A daemon that answers, at any API version,
