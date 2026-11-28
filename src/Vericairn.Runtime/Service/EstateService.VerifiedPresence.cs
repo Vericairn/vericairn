@@ -19,16 +19,31 @@ public sealed partial class EstateService
         || draft.Type == "result" && draft.Body.ValueKind == JsonValueKind.Object
             && draft.Body.TryGetProperty("decision", out JsonElement decision) && decision.ValueKind == JsonValueKind.Object;
 
-    private Problem? RecordPresenceRefusal(EstateModel model, RecordDraft draft, string? signer) =>
-        RequiresVerifiedPresence(model, draft, signer) ? VerifiedPresenceRefusal(model, signer, draft.By) : null;
+    private Problem? RecordPresenceRefusal(EstateModel model, RecordDraft draft, string? signer)
+    {
+        if (!RequiresVerifiedPresence(model, draft, signer)) return null;
+        return RequiresPersonAuthor(model, draft)
+            ? PersonAuthorRefusal(draft, signer is null ? [] : [signer])
+            : VerifiedPresenceRefusal(model, signer, draft.By);
+    }
+
+    private static bool RequiresPersonAuthor(EstateModel model, RecordDraft draft) =>
+        draft.Type is "decision" or "acceptance" && !GoalRules.IsPerson(model, draft.By);
+
+    private static Problem PersonAuthorRefusal(RecordDraft draft, List<string> devices)
+    {
+        string author = devices.Count == 0 ? $"Principal {draft.By}" : $"Principal {draft.By} (devices {string.Join(", ", devices)})";
+        return new("presence-required",
+            $"{author} cannot sign this {draft.Type} under the presence rule. This {draft.Type} must be recorded by the person using their presence device. Nothing was written.", []);
+    }
 
     private bool RequiresVerifiedPresence(EstateModel model, RecordDraft draft, string? signer)
     {
         if (!IsPresenceJudgment(draft)) return false;
         if (draft.Type == RunStopRecord || ReviewedPause(draft) && BodyText(draft, "activeStatusHash") is not null) return true;
 
-        // An agent may hold authority to accept ordinary work and can review evidence without acting for a person.
-        if (draft.Type != "decision" && !GoalRules.IsPerson(model, draft.By)) return false;
+        // Agents can review evidence and record their assigned flow steps under their own authority.
+        if (draft.Type is not ("decision" or "acceptance") && !GoalRules.IsPerson(model, draft.By)) return false;
 
         // Phone keys and paired devices retain request access. A device-signed request cannot use that access to get a
         // judgment signed without presence. Local unattended custody keeps its existing policy unless the estate requires it.
@@ -63,9 +78,12 @@ public sealed partial class EstateService
     private static Problem PresenceRefused(string detail) =>
         new("presence-required", detail + " Review and sign with an admitted device that requires presence, such as a desktop presence device or a phone paired with verified presence. Nothing was written.", []);
 
-    private Problem LocalPresenceRefusal(RecordDraft draft, List<string> held) =>
-        PresenceRefused(held.Count == 0 ? PresenceSignerDetail(null, draft.By)
+    private Problem LocalPresenceRefusal(EstateModel model, RecordDraft draft, List<string> held)
+    {
+        if (RequiresPersonAuthor(model, draft)) return PersonAuthorRefusal(draft, held);
+        return PresenceRefused(held.Count == 0 ? PresenceSignerDetail(null, draft.By)
             : $"None of the admitted devices held for principal {draft.By} has verified per-signature presence ({string.Join(", ", held)}).");
+    }
 
     private Problem? LocalRecordPresenceRefusal(EstateModel model, RecordDraft draft)
     {

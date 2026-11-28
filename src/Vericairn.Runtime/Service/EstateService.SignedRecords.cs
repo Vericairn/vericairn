@@ -52,7 +52,8 @@ public sealed partial class EstateService
                 Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current));
             DeviceStanding? signer = PreparedSigner(model, standing, request.SigningDevice);
             if (signer is null) return new(false, Problem: ForeignPreparedSigner(request.SigningDevice!, device.Device));
-            if (standing.Identity != signer.Identity && VerifiedPresenceRefusal(model, signer.Identity, draft.By) is { } presence)
+            if (standing.Identity != signer.Identity &&
+                (RecordPresenceRefusal(model, draft, signer.Identity) ?? VerifiedPresenceRefusal(model, signer.Identity, draft.By)) is { } presence)
                 return new(false, Problem: presence);
             if (InterventionRefusal(model, draft) is { } intervention) return new(false, Problem: intervention);
             string? signingDevice = string.IsNullOrEmpty(request.SigningDevice) ? null : signer.Identity;
@@ -93,9 +94,8 @@ public sealed partial class EstateService
         DeviceStanding requester = Standing(model, device.Device)!;
         DeviceStanding? signer = PreparedSigner(model, requester, request.Device);
         if (signer is null) return WriteOutcome.Fail(ForeignPreparedSigner(request.Device!, device.Device));
-        Problem? presence = requester.Identity == signer.Identity
-            ? RecordPresenceRefusal(model, plan.Draft, signer.Identity)
-            : VerifiedPresenceRefusal(model, signer.Identity, plan.Draft.By);
+        Problem? presence = RecordPresenceRefusal(model, plan.Draft, signer.Identity)
+            ?? (requester.Identity == signer.Identity ? null : VerifiedPresenceRefusal(model, signer.Identity, plan.Draft.By));
         if (presence is not null)
             return WriteOutcome.Fail(presence);
         if (PlannedSignerRefusal(plan, signer.Identity) is { } mismatch)

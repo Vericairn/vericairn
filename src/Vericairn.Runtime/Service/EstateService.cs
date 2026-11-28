@@ -3574,7 +3574,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 var candidate = new StoreSigner(store, identity);
                 if (requiresGitPresence && !NeedsPresence(candidate, draft, model)) continue;
                 requiresVerifiedPresence ??= RequiresVerifiedPresence(model, draft, identity);
-                if (requiresVerifiedPresence.Value && !IsVerifiedPresenceSigner(model, identity, draft.By))
+                if (requiresVerifiedPresence.Value && (RequiresPersonAuthor(model, draft) || !IsVerifiedPresenceSigner(model, identity, draft.By)))
                 {
                     held.Add(identity);
                     continue;
@@ -3587,7 +3587,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (requiresGitPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
         if (requiresVerifiedPresence ?? RequiresVerifiedPresence(model, draft, null))
         {
-            presenceRefusal = LocalPresenceRefusal(draft, held);
+            presenceRefusal = LocalPresenceRefusal(model, draft, held);
             return presenceRefusal.Message;
         }
 
