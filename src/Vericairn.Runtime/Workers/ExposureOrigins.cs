@@ -39,6 +39,9 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     internal int OpenRuns => intervals.Count(interval => interval.OpenForReconciliation);
 
+    internal string? UnreconciledLegacyRun => intervals.FirstOrDefault(interval => interval.Legacy && interval.OpenForReconciliation
+        && Child(Child(interval.Run.Intent.Body, "execution"), "exposure").ValueKind != JsonValueKind.Object)?.Run.Id;
+
     internal IEnumerable<AgentRuns.Run> TerminalUnconfinedRuns() => intervals
         .Where(interval => interval.OpenForReconciliation && Terminal(interval.Run.Latest)
             && Child(interval.Run.Latest.Body, "observed").ValueKind == JsonValueKind.Object)

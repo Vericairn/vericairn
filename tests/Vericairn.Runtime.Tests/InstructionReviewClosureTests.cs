@@ -64,6 +64,12 @@ public sealed class InstructionReviewClosureTests
         using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
         presence.Write(run, Review(run, commit));
         Assert.False(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)).Ok);
+        RunResponse blocked = Start(run, "blocked-legacy-review");
+        Assert.Equal("operation.exposure", blocked.Problem?.Code);
+        Assert.Contains(started.Run, blocked.Message, StringComparison.Ordinal);
+        Assert.Contains("did not record a device inventory", blocked.Message, StringComparison.Ordinal);
+        Assert.Contains("run reconcile --settled --check", blocked.Message, StringComparison.Ordinal);
+
         Reconcile(run, service, presence, started.Run);
         Assert.Empty(service.RunReconcile(new()).Runs);
         Assert.False(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)).Ok);

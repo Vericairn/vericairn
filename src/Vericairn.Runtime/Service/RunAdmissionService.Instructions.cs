@@ -14,7 +14,7 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunAdmissionService
 {
     private static void CheckInstructions(EstateModel model, RecordEnvelope repository, WorkspaceHistory history, RunExposure exposure,
-        Func<RecordEnvelope, bool> canCut)
+        ExposureOrigins origins)
     {
         string source = repository.Reference.ToString();
         if (history.Problem is not null || history.Head is not string head || history.ReadInstructionFiles is null)
@@ -41,7 +41,7 @@ internal sealed partial class RunAdmissionService
 
         var inventories = new Dictionary<string, WorkspaceInstructions>(StringComparer.Ordinal) { [head] = inventory };
         var approvals = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
-        foreach ((RecordEnvelope review, RepositoryInstructionReview file) in RepositoryInstructionReview.Passing(model, repository, before: null, canCut: canCut))
+        foreach ((RecordEnvelope review, RepositoryInstructionReview file) in RepositoryInstructionReview.Passing(model, repository, before: null, canCut: origins.CanCut))
         {
             if (approvals.ContainsKey(file.Path) || hashes.GetValueOrDefault(file.Path) != file.Hash
                 || !history.Parents.ContainsKey(file.Commit)) continue;
@@ -67,6 +67,8 @@ internal sealed partial class RunAdmissionService
             else
             {
                 exposure.UnreviewedInstruction(evidence);
+                if (origins.UnreconciledLegacyRun is string run)
+                    exposure.InstructionReviewOriginProblem = $"Run {run} predates 0.9.5 and remains open for exposure accounting. It did not record a device inventory, so it can affect every review signer. {RunExposure.LegacyInstructionReviewRemedy} ";
             }
         }
     }

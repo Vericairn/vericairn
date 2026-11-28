@@ -72,7 +72,7 @@ public sealed partial class EstateService
             to = operatorId,
             askedBy = migration.By,
             action = "Review repository instruction files after the Vericairn upgrade.",
-            why = "Worker run admission requires signed human reviews of the exact instruction bytes.",
+            why = "Worker run admission requires signed human reviews of the exact instruction bytes. An unreconciled run from before 0.9.5 has no device inventory, so it can affect every signer. " + RunExposure.LegacyInstructionReviewRemedy,
             recommendation = "Follow the remedy on any unavailable inventory line. Render each named or repaired commit with vericairn sources render-review <resource> --head <commit> --instructions. The migration author can replace unavailable or outdated lines with the exact inventory in a signed superseding request using vericairn records new operator-request --supersedes <request> --by <migration-author> --subject <migration-pin> --body <file>. Then record the passing reviews with the reviewers' admitted presence-required devices from sessions with no outside-derived exposure, and close the request.",
             consequence = "Runs that use instruction files without reviews at their current hashes wait.",
             kind = "action",
