@@ -12,6 +12,8 @@ namespace Vericairn.Runtime.Workers;
 /// <summary>Restrictions intersect across all contributing execution policies.</summary>
 internal sealed record RunBoundaries(string ToolSet, string RecordReach, bool Triage = false)
 {
+    internal bool Shellless(IAgentLauncher? launcher) => ToolSet != "standard" && launcher?.ShelllessToolSets == true;
+
     internal static RunBoundaries Resolve(IEnumerable<JsonElement> policies)
     {
         string tools = "standard";

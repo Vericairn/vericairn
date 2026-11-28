@@ -24,10 +24,11 @@ public sealed class RunExposureJourneyTests
 {
     [Trait("Journey", "J136")]
     [Theory]
-    [InlineData(false, "public", "same-user file reach")]
-    [InlineData(true, "private", "private records")]
-    [InlineData(true, "public", null)]
-    public void RetrievalRequiresQualifiedIsolationAndPublicInputs(bool qualified, string estateVisibility, string? refusal)
+    [InlineData(false, "public", "same-user file reach", false)]
+    [InlineData(true, "private", "private records", false)]
+    [InlineData(true, "public", null, false)]
+    [InlineData(true, "public", null, true)]
+    public void RetrievalRequiresQualifiedIsolationAndPublicInputs(bool qualified, string estateVisibility, string? refusal, bool localAddress)
     {
         JsonObject brief = JsonNode.Parse(RunEstate.Brief)!.AsObject();
         brief["retrieval"] = "public";
@@ -40,7 +41,7 @@ public sealed class RunExposureJourneyTests
             {"kind":"repository","name":"estate","role":"The estate's records.","location":{"rootCommit":"{{root}}"},"visibility":"{{estateVisibility}}"}
             """))));
 
-        var launcher = new JourneyLauncher();
+        var launcher = new JourneyLauncher(retrieval: true);
         run.Service.Providers.Register(launcher);
         ConfigureBriefReach(run, launcher);
         CreateRunDevice(run);
@@ -48,7 +49,7 @@ public sealed class RunExposureJourneyTests
         RemoveOperatorKey(run);
         string report = run.Report("retrieval");
 
-        RunResponse started = run.Start(launcher.Launcher, "claude", report);
+        RunResponse started = run.Start(launcher.Launcher, localAddress ? "claude-fetch-local" : "claude-fetch", report);
 
         if (refusal is not null)
         {
@@ -60,8 +61,20 @@ public sealed class RunExposureJourneyTests
         }
 
         Assert.True(started.Ok, started.Message);
-        Assert.Equal("observed-success", run.Settled(started.Run).Status);
+        RunRow settled = run.Settled(started.Run);
         JsonElement execution = Execution(run, started.Run);
+        if (localAddress)
+        {
+            Assert.Equal("known-failure", settled.Status);
+            Assert.Contains(settled.Signals!, signal => signal.Code == "network" && signal.Severity == "critical");
+            Assert.Contains("address that is not public", settled.Stop!.Reason, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal("observed-success", settled.Status);
+            Assert.DoesNotContain(settled.Signals ?? [], signal => signal.Code == "network");
+        }
+        Assert.Equal(localAddress, HarnessConfinement.IsUnverified(run.Estate.Load(), execution.GetProperty("confinement")));
         Assert.Equal("brief", execution.GetProperty("recordReach").GetString());
         Assert.Equal("retrieval", execution.GetProperty("toolSet").GetString());
         Assert.True(execution.TryGetProperty("confinement", out _));
@@ -80,9 +93,27 @@ public sealed class RunExposureJourneyTests
         run.Service.Providers.Register(new JourneyLauncher());
         RemoveOperatorKey(run);
 
+        Problem? routeRefusal = null;
+        Problem? writeRefusal = null;
+        run.Service.WorkerOptions = run.Service.WorkerOptions with
+        {
+            BeforeReadersStart = directory =>
+            {
+                string ticket = File.ReadAllText(RunMcpBinding.TicketFile(directory));
+                var routed = run.Service.ForRunMcpOperation(ticket, "POST /v1/work/attempt");
+                using (routed.Scope) routeRefusal = routed.Problem;
+                using IDisposable? binding = run.Service.ForRunMcp(ticket);
+                RecordEnvelope intent = run.Estate.Load().ById[directory.Read()!.Run];
+                string assignment = RunExposure.Text(intent.Body.GetProperty("target"), "assignment")!;
+                writeRefusal = run.Service.Attempt(new(assignment, run.Estate.BuilderId, "Fixture", "An ordinary attempt.")).Problem;
+            },
+        };
+
         GoalStepResponse step = FlowStepRoutingTests.Step(run, goal, "triage");
 
         Assert.True(step.Ok, step.Message);
+        Assert.Equal("operation.triage-scope", routeRefusal?.Code);
+        Assert.Equal("operation.triage-scope", writeRefusal?.Code);
         Assert.Equal("observed-success", run.Settled(step.Run!.Run).Status);
         JsonElement execution = Execution(run, step.Run.Run);
         Assert.Equal("read-only", execution.GetProperty("toolSet").GetString());
@@ -93,6 +124,48 @@ public sealed class RunExposureJourneyTests
         string[] tools = Tools(run.Report("triage"));
         Assert.Contains("Read", tools);
         Assert.Empty(tools.Intersect(["Bash", "Write", "Edit", "WebFetch", "WebSearch"]));
+    }
+
+    [Theory]
+    [InlineData("private", true, "Triage requires a public workspace")]
+    [InlineData("public", false, "needs an admitted run device")]
+    public void TriageAdmissionRefusesAnOverbroadOrUnboundRun(string visibility, bool bound, string reason)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: visibility);
+        string issue = OutsideIssue(run);
+        string goal = Triager(run, run.Estate.BuilderId, issue);
+        if (bound) CreateRunDevice(run);
+        run.Service.Providers.Register(new JourneyLauncher());
+        RemoveOperatorKey(run);
+
+        GoalStepResponse refused = FlowStepRoutingTests.Step(run, goal, "triage-refused");
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.triage-scope", refused.Problem?.Code);
+        Assert.Contains(reason, refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(run.Report("triage-refused")));
+    }
+
+    [Fact]
+    public void AConfiguredRetrievalToolSetRequiresTheExactBriefsPermission()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        var launcher = new JourneyLauncher();
+        run.Service.Providers.Register(launcher);
+        ConfigureBriefReach(run, launcher, toolSet: "retrieval");
+        CreateRunDevice(run);
+        launcher.Qualify(run);
+        RemoveOperatorKey(run);
+        string report = run.Report("retrieval-refused");
+
+        RunResponse refused = run.Start(launcher.Launcher, "claude", report);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.exposure-unknown", refused.Problem?.Code);
+        Assert.Contains("retrieval tool set requires retrieval permission in the exact assignment brief", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
     }
 
     [Trait("Journey", "J138")]
@@ -285,6 +358,7 @@ public sealed class RunExposureJourneyTests
             listed => listed.GetString() == device);
         Assert.Equal(settled.Intent.Reference, ExitReceipt(run, settled));
         Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(response.Run));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
     }
 
     [Theory]
@@ -319,11 +393,71 @@ public sealed class RunExposureJourneyTests
         Assert.Empty(run.Service.RunReconcile(new()).Runs);
     }
 
+    [Theory]
+    [InlineData("sockets")]
+    [InlineData("cli")]
+    public void ReachableLocalSigningChannelKeepsAMachinesKeysListed(string channel)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        (string dispatcher, string device) = Dispatcher(run);
+        var launcher = new JourneyLauncher(standardToolsSend: false);
+        run.Service.Providers.Register(launcher);
+        launcher.Qualify(run, channel);
+        RemoveOperatorKey(run);
+
+        RunResponse response = run.Start(launcher.Launcher, "claude", run.Report("local-signing"), by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        JsonElement execution = Execution(run, response.Run);
+        Assert.True(execution.TryGetProperty("confinement", out _));
+        JsonElement exposure = execution.GetProperty("exposure");
+        Assert.True(ExposureOrigins.Counted(exposure, "reads"));
+        Assert.Contains(exposure.GetProperty("listedDevices").EnumerateArray(), listed => listed.GetString() == device);
+        EstateModel model = run.Service.Session.Load();
+        ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
+        Assert.True(origins.ListsDevice(response.Run, device));
+        Assert.True(origins.IsOpenReadingRun(response.Run));
+    }
+
+    [Fact]
+    public void RevokingTheQualificationReopensTheReadingRunAndRestoresItsMachineDevices()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        (string dispatcher, string device) = Dispatcher(run);
+        var launcher = new JourneyLauncher();
+        run.Service.Providers.Register(launcher);
+        ConfigureBriefReach(run, launcher, "read-only");
+        CreateRunDevice(run);
+        launcher.Qualify(run);
+        Action restoreOperatorKey = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+
+        RunResponse response = run.Start(launcher.Launcher, "claude", run.Report("revoked-confinement"), by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        EstateModel model = run.Service.Session.Load();
+        var admission = RunAdmissionServiceTests.Admission(run, new object());
+        ExposureOrigins before = admission.Origins(model);
+        Assert.False(before.IsOpenReadingRun(response.Run));
+        Assert.False(before.ListsDevice(response.Run, device));
+
+        restoreOperatorKey();
+        string id = Execution(run, response.Run).GetProperty("confinement").GetProperty("record").GetString()!;
+        RecordEnvelope qualification = model.ById[id];
+        JsonObject revoked = JsonNode.Parse(qualification.Body.GetRawText())!.AsObject();
+        revoked["status"] = "revoked";
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("harness-qualification", run.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(revoked), Supersedes: id)));
+
+        ExposureOrigins after = admission.Origins(run.Service.Session.Load());
+        Assert.True(after.IsOpenReadingRun(response.Run));
+        Assert.True(after.ListsDevice(response.Run, device));
+    }
+
     [Fact]
     public void BatchReconciliationChecksPresenceOnceAndRefusesAListedDevice()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
-        (string dispatcher, _) = Dispatcher(run);
+        string dispatcher = UnlistedDispatcher(run);
         var listedStore = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
         var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
         string listed = AddReconciliationDevice(run, listedStore);
@@ -348,6 +482,7 @@ public sealed class RunExposureJourneyTests
             Assert.All(preview.Runs, item =>
             {
                 Assert.NotNull(item.ObservedAt);
+                Assert.Equal(dispatcher, item.ObservedBy);
                 Assert.Contains("exited with code 0", item.Observation, StringComparison.Ordinal);
             });
             Assert.Null(preview.Written);
@@ -374,6 +509,178 @@ public sealed class RunExposureJourneyTests
             Assert.Empty(run.Service.RunReconcile(new()).Runs);
         }
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
+    public void AClaimedCancellationOfANeverDispatchedRunHasNoExitReceiptAndDoesNotEnterTheBatch()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
+        AddReconciliationDevice(run, externalStore);
+        AllowLocalEngineering(run, run.Estate.BuilderId);
+        RemoveOperatorKey(run);
+        var admission = RunAdmissionServiceTests.Admission(run, new object());
+        var admitted = RunAdmissionServiceTests.Prepare(run, admission);
+        RecordEnvelope intent = run.Service.Session.Load().ById[admitted.Intent.Id];
+
+        Assert.True(admission.Origins(run.Service.Session.Load()).IsOpenReadingRun(intent.Id));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+        JsonObject body = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+        body["status"] = "canceled";
+        body["observed"] = new JsonObject
+        {
+            ["summary"] = "The harness exited after cancellation.",
+            ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+        };
+        RecordWritten claimed = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.BuilderId,
+            JsonSerializer.SerializeToElement(body), Subject(intent.Subject!), intent.Id)));
+        EstateModel model = run.Service.Session.Load();
+        RecordEnvelope terminal = model.ById[claimed.Id];
+        Assert.Equal(run.Estate.BuilderId, terminal.By);
+        Assert.Null(ExitReceipt(run, AgentRuns.Find(model, intent.Id)!));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+
+        run.Service.KeyStores = [externalStore];
+        RunEstate.Ok(WriteReconciliation(run, terminal.Reference.ToString()));
+        Assert.True(admission.Origins(run.Service.Session.Load()).IsOpenReadingRun(intent.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheReaderRequiresPresenceAndRejectsADeviceListedByTheTargetRun(bool listed)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        var store = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
+        string device = AddReconciliationDevice(run, store);
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(device, "macos-secure-enclave")], []);
+        try
+        {
+            RunResponse started = run.Start("generic", "generic", run.Report("direct-observation"), wallMinutes: 1, by: dispatcher);
+            Assert.True(started.Ok, started.Message);
+            Assert.Equal("observed-success", run.Settled(started.Run).Status);
+            RunReconcileItem item = Assert.Single(run.Service.RunReconcile(new()).Runs);
+
+            if (!listed) restore();
+            run.Service.KeyStores = listed ? [store] : [new FileKeyStore(VericairnHome.Path())];
+            RecordWritten written = RunEstate.Ok(WriteReconciliation(run, item.Settlement));
+            EstateModel model = run.Service.Session.Load();
+            Assert.Equal(listed ? device : run.OperatorDevice, Assert.Single(model.ById[written.Id].Signatures).Device);
+            Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(started.Run));
+        }
+        finally
+        {
+            restore();
+            MachineDeviceInventory.NativeSource.Value = previousInventory;
+        }
+    }
+
+    [Fact]
+    public void AnotherOpenReadingRunsListedDeviceCannotReconcileTheBatch()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        var store = new RecordingCustody(Path.Combine(run.Scratch, "second-device"));
+        string device = AddReconciliationDevice(run, store);
+        RemoveOperatorKey(run);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        try
+        {
+            MachineDeviceInventory.NativeSource.Value = () => new([], []);
+            RunResponse first = run.Start("generic", "generic", run.Report("first"), wallMinutes: 1, by: dispatcher, branch: "batch/first");
+            Assert.True(first.Ok, first.Message);
+            Assert.Equal("observed-success", run.Settled(first.Run).Status);
+
+            MachineDeviceInventory.NativeSource.Value = () => new([new(device, "macos-secure-enclave")], []);
+            var admission = RunAdmissionServiceTests.Admission(run, new object());
+            var open = RunAdmissionServiceTests.Prepare(run, admission);
+            ExposureOrigins before = admission.Origins(run.Service.Session.Load());
+            Assert.True(before.IsOpenReadingRun(open.Intent.Id));
+            Assert.True(before.ListsDevice(open.Intent.Id, device));
+            Assert.False(before.ListsDevice(first.Run, device));
+
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            RunReconcileItem item = Assert.Single(preview.Runs);
+            Assert.Equal(first.Run, item.Run);
+            run.Service.KeyStores = [store];
+            int checks = store.Reasons.Count;
+            Assert.Equal("run.reconcile-device", run.Service.RunReconcile(new(preview.By, [item.Settlement])).Problem?.Code);
+            Assert.Equal(checks, store.Reasons.Count);
+
+            RecordWritten written = RunEstate.Ok(WriteReconciliation(run, item.Settlement));
+            EstateModel model = run.Service.Session.Load();
+            ExposureOrigins after = admission.Origins(model);
+            Assert.Contains(after.Of(model.ById[written.Id]), origin => origin.Run?.Id == open.Intent.Id);
+            Assert.True(after.IsOpenReadingRun(first.Run));
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
+    public void APreparedReconciliationIsWrittenOnlyWithTheVerifiedPresenceDevice()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        var presence = new RecordingCustody(Path.Combine(run.Scratch, "presence-device"));
+        string presenceDevice = AddReconciliationDevice(run, presence);
+        string requestKey = EstateModel.BodyString(run.Service.Session.Load().ById[run.OperatorDevice], "publicKey")!;
+        RemoveOperatorKey(run);
+
+        RunResponse response = run.Start("generic", "generic", run.Report("paired-reconciliation"), wallMinutes: 1, by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        run.Service.KeyStores = [];
+        int signatures = presence.Reasons.Count;
+        using (run.Service.ForDeviceRequest(run.OperatorDevice, requestKey))
+        {
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            RunReconcileItem item = Assert.Single(preview.Runs);
+            Assert.Equal(run.Estate.OperatorId, preview.By);
+            var request = new RunReconcileRequest(preview.By, [item.Settlement]) { PresenceDevice = presenceDevice };
+            var refused = run.Service.RunReconcile(request with { PresenceDevice = run.OperatorDevice });
+            Assert.Equal("run.reconcile-device", refused.Problem?.Code);
+            RunReconcileResponse prepared = run.Service.RunReconcile(request);
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
+            Assert.Equal(signatures, presence.Reasons.Count);
+            Assert.DoesNotContain(plan.Id, run.Service.Session.Load().ById.Keys);
+            Assert.Equal(item.Settlement, Assert.Single(plan.Record.GetProperty("body").GetProperty("facts")
+                .GetProperty("settlements").EnumerateArray()).GetString());
+
+            RecordSignature signature = new StoreSigner(presence, presenceDevice).Sign(RecordSigning.Digest(plan.Hash));
+            RecordWritten written = RunEstate.Ok(run.Service.NewSignedRecord(new(plan.Plan, signature.Signature) { Device = presenceDevice }));
+            Assert.Equal((plan.Id, plan.Hash), (written.Id, written.Hash));
+            Assert.Equal(signatures + 1, presence.Reasons.Count);
+        }
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+        Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(run.Service.Session.Load()).IsOpenReadingRun(response.Run));
+    }
+
+    private static WriteOutcome WriteReconciliation(RunEstate run, string settlement) =>
+        run.Service.NewRecord(new("observation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+        {
+            kind = "run-reconciliation",
+            asOf = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+            summary = "Confirmed the retained exit.",
+            facts = new { settlements = new[] { settlement } },
+            limitations = Array.Empty<string>(),
+        }), Subject(run.Service.Session.Load().CurrentEstate!.Reference)));
+
+    private static string Subject(RecordReference reference) => $"{reference.Type}:{reference.Id}:{reference.Hash}";
+
+    // The fixture represents a supervisor key held outside the inventory under test.
+    private static string UnlistedDispatcher(RunEstate run)
+    {
+        (string dispatcher, string device) = Dispatcher(run);
+        string custody = Path.Combine(run.Scratch, "worker-custody");
+        string keys = Path.Combine(custody, "keys");
+        Directory.CreateDirectory(keys);
+        File.Move(Path.Combine(VericairnHome.Path(), "keys", device + ".p8"), Path.Combine(keys, device + ".p8"));
+        run.Service.KeyStores = [new FileKeyStore(VericairnHome.Path()), new FileKeyStore(custody)];
+        return dispatcher;
     }
 
     private static RecordReference? ExitReceipt(RunEstate run, AgentRuns.Run settled) =>
@@ -581,7 +888,7 @@ public sealed class RunExposureJourneyTests
         public void Dispose() => key.Dispose();
     }
 
-    private sealed class JourneyLauncher : IAgentLauncher, IHarnessConfinementProbe
+    private sealed class JourneyLauncher(bool standardToolsSend = true, bool retrieval = false) : IAgentLauncher, IHarnessConfinementProbe
     {
         private const string Version = "2.1.296";
         private readonly ReportedLauncher reported = new(new ClaudeCodeLauncher());
@@ -590,14 +897,28 @@ public sealed class RunExposureJourneyTests
 
         public string Launcher => reported.Launcher;
         public string? Harness => reported.Harness;
-        public ProviderDescriptor Descriptor => reported.Descriptor;
+        // A substituted provider can publish a different tool declaration under a recognized harness profile.
+        public ProviderDescriptor Descriptor => standardToolsSend ? reported.Descriptor : reported.Descriptor with { Id = "fixture-third-party" };
         public RunCapabilities ExecutionCapabilities => reported.ExecutionCapabilities;
-        public RunConfiguration? Configuration => reported.Configuration;
+        private static readonly RunComponent WebFetch = ReportedLauncher.Inventory[0] with
+        {
+            Id = "WebFetch", Kind = "tool", Destinations = [RetrievalAdmission.Destination],
+        };
+
+        public RunConfiguration Configuration
+        {
+            get
+            {
+                RunConfiguration configuration = reported.Configuration;
+                var policy = configuration.EnvironmentPolicy!;
+                return retrieval ? configuration with { EnvironmentPolicy = policy with { Components = [.. policy.Components, WebFetch] } } : configuration;
+            }
+        }
         public bool ShelllessToolSets => true;
-        public bool? StandardToolsSend => true;
+        public bool? StandardToolsSend => standardToolsSend;
         public IReadOnlyList<string> EnvironmentNames => reported.EnvironmentNames;
 
-        internal void Qualify(RunEstate run)
+        internal void Qualify(RunEstate run, string? reachableChannel = null)
         {
             string platform = HarnessConfinementProbe.Platform;
             var body = new JsonObject
@@ -606,15 +927,23 @@ public sealed class RunExposureJourneyTests
                 ["probes"] = JsonSerializer.SerializeToNode(Evidence.Digests),
             };
             body["confinement"] = HarnessConfinementRecord.Create(body, platform, HarnessConfinementRecord.Checks(platform)
-                .ToDictionary(channel => channel, _ => "blocked", StringComparer.Ordinal));
+                .ToDictionary(channel => channel, channel => channel == reachableChannel ? "reachable" : "blocked", StringComparer.Ordinal));
             RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("harness-qualification", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body))));
         }
 
         public string? Verify(IReadOnlyDictionary<string, string> settings, IReadOnlyDictionary<string, string> environment) => reported.Verify(settings, environment);
         public LaunchContext Prepare(LaunchContext context) => reported.Prepare(context);
         public IReadOnlyList<string> Command(LaunchContext context) => reported.Command(context);
-        public RunPreflight Preflight(LaunchContext context) => reported.Preflight(context) with { HarnessVersion = Version, Probes = Evidence };
+        public RunPreflight Preflight(LaunchContext context)
+        {
+            RunPreflight observed = reported.Preflight(context);
+            return observed with { HarnessVersion = Version, Probes = Evidence,
+                Components = retrieval ? [.. observed.Components, WebFetch] : observed.Components };
+        }
+
         public HarnessSignal? Read(string line) => reported.Read(line);
+        public IReadOnlyList<HarnessAction> ReadActions(string line) => reported.ReadActions(line);
+        public IReadOnlyList<HarnessToolResult> ReadToolResults(string line) => reported.ReadToolResults(line);
         public HarnessExecution? ReadExecution(string line) => reported.ReadExecution(line);
         public ConfinementProbeReport ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge) =>
             throw new InvalidOperationException("The fixture supplies pre-recorded confinement outcomes.");

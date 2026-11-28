@@ -39,7 +39,7 @@ public sealed class HarnessQualificationType : IRecordType
         new("status", "qualified|revoked", true, "Qualified initially; revoked only by a superseding record preserving launcher, version and probes.", 2),
         new("probes", "object", true, "SHA-256 digests named version, flags, tools, configuration, login and mcp. No raw probe output.", 2),
         new("reach", "object", false, "From 0.9.4 (CODE-82): what a probe in the harness's place reached during qualification, with the harness's environment and working directory: file, a marker planted outside the workspace and the temporary directory (readable, blocked or unknown), and host, a test host on the loopback interface (reachable, blocked or unknown). Unknown is never blocked. Not an admission identity; a revocation may omit it.", 3),
-        new("confinement", "object", false, "From 0.9.5 (RUN-07), checked outcomes for reads and writes outside the workspace and temporary directory, sockets, CLI, network and each key custody on the named platform. The probe digest binds the outcomes to the exact harness version and its qualification probes.", 3),
+        new("confinement", "object", false, "From 0.9.5 (RUN-07), checked outcomes for reads and writes outside the workspace and temporary directory, sockets, CLI, network and each key custody on the named platform. The probe digest binds the measured outcomes and any observed evidence to the exact harness version and its qualification probes.", 3),
     ];
 
     /// <summary>What the reach probe found for the marker file.</summary>

@@ -31,12 +31,19 @@ internal sealed class HarnessConfinement
 
     internal bool Keys => HasBlockedKeys(measurement);
 
+    private bool BlocksLocalSigning => HasBlockedLocalSigning(measurement);
+
+    internal bool BlocksSigning(bool shellless) => Keys && (BlocksLocalSigning || shellless && Reads);
+
+    internal static bool HasBlockedLocalSigning(JsonElement measurement) =>
+        Text(measurement, "sockets") == "blocked" && Text(measurement, "cli") == "blocked";
+
     internal static bool HasBlockedKeys(JsonElement measurement) =>
         HarnessConfinementRecord.KeyCustodies(Text(measurement, "platform")) is { IsEmpty: false } keys
         && Object(measurement, "keyCustody", out JsonElement custody) && keys.All(key => Text(custody, key) == "blocked");
     internal bool Reads => Keys && Blocked("reads");
     internal bool Writes => Keys && Blocked("writes");
-    internal bool Commands => Reads && Writes && Blocked("sockets") && Blocked("cli") && Blocked("network");
+    internal bool Commands => Reads && Writes && BlocksLocalSigning && Blocked("network");
     internal bool FullyConfined => Commands;
 
     private bool Blocked(string channel) => Text(measurement, channel) == "blocked";
@@ -45,13 +52,14 @@ internal sealed class HarnessConfinement
 
     internal static HarnessConfinement? Resolve(EstateModel model, IAgentLauncher launcher, RunPreflight observed, DateTimeOffset now)
     {
-        if (launcher is not IHarnessConfinementProbe || model.Findings.HasErrors || !observed.Complete || !observed.InheritsEnvironment
+        if (launcher is not IHarnessConfinementProbe adapter || adapter.ConfinementProblem is not null || model.Findings.HasErrors || !observed.Complete || !observed.InheritsEnvironment
             || !HarnessQualificationType.ExactVersion(observed.HarnessVersion) || observed.Probes is not { } probes
             || probes.Digests.Count != HarnessQualificationType.ProbeNames.Length)
             return null;
 
         RecordEnvelope? qualification = ModelQualifications(model, launcher.Launcher, observed.HarnessVersion, HarnessConfinementProbe.Platform)
             .Where(record => record.AtTime <= now
+                && (!adapter.RequiresObservedEvidence || Object(record.Body.GetProperty("confinement"), "observedEvidence", out _))
                 && HarnessQualificationType.ProbeNames.All(name => probes.Digests.TryGetValue(name, out string? digest)
                     && ContentHash.IsValid(digest) && Text(record.Body.GetProperty("probes"), name) == digest))
             .OrderByDescending(record => record.AtTime).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
@@ -87,6 +95,7 @@ internal sealed class HarnessConfinement
         string? id = Text(evidence, "record");
         return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? qualification) || qualification.Type != "harness-qualification"
             || EstateModel.BodyString(qualification, "status") != "qualified" || qualification.ComputedHash != Text(evidence, "hash")
+            || !model.IsCurrent(qualification)
             || !qualification.Body.TryGetProperty("confinement", out JsonElement confinement) || confinement.ValueKind != JsonValueKind.Object
             || model.Findings.HasErrors || IncidentAfter(model, qualification);
     }

@@ -143,7 +143,8 @@ internal sealed partial class RunAdmissionService(
                 return RunProblem(pending, "not-started", "refused", $"The workspace could not be prepared: {checkoutProblem} Nothing was recorded.");
             if (AdmissionProblem(model, plan.Goal, plan.Agent, exposure) is Problem refused)
             {
-                deferredConfinement = !prepareOnly && !exposure.HasInstructionRefusal && launcher is IHarnessConfinementProbe
+                deferredConfinement = !prepareOnly && !exposure.HasInstructionRefusal
+                    && launcher is IHarnessConfinementProbe { ConfinementProblem: null }
                     && (exposure.ProbeCanResolveRestriction || exposure.Restriction is null && refused.Code is "operation.exposure" or "operation.exposure-unknown");
                 if (!deferredConfinement) return ExposureResponse(pending, refused);
             }
@@ -229,7 +230,7 @@ internal sealed partial class RunAdmissionService(
             configuredRoot = new WorkerConfigurationStore().ReadWorkspaceRoot();
             string root = configuredRoot ?? Path.Combine(VericairnHome.Path(), "estates", plan.Estate, "workspaces");
             string path = configuredRoot is null ? Path.Combine(root, Slug(plan.Branch)) : Path.Combine(root, plan.Estate, Slug(plan.Branch));
-            IReadOnlyList<RepositoryConfigurationReview> configurationReviews = ConfigurationReviews(session.Load(), plan);
+            IReadOnlyList<RepositoryConfigurationReview> configurationReviews = ConfigurationReviews(session.Load(), plan.Resource);
             workspace = prepareOnly ? workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews)
                 : workspaces.PrepareClean(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews);
             brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
@@ -537,9 +538,9 @@ internal sealed partial class RunAdmissionService(
         provider.Descriptor.Contract == IWorkspaceProvider.Contract ? null : new Problem("operation.workspace-contract",
             $"Workspace provider '{provider.Descriptor.Id}' declares {provider.Descriptor.Contract}. Launch requires a clean checkout: upgrade the provider to {IWorkspaceProvider.Contract} or select the built-in Git workspace provider. Nothing was recorded.", []);
 
-    private static List<RepositoryConfigurationReview> ConfigurationReviews(EstateModel model, RunPlan plan)
+    private static List<RepositoryConfigurationReview> ConfigurationReviews(EstateModel model, string resourceId)
     {
-        if (!model.ById.TryGetValue(plan.Resource, out RecordEnvelope? resource)) return [];
+        if (!model.ById.TryGetValue(resourceId, out RecordEnvelope? resource)) return [];
         resource = model.Latest(resource);
         var reviews = new List<RepositoryConfigurationReview>();
         foreach (RecordEnvelope review in model.Current("review"))
@@ -673,7 +674,8 @@ internal sealed partial class RunAdmissionService(
             if (lapsed.Count != 0) return null;
             if (session.Manifest.RecordFormat >= 3)
             {
-                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null, dispatchConfinement?.Keys == true);
+                bool shellless = RunBoundaries.FromSelection(plan.Selection).Shellless(launcher);
+                dispatchExposure.CaptureCustody(custody, dispatchConfinement is not null, dispatchConfinement?.BlocksSigning(shellless) == true);
                 if (!dispatchExposure.MachineDevices.SequenceEqual(plan.Exposure?.MachineDevices ?? [], StringComparer.Ordinal)
                     || !dispatchExposure.ListedDevices.SequenceEqual(plan.Exposure?.ListedDevices ?? [], StringComparer.Ordinal))
                     throw new ProviderRefusedException("The machine's device custody changed after intent; no harness was dispatched.");

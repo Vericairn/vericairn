@@ -527,7 +527,7 @@ public sealed class RunSupervisor
                             bool retrieving = retrievalTools.Contains(action.Tool);
                             foreach (RunSignal observation in CommandAudit.Inspect(action, workspace, permitted, environment, options.BeforeCredentialCheck))
                             {
-                                if (retrieving && confinementQualification is null && observation.Code == "network" && observation.Severity == "warning") continue;
+                                if (retrieving && observation.Code == "network" && observation.Severity == "warning") continue;
                                 AddSignal(observation);
                             }
 
