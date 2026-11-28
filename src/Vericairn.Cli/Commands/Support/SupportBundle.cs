@@ -253,8 +253,20 @@ internal static partial class SupportBundle
             return "<path>";
         }
 
-        // A whole path token: from its start to the next space or quote. A UNC root includes a host and share.
-        [GeneratedRegex(@"(?:(?<unc>\\\\[^\\/\s""'`<>|]+\\(?=[^\\/\s""'`<>|]))|[A-Za-z]:\\|/)[^\s""'`<>|]*")]
+        // A whole path token: from its start to the next space or quote. Recognize native and JSON-escaped UNC
+        // host roots even when there is no share segment, and file URIs with a host.
+        [GeneratedRegex("""
+            (?:
+                (?<unc>
+                    (?<!\\)\\{2}[^\\/\s"'`<>|]+\\(?!\\)
+                    | (?<!\\)\\{4}[^\\/\s"'`<>|]+\\{2}(?!\\)
+                    | (?<![A-Za-z0-9+.-])(?i:file)://[^\\/\s"'`<>|]+/
+                )
+                | [A-Za-z]:\\
+                | /
+            )
+            [^\s"'`<>|]*
+            """, RegexOptions.IgnorePatternWhitespace)]
         private static partial Regex PathTail();
 
         [GeneratedRegex(@"^/(?:tmp|var/folders|private/tmp)/")]

@@ -167,6 +167,24 @@ public sealed class SupportBundleTests
         Assert.Equal(2, redactor.Paths);
     }
 
+    [Theory]
+    [InlineData("""{"path":"\\\\buildhost\\share\\records\\x.json"}""", """{"path":"<path>"}""")]
+    [InlineData("""{"path":"\\\\?\\UNC\\buildhost\\share\\x.json"}""", """{"path":"<path>"}""")]
+    [InlineData("file://buildhost/share/records", "<path>")]
+    [InlineData("FILE://buildhost/share/records", "<path>")]
+    [InlineData(@"\\buildhost\", "<path>")]
+    [InlineData("""{"path":"\\\\buildhost\\"}""", """{"path":"<path>"}""")]
+    public void NetworkPathSpellingsAreMaskedInSupportDiagnostics(string diagnostic, string expected)
+    {
+        var redactor = new SupportBundle.Redactor([]);
+
+        string result = redactor.Text($@"error: {diagnostic} followed by \text and profile://buildhost/share");
+
+        Assert.Equal($@"error: {expected} followed by \text and profile://buildhost/share", result);
+        Assert.Equal(0, redactor.Secrets);
+        Assert.Equal(1, redactor.Paths);
+    }
+
     [Fact]
     public void AnExistingFileIsNeverReplacedAndOutsideAnEstateOnlyTheVersionAndPlatformAreGathered()
     {
