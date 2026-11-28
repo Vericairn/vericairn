@@ -41,7 +41,13 @@ internal sealed class FakeConnections(string root) : IRemoteConnections, IDispos
     public List<string> NotificationReads { get; } = [];
     private readonly HashSet<(string Account, string Key)> rememberedReminders = [];
 
-    public bool RememberReminder(RuntimeConnection connection, string key) => rememberedReminders.Add((connection.Id, key));
+    public IRemoteConnections? ReminderStorage { get; set; }
+
+    public bool RememberReminder(RuntimeConnection connection, string key) =>
+        ReminderStorage?.RememberReminder(connection, key) ?? rememberedReminders.Add((connection.Id, key));
+
+    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlySet<string> currentKeys) =>
+        ReminderStorage?.PruneReminderClaims(connection, currentKeys);
 
     public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
         CancellationToken cancellationToken) => (NotificationStream ?? throw new NotSupportedException())(connection, after, categories, cancellationToken);

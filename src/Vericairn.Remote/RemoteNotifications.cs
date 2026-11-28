@@ -22,6 +22,7 @@ public sealed record RemoteNotificationPreferences(string Privacy, IReadOnlyList
 public sealed record RemoteNotification(string Key, string Text)
 {
     internal string? Occurrence { get; init; }
+    internal bool Reminder { get; init; }
 }
 
 /// <summary>The occurrence of a posted system alert and when the phone stops suppressing its replay.</summary>

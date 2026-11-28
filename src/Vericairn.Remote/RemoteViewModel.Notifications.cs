@@ -151,7 +151,7 @@ public sealed partial class RemoteViewModel
         notificationPreferences = preferences;
         ClearNotifications();
         if (preferences.Privacy != "Off" && preferences.Categories.Count > 0) presenter?.RequestPermission();
-        StartNotifications(estate, estate.Observation?.Attention);
+        StartNotifications(estate, null);
         return Task.CompletedTask;
     }
 
@@ -210,6 +210,10 @@ public sealed partial class RemoteViewModel
                 if (attention.Principal != estate.Connection.Principal) throw new InvalidOperationException("Notification attention belongs to another principal.");
                 ShowReminders(attention);
                 cursor = attention.EventsCursor;
+            }
+            else if (observed?.Principal == estate.Connection.Principal)
+            {
+                ReconcileReminders(observed);
             }
 
             while (!cancellationToken.IsCancellationRequested)
@@ -287,8 +291,22 @@ public sealed partial class RemoteViewModel
             if (notificationWatch == watch)
                 ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
 
+            void ReconcileReminders(AttentionResponse attention)
+            {
+                // An unavailable journal can omit reminders from Attention without retiring their windows.
+                if (string.IsNullOrEmpty(attention.EventsCursor)) return;
+                var current = attention.Items.Select(item => item.Reminder).OfType<WindowReminder>()
+                    .Select(reminder => reminder.EventKey).ToHashSet(StringComparer.Ordinal);
+                connections.PruneReminderClaims(estate.Connection, current);
+                RemoteNotification[] remaining = Notifications.Where(item => !item.Reminder || current.Contains(item.Key)).ToArray();
+                if (remaining.Length == Notifications.Count) return;
+                Notifications = remaining;
+                if (SelectedNotification is { } selected && !remaining.Contains(selected)) SelectedNotification = null;
+            }
+
             void ShowReminders(AttentionResponse attention, string? key = null)
             {
+                ReconcileReminders(attention);
                 foreach (WindowReminder reminder in attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
                     .Select(item => item.Reminder!)
                     .OrderByDescending(reminder => ReminderCategory(reminder) == "blocked")
@@ -318,7 +336,7 @@ public sealed partial class RemoteViewModel
                 }
 
                 string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-                Notifications = new[] { new RemoteNotification(key, text) { Occurrence = occurrence } }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                Notifications = new[] { new RemoteNotification(key, text) { Occurrence = occurrence, Reminder = reminder } }.Concat(Notifications).Take(NoticeLimit).ToArray();
                 if (presenter is null || slot is not { } available) return;
                 available.Alerts.Add(now);
                 connections.SavePhoneAlertTimes(estate.Connection, available.Alerts, available.Breakthrough);

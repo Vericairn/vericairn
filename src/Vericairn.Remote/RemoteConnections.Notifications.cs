@@ -140,9 +140,12 @@ public sealed partial class LocalNetworkConnections
         if (key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) || !key.Skip(7).All(Uri.IsHexDigit))
             throw new ArgumentException("A reminder key must be an event digest.", nameof(key));
 
-        string directory = Path.Combine(NotificationDirectory, Binding(connection));
+        string fileName = key[7..];
+        if (File.Exists(Path.Combine(NotificationDirectory, Binding(connection), fileName))) return false;
+
+        string directory = ReminderClaimsPath(connection);
         Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, key[7..]);
+        string path = Path.Combine(directory, fileName);
         try
         {
             using var claim = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -153,6 +156,39 @@ public sealed partial class LocalNetworkConnections
             return false;
         }
     }
+
+    /// <inheritdoc />
+    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlySet<string> currentKeys)
+    {
+        string directory = ReminderClaimsPath(connection);
+        foreach (string path in ReminderClaimFiles(directory))
+        {
+            if (!currentKeys.Contains("sha256:" + Path.GetFileName(path))) File.Delete(path);
+        }
+
+        // Older builds kept claims under the pairing. A checked read can migrate its current keys to the account.
+        foreach (string path in ReminderClaimFiles(Path.Combine(NotificationDirectory, Binding(connection))))
+        {
+            string fileName = Path.GetFileName(path);
+            if (currentKeys.Contains("sha256:" + fileName))
+            {
+                Directory.CreateDirectory(directory);
+                File.Move(path, Path.Combine(directory, fileName), overwrite: true);
+            }
+            else
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    private static IEnumerable<string> ReminderClaimFiles(string directory) =>
+        Directory.Exists(directory)
+            ? Directory.EnumerateFiles(directory).Where(path => Path.GetFileName(path) is { Length: 64 } name && name.All(Uri.IsHexDigit))
+            : [];
+
+    private string ReminderClaimsPath(RuntimeConnection connection) =>
+        Path.Combine(NotificationDirectory, NotificationAccount(connection) + ".reminders");
 
     /// <inheritdoc />
     public IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection, bool breakthrough = false)
@@ -170,10 +206,13 @@ public sealed partial class LocalNetworkConnections
 
     private string PhoneAlertTimesPath(RuntimeConnection connection, bool breakthrough)
     {
-        byte[] account = JsonSerializer.SerializeToUtf8Bytes(new { connection.Estate, connection.Principal }, ProtocolJson.Options);
         string suffix = breakthrough ? ".breakthrough-allowance" : ".allowance";
-        return Path.Combine(NotificationDirectory, Convert.ToHexStringLower(SHA256.HashData(account)) + suffix);
+        return Path.Combine(NotificationDirectory, NotificationAccount(connection) + suffix);
     }
+
+    private static string NotificationAccount(RuntimeConnection connection) =>
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new { connection.Estate, connection.Principal }, ProtocolJson.Options)));
 
     /// <inheritdoc />
     public void SignOut()

@@ -280,6 +280,34 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void TheOutboxDropsRetiredWindowsAndKeepsTheCurrentWindow()
+    {
+        using var fixture = new FlowFixture(FlowFixture.Timed(When("17:00", "PT1H"), reserved: true));
+        fixture.Marked("PREPARED");
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        var clock = new ReminderClock(Utc("15:00:00"));
+        string retiredOccurrence;
+
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            retiredOccurrence = Assert.Single(Reminders(service, principal)).Reminder!.Occurrence;
+            fixture.Estate.SetClock(Utc("15:30:00"));
+            var options = new JsonObject { ["when.timed"] = When("18:30", "PT1H").ToJsonString() };
+            RecordEnvelope revised = fixture.Add("goal", fixture.GoalBody(options), supersedes: fixture.Goal.Id);
+            fixture.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activate the revised window." }, subject: revised.Reference);
+            clock.Now = Utc("17:15:00");
+            service.DeriveEvents();
+        }
+
+        using EstateService reopened = Open(fixture, journalPath, clock);
+        string currentOccurrence = Assert.Single(Reminders(reopened, principal), item => item.Reminder!.Kind == "reminder-advance").Reminder!.Occurrence;
+        using JsonDocument outbox = JsonDocument.Parse(reopened.Session.Live.Meta("reminders:1")!);
+        Assert.NotEqual(retiredOccurrence, currentOccurrence);
+        Assert.Equal(currentOccurrence, Assert.Single(outbox.RootElement.EnumerateObject()).Name);
+    }
+
+    [Fact]
     public void AProjectedMissedReminderCountsAsObservedOnlyWhenTheNetworkDeliveryWritesIt()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));

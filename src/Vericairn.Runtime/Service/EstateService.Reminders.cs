@@ -170,13 +170,20 @@ public sealed partial class EstateService
         var withdrawn = new List<string>();
         var changed = false;
 
-        foreach (KeptWindow old in kept.Values.Where(state => state.Active && !windows.ContainsKey(state.Window.Occurrence)).ToArray())
+        foreach (KeptWindow old in kept.Values.Where(state => !windows.ContainsKey(state.Window.Occurrence)).ToArray())
         {
-            if (old.Notices.Count == 0 && old.MissedGeneration == 0)
+            // Keep an open window's delivery attempts through a temporary absence. Once a readable window
+            // has closed and left the derivation, the journal still carries its history and the outbox can drop it.
+            if (old.Notices.Count == 0 && old.MissedGeneration == 0 || now >= old.Window.Closing && ReminderSourcesUsable(model, old.Window, errors))
+            {
                 kept.Remove(old.Window.Occurrence);
-            else
+                changed = true;
+            }
+            else if (old.Active)
+            {
                 kept[old.Window.Occurrence] = old with { Active = false };
-            changed = true;
+                changed = true;
+            }
         }
 
         var networkReads = remindersReadOverNetwork.Keys.ToHashSet(StringComparer.Ordinal);
