@@ -569,7 +569,7 @@ public static class FlowRuns
 
         foreach ((string name, string type) in resolved.SubjectFields)
         {
-            Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"));
+            Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"), Plan);
         }
 
         string? product = Product(context.Model, context.Record, resolved);
@@ -630,7 +630,7 @@ public static class FlowRuns
     }
 
     /// <summary>Validates one subject binding against the field the flow declares: a record reference of its type, a text value, or a list of instance names.</summary>
-    internal static void Bind(ValidationContext context, BodyReader subject, string name, string type, string? recordType)
+    internal static void Bind(ValidationContext context, BodyReader subject, string name, string type, string? recordType, Func<RecordEnvelope, JsonElement> plan)
     {
         if (!subject.Has(name))
         {
@@ -665,15 +665,14 @@ public static class FlowRuns
         }
         else
         {
-            // Stored signed goals have no version marker for the former length limit. A draft can retain, but cannot add, a long name.
-            bool storedSigned = !context.CheckingBody && context.Record.Signatures.Count > 0;
-            IReadOnlyList<string> retained = context.Find(context.Record.Supersedes) is { Type: "goal", Signatures.Count: > 0 } previous
-                ? Items(context.Model, previous, name) : [];
-            int limit = storedSigned || retained.Any(item => item.Length > MaxInstanceNameLength)
+            // Stored goals use the historical length limit. A draft can retain an existing long name.
+            IReadOnlyList<string> retained = context.CheckingBody && context.Find(context.Record.Supersedes) is { Type: "goal" } previous
+                ? TJson.Strings(TJson.Object(plan(previous), "subject"), name).ToArray() : [];
+            int limit = !context.CheckingBody || retained.Any(item => item.Length > MaxInstanceNameLength)
                 ? LegacyInstanceNameLength : MaxInstanceNameLength;
             IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: limit,
                 itemPattern: Patterns.Slug, patternHint: "an instance name");
-            if (!storedSigned && names?.Any(item => item.Length > MaxInstanceNameLength && !retained.Contains(item, StringComparer.Ordinal)) == true)
+            if (context.CheckingBody && names?.Any(item => item.Length > MaxInstanceNameLength && !retained.Contains(item, StringComparer.Ordinal)) == true)
                 subject.Error("body.length", name, $"New instance names must be 1 to {MaxInstanceNameLength} characters.");
             if (names is not null && names.Distinct(StringComparer.Ordinal).Count() != names.Count)
             {

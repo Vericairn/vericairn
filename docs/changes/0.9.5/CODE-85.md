@@ -8,8 +8,10 @@
 > documents, events, goal lists and details, goal progress, goal due, release submission checks, release bases, asks, decisions
 > and assignment overlap checks and previews omit or mark withheld records. Goal lists derive statuses from the visible
 > records. The goal and saved-prompt lists account for bound runs' private reads. Work briefs and context packages identify
-> withheld mandatory dependencies, including devices named by prepared runs, by exact reference and context pin and mark the
-> selection incomplete. Template rendering omits withheld reachable originals and names them as withheld. A release basis
+> every withheld source in the selection by exact reference and context pin, including prepared run intents, their signing
+> devices and named optional documents. Withheld documents use the exact record reference and pin of their revision.
+> Any withheld original leaves the selection incomplete. Template rendering omits withheld reachable originals and names
+> them as withheld. A release basis
 > with withheld evidence marks the response with `withheld: true`.
 >
 > An exact withheld record or view subject returns `mcp.exposure`. An admitted bound run can supply the original's exact
@@ -26,7 +28,8 @@
 > evidence and the producing record are excluded from the hand-off. Identifiers and hashes in a projection confer no access
 > to originals. The runtime assigns `item-1`, `item-2` and so on to new `each` list entries for outside-derived goal writes,
 > including a person's write signed by a device covered by an open reading run. New instance names are slugs of at most 24
-> characters. Signed historical names continue to identify their existing assignments.
+> characters. Stored names of up to 100 characters remain readable and continue to identify existing assignments. A goal
+> revision may retain those names.
 
 ## docs/api-v1.md
 

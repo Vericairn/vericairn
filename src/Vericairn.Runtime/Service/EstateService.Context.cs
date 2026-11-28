@@ -65,8 +65,23 @@ public sealed partial class EstateService
         List<ContextAssembly.Source> sources;
         try
         {
-            sources = ContextSelection.Work(model, files, order, Providers.Source("git"),
-                McpActive ? record => !McpWithholds(model, record) : null);
+            if (McpActive)
+            {
+                var access = new Dictionary<string, bool>(StringComparer.Ordinal);
+                sources = ContextSelection.Work(model, files, order, Providers.Source("git"), record =>
+                {
+                    if (!access.TryGetValue(record.Id, out bool allowed))
+                    {
+                        allowed = McpCanServe(model, record);
+                        access.Add(record.Id, allowed);
+                    }
+                    return allowed;
+                });
+            }
+            else
+            {
+                sources = ContextSelection.Work(model, files, order, Providers.Source("git"));
+            }
         }
         catch (UnauthorizedAccessException)
         {
@@ -75,22 +90,6 @@ public sealed partial class EstateService
         catch (IOException)
         {
             return ContextRefusal("incomplete-context", "A selected original could not be read from this copy; no complete package was produced.");
-        }
-
-        if (McpActive)
-        {
-            var visible = new List<ContextAssembly.Source>(sources.Count);
-            foreach (ContextAssembly.Source source in sources)
-            {
-                string? id = source.Identity["id"]?.GetValue<string>() ?? source.Identity["revision"]?.GetValue<string>();
-                if (id is not null && model.ById.TryGetValue(id, out RecordEnvelope? record) && McpCanServe(model, record))
-                    visible.Add(source);
-                else if (source.Mandatory)
-                    visible.Add(source with { Original = null, Inline = false, AccessWithheld = true });
-            }
-            // The order itself was checked above. Withhold its inaccessible dependencies while
-            // keeping the brief and the exact pins of its mandatory sources available.
-            sources = visible;
         }
 
         List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null && !s.AccessWithheld).ToList();
