@@ -78,7 +78,7 @@ internal sealed partial class RunAdmissionService
                 "A run with this scope needs an admitted run device held by this worker.", []);
 
         string launcherSource = launcher is null ? "launcher has not been selected" : $"{launcher.Launcher} launcher";
-        bool shellless = boundaries.ToolSet != "standard" && launcher?.ShelllessToolSets == true;
+        bool shellless = boundaries.Shellless(launcher);
         bool confinedReads = confinement?.Reads == true && (shellless || confinement.Commands);
         if (confinedReads)
             exposure.Absent("holds", "same-user file reach", confinement!.Qualification.Reference.ToString());
@@ -167,7 +167,7 @@ internal sealed partial class RunAdmissionService
             foreach (RecordEnvelope observation in coverage.Observations) exposure.Handoff(observation);
         }
 
-        bool confinedCustody = confinement?.Keys == true && (confinedReads || confinement.BlocksLocalSigning);
+        bool confinedCustody = confinement?.BlocksSigning(shellless) == true;
         exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinedCustody);
 
         return exposure;

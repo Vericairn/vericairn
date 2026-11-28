@@ -31,7 +31,9 @@ internal sealed class HarnessConfinement
 
     internal bool Keys => HasBlockedKeys(measurement);
 
-    internal bool BlocksLocalSigning => HasBlockedLocalSigning(measurement);
+    private bool BlocksLocalSigning => HasBlockedLocalSigning(measurement);
+
+    internal bool BlocksSigning(bool shellless) => Keys && (BlocksLocalSigning || shellless && Reads);
 
     internal static bool HasBlockedLocalSigning(JsonElement measurement) =>
         Text(measurement, "sockets") == "blocked" && Text(measurement, "cli") == "blocked";
