@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -67,12 +68,7 @@ public sealed partial class NetworkMcpTokenTests
         Assert.True(advertised["authorization_response_iss_parameter_supported"]!.GetValue<bool>());
         Assert.DoesNotContain(fixture.Estate.OperatorId, advertised.ToJsonString(), StringComparison.Ordinal);
 
-        using (var foreignHost = new HttpRequestMessage(HttpMethod.Get, "/mcp"))
-        {
-            foreignHost.Headers.Host = "unrelated.example";
-            using HttpResponseMessage answer = await client.SendAsync(foreignHost, Stop);
-            Assert.Equal(HttpStatusCode.Forbidden, answer.StatusCode);
-        }
+        Assert.Equal(HttpStatusCode.Forbidden, await fixture.GetWithHostAsync("unrelated.example"));
 
         using (var foreignOrigin = new HttpRequestMessage(HttpMethod.Get, "/mcp"))
         {
@@ -257,7 +253,8 @@ public sealed partial class NetworkMcpTokenTests
 
     private sealed record TokenPair(string Access, string Refresh);
 
-    private sealed class PublicHarness(TestEstate estate, DaemonHost host, VericairnClient socket, HttpClient http, string assignment) : IAsyncDisposable
+    private sealed class PublicHarness(TestEstate estate, DaemonHost host, VericairnClient socket, HttpClient http, string assignment,
+        RelayTests.InProcessRelay? gateway, string certificateFingerprint) : IAsyncDisposable
     {
         public TestEstate Estate => estate;
         public DaemonHost Host => host;
@@ -266,6 +263,31 @@ public sealed partial class NetworkMcpTokenTests
         public string Assignment => assignment;
         public string Issuer => host.OAuth!.Issuer;
         public string Resource => host.OAuth!.Resource;
+
+        public async Task<HttpStatusCode> GetWithHostAsync(string hostHeader)
+        {
+            // HttpClient derives the TLS server name from an overridden Host. Send HTTP/1.1 on a TLS
+            // connection already authenticated for the issuer so the runtime can judge the Host itself.
+            var issuer = new Uri(Issuer);
+            using TcpClient? tcp = gateway is null ? new TcpClient() : null;
+            if (tcp is not null)
+            {
+                await tcp.ConnectAsync(IPAddress.Loopback, issuer.Port, Stop);
+            }
+
+            using Stream transport = tcp?.GetStream() ?? gateway!.ConnectGateway().Client;
+            using var tls = new SslStream(transport, leaveInnerStreamOpen: true);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = issuer.Host,
+                RemoteCertificateValidationCallback = (_, presented, _, _) => MatchesCertificate(presented, certificateFingerprint),
+            }, Stop);
+            await tls.WriteAsync(Encoding.ASCII.GetBytes($"GET /mcp HTTP/1.1\r\nHost: {hostHeader}\r\nConnection: close\r\n\r\n"), Stop);
+            return (HttpStatusCode)(await RawHttp.ReadResponseAsync(tls, Stop)).Status;
+        }
+
+        private static bool MatchesCertificate(X509Certificate? presented, string fingerprint) =>
+            presented is X509Certificate2 x509 && RuntimeCertificate.Fingerprint(x509) == fingerprint;
 
         internal static async Task<PublicHarness> StartAsync(RelayTests.InProcessRelay? gateway = null, TimeProvider? time = null,
             IReadOnlyList<string>? allowedOrigins = null)
@@ -351,13 +373,12 @@ public sealed partial class NetworkMcpTokenTests
                     AllowAutoRedirect = false,
                     UseProxy = false,
                     ConnectCallback = gateway is null ? null : (_, _) => ValueTask.FromResult(gateway.ConnectGateway().Client),
-                    SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+                    SslOptions = new SslClientAuthenticationOptions
                     {
-                        RemoteCertificateValidationCallback = (_, presented, _, _) =>
-                            presented is X509Certificate2 x509 && RuntimeCertificate.Fingerprint(x509) == fingerprint,
+                        RemoteCertificateValidationCallback = (_, presented, _, _) => MatchesCertificate(presented, fingerprint),
                     },
                 }) { BaseAddress = new Uri(host.OAuth!.Issuer) };
-                return new PublicHarness(estate, host, socket, client, assignment.Written!.Id);
+                return new PublicHarness(estate, host, socket, client, assignment.Written!.Id, gateway, fingerprint);
             }
             catch
             {
