@@ -736,7 +736,8 @@ A script that follows `events watch` and runs `goal step` acts with its own prin
 
 From 0.9.4 the daemon raises `presence` events: a session holding work lapsed, the runtime asked about it, or the lapse
 is over (see [events and presence](events-and-presence.md)). From 0.9.5, `due` events carry the recipient's
-supervised-window reminders and missed-window alerts.
+supervised-window reminders and missed-window alerts. A required source record with an error withholds
+its window's reminders. A missing charter withholds all reminders.
 
 ## Network MCP: `runtime configure --mcp` and `mcp serve --connection` (0.9.2)
 

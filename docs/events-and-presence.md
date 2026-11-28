@@ -120,25 +120,33 @@ date-source evidence. Its declared zone describes the schedule for the reader.
 The daemon's live UTC clock (`TimeProvider.System` in production) drives delivery even
 when nobody is connected. It keeps current reminders and their delivery attempts in owner-only
 runtime state. Remote follows the recipient's private `due` events and checks Attention
-after reconnecting or resetting its cursor. The phone keeps claims for current eligible reminders
-for that estate and account. It also retains an open window's claims through a temporary absence.
+after reconnecting or resetting its cursor. The phone keeps reminder claims for the estate
+and account. It retains an open window's claims through a temporary absence, and keeps a missed
+alert's claim until a checked Attention read confirms that its occurrence has retired. Pausing
+and resuming a goal preserves its previously observed deliveries and their read state.
 An advance or opening reminder scheduled inside a quiet window
 is eligible at the start of quiet hours. A missed-window alert becomes eligible after closing.
 If the daemon wakes in quiet hours, a missed alert waits until quiet hours end unless its
 category is set to break through.
 
+Unrelated record errors allow other reminders to continue. An error on a required source
+record withholds the reminders that depend on it. A missing charter withholds all reminders.
+If a record that would show the work was completed cannot be read, the daemon can report a miss
+based on the records it can read.
+
 Reminders share their category's allowance. Remote shows a count while its delivery backlog
 waits. The runtime gives pending reminders priority over routine information. On catch-up the
 phone gives missed and blocked reminders priority over information and keeps the newest
-within each priority. A reminder that missed a phone alert slot can alert if it arrives again
-when the phone has room. The phone's alert window is 100 milliseconds shorter than the
-runtime's two-minute window to allow for arrival jitter.
+within each priority. The phone queues an early live alert and posts waiting alerts as slots become
+available in the rolling two-minute allowance. It clamps future allowance timestamps to the
+current time on startup, on resume and on system clock changes the platform reports.
 
-If the runtime clock crosses a closing time and is then corrected back before it, the daemon
-withdraws the missed notice. An already posted system alert can remain in the phone's
-notification history. Remote removes the withdrawn notice from its list and a tap checks
-the current Attention state. If the window really closes unattended, a new alert has
-the same window occurrence and a fresh event key.
+A forward clock jump across closing can raise a provisional miss. If the clock is corrected to
+before closing, the daemon withdraws that provisional miss. An already posted system alert can
+remain in the phone's notification history. Remote removes the withdrawn notice from its list and
+a tap checks the current Attention state. If the window later closes unattended after a withdrawal,
+the genuine miss has the same window occurrence and a fresh event key. A confirmed miss keeps its
+event key through later clock corrections.
 
 Human status shows the reminder text with its UTC window and scheduled zone. The Attention
 API exposes the exact source revision, delivery attempts, and the recipient's acknowledgement.
