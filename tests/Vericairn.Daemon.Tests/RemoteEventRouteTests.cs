@@ -443,6 +443,32 @@ public sealed class RemoteEventRouteTests
     }
 
     [Fact]
+    public async Task ACatchUpSummaryRemainsAfterTheRouteDeliversAnotherNotice()
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent[] history = fixture.Burst("information", 13);
+        fixture.Append(history);
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["information", "incident"], token, checkpoint));
+        Assert.Equal(checkpoint, (await phone.NextAsync()).Cursor);
+        Assert.False((await phone.NextAsync()).DeliveryUnavailable);
+
+        foreach (PendingEvent notice in history.Take(12))
+            Assert.Equal(notice.Key, (await phone.NextEventAsync()).Key);
+
+        EventStreamItem summary = await phone.NextAsync();
+        Assert.Equal(1, summary.NotificationBacklog?.CatchUp?["information"]);
+        Assert.NotEqual(checkpoint, summary.Cursor);
+
+        PendingEvent live = fixture.Notice("incident", 'a');
+        fixture.Append(live);
+        Assert.Equal(live.Key, (await phone.NextEventAsync()).Key);
+        EventStreamItem advanced = await phone.NextAsync();
+        Assert.NotEqual(summary.Cursor, advanced.Cursor);
+        Assert.Null(advanced.NotificationBacklog);
+    }
+
+    [Fact]
     public async Task AnArrivalRecentlyAdmittedByAnotherDeviceStaysAheadOfCatchUp()
     {
         await using var fixture = new DeliveryRoute();
