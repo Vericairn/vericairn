@@ -28,6 +28,17 @@ public partial class RemoteApp : Application
         if (activeModel is not null) Dispatcher.UIThread.Post(OpenPendingNotification);
     }
 
+    /// <summary>Rechecks local notification allowances when the system clock changes.</summary>
+    public static void ObservePhoneClockChange()
+    {
+        if (activeModel is not null)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true)
+                    model.ObserveNotificationClockChange();
+            });
+    }
+
     private static void OpenPendingNotification()
     {
         if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null || model.Busy) return;
@@ -75,7 +86,7 @@ public partial class RemoteApp : Application
                 activatable.Activated += (_, args) =>
                 {
                     if (args.Kind == ActivationKind.Background)
-                        Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+                        Dispatcher.UIThread.Post(model.ResumeNotifications);
                 };
             }
 

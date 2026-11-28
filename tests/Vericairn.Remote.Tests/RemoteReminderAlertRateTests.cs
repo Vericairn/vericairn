@@ -309,9 +309,10 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FutureAllowanceStampsClampAfterThePhoneClockMovesBack(bool restart)
+    [InlineData("load")]
+    [InlineData("resume")]
+    [InlineData("system")]
+    public async Task BackwardClockChangesClampAtObservationBeforeNoticesArrive(string observedBy)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
@@ -345,29 +346,31 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                 await stream.WriteAsync(new("first", LiveEvent(phone, 90, "incident")));
                 Assert.Equal(Key(90), await presenter.NextAsync());
                 clock.Now -= TimeSpan.FromHours(6);
-                if (restart)
+                switch (observedBy)
                 {
-                    model.Selected = null;
-                    model = new RemoteViewModel(connections, clock, presenter);
-                    await model.RefreshCommand.ExecuteAsync();
-                    stream = await OpenedAsync();
-                    Assert.All(connections.LoadPhoneAlertTimes(phone), at => Assert.Equal(clock.Now, at));
-                    Assert.All(connections.LoadPhoneAlertTimes(phone, breakthrough: true), at => Assert.Equal(clock.Now, at));
+                    case "load":
+                        model.Selected = null;
+                        model = new RemoteViewModel(connections, clock, presenter);
+                        await model.RefreshCommand.ExecuteAsync();
+                        stream = await OpenedAsync();
+                        break;
+                    case "resume":
+                        model.ResumeNotifications();
+                        break;
+                    default:
+                        model.ObserveNotificationClockChange();
+                        break;
                 }
 
-                await stream.WriteAsync(new("after-correction", LiveEvent(phone, 91, "blocked")));
-                await stream.WriteAsync(new("after-correction", LiveEvent(phone, 92, "incident")));
-                Assert.Equal(Key(92), await presenter.NextAsync()); // The clamped ordinary window is still full.
                 Assert.Equal(limit, connections.LoadPhoneAlertTimes(phone).Count);
                 Assert.All(connections.LoadPhoneAlertTimes(phone), at => Assert.Equal(clock.Now, at));
-                Assert.All(connections.LoadPhoneAlertTimes(phone, breakthrough: true), at => Assert.Equal(clock.Now, at));
+                Assert.Equal(clock.Now, Assert.Single(connections.LoadPhoneAlertTimes(phone, breakthrough: true)));
 
-                clock.Elapse(TimeSpan.FromMinutes(30));
+                clock.Elapse(TimeSpan.FromHours(3));
+                await stream.WriteAsync(new("after-correction", LiveEvent(phone, 91, "blocked")));
+                await stream.WriteAsync(new("after-correction", LiveEvent(phone, 92, "incident")));
                 Assert.Equal(Key(91), await presenter.NextAsync());
-                await stream.WriteAsync(new("next-window", LiveEvent(phone, 93, "blocked")));
-                await stream.WriteAsync(new("next-window", LiveEvent(phone, 94, "incident")));
-                Assert.Equal(Key(93), await presenter.NextAsync());
-                Assert.Equal(Key(94), await presenter.NextAsync());
+                Assert.Equal(Key(92), await presenter.NextAsync());
                 return true;
             }
             finally { model.Selected = null; }

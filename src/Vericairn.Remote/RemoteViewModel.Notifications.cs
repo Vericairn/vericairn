@@ -15,6 +15,7 @@ public sealed partial class RemoteViewModel
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
+    private Action<DateTimeOffset>? observeActiveAllowance;
     private RemoteNotificationPreferences notificationPreferences = RemoteNotificationPreferences.Default;
     private IReadOnlyList<RemoteNotification> notifications = [];
     private IReadOnlyList<RemoteNotificationCategory> notificationCategories = [];
@@ -178,7 +179,58 @@ public sealed partial class RemoteViewModel
     {
         CancellationTokenSource? watch = notificationWatch;
         notificationWatch = null;
+        observeActiveAllowance = null;
         watch?.Cancel();
+    }
+
+    internal void ResumeNotifications()
+    {
+        ObserveNotificationClockChange();
+        RefreshCommand.Execute(null);
+    }
+
+    internal void ObserveNotificationClockChange()
+    {
+        if (presenter is null) return;
+        DateTimeOffset now = clock.GetUtcNow();
+        foreach (RemoteEstate estate in Estates)
+        {
+            try
+            {
+                if (estate == Selected && observeActiveAllowance is { } observe)
+                    observe(now);
+                else
+                {
+                    _ = LoadPhoneAlerts(estate.Connection, now, breakthrough: false);
+                    _ = LoadPhoneAlerts(estate.Connection, now, breakthrough: true);
+                }
+            }
+            catch (Exception exception) when (StorageFailure(exception))
+            {
+                if (estate == Selected)
+                    NotificationMessage = "Could not check the phone notification allowance after a clock change. Refresh to retry.";
+            }
+        }
+    }
+
+    private List<DateTimeOffset> LoadPhoneAlerts(RuntimeConnection connection, DateTimeOffset now, bool breakthrough)
+    {
+        List<DateTimeOffset> alerts = connections.LoadPhoneAlertTimes(connection, breakthrough).ToList();
+        ClampFutureAlerts(connection, alerts, now, breakthrough);
+        return alerts;
+    }
+
+    private void ClampFutureAlerts(RuntimeConnection connection, List<DateTimeOffset> alerts, DateTimeOffset now, bool breakthrough)
+    {
+        bool changed = false;
+        for (int index = 0; index < alerts.Count; index++)
+        {
+            if (alerts[index] <= now) continue;
+            alerts[index] = now;
+            changed = true;
+        }
+
+        if (changed) connections.SavePhoneAlertTimes(connection, alerts, breakthrough);
     }
 
     private async Task FollowNotificationsAsync(RemoteEstate estate, RemoteNotificationPreferences preferences, AttentionResponse? observed,
@@ -209,8 +261,14 @@ public sealed partial class RemoteViewModel
             }
             if (historyReset) NotificationMessage = ReplayHistoryResetMessage;
             DateTimeOffset loadedAt = clock.GetUtcNow();
-            List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : LoadPhoneAlerts(loadedAt, breakthrough: false);
-            List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : LoadPhoneAlerts(loadedAt, breakthrough: true);
+            List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : LoadPhoneAlerts(estate.Connection, loadedAt, breakthrough: false);
+            List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : LoadPhoneAlerts(estate.Connection, loadedAt, breakthrough: true);
+            observeActiveAllowance = now =>
+            {
+                ClampFutureAlerts(estate.Connection, ordinaryAlerts, now, breakthrough: false);
+                ClampFutureAlerts(estate.Connection, breakthroughAlerts, now, breakthrough: true);
+                allowanceDelay?.Cancel();
+            };
             string? cursor = savedCursor;
             if (cursor is null)
             {
@@ -499,30 +557,11 @@ public sealed partial class RemoteViewModel
             {
                 List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
                 int limit = breakthrough ? EventVocabulary.RemoteBreakthroughNoticesPerWindow : EventVocabulary.RemoteNoticesPerWindow;
-                ClampFutureAlerts(alerts, now, breakthrough);
+                ClampFutureAlerts(estate.Connection, alerts, now, breakthrough);
                 alerts.RemoveAll(at => now - at >= EventVocabulary.RemoteNoticeWindow);
                 return alerts.Count < limit ? TimeSpan.Zero : EventVocabulary.RemoteNoticeWindow - (now - alerts.Min());
             }
 
-            List<DateTimeOffset> LoadPhoneAlerts(DateTimeOffset now, bool breakthrough)
-            {
-                List<DateTimeOffset> alerts = connections.LoadPhoneAlertTimes(estate.Connection, breakthrough).ToList();
-                ClampFutureAlerts(alerts, now, breakthrough);
-                return alerts;
-            }
-
-            void ClampFutureAlerts(List<DateTimeOffset> alerts, DateTimeOffset now, bool breakthrough)
-            {
-                bool changed = false;
-                for (int index = 0; index < alerts.Count; index++)
-                {
-                    if (alerts[index] <= now) continue;
-                    alerts[index] = now;
-                    changed = true;
-                }
-
-                if (changed) connections.SavePhoneAlertTimes(estate.Connection, alerts, breakthrough);
-            }
         }
         catch (Exception exception)
         {
@@ -530,7 +569,11 @@ public sealed partial class RemoteViewModel
         }
         finally
         {
-            if (notificationWatch == watch) notificationWatch = null;
+            if (notificationWatch == watch)
+            {
+                notificationWatch = null;
+                observeActiveAllowance = null;
+            }
             watch.Cancel();
             if (followAllowance is not null) await followAllowance.ConfigureAwait(true);
             watch.Dispose();

@@ -27,6 +27,13 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
         return base.CustomizeAppBuilder(builder);
     }
 
+    /// <inheritdoc />
+    public override void ApplicationSignificantTimeChange(UIApplication application)
+    {
+        base.ApplicationSignificantTimeChange(application);
+        RemoteApp.ObservePhoneClockChange();
+    }
+
     /// <summary>
     /// The Secure Enclave on a device. The simulator has none, so a simulator build keeps its key in an owner-only file in the app's
     /// storage and records exactly that custody.

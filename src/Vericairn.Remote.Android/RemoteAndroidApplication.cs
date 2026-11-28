@@ -30,6 +30,27 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
     {
     }
 
+    private readonly ClockChangeReceiver clockChangeReceiver = new();
+
+    /// <inheritdoc />
+    public override void OnCreate()
+    {
+        base.OnCreate();
+        using var filter = new IntentFilter(Intent.ActionTimeChanged);
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            RegisterReceiver(clockChangeReceiver, filter, ReceiverFlags.NotExported);
+        else
+            RegisterReceiver(clockChangeReceiver, filter);
+    }
+
+    private sealed class ClockChangeReceiver : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent)
+        {
+            if (intent?.Action == Intent.ActionTimeChanged) RemoteApp.ObservePhoneClockChange();
+        }
+    }
+
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
