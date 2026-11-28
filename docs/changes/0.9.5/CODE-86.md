@@ -4,15 +4,16 @@
 
 ### In "13. Workbench, the desktop", after the paragraph beginning "Goals (Ctrl+Shift+G)"
 
-> From 0.9.5 (CODE-86), Goals shows a run card for each step. It lists holds, reads and sends, each with its source and whether
-> it is unknown, reviewed hand-offs by exact record and the verdict. The preview shows unknown workspace facts until
-> `goal step --check` receives the intended repository and configuration. A recorded agent run shows the facts admitted
-> at intent and the audit signals recorded at settlement.
+> From 0.9.5 (CODE-86), Goals previews each step with a current route to act and shows the latest recorded run for each
+> step. Cards give the verdict, fact counts and examples by kind with sources, and reviewed hand-offs. A launch preview
+> is unprobed until `goal step --check` receives the intended repository and configuration. A recorded run shows audit
+> signals and whether its exposure interval remains open. Use `goal next <goal> --exposure-step <key-or-run-id>` to
+> inspect all facts for one card. Continue with the reported `--exposure-offset` for subsequent pages.
 
 ### In "18. Routing, asks and the worker", after the first `worker runs` example
 
-> From 0.9.5 (CODE-86), `status` and `worker runs` show recorded exposure facts, exposure stops and the open reading runs
-> grouped by worker installation. A reading run stays in the group until this runtime verifies a worker settlement or a
+> From 0.9.5 (CODE-86), `status` summarizes exposure for open run intervals. `status --run-history` includes closed ones.
+> Status and `worker runs` show exposure stops and group open reading intervals by worker installation. A reading run stays in the group until this runtime verifies a worker settlement or a
 > person's reconciliation. A clone without the local settlement witness can still show a run as open for exposure.
 > Older runs can have an unknown installation. Recent local exposure refusals show their code and reason in live status
 > and `worker runs`.
@@ -20,12 +21,24 @@
 ### In the paragraph ending "neither Workbench nor Remote offers an action on a stop", after that paragraph
 
 > Remote also displays exposure stops from its latest status observation, with the exact operation and operator request,
-> the reported reason and the exposure facts. The stop card has no approval action.
+> the reported reason and the exposure facts. It also shows open reading intervals and identifies stops that could not
+> be rendered. A stop clears from the view after a valid exact completion by the addressed operator with verified
+> presence and a clean exposure origin observed by the runtime.
 
 ## docs/api-v1.md
 
-### At the goal's routed next-step response
+### In the run exposure views
 
-> In 0.9.5, `GET /v1/goals/{id}/next` adds optional `json.runCards` with step previews and recorded agent-run entries. A
-> preview gives the step, title, current route or step state, reason and derived exposure. A recorded entry gives the run,
-> step when known, run state, exposure at intent when recorded and audit signals from its latest record when available.
+> In 0.9.5, `GET /v1/goals/{id}/next` offers bounded `json.runCards` and pages the complete facts of one step or run
+> with `exposureStep` and `exposureOffset`. Status JSON adds `agentRuns`, `readingRunsByMachine` and `exposureStops`.
+> The status and runs responses include recent machine-local `exposureRefusals`. `RunsResponse` also carries
+> `readingRunsByMachine` and `exposureStops`, `RunRow` adds `machine`, and `LedgerRow` adds coded `refusals`.
+> Interval membership uses this runtime's local evidence. `statusHash` continues to hash the record-derived status.
+
+## docs/record-format-v3.md
+
+### In the description of agent-run intents
+
+> From 0.9.5 a worker with a readable installation id signs it in `target.machine` on an agent-run intent. It identifies
+> the installation without a machine name or path. An older intent or a worker without a usable id appears under
+> Machine unknown.
