@@ -61,9 +61,6 @@ public sealed class RemoteDecisionClockTests(HeadlessFixture fixture)
     public async Task AReviewedDecisionOrAcceptanceUsesRuntimeTimeAcrossThePresencePrompt(bool acceptance, double skewSeconds)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
-        RecordEnvelope subject = acceptance ? RemoteDecisionSeed.Result(estate) : RemoteDecisionSeed.Ask(estate);
-        if (acceptance)
-            estate.Add("review", estate.OperatorId, """{"independence":"operator","outcome":"pass","summary":"Read the result and its evidence.","findings":[]}""", subject.Reference);
         var runtime = new ControlledSigningClock(estate.Clock.AddSeconds(1));
         var phone = new ControlledSigningClock(runtime.GetUtcNow().AddSeconds(skewSeconds));
         using var connections = new FakeConnections(estate.Root)
@@ -80,6 +77,15 @@ public sealed class RemoteDecisionClockTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, phone);
+            // Admit the phone before the result, including before the time to which preparation will roll back.
+            estate.SetClock(runtime.GetUtcNow().AddSeconds(20));
+            RecordEnvelope subject = acceptance ? RemoteDecisionSeed.Result(estate) : RemoteDecisionSeed.Ask(estate);
+            if (acceptance)
+                estate.Add("review", estate.OperatorId, """{"independence":"operator","outcome":"pass","summary":"Read the result and its evidence.","findings":[]}""", subject.Reference);
+            TimeSpan untilReview = estate.Clock.AddSeconds(1) - runtime.GetUtcNow();
+            runtime.Advance(untilReview);
+            phone.Advance(untilReview);
+            await model.RefreshCommand.ExecuteAsync();
             await RemoteDecisionSeed.Open(model, subject);
             runtime.Advance(TimeSpan.FromSeconds(2));
             phone.Advance(TimeSpan.FromSeconds(2));
@@ -87,6 +93,35 @@ public sealed class RemoteDecisionClockTests(HeadlessFixture fixture)
             DateTimeOffset beforePrompt = runtime.GetUtcNow();
             var calls = new ConcurrentQueue<string>();
             connections.BeforeApiCall = calls.Enqueue;
+            int preparations = 1;
+            if (acceptance && skewSeconds <= 600)
+            {
+                // Roll back preparation only. Remote has observed the later time, and the rolled-back record is still below its next reading.
+                DateTimeOffset rolledBack = subject.AtTime.AddSeconds(-10);
+                connections.Service.PreparedClock = new ControlledSigningClock(rolledBack);
+                string? preparedAt = null;
+                connections.ChangePrepared = prepared =>
+                {
+                    preparedAt = prepared.At;
+                    return prepared;
+                };
+
+                await model.SubmitDecisionCommand.ExecuteAsync();
+
+                Assert.Equal(RecordParser.FormatTimestamp(rolledBack), preparedAt);
+                Assert.Empty(estate.Load().Current("acceptance"));
+                Assert.Equal(1, connections.PreparedCalls);
+                Assert.Equal(0, connections.PresenceSignatures);
+                Assert.Equal(0, connections.SignedWrites);
+                Assert.True(model.Decision is { State: "draft", Attempted: false });
+                Assert.Contains("runtime's clock moved", model.DecisionMessage, StringComparison.Ordinal);
+
+                connections.Service.PreparedClock = runtime;
+                connections.ChangePrepared = null;
+                await model.RefreshDecisionCommand.ExecuteAsync();
+                RemoteDecisionSeed.Ready(model, "I accept the reviewed result.");
+                preparations++;
+            }
             await model.SubmitDecisionCommand.ExecuteAsync();
 
             string type = acceptance ? "acceptance" : "decision";
@@ -103,7 +138,7 @@ public sealed class RemoteDecisionClockTests(HeadlessFixture fixture)
 
             Assert.True(model.Decision is { State: "completed" }, model.DecisionMessage);
             Assert.Contains(nameof(IEstateApi.AttentionGetAsync), calls);
-            Assert.Equal(1, connections.PreparedCalls);
+            Assert.Equal(preparations, connections.PreparedCalls);
             Assert.Equal(1, connections.PresenceSignatures);
             Assert.Equal(1, connections.SignedWrites);
             Assert.Equal(beforePrompt.AddSeconds(7), runtime.GetUtcNow());
