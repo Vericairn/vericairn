@@ -1117,7 +1117,7 @@ public static class OpenApiDocument
             ["DocumentAdoptResponse"] = Object(("declaration", "object"), ("contentHash", "string"), ("proposedDeclaration", "object"), ("migrationRequired", "boolean"), ("migrationBasis", "string"), ("migrationPreview", "string"), ("retainedPins", "array"), ("problem", "object"), ("templateContent", "string"), ("preparedContent", "string"), ("pin", "object"), ("ok", "boolean")),
             ["TemplatesResponse"] = Object(("templates", "array"), ("problem", "object")),
             ["PresentationTemplateUse"] = Object(("template", "object"), ("adoption", "object"), ("depth", "string")),
-            ["TemplateRenderRequest"] = Object(("template", "object"), ("subject", "object"), ("depth", "string"), ("authored", "object"), ("explanation", "string"), ("maxBytes", "integer"), ("candidate", "string"), ("adoption", "object")),
+            ["TemplateRenderRequest"] = Object(("template", "object"), ("subject", "object"), ("depth", "string"), ("authored", "object"), ("explanation", "string"), ("maxBytes", "integer"), ("candidate", "string"), ("adoption", "object"), ("contextPins", "array")),
             ["TemplateRenderResponse"] = Object(("use", "object"), ("text", "string"), ("hash", "string"), ("bytes", "integer"), ("checks", "array"), ("problem", "object")),
             ["TemplateDto"] = Object(("pin", "object"), ("definition", "object")),
             ["TemplatePinDto"] = Object(("id", "string"), ("version", "string"), ("hash", "string")),

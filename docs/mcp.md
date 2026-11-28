@@ -449,7 +449,7 @@ no tool, so every change reaches this guide with the release that makes it.
 | `standing_possibility` | no | no | no | `7f3e5c2ed31d` | 0.9.4 |
 | `standing_publication` | no | no | no | `7c621ec08545` | 0.9.4 |
 | `standing_question` | no | no | no | `a6a274865394` | 0.9.4 |
-| `template_render` | yes | no | yes | `a25328284342` | 0.9.4 |
+| `template_render` | yes | no | yes | `fe41aea3b1d4` | 0.9.5 |
 | `work_amend` | no | no | no | `96deacbc6d2f` | 0.9.4 |
 | `work_attempt` | no | no | no | `974da5261edd` | 0.9.4 |
 | `work_brief` | yes | no | yes | `22f10ba7b351` | 0.9.4 |
@@ -932,8 +932,11 @@ write capability and never supply acceptance. See [Templates](templates.md).
 `template_render` prepares or checks a communication, context brief, commit or
 review from an explicitly adopted exact template. Its `request` object is a
 `TemplateRenderRequest`; `candidate` asks for checks against the separately
-prepared source basis. Missing required facts or references fail at every depth,
-and a byte allocation cannot truncate required content. This is a read: it records
-no adoption, review, result or acceptance and adds no worker write capability.
+prepared source basis. A byte allocation cannot truncate required content.
+From 0.9.5, MCP refuses a withheld subject and identifies withheld related
+records in the presentation. For record originals, a bound run can supply
+the exact context pins in `contextPins`. The runtime checks exposure and
+accounts for each admitted outside read before serving the original. Rendering
+records no adoption, review, result or acceptance and adds no worker write capability.
 See [presentation templates](presentation-templates.md) for the complete request
 forms and explicit adoption through existing `template-defaults` records.
