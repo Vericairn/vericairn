@@ -19,7 +19,7 @@ public sealed partial class EstateService
         format >= 3 && InstructionReviewUpgrade.Applies(from, to)
         && !model.OfType("operator-request").Any(InstructionReviewUpgrade.IsRequest);
 
-    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration)
+    private (AuthoredRecord? Record, Problem? Refusal) InstructionRequest(EstateModel model, RecordEnvelope migration, bool resuming = false)
     {
         if (model.Manifest is null || model.RootOperator is not string operatorId)
             return (null, new Problem("refused", "No estate operator can receive the instruction-file review request.", []));
@@ -62,6 +62,9 @@ public sealed partial class EstateService
             inventory.AddRange(files.Files.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file =>
                 InstructionReviewUpgrade.Text(new(repository.Reference, new(file.Key, ContentHash.Sha256(file.Value), head)))));
         }
+        // An initial empty inventory preserves optional signature policy for a no-action migration.
+        // Recovery always verifies the migration author, even when the caller is that author.
+        bool requiresSignature = resuming || inventory.Count > 0;
         if (inventory.Count == 0) inventory.Add(InstructionReviewUpgrade.EmptyText);
 
         JsonElement body = JsonSerializer.SerializeToElement(new
@@ -76,6 +79,11 @@ public sealed partial class EstateService
             destination = InstructionReviewUpgrade.Destination,
             content = inventory.Select(text => new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text }).ToArray(),
         });
-        return AuthorLocked(new RecordDraft("operator-request", migration.By, body, migration.Reference, Format: 3), model);
+        var draft = new RecordDraft("operator-request", migration.By, body, migration.Reference, Format: 3);
+        (AuthoredRecord? request, Problem? refusal) = AuthorLocked(draft, model);
+        if (request is null || !requiresSignature || request.Envelope.Signatures.Count > 0) return (request, refusal);
+
+        string message = $"The instruction-file review request must be signed by migration author {migration.By}. Rerun the upgrade on a machine that holds one of that author's admitted device keys.";
+        return (null, new Problem("rejected", message, [new("error", "signature.required", "operator-request", message)]));
     }
 }
