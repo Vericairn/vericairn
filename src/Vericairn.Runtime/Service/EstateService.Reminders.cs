@@ -21,7 +21,9 @@ public sealed partial class EstateService
     private const string ReminderStart = "reminder-start";
     private const string ReminderMissed = "reminder-missed";
     private static readonly TimeSpan ReminderDeliveryGrace = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ReminderClockTolerance = TimeSpan.FromSeconds(1);
     private readonly ConcurrentDictionary<string, byte> remindersReadOverNetwork = new(StringComparer.Ordinal);
+    private ReminderClockSample? reminderClockBaseline;
 
     internal void ObserveReminderRead(string key, string kind, string subjectType, string? profile)
     {
@@ -46,7 +48,10 @@ public sealed partial class EstateService
 
     private sealed record ReminderAttempt(string Epoch, DateTimeOffset ObservedAt, bool Committed = false);
 
-    private sealed record ReminderNotice(string Kind, DateTimeOffset Due, List<ReminderAttempt> Attempts, bool NetworkRead = false, int Generation = 0)
+    private sealed record ReminderClockSample(DateTimeOffset WallTime, long Timestamp);
+
+    private sealed record ReminderNotice(string Kind, DateTimeOffset Due, List<ReminderAttempt> Attempts, bool NetworkRead = false,
+        int Generation = 0, bool ClosingConfirmed = false, ReminderClockSample? ProvisionalClock = null)
     {
         internal string Name => Kind + "/" + Due.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) +
             (Generation == 0 ? string.Empty : "/" + Generation.ToString(CultureInfo.InvariantCulture));
@@ -157,7 +162,23 @@ public sealed partial class EstateService
         }
     }
 
-    private (List<PendingEvent> Pending, Action Committed) ReminderEvents(EstateModel model, DateTimeOffset now, EventJournal events)
+    private DateTimeOffset ReminderTimeConfirmedByElapsedTime(DateTimeOffset now, long clockStamp)
+    {
+        if (reminderClockBaseline is { } baseline)
+        {
+            // A machine restart can reset the monotonic clock. Start measuring again from the saved wall time.
+            if (clockStamp < baseline.Timestamp)
+                reminderClockBaseline = baseline = baseline with { Timestamp = clockStamp };
+            TimeSpan elapsed = eventClock.GetElapsedTime(baseline.Timestamp, clockStamp);
+            if (now - baseline.WallTime - elapsed > ReminderClockTolerance)
+                return baseline.WallTime + elapsed;
+        }
+
+        reminderClockBaseline = new(now, clockStamp);
+        return now;
+    }
+
+    private (List<PendingEvent> Pending, Action Committed) ReminderEvents(EstateModel model, DateTimeOffset now, long clockStamp, EventJournal events)
     {
         if (model.CurrentEstate is not { } charter || EstateModel.BodyString(charter, "operator") is not { } estateOperator) return ([], static () => { });
 
@@ -165,6 +186,11 @@ public sealed partial class EstateService
         var windows = FlowReminderWindows(model, now, estateOperator, errors).Concat(DutyReminderWindows(model, now, estateOperator, errors))
             .ToDictionary(window => window.Occurrence, StringComparer.Ordinal);
         Dictionary<string, KeptWindow> kept = ReadReminders();
+        // A runtime restarted while the wall clock is still fast must judge an existing provisional miss
+        // against the earlier sample before trusting its first wall-clock reading.
+        reminderClockBaseline ??= kept.Values.SelectMany(state => state.Notices.Values)
+            .Select(notice => notice.ProvisionalClock).OfType<ReminderClockSample>().MaxBy(sample => sample.Timestamp);
+        DateTimeOffset confirmedTime = ReminderTimeConfirmedByElapsedTime(now, clockStamp);
         var pending = new List<PendingEvent>();
         var attempted = new List<ReminderNotice>();
         var withdrawn = new List<string>();
@@ -174,13 +200,16 @@ public sealed partial class EstateService
         {
             KeptWindow state = original;
             ReminderWindow window = state.Window;
-            // A correction can put the window's records in the future. Withdraw a premature miss from the
-            // saved window even when the current derivation cannot see it yet.
+            // Preserve an observed closing across a backward step. An unconfirmed miss can still be withdrawn
+            // if the clock returns to its earlier timeline or the forward step clearly overshot closing.
             if (now < window.Closing)
             {
                 var premature = new ReminderNotice(ReminderMissed, window.Closing, [], Generation: state.MissedGeneration);
-                if (state.Notices.Remove(premature.Name, out ReminderNotice? prior))
+                if (state.Notices.TryGetValue(premature.Name, out ReminderNotice? prior) && !prior.ClosingConfirmed &&
+                    (now <= confirmedTime || now < window.Opening || prior.Attempts.Count == 0 ||
+                        prior.Attempts[0].ObservedAt - window.Closing > ReminderClockTolerance))
                 {
+                    state.Notices.Remove(premature.Name);
                     state = state with
                     {
                         MissedGeneration = state.MissedGeneration + 1,
@@ -280,10 +309,18 @@ public sealed partial class EstateService
             {
                 if (kind != ReminderMissed && now < (deliverAt > window.Ready ? deliverAt : window.Ready)) return;
 
-                var notice = new ReminderNotice(kind, due, [], Generation: kind == ReminderMissed ? state.MissedGeneration : 0);
+                bool closingConfirmed = kind == ReminderMissed && confirmedTime >= window.Closing;
+                var notice = new ReminderNotice(kind, due, [], Generation: kind == ReminderMissed ? state.MissedGeneration : 0,
+                    ClosingConfirmed: closingConfirmed, ProvisionalClock: kind == ReminderMissed && !closingConfirmed ? reminderClockBaseline : null);
                 if (!state.Notices.TryAdd(notice.Name, notice))
                 {
                     notice = state.Notices[notice.Name];
+                    if (closingConfirmed && !notice.ClosingConfirmed)
+                    {
+                        notice = notice with { ClosingConfirmed = true, ProvisionalClock = null };
+                        state.Notices[notice.Name] = notice;
+                        changed = true;
+                    }
                 }
                 else
                 {

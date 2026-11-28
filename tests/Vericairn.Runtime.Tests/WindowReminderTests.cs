@@ -173,38 +173,84 @@ public sealed class WindowReminderTests
         Assert.True(timing.Deliverable);
     }
 
-    [Fact]
-    public void ACorrectedClockWithdrawsTheFalseMissAndTheActualMissAlertsAfterRestart()
+    [Theory]
+    [InlineData(1, false, true)]
+    [InlineData(2, false, false)]
+    [InlineData(2, true, true)]
+    public void CorrectionsAcrossClosingDoNotRepeatAGenuineMiss(int corrections, bool reopen, bool elapsedTimeObserved)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        var clock = new ReminderClock(Utc("16:30:00"));
+        EventEnvelope missed;
+
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            string before = service.AttentionGet(principal).EventsCursor!;
+            if (elapsedTimeObserved) clock.Advance(TimeSpan.FromMinutes(30));
+            else clock.Now = Utc("17:00:00");
+            missed = Assert.Single(service.Events(after: before, filter: Due).Events);
+            Assert.Equal(("raised", "reminder-missed"), (missed.Change, missed.Subject.Type));
+            service.ObserveReminderRead(missed.Key, missed.Kind, missed.Subject.Type, "local-network");
+            service.DeriveEvents();
+            if (!reopen) CheckCorrections(service);
+        }
+
+        if (reopen)
+        {
+            clock.Now = Utc("16:59:59");
+            using EstateService service = Open(fixture, journalPath, clock);
+            CheckCorrections(service);
+        }
+
+        void CheckCorrections(EstateService service)
+        {
+            for (int correction = 0; correction < corrections; correction++)
+            {
+                clock.Now = Utc("16:59:59");
+                Assert.DoesNotContain(Reminders(service, principal), item => item.State == "missed");
+                clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.Equal(missed.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
+                Assert.DoesNotContain(service.Events(after: missed.Cursor, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ACorrectedClockWithdrawsTheFalseMissAndTheActualMissAlertsAfterRestart(bool reopenWhileClockIsFast, bool correctInsideWindow)
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));
         string principal = fixture.Estate.OperatorId;
         string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
         var clock = new ReminderClock(Utc("14:59:59"));
         EventEnvelope premature;
-        string correctedCursor;
+        string? correctedCursor = null;
 
         using (EstateService service = Open(fixture, journalPath, clock))
         {
             string before = service.AttentionGet(principal).EventsCursor!;
-            clock.Now = Utc("17:00:01");
+            clock.Now = Utc(correctInsideWindow ? "19:00:00" : "17:00:01");
             AttentionNotice shown = Assert.Single(Reminders(service, principal));
             Assert.Equal("missed", shown.State);
             Assert.True(shown.Reminder!.Deliverable);
             premature = Assert.Single(service.Events(after: before, filter: Due).Events);
             Assert.Equal("reminder-missed", premature.Subject.Type);
             Assert.True(service.RemoteNotificationReadable(premature, principal));
+            service.ObserveReminderRead(premature.Key, premature.Kind, premature.Subject.Type, "local-network");
             Assert.True(service.AttentionAcknowledge(Ack(principal, shown)).Ok);
 
-            clock.Now = Utc("15:30:00");
-            Assert.DoesNotContain(Reminders(service, principal), item => item.State == "missed");
-            Assert.False(service.RemoteNotificationReadable(premature, principal));
-            EventEnvelope cleared = Assert.Single(service.Events(after: premature.Cursor, filter: Due).Events,
-                item => item.Subject.Type == "reminder-missed");
-            Assert.Equal("cleared", cleared.Change);
-            Assert.Equal("blocked", cleared.Category);
-            Assert.Equal(premature.Key, cleared.Key);
-            Assert.True(service.RemoteNotificationReadable(cleared, principal));
-            correctedCursor = service.AttentionGet(principal).EventsCursor!;
+            if (!reopenWhileClockIsFast) correctedCursor = Correct(service);
+        }
+
+        if (correctedCursor is null)
+        {
+            using EstateService fast = Open(fixture, journalPath, clock);
+            Assert.Equal(premature.Key, Assert.Single(Reminders(fast, principal), item => item.State == "missed").Reminder!.EventKey);
+            correctedCursor = Correct(fast);
         }
 
         using EstateService reopened = Open(fixture, journalPath, clock);
@@ -227,6 +273,18 @@ public sealed class WindowReminderTests
         clock.Now = Utc("17:01:00");
         reopened.DeriveEvents();
         Assert.Empty(reopened.Events(after: missed.Cursor, filter: Due).Events);
+
+        string Correct(EstateService service)
+        {
+            clock.Now = Utc(correctInsideWindow ? "16:59:59" : "15:30:00");
+            Assert.DoesNotContain(Reminders(service, principal), item => item.State == "missed");
+            Assert.False(service.RemoteNotificationReadable(premature, principal));
+            EventEnvelope cleared = Assert.Single(service.Events(after: premature.Cursor, filter: Due).Events,
+                item => item.Subject.Type == "reminder-missed");
+            Assert.Equal(("cleared", "blocked", premature.Key), (cleared.Change, cleared.Category, cleared.Key));
+            Assert.True(service.RemoteNotificationReadable(cleared, principal));
+            return service.AttentionGet(principal).EventsCursor!;
+        }
     }
 
     [Fact]
@@ -507,8 +565,17 @@ public sealed class WindowReminderTests
 
     private sealed class ReminderClock(DateTimeOffset now) : TimeProvider
     {
+        private long stamp;
         internal DateTimeOffset Now { get; set; } = now;
 
         public override DateTimeOffset GetUtcNow() => Now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => stamp;
+
+        internal void Advance(TimeSpan elapsed)
+        {
+            Now += elapsed;
+            stamp += elapsed.Ticks;
+        }
     }
 }
