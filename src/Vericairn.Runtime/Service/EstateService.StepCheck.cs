@@ -143,7 +143,9 @@ public sealed partial class EstateService
                 verdict = workspaceContract ?? (preview
                     ? facts.Refusal ?? custodyProblem ?? budgetProblem ?? localProblem
                     : localProblem ?? budgetProblem ?? facts.Refusal ?? custodyProblem);
-                exposureProblem = request.Check ? verdict : workspaceContract ?? runEffects ?? custodyProblem;
+                // Dispatch validates the repository and checkout before it can check that checkout's instruction files.
+                Problem? dispatchProblem = clone is null || facts.CheckoutProblem is not null ? null : runEffects ?? custodyProblem;
+                exposureProblem = request.Check ? verdict : workspaceContract ?? dispatchProblem;
             }
 
             if (!includeBasis && !preview) return new(null, null, null, null, exposureProblem);
