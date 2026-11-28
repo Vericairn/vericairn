@@ -93,6 +93,12 @@ internal sealed partial class RunAdmissionService
             exposure.Restriction = new Problem("operation.triage-scope", "Triage requires a public workspace, no credential or web tool, and no outward effect.", []);
         else if (boundaries.ToolSet == "retrieval" && !AssignmentType.PermitsRetrieval(assignment))
             exposure.Restriction = new Problem("operation.exposure-unknown", "The retrieval tool set requires retrieval permission in the exact assignment brief.", []);
+        else if (exposure.Restriction is null && launcher is IHarnessConfinementProbe { DiagnosticOnly: true }
+            && (boundaries.ToolSet is "edit" or "retrieval" || boundaries.ToolSet != "standard" && !shellless))
+        {
+            exposure.Restriction = new Problem(boundaries.Triage ? "operation.triage-scope" : "operation.exposure-unknown",
+                "The selected tool set needs a confinement qualification. " + HarnessConfinementRecord.DiagnosticLimitation, []);
+        }
         else if (exposure.Restriction is null && ((boundaries.ToolSet == "edit" && confinement?.Writes != true)
             || boundaries.ToolSet != "standard" && !shellless && confinement?.FullyConfined != true))
         {

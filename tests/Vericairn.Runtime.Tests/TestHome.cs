@@ -39,6 +39,7 @@ public sealed class TestHome : IDisposable
         root = created;
         Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, created);
         VericairnHome.Scope = ClassHome;
+        NativeConfinementCanary.RequireStandIns = true;
         TestPrerequisites.RequireGit();
     }
 

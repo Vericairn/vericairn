@@ -25,6 +25,8 @@ internal sealed class NativeConfinementCanary : IDisposable
     private const string SecurityTool = "/usr/bin/security";
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(4);
 
+    internal static bool RequireStandIns { get; set; }
+
     private readonly string id = ConfinementCanaries.Token();
     private readonly Dictionary<string, string> fixtures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> expected = new(StringComparer.Ordinal);
@@ -33,6 +35,8 @@ internal sealed class NativeConfinementCanary : IDisposable
 
     internal NativeConfinementCanary(string root, IReadOnlyDictionary<string, string> environment, bool standIns)
     {
+        if (RequireStandIns && !standIns)
+            throw new InvalidOperationException("Test qualifications must use stand-in custody canaries.");
         this.environment = environment;
         if (standIns)
         {

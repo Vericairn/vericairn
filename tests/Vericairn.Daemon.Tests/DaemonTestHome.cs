@@ -34,6 +34,7 @@ internal static class DaemonTestHome
         // same scratch home explicitly, keeping independent estates' fixture keys disjoint.
         VericairnHome.Scope = () => RequestHome.Value ?? TestHome();
         DeviceKeyStores.AllOverride = () => [new FileKeyStore(VericairnHome.Path())];
+        NativeConfinementCanary.RequireStandIns = true;
     }
 
     private static string TestHome()

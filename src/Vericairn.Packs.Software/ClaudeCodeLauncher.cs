@@ -7,6 +7,7 @@ using Microsoft.Win32;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using Vericairn.Records.Representation;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Packs.Software;
 
@@ -43,6 +44,7 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher, IHarnessConfinementProb
     }
 
     bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
+    bool IHarnessConfinementProbe.DiagnosticOnly => true;
 
     string? IHarnessConfinementProbe.ConfinementProblem => OperatingSystem.IsWindows()
         ? "Claude Code confinement qualification on Windows is unavailable because its local probe uses the POSIX Bash tool boundary."
@@ -91,6 +93,7 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher, IHarnessConfinementProb
         "implemented",
         ["launch", "observe-usage"],
         [
+            HarnessConfinementRecord.DiagnosticLimitation,
             "Runs claude -p \"/goal <condition>\" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's configuration> --strict-mcp-config in the workspace: Claude Code's own /goal, with the vericairn MCP server as its only MCP server.",
             "Imports only a provisioned pro or max OAuth login into a fresh run configuration; implicit keychain login, managed accounts and environment credentials are not qualified.",
             "Watches provisional per-message tokens and settles tokens from the stream's complete final result; it reads no price, so a cap in currency is charged in full.",
