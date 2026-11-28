@@ -307,6 +307,7 @@ public sealed partial class RemoteViewModel
             void ShowReminders(AttentionResponse attention, string? key = null)
             {
                 ReconcileReminders(attention);
+                List<RemoteNotification>? catchUp = key is null ? [] : null;
                 foreach (WindowReminder reminder in attention.Items.Where(item => item.AcknowledgedAt is null && item.Reminder is { Deliverable: true })
                     .Select(item => item.Reminder!)
                     .OrderByDescending(reminder => ReminderCategory(reminder) == "blocked")
@@ -314,29 +315,44 @@ public sealed partial class RemoteViewModel
                 {
                     string category = ReminderCategory(reminder);
                     if ((key is null || reminder.EventKey == key) && preferences.Categories.Contains(category, StringComparer.Ordinal))
-                        ShowNotification(reminder.EventKey, reminder.Occurrence, category, reminder: true);
+                        ShowNotification(reminder.EventKey, reminder.Occurrence, category, reminder: true, catchUp);
                 }
+
+                if (catchUp is { Count: > 0 })
+                    Notifications = catchUp.Concat(Notifications).Take(NoticeLimit).ToArray();
             }
 
-            void ShowNotification(string key, string occurrence, string category, bool reminder = false)
+            void ShowNotification(string key, string occurrence, string category, bool reminder = false, List<RemoteNotification>? catchUp = null)
             {
                 DateTimeOffset now = clock.GetUtcNow();
-                if (WasSeen(key, occurrence, now)) return;
+                bool shown = seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now;
+                if ((shown && !reminder) || recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
+                    return;
 
                 var slot = presenter is null ? null : AvailablePhoneAlertSlot(category, now);
                 if (slot is not null && reminder && !connections.RememberReminder(estate.Connection, key)) return;
 
                 DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
-                seen[(key, occurrence)] = expiresAt;
-                if (seen.Count > ReplayKeyLimit)
+                if (!shown)
                 {
-                    foreach (var expired in seen.Where(entry => entry.Value <= now).ToArray()) seen.Remove(expired.Key);
+                    seen[(key, occurrence)] = expiresAt;
                     if (seen.Count > ReplayKeyLimit)
-                        throw new InvalidDataException("The notification stream did not advance its checkpoint.");
-                }
+                    {
+                        foreach (var expired in seen.Where(entry => entry.Value <= now).ToArray()) seen.Remove(expired.Key);
+                        if (seen.Count > ReplayKeyLimit)
+                            throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                    }
 
-                string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-                Notifications = new[] { new RemoteNotification(key, text) { Occurrence = occurrence, Reminder = reminder } }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                    if (!reminder || !Notifications.Any(item => item.Key == key && item.Occurrence == occurrence))
+                    {
+                        string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
+                        var item = new RemoteNotification(key, text) { Occurrence = occurrence, Reminder = reminder };
+                        if (catchUp is null)
+                            Notifications = new[] { item }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                        else if (catchUp.Count < NoticeLimit)
+                            catchUp.Add(item);
+                    }
+                }
                 if (presenter is null || slot is not { } available) return;
                 available.Alerts.Add(now);
                 connections.SavePhoneAlertTimes(estate.Connection, available.Alerts, available.Breakthrough);
@@ -347,10 +363,6 @@ public sealed partial class RemoteViewModel
                 connections.RememberPhoneNotification(estate.Connection, tap, recent);
                 presenter.Show(tap);
             }
-
-            bool WasSeen(string key, string occurrence, DateTimeOffset now) =>
-                (seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now) ||
-                recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now);
 
             (List<DateTimeOffset> Alerts, bool Breakthrough)? AvailablePhoneAlertSlot(string category, DateTimeOffset now)
             {

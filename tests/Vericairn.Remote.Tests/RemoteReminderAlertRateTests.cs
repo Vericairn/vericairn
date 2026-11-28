@@ -116,10 +116,58 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
                 Assert.Contains(model.Attention, row => row.Notice?.Reminder?.EventKey == Key(1));
 
                 clock.Now += TimeSpan.FromMinutes(10);
+                EventEnvelope retried = LiveEvent(phone, 1, "information") with
+                {
+                    Kind = "due",
+                    Subject = new("reminder-start", "occurrence-1"),
+                };
+                await stream.WriteAsync(new("current", retried));
+                await stream.WriteAsync(new("current", LiveEvent(phone, 100, "incident")));
+                Assert.Equal(Key(1), await presenter.NextAsync());
+                Assert.Equal(Key(100), await presenter.NextAsync());
+                Assert.Single(model.Notifications, item => item.Key == Key(1));
+
                 await stream.WriteAsync(new("expired", Reset: true));
                 _ = await opened.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.Equal(Key(1), await presenter.NextAsync());
                 Assert.Equal(0, presenter.Posted.Reader.Count);
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
+    [Fact]
+    public async Task CatchUpKeepsUrgentAndNewestRowsWhenTheNotificationsListFills()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        var watchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            watchStarted.TrySetResult();
+            return stream.Reader.ReadAllAsync(token);
+        };
+
+        AttentionNotice[] information = Enumerable.Range(1, 36)
+            .Select(id => Due(id, due: $"2026-11-23T18:{id:00}:00Z")).ToArray();
+        AttentionNotice missed = Due(99, "reminder-missed", "2026-11-23T18:45:00Z");
+        connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [.. information, missed])
+        {
+            EventsCursor = "current",
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections);
+            await model.RefreshCommand.ExecuteAsync();
+            try
+            {
+                await watchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                string[] expected = [Key(99), .. Enumerable.Range(6, 31).Reverse().Select(Key)];
+                Assert.Equal(expected, model.Notifications.Select(item => item.Key));
                 return true;
             }
             finally { model.Selected = null; }
