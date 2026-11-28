@@ -308,6 +308,40 @@ public sealed class WindowReminderTests
     }
 
     [Fact]
+    public void AnAcknowledgedReminderKeepsItsAcknowledgmentWhenItsSourceIsTemporarilyUnreadable()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:00:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        AttentionNotice notice = Assert.Single(Reminders(service, principal));
+        AttentionAcknowledgeResponse acknowledged = service.AttentionAcknowledge(Ack(principal, notice));
+        Assert.True(acknowledged.Ok);
+        Assert.NotNull(acknowledged.Item!.AcknowledgedAt);
+
+        service.EventReadRule = (_, source) => source.Id != fixture.Goal.Id;
+        Assert.Empty(Reminders(service, principal));
+        service.EventReadRule = null;
+        AttentionNotice restored = Assert.Single(Reminders(service, principal));
+        Assert.Equal(notice.Revision, restored.Revision);
+        Assert.Equal(acknowledged.Item.AcknowledgedAt, restored.AcknowledgedAt);
+    }
+
+    [Fact]
+    public void AReminderCannotBeAcknowledgedWhileTheJournalIsUnavailable()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00", "PT1H")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:00:00"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        AttentionNotice notice = Assert.Single(Reminders(service, principal));
+        service.EventPassStarting = () => throw new IOException("The journal cannot be inspected.");
+        Assert.Equal("unavailable", service.AttentionAcknowledge(Ack(principal, notice)).Problem?.Code);
+        service.EventPassStarting = null;
+        Assert.Equal("unacknowledged", Assert.Single(Reminders(service, principal)).AttentionState);
+    }
+
+    [Fact]
     public void AProjectedMissedReminderCountsAsObservedOnlyWhenTheNetworkDeliveryWritesIt()
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
