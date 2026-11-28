@@ -389,7 +389,8 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(backlog.Take(12), Deliver(second, backlog, profile, Midnight.AddMinutes(30)));
         Assert.Equal(new RemoteNotificationBacklog(88, 0), second.Summary);
         Assert.Empty(third.Advance(backlog, profile, Midnight.AddMinutes(31), _ => true));
-        Assert.Equal(new RemoteNotificationBacklog(100, 0), third.Summary);
+        // The other twelve are held by subject coalescing, which the rate summary does not count.
+        Assert.Equal(new RemoteNotificationBacklog(88, 0), third.Summary);
         Assert.Equal(backlog.Take(12), new RemoteEventDelivery(rate, "second-device")
             .Advance(backlog, profile, Midnight.AddMinutes(31), _ => true));
 
