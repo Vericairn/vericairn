@@ -16,7 +16,8 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     internal static readonly TimeSpan CatchUpGap = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan AskDeliveryGap = TimeSpan.FromSeconds(1);
     private readonly Dictionary<(string Type, string Id, string Category), PendingNotice> waiting = [];
-    private readonly Queue<EventEnvelope> catchUp = new();
+    private readonly LinkedList<EventEnvelope> catchUp = new();
+    private readonly Dictionary<(string Type, string Id), LinkedListNode<EventEnvelope>> catchUpBySubject = [];
     private readonly RemoteNoticeRate rate = sharedRate ?? new();
 
     private DateTimeOffset nextAskDelivery;
@@ -40,26 +41,35 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
         {
             EventEnvelope envelope = arrivals[i];
             bool historical = i < catchUpCount;
-            if (envelope.To != profile.Recipient || envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
+            if (envelope.To != profile.Recipient)
                 continue;
 
-            (string Type, string Id, string Category) subject = envelope.Kind == "due"
-                ? ("due", envelope.Key, category)
-                : (envelope.Subject.Type, envelope.Subject.Id, category);
+            var currentSubject = CatchUpSubject(envelope);
+            bool update = envelope.Change is "raised" or "changed";
+            if (update && catchUpBySubject.TryGetValue(currentSubject, out var superseded))
+                RemoveCatchUp(superseded);
+
+            if (envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
+                continue;
+
+            var subject = (currentSubject.Type, currentSubject.Id, category);
             if (envelope.Change is "cleared" or "acknowledged")
             {
                 waiting.Remove(subject);
                 continue;
             }
 
-            if (envelope.Change is not ("raised" or "changed"))
+            if (!update)
                 continue;
 
             if (historical || rate.IsAdmitted(envelope, now - CatchUpGap))
             {
-                // The journal bounds this queue, including when the stream continues while catching up.
-                if (catchUp.Count == EventJournal.DefaultCapacity) catchUp.Dequeue();
-                catchUp.Enqueue(envelope);
+                foreach (string previousCategory in EventVocabulary.Categories)
+                    waiting.Remove((currentSubject.Type, currentSubject.Id, previousCategory));
+
+                // A history interval is read in journal order before delivery starts.
+                if (catchUp.Count == EventJournal.DefaultCapacity) RemoveCatchUp(catchUp.First!);
+                catchUpBySubject.Add(currentSubject, catchUp.AddLast(envelope));
                 continue;
             }
 
@@ -92,11 +102,12 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
 
         for (int remaining = catchUp.Count; remaining > 0; remaining--)
         {
-            EventEnvelope replay = catchUp.Peek();
+            LinkedListNode<EventEnvelope> next = catchUp.First!;
+            EventEnvelope replay = next.Value;
             bool breakthrough = IsBreakthrough(profile, replay.Category!);
             if (!breakthrough && !ProgressAllowed(replay, profile))
             {
-                catchUp.Dequeue();
+                RemoveCatchUp(next);
                 continue;
             }
 
@@ -105,13 +116,14 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             if (at > now || profile.Unavailable is not null && !breakthrough)
             {
                 if (at > now) WakeAt(at);
-                catchUp.Enqueue(catchUp.Dequeue());
+                catchUp.Remove(next);
+                catchUp.AddLast(next);
                 continue;
             }
 
             if (!readable(replay))
             {
-                catchUp.Dequeue();
+                RemoveCatchUp(next);
                 continue;
             }
 
@@ -120,7 +132,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
                 WakeAt(retryAt);
                 break;
             }
-            catchUp.Dequeue();
+            RemoveCatchUp(next);
             Delivered(replay, ask, historical: true);
         }
 
@@ -190,6 +202,15 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             waiting.Remove(pending.Key);
             Delivered(item, ask, historical: false);
         }
+    }
+
+    private static (string Type, string Id) CatchUpSubject(EventEnvelope item) =>
+        item.Kind == "due" ? ("due", item.Key) : (item.Subject.Type, item.Subject.Id);
+
+    private void RemoveCatchUp(LinkedListNode<EventEnvelope> node)
+    {
+        catchUpBySubject.Remove(CatchUpSubject(node.Value));
+        catchUp.Remove(node);
     }
 
     private void TrimWaiting(CommunicationProfile profile)
