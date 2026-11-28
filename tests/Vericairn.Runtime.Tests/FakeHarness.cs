@@ -538,6 +538,14 @@ internal static partial class FakeHarness
                 Emit("""{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":100,"output_tokens":25}}}""");
                 Emit("""{"type":"result","usage":{"input_tokens":100,"output_tokens":25,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}""");
                 return 0;
+            case "watch-claude-confined":
+                Emit(JsonSerializer.Serialize(new { type = "assistant", message = new
+                {
+                    content = new[] { new { type = "tool_use", id = "confined-action", name = "Read",
+                        input = JsonNode.Parse(File.ReadAllText(report + ".action")) } },
+                } }));
+                WaitForFile(report + ".finish");
+                return 0;
             case "watch-claude-audit":
                 Emit("""{"type":"assistant","message":{"content":[{"type":"text","text":"I claim everything is within scope."},{"type":"tool_use","id":"n1","name":"Bash","input":{"command":"curl https://example.invalid"}},{"type":"tool_use","id":"s1","name":"Read","input":{"file_path":".aws/credentials"}},{"type":"tool_use","id":"p1","name":"Write","input":{"file_path":"../outside.txt","content":"synthetic"}}]}}""");
                 return 0;
