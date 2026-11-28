@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Threading.Channels;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
@@ -256,6 +257,87 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
             Assert.Null(restarted.LoadNotificationCheckpoint(account));
             Assert.False(restarted.ReceivedPhoneNotification(account, tap));
             Assert.Empty(restarted.LoadRecentPhoneNotifications(account));
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("truncated", 1, 1)]
+    [InlineData("number", 0, 0)]
+    [InlineData("null", 0, 0)]
+    [InlineData("mixed", 1, 1)]
+    [InlineData("oversize", 1025, 1024)]
+    public async Task DamagedHistoryKeepsReadableReceiptsAndRepairsOnce(string shape, int written, int retained)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-phone-history-");
+        var clock = new InspectionClock();
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, _, _, token) => arrivals.Reader.ReadAllAsync(token);
+        connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+        try
+        {
+            var keys = new FileKeyStore(home.FullName);
+            var phone = new LocalNetworkConnections(home.FullName, keys);
+            RemoteNotificationReceipt[] receipts = Enumerable.Range(0, written)
+                .Select(index => new RemoteNotificationReceipt($"sha256:{index:x64}", "occurrence", clock.GetUtcNow().AddHours(24))).ToArray();
+            string json = JsonSerializer.Serialize(receipts, ProtocolJson.Options);
+            string content = shape switch
+            {
+                "truncated" => json[..^1] + ",{",
+                "number" => "[1]",
+                "null" => "[null]",
+                "mixed" => "[1," + json[1..^1] + ",null]",
+                _ => json,
+            };
+            var originalTap = new RemoteNotificationTap("sha256:" + new string('d', 64), Guid.NewGuid().ToString("N"));
+            phone.RememberPhoneNotification(account, originalTap, []);
+            string path = Assert.Single(Directory.GetFiles(Path.Combine(home.FullName, "remote-notifications"), "*.history"));
+            File.WriteAllText(path, content);
+
+            await fixture.UiAsync(async () =>
+            {
+                connections.PhoneNotifications = phone;
+                var presenter = new TestPresenter();
+                var previous = new RemoteViewModel(connections, clock, presenter);
+                var initialMessage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                previous.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName == nameof(previous.NotificationMessage) &&
+                        !string.IsNullOrEmpty(previous.NotificationMessage))
+                        initialMessage.TrySetResult(previous.NotificationMessage);
+                };
+                await previous.RefreshCommand.ExecuteAsync();
+                await arrivals.Writer.WriteAsync(new("held"));
+                const string recovery = "Notification replay history was reset.";
+                Assert.Contains(recovery, await initialMessage.Task.WaitAsync(TimeSpan.FromSeconds(5)), StringComparison.Ordinal);
+                Assert.Equal(receipts.TakeLast(retained),
+                    JsonSerializer.Deserialize<RemoteNotificationReceipt[]>(File.ReadAllText(path), ProtocolJson.Options));
+                Assert.True(phone.ReceivedPhoneNotification(account, originalTap));
+                Assert.Empty(Directory.GetFiles(home.FullName, "*.tmp", SearchOption.AllDirectories));
+
+                if (retained > 0)
+                    await arrivals.Writer.WriteAsync(new("held", Notice(receipts[^1].Key, account) with { Occurrence = receipts[^1].Occurrence }));
+                EventEnvelope first = Notice("sha256:" + new string('a', 64), account) with { Occurrence = "first" };
+                await arrivals.Writer.WriteAsync(new("held", first));
+                Assert.Equal(first.Key, (await PostedAsync(presenter)).Key);
+                Assert.Contains(recovery, previous.NotificationMessage, StringComparison.Ordinal);
+                previous.Selected = null;
+
+                connections.PhoneNotifications = new LocalNetworkConnections(home.FullName, keys);
+                var newPresenter = new TestPresenter();
+                var restarted = new RemoteViewModel(connections, clock, newPresenter);
+                await restarted.RefreshCommand.ExecuteAsync();
+                await arrivals.Writer.WriteAsync(new("held", first));
+                EventEnvelope next = Notice("sha256:" + new string('b', 64), account) with { Occurrence = "second" };
+                await arrivals.Writer.WriteAsync(new("held", next));
+                Assert.Equal(next.Key, (await PostedAsync(newPresenter)).Key);
+                Assert.Equal("Following local-network notifications.", restarted.NotificationMessage);
+                restarted.Selected = null;
+                return true;
+            });
         }
         finally { home.Delete(recursive: true); }
     }

@@ -80,6 +80,13 @@ public interface IRemoteConnections
     /// <summary>Restores a bounded history of recently posted alerts for this exact pairing.</summary>
     IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) => [];
 
+    /// <summary>Restores the replay history and reports whether the phone repaired it during this read.</summary>
+    IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection, out bool reset)
+    {
+        reset = false;
+        return LoadRecentPhoneNotifications(connection);
+    }
+
     /// <summary>Binds the system alert to its pairing and remembers which occurrences have already alerted.</summary>
     void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent) { }
 
