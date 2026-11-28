@@ -4,6 +4,7 @@
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -111,6 +112,72 @@ public sealed class InstructionAdmissionGuardTests
 
         string? problem = provider.CheckPreparedInstructions(workspace, new Dictionary<string, string>(StringComparer.Ordinal));
         Assert.Contains("instruction files differ from the reviewed commit", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnInstructionAliasKnownOnlyToTheVolumeRefuses()
+    {
+        // Simulate a volume table that maps one spelling the portable fold does not recognize.
+        using var run = new RunEstate(recordFormat: 3);
+        const string leaf = "AGENT\u0323S.md";
+        Assert.False(RepositoryInstructionReview.IsInstruction(leaf));
+        string canonical = Path.Combine(run.Clone, "AGENTS.md");
+        string stored = Path.Combine(run.Clone, leaf);
+        File.WriteAllText(stored, Instructions);
+
+        WorkspaceSnapshot observed = WorkspaceScopeAudit.CaptureLocal(run.Clone, TestTiming.HangTimeout, includeGit: true,
+            instructionLookup: path => path == canonical ? stored : path);
+
+        Assert.Null(observed.Problem);
+        Assert.Contains("at \"AGENTS.md\"", observed.InstructionProblem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AVolumeAliasMustOpenTheSameFileAsThePortableSpelling()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        const string leaf = "AGENT\u017F.md";
+        Assert.Equal("AGENTS.md", RepositoryInstructionReview.CanonicalName(leaf));
+        string canonical = Path.Combine(run.Clone, "AGENTS.md");
+        string stored = Path.Combine(run.Clone, leaf);
+        string substitute = Path.Combine(run.Clone, "ordinary.md");
+        // The substitute has exactly the reviewed bytes but is a different physical file.
+        File.WriteAllText(stored, Instructions);
+        File.WriteAllText(substitute, Instructions);
+
+        WorkspaceSnapshot same = Observe(stored);
+        Assert.Null(same.Problem);
+        Assert.Null(same.InstructionProblem);
+
+        WorkspaceSnapshot different = Observe(substitute);
+        Assert.Null(different.Problem);
+        Assert.Contains("at \"AGENTS.md\"", different.InstructionProblem, StringComparison.Ordinal);
+
+        WorkspaceSnapshot Observe(string target) => WorkspaceScopeAudit.CaptureLocal(run.Clone, TestTiming.HangTimeout, includeGit: true,
+            instructionLookup: path => path == canonical ? target : path);
+    }
+
+    [Fact]
+    public void AVolumeStoringADecomposedInstructionPathMatchesThePrecomposedCommit()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        const string committed = "caf\u00E9/AGENTS.md";
+        const string stored = "cafe\u0301/AGENTS.md";
+        string head = RepositoryInstructionAdmissionTests.Commit(run, committed, Instructions);
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        WorkspaceHistory history = provider.CheckCommitHistory(run.Clone, head);
+        WorkspaceInstructions inventory = history.ReadInstructionFiles!(head);
+        Assert.Null(inventory.Problem);
+        Assert.Equal(committed, Assert.Single(inventory.Files).Key);
+
+        string hash = RepositoryInstructionAdmissionTests.Hash(Instructions);
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal) { [committed] = hash };
+        var observed = new WorkspaceSnapshot(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [stored] = "0:" + hash["sha256:".Length..],
+        });
+
+        Assert.Null(GitWorktreeWorkspaces.PreparedInstructionProblem(observed, expected));
     }
 
     [Fact]

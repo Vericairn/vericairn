@@ -25,7 +25,7 @@ internal static class WorkspaceScopeAudit
     public static WorkspaceSnapshot Capture(string workspace) => WorkspaceScopeProbe.Capture(workspace, Deadline);
 
     internal static WorkspaceSnapshot CaptureLocal(string workspace, TimeSpan deadline, string? branch = null, string? baseline = null, string? gitDirectory = null, bool includeGit = false,
-        string? startExclude = null)
+        string? startExclude = null, Func<string, string>? instructionLookup = null)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -210,7 +210,9 @@ internal static class WorkspaceScopeAudit
                 CheckDeadline();
                 string lookup = Path.Combine(directory, canonical);
                 string? enumerated = instructions?.GetValueOrDefault(canonical);
-                if (lookup == enumerated || !Path.Exists(lookup)) continue;
+                if (lookup == enumerated) continue;
+                lookup = instructionLookup?.Invoke(lookup) ?? lookup;
+                if (!Path.Exists(lookup)) continue;
 
                 // Ask the actual volume, whose case table and aliases can differ from our portable key.
                 // A harness opening the canonical spelling must reach the enumerated instruction file.
