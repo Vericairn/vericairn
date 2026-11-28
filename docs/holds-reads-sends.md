@@ -55,7 +55,9 @@ observed attempt by exact id and its work order's brief when that brief needs no
 composed view can refuse when its required source is withheld, for example when a document section selects an
 outside-derived record or a companion renders an outside original. MCP goal detail, standing goal due,
 release check and release basis can still refuse when the estate contains an outside-derived record. Use the
-filtered common views for orientation and an exact authorized pin when the run needs the original.
+filtered common views for orientation and an exact authorized pin when the run needs the original. A bound
+server's own device remains visible as typed identity and admission metadata for tool authorization when the
+authored device record is withheld.
 
 A launched run can read an allowed exact context pin subject to its binding and exposure. The runtime accounts
 for outside and private reads before serving them, including private material that a run reads through a list.
