@@ -46,7 +46,10 @@ internal sealed class RecordsNewCommand : Command
     private static int Execute(CommandContext context, string root, string type, string by, string bodyPath, string? subject, string? supersedes, string? at, string? id, string? expected, bool json) =>
         context.WithBody(bodyPath, body => context.WithApi(root, api =>
         {
-            WriteOutcome outcome = api.NewRecord(new NewRecordRequest(type, by, body, subject, supersedes, at, id, expected));
+            WriteOutcome outcome = api.NewRecord(new NewRecordRequest(type, by, body, subject, supersedes, at, id, expected)
+            {
+                FromRun = type == "goal" && RunEnvironment.IsRunProcess,
+            });
             int code = context.ReportOutcome(outcome, json);
             if (outcome.Ok && type == "principal" && AgentProductWarning(body, ProviderRegistry.Current.Launchers) is { } warning)
                 context.Error.WriteLine("warning: " + warning);

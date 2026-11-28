@@ -59,6 +59,11 @@ for an operator action on the local socket and cause a check, as it could cause 
 per-signature presence where that matters. Planned for 0.9.5 under the accepted holds, reads and sends design: a person's
 signature with presence cuts a hand-off only from a phone, or from a Mac where no unconfined reading run is open.
 
+From 0.9.5, an MCP session the runtime did not launch has unknown exposure and cannot read outside text. The serving
+runtime marks a person's or service's session writes as outside-derived in its live store and owner-only write receipts.
+That evidence stays on the serving machine. A clone with only the records can still derive the unknown origin of an
+agent-signed record when it lacks evidence of an admitted run write.
+
 ```bash
 set -euo pipefail
 field() {

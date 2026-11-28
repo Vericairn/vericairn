@@ -9,6 +9,7 @@ using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Packs.Software;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Workers;
@@ -138,6 +139,52 @@ public sealed class SoftwareCompanionGitTests : IDisposable
         Assert.True(GeneratedDocumentVerification.Plan(model, declaration, candidate).Current);
         Assert.Equal(unowned, Git("rev-parse", "HEAD"));
         Assert.Empty(Git("status", "--porcelain"));
+    }
+
+    [Fact]
+    public void AnExactCompanionFileSourceIsCheckedAgainstTheWithheldDocumentRevision()
+    {
+        using var fixture = new PolicyFixture();
+        const string sourcePath = "docs/inputs/checksums.txt";
+        string checksums = new string('b', 64) + "  fixture.zip\n";
+        byte[] original = Encoding.UTF8.GetBytes(checksums);
+        string originalHash = ContentHash.Sha256(original);
+        Write(sourcePath, original);
+        string candidate = Commit("Retain the checksum source.");
+        var source = new NamedSource(new GitFileSource(repository, (_, _, basis, read) =>
+            new(DocumentGenerationStatus.Success, [Assert.IsType<DocumentSourceSnapshot>(read(sourcePath))], basis, null)));
+        Assert.True(DocumentSources.Register(source));
+        RecordEnvelope resource = fixture.Estate.Add("resource", fixture.Estate.OperatorId,
+            """{"kind":"repository","name":"Fixture","role":"source","location":{"github":"Example/example"},"visibility":"private"}""");
+        RecordEnvelope declaration = fixture.Add("living-document", new JsonObject
+        {
+            ["path"] = "docs/set/checksums.md", ["title"] = "Retained artifact digests", ["kind"] = "generated",
+            ["repository"] = resource.Id, ["source"] = source.Id, ["triggers"] = new JsonArray(), ["summary"] = "The exact checksum claims.",
+            ["generator"] = new JsonObject { ["id"] = "vericairn.software/checksums",
+                ["inputs"] = new JsonArray("format=1", "audience=Internal", "selection=list", "build-commit=" + SoftwareCompanionTests.Commit,
+                    "source=" + sourcePath, "artifacts=none") },
+        });
+        fixture.Estate.WriteFile(sourcePath, checksums);
+        RecordEnvelope outside = fixture.Estate.Add("document-revision", fixture.Estate.BuilderId,
+            $$"""
+            {"path":"{{sourcePath}}","title":"Retained checksums","hash":"{{originalHash}}","bytes":{{original.Length}},
+                "mediaType":"text/plain","revision":1,"summary":"Pin the checksum source."}
+            """);
+        Assert.False(fixture.Estate.Load().Findings.HasErrors, string.Join('\n', fixture.Estate.Load().Findings));
+        using EstateService protectedService = EstateService.Open(fixture.Estate.Root);
+        var protectedRequest = new CompanionRequest("vericairn.software/checksums", "item", Declaration: declaration.Id, Commit: candidate);
+        CompanionResponse originalSources = protectedService.CompanionSources(protectedRequest);
+        Assert.Equal("success", originalSources.Status);
+        Assert.Equal(sourcePath, Assert.Single(originalSources.Sources).Path);
+        using IDisposable mcp = protectedService.ForMcpRequest();
+        Assert.DoesNotContain(protectedService.Records("document-revision"), record => record.Id == outside.Id);
+        foreach (CompanionResponse refused in new[] { protectedService.CompanionRender(protectedRequest), protectedService.CompanionSources(protectedRequest) })
+        {
+            Assert.Equal("unavailable", refused.Status);
+            Assert.StartsWith("mcp.exposure:", refused.Reason, StringComparison.Ordinal);
+            Assert.Empty(refused.Sources);
+            Assert.Null(refused.Text);
+        }
     }
 
     private DocumentRendition Set(string checksums, Dictionary<string, string> parameters)

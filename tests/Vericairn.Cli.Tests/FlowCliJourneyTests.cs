@@ -104,6 +104,51 @@ public partial class FlowCliJourneyTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGoalProposedByAnAgentOrFromARunUsesOrdinalInstances(bool inRun)
+    {
+        using var estate = new TestEstate(3);
+        string root = estate.Root;
+        string person = estate.OperatorId;
+        string author = inRun ? person : estate.BuilderId;
+        string opDevice = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", person, "--name", "Operator device", "--custody", "file").Id;
+        CliHarness.Ok("--estate", root, "--json", "devices", "admit", opDevice, "--by", person, "--note", "The first authority.");
+        if (!inRun)
+        {
+            string device = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", author, "--name", "Agent device", "--custody", "file").Id;
+            CliHarness.Ok("--estate", root, "--json", "devices", "admit", device, "--by", person, "--note", "The agent may propose goals.");
+        }
+
+        FlowFixture.Install(estate, FlowFixture.Song());
+        string order;
+        using (EstateService service = EstateService.Open(root))
+        {
+            using JsonDocument body = JsonDocument.Parse(
+                """{"key":"SONG-1","kind":"ordinary","title":"Produce the song","intent":"Produce the song.","scope":["path:song/"],"exitQuestion":"Is the song ready?","inputs":[],"deliverables":["the song"]}""");
+            var written = service.NewRecord(new("work-order", person, body.RootElement));
+            Assert.True(written.Ok, written.Problem?.Message);
+            order = written.Written!.Id;
+        }
+        string? previousRun = Environment.GetEnvironmentVariable("VERICAIRN_RUN");
+        try
+        {
+            Environment.SetEnvironmentVariable("VERICAIRN_RUN", inRun ? Vericairn.Records.Identity.Ulid.NewUlid().Value : null);
+            string goal = CliHarness.Ok("--estate", root, "--json", "goal", "propose", "--by", author, "--sponsor", person,
+                "--title", "Master the song", "--objective", "Produce the master.", "--done", """{"type":"work-order","fields":{"key":"SONG-1"}}""",
+                "--work-order", order, "--budget", "wallMinutes=60", "--budget", "attemptsPerStep=2", "--flow", "example/song@1.0.0",
+                "--subject", "recording=" + order, "--subject", "tracks=agent-chosen-name,outro", "--flow-path", "song/**").Id;
+
+            JsonElement subject = estate.Load().ById[goal].Body.GetProperty("plan").GetProperty("flow").GetProperty("subject");
+            Assert.Equal(["item-1", "item-2"], Paths(subject, "tracks"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VERICAIRN_RUN", previousRun);
+        }
+    }
+
     private static string[] Paths(JsonElement element, string property) => [.. element.GetProperty(property).EnumerateArray().Select(path => path.GetString()!)];
 
     [Fact]

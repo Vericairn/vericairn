@@ -45,24 +45,37 @@ internal static class ObservedMcpWrites
             return new(0, []);
         }
 
+        return ReadVerifiedLines(directory, File.ReadLines(path));
+    }
+
+    internal static Observation ReadVerifiedLines(RunDirectory directory, IEnumerable<string> lines)
+    {
         long count = 0;
         bool complete = true;
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var records = new List<RecordReference>();
-        foreach (string line in File.ReadLines(path))
+        try
         {
-            RecordReference? reference;
-            try { reference = JsonSerializer.Deserialize<RecordReference>(line, ProtocolJson.Options); }
-            catch (JsonException) { reference = null; }
-            if (reference is null || !Ulid.IsValid(reference.Id) || !ContentHash.IsValid(reference.Hash)
-                || RecordTypeRegistry.Find(reference.Type) is null || !RunMcpBinding.OwnWrite(directory, reference.Id, reference.Hash))
+            foreach (string line in lines)
             {
-                complete = false;
-                continue;
+                RecordReference? reference;
+                try { reference = JsonSerializer.Deserialize<RecordReference>(line, ProtocolJson.Options); }
+                catch (JsonException) { reference = null; }
+                if (reference is null || !Ulid.IsValid(reference.Id) || !ContentHash.IsValid(reference.Hash)
+                    || RecordTypeRegistry.Find(reference.Type) is null || !RunMcpBinding.OwnWrite(directory, reference.Id, reference.Hash))
+                {
+                    complete = false;
+                    continue;
+                }
+                if (!ids.Add(reference.Id)) continue;
+                count++;
+                if (records.Count < MaximumReferences) records.Add(reference);
             }
-            if (!ids.Add(reference.Id)) continue;
-            count++;
-            if (records.Count < MaximumReferences) records.Add(reference);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A read can fail after yielding valid, authenticated entries.
+            complete = false;
         }
         return new(count, records, complete);
     }

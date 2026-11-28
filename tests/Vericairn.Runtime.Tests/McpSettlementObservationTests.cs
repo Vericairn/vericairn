@@ -13,6 +13,50 @@ namespace Vericairn.Runtime.Tests;
 [Collection("home")]
 public sealed class McpSettlementObservationTests
 {
+    [Fact]
+    public void CancellationAtTheFinalCustodyCheckKeepsAlreadyObservedWrites()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string agent = estate.Estate.BuilderId;
+        string person = estate.Estate.OperatorId;
+        string device = RunEstate.Ok(estate.Service.DeviceCreate(new(agent, "Run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(estate.Service.DeviceAdmit(new(device, person, "Admit the fixture run device.")));
+        Action restore = RunEstate.WithholdFixtureKeys(estate.OperatorDevice);
+        var priorInventory = MachineDeviceInventory.NativeSource.Value;
+        RecordWritten? written = null;
+        MachineDeviceInventory.NativeSource.Value = () =>
+        {
+            if (AgentRuns.All(estate.Service.Session.Load()).SingleOrDefault() is not { } run) return new([], []);
+            if (written is null)
+            {
+                RunDirectory directory = estate.Service.WorkerOptions.OpenRunDirectory(estate.Service.Session.Manifest.Estate, run.Id);
+                using IDisposable binding = Assert.IsAssignableFrom<IDisposable>(
+                    estate.Service.ForRunMcp(File.ReadAllText(RunMcpBinding.TicketFile(directory))));
+                written = RunEstate.Ok(estate.Service.Attempt(new(estate.Assignment, agent, "Fixture run", "A bound attempt.")));
+            }
+            return new([], ["fixture custody became unavailable"]);
+        };
+        RunResponse refused;
+        try { refused = estate.Start("generic", "generic", estate.Report("cancellation-with-observations")); }
+        finally
+        {
+            MachineDeviceInventory.NativeSource.Value = priorInventory;
+            restore();
+        }
+
+        Assert.Equal("canceled", refused.Status);
+        Assert.False(refused.Ok);
+        Assert.NotNull(written);
+        RecordEnvelope canceled = AgentRuns.Find(estate.Estate.Load(), refused.Run)!.Latest;
+        Assert.True(canceled.Body.TryGetProperty("writtenObserved", out JsonElement observation));
+        Assert.True(observation.GetProperty("complete").GetBoolean());
+        Assert.Equal(1, observation.GetProperty("count").GetInt64());
+        JsonElement reference = Assert.Single(observation.GetProperty("records").EnumerateArray());
+        Assert.Equal(written.Id, reference.GetProperty("id").GetString());
+        Assert.Equal(written.Hash, reference.GetProperty("hash").GetString());
+        Assert.Equal(0, estate.Service.Check().Errors);
+    }
+
     [Theory]
     [InlineData("complete")]
     [InlineData("partial")]

@@ -35,7 +35,6 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            RefuseMcpView(model);
             RecordEnvelope? current = GoalView.Find(model, goal);
             if (current is null && model.IsUnreadable(goal))
             {
@@ -50,6 +49,8 @@ public sealed partial class EstateService
                 return null;
             }
 
+            RefuseMcpView(model, [current]);
+            model = McpReadView(model);
             DateTimeOffset at = FlowClock.GetUtcNow();
             if (asOf is not null && StandingAgents.Time(asOf) is not { } named)
             {
