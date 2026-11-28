@@ -44,6 +44,7 @@
         }
       ],
       "legs": ["read", "tier1", "tier2"],
+      "variants": ["agents", "people"],
       "platforms": ["linux", "macos", "windows"],
       "liveLaunchers": []
     }
