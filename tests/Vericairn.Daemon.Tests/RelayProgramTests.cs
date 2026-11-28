@@ -85,6 +85,44 @@ public sealed class RelayProgramTests
         }
     }
 
+    [Fact]
+    public async Task GatewayListenerStartsAndServicesConnectionsOnItsPublicSocket()
+    {
+        TestPrerequisites.RequireLoopback();
+        var server = new RelayServer(TimeProvider.System, gatewayDomain: "gateway.invalid");
+        using var listener = new GatewayListener(new IPEndPoint(IPAddress.Loopback, 0), server);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        CancellationToken stop = deadline.Token;
+        await listener.StartAsync(stop);
+        try
+        {
+            Assert.Equal(IPAddress.Loopback, listener.BoundEndpoint.Address);
+            Assert.NotEqual(0, listener.BoundEndpoint.Port);
+            await ExpectNonTlsConnectionClosedAsync(listener.BoundEndpoint, stop);
+        }
+        finally
+        {
+            await listener.StopAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task GatewayAcceptRetriesSocketErrorsAndReturnsTheNextClient()
+    {
+        using var client = new TcpClient();
+        int attempts = 0;
+        ValueTask<TcpClient> Accept(CancellationToken _) => ++attempts switch
+        {
+            1 => ValueTask.FromException<TcpClient>(new SocketException((int)SocketError.ConnectionAborted)),
+            2 => ValueTask.FromException<TcpClient>(new SocketException((int)SocketError.TooManyOpenSockets)),
+            _ => ValueTask.FromResult(client),
+        };
+
+        Assert.Same(client, await GatewayListener.AcceptWithRetryAsync(Accept, TestContext.Current.CancellationToken));
+        Assert.Equal(3, attempts);
+    }
+
     private static Process StartRelay(string[] flags)
     {
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")

@@ -4,7 +4,6 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
-using Microsoft.Extensions.Hosting;
 using Vericairn.Protocol;
 
 namespace Vericairn.Relay;
@@ -170,55 +169,5 @@ internal sealed partial class RelayServer
         internal TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void Dispose() => Stop.Dispose();
-    }
-}
-
-/// <summary>The public port is a TCP listener. Only the separate relay control endpoint uses HTTPS at the gateway.</summary>
-internal sealed class GatewayListener(IPEndPoint endpoint, RelayServer relay) : BackgroundService
-{
-    public override Task StartAsync(CancellationToken cancellationToken)
-    {
-        listener.Start();
-        return base.StartAsync(cancellationToken);
-    }
-
-    private readonly TcpListener listener = new(endpoint);
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var active = new HashSet<Task>();
-        try
-        {
-            while (!stop.IsCancellationRequested)
-            {
-                TcpClient client = await listener.AcceptTcpClientAsync(stop.Token).ConfigureAwait(false);
-                active.RemoveWhere(task => task.IsCompleted);
-                active.Add(ServeAsync(client, stop.Token));
-            }
-        }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            listener.Stop();
-            await stop.CancelAsync().ConfigureAwait(false);
-            await Task.WhenAll(active).ConfigureAwait(false);
-        }
-    }
-
-    private async Task ServeAsync(TcpClient client, CancellationToken cancellationToken)
-    {
-        using (client)
-        {
-            await relay.ForwardGatewayAsync(client.GetStream(), cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    public override void Dispose()
-    {
-        base.Dispose();
-        listener.Stop();
     }
 }
