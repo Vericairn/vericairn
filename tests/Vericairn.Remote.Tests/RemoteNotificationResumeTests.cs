@@ -8,6 +8,7 @@ using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Remote.Tests;
 
@@ -210,6 +211,99 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                 restarted.Selected = null;
                 return true;
             });
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(1100)]
+    public async Task AlertsWaitingAtAHeldCheckpointResumeWithoutRepostingAfterRestart(int count)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-phone-replay-");
+        try
+        {
+            var keys = new FileKeyStore(home.FullName);
+            connections.PhoneNotifications = new LocalNetworkConnections(home.FullName, keys);
+            connections.SaveNotificationPreferences(account, new("Private", ["information"]));
+            var opened = Channel.CreateUnbounded<OpenedWatch>();
+            connections.NotificationStream = (connection, after, _, token) =>
+            {
+                var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+                opened.Writer.TryWrite(new(connection.Id, after, arrivals.Writer));
+                return arrivals.Reader.ReadAllAsync(token);
+            };
+            const string held = "held-checkpoint";
+            const string advanced = "advanced-checkpoint";
+            var clock = new ClientClock(new DateTimeOffset(2026, 11, 23, 19, 0, 0, TimeSpan.Zero));
+            EventEnvelope[] notices = Enumerable.Range(0, count).Select(index => Notice($"sha256:{index:x64}", account) with
+            {
+                Occurrence = $"hmac-sha256:{index:x64}",
+                Subject = new("subject", "notice-" + index),
+            }).ToArray();
+            int allowance = EventVocabulary.RemoteNoticesPerWindow;
+            int beforeRestart = count / allowance * allowance;
+
+            await fixture.UiAsync(async () =>
+            {
+                var firstPresenter = new TestPresenter();
+                var first = new RemoteViewModel(connections, clock, firstPresenter);
+                try
+                {
+                    await first.RefreshCommand.ExecuteAsync();
+                    OpenedWatch watch = await OpenedAsync(opened);
+                    await QueueNoticesAsync(watch, first);
+                    for (int index = 0; index < beforeRestart; index++)
+                    {
+                        if (index > 0 && index % allowance == 0)
+                            clock.Elapse(EventVocabulary.RemoteNoticeWindow);
+                        Assert.Equal(notices[index].Key, (await PostedAsync(firstPresenter)).Key);
+                    }
+                    Assert.False(firstPresenter.Posted.Reader.TryRead(out _));
+                    Assert.Equal(held, connections.LoadNotificationCheckpoint(account));
+                }
+                finally { first.Selected = null; }
+
+                connections.PhoneNotifications = new LocalNetworkConnections(home.FullName, keys);
+                var restartedPresenter = new TestPresenter();
+                var restarted = new RemoteViewModel(connections, clock, restartedPresenter);
+                try
+                {
+                    await restarted.RefreshCommand.ExecuteAsync();
+                    OpenedWatch watch = await OpenedAsync(opened);
+                    Assert.Equal(held, watch.After);
+                    await QueueNoticesAsync(watch, restarted);
+                    Assert.False(restartedPresenter.Posted.Reader.TryRead(out _));
+                    Assert.Equal(held, connections.LoadNotificationCheckpoint(account));
+
+                    clock.Elapse(EventVocabulary.RemoteNoticeWindow);
+                    foreach (EventEnvelope notice in notices.Skip(beforeRestart))
+                        Assert.Equal(notice.Key, (await PostedAsync(restartedPresenter)).Key);
+                    Assert.False(restartedPresenter.Posted.Reader.TryRead(out _));
+                    Assert.Equal(advanced, connections.LoadNotificationCheckpoint(account));
+                    return true;
+                }
+                finally { restarted.Selected = null; }
+            });
+
+            async Task QueueNoticesAsync(OpenedWatch watch, RemoteViewModel view)
+            {
+                var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                view.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName == nameof(view.NotificationMessage) &&
+                        view.NotificationMessage == "1 more notification was held at the delivery limit.")
+                        processed.TrySetResult();
+                };
+                await watch.Arrivals.WriteAsync(new(held));
+                foreach (EventEnvelope notice in notices)
+                    await watch.Arrivals.WriteAsync(new(held, notice));
+                await watch.Arrivals.WriteAsync(new(advanced) { NotificationBacklog = new(1, 0) });
+                await processed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
         }
         finally { home.Delete(recursive: true); }
     }

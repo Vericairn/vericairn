@@ -30,12 +30,13 @@
 
 > From 0.9.5, opted-in supervised-window reminders keep delivery attempts in the daemon's
 > owner-only live store. On waking after a window closes, the daemon raises the missed alert with
-> the original timing and applies current quiet hours. A forward clock jump can produce a
-> provisional miss. After sleep or a forward jump, the daemon uses wall time to confirm closing once
-> it advances in step with the monotonic clock again. A restart starts a fresh clock
-> comparison. A correction back across closing can withdraw a provisional miss. An already
-> posted system alert can remain on the phone. A confirmed miss keeps its key through later
-> clock corrections.
+> the original timing and applies current quiet hours. A clock that counts sleep confirms closing
+> on waking. After a forward clock step, a miss stays provisional until elapsed time from the last
+> agreement reaches closing. A correction back across closing before then withdraws it. A reboot
+> or restart without a usable stored sample starts a fresh comparison. On platforms without a clock
+> that counts sleep, closing is confirmed once wall time and monotonic time advance together again.
+> An already posted system alert can remain on the phone. A confirmed miss keeps its key through
+> later clock corrections.
 > An error on a required source record withholds its dependent windows. A missing charter
 > withholds all reminders. The daemon can report a miss while a record that would settle the
 > window is unreadable.

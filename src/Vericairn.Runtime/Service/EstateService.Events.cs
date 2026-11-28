@@ -593,6 +593,7 @@ public sealed partial class EstateService
         Volatile.Write(ref audience, EventAudience.From(model));
         DateTimeOffset now = eventClock.GetUtcNow();
         long clockStamp = eventClock.GetTimestamp();
+        SleepCountingClockSample? sleepSample = SleepCountingClock.Sample(eventClock);
         string at = RecordParser.FormatTimestamp(now);
         bool initialize = !events.Initialized;
         var relations = new EventRelations(model);
@@ -693,7 +694,7 @@ public sealed partial class EstateService
 
         // Time-bound reminders derive even if nobody is connected. Persist the attempts before journal append, and confirm
         // the append afterward so a restart leaves an exact occurrence to reconcile.
-        (List<PendingEvent> reminders, Action reminderCommitted) = ReminderEvents(model, now, clockStamp, events);
+        (List<PendingEvent> reminders, Action reminderCommitted) = ReminderEvents(model, now, clockStamp, sleepSample, events);
         appended.AddRange(reminders);
 
         var touched = new List<string>();

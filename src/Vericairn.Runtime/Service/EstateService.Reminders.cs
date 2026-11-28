@@ -17,13 +17,18 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     private const string ReminderMetaKey = "reminders:1";
+    private const string ReminderClockMetaKey = "reminders-clock:1";
     private const string ReminderAdvance = "reminder-advance";
     private const string ReminderStart = "reminder-start";
     private const string ReminderMissed = "reminder-missed";
     private static readonly TimeSpan ReminderDeliveryGrace = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ReminderClockTolerance = TimeSpan.FromSeconds(1);
+    // Windows interrupt time has system-tick precision. Allow the UTC and elapsed samples that much skew.
+    private static readonly TimeSpan SleepCountingClockTolerance = TimeSpan.FromMilliseconds(20);
     private readonly ConcurrentDictionary<string, byte> remindersReadOverNetwork = new(StringComparer.Ordinal);
     private ReminderClockSample? reminderClockSample;
+    private ReminderSleepAnchor? reminderSleepAnchor;
+    private bool reminderSleepAnchorStored;
 
     internal void ObserveReminderRead(string key, string kind, string subjectType, string? profile)
     {
@@ -49,6 +54,8 @@ public sealed partial class EstateService
     private sealed record ReminderAttempt(string Epoch, DateTimeOffset ObservedAt, bool Committed = false);
 
     private sealed record ReminderClockSample(DateTimeOffset WallTime, long Timestamp, DateTimeOffset ConfirmedTime);
+
+    private sealed record ReminderSleepAnchor(DateTimeOffset WallTime, TimeSpan Uptime, Guid? BootId);
 
     private sealed record ReminderNotice(string Kind, DateTimeOffset Due, List<ReminderAttempt> Attempts, bool NetworkRead = false,
         int Generation = 0, bool ClosingConfirmed = false)
@@ -187,7 +194,58 @@ public sealed partial class EstateService
         return (confirmedTime, elapsedObserved);
     }
 
-    private (List<PendingEvent> Pending, Action Committed) ReminderEvents(EstateModel model, DateTimeOffset now, long clockStamp, EventJournal events)
+    private (DateTimeOffset ConfirmedTime, bool ElapsedObserved) ObserveSleepCountingReminderClock(DateTimeOffset now, SleepCountingClockSample sample)
+    {
+        if (reminderSleepAnchor is null && session.Live.Meta(ReminderClockMetaKey) is { Length: > 0 } saved)
+        {
+            reminderSleepAnchorStored = true;
+            try
+            {
+                ReminderSleepAnchor? stored = JsonSerializer.Deserialize<ReminderSleepAnchor>(saved, ProtocolJson.Options);
+                if (stored is { BootId: Guid boot, WallTime: var wall, Uptime: var uptime } &&
+                    boot != Guid.Empty && boot == sample.BootId && wall != default && uptime >= TimeSpan.Zero)
+                    reminderSleepAnchor = stored;
+            }
+            catch (JsonException)
+            {
+                // This clock comparison is only useful when its original sample can be read.
+            }
+        }
+
+        DateTimeOffset projected = now;
+        bool elapsedObserved = false;
+        if (reminderSleepAnchor is { } anchor && anchor.BootId == sample.BootId && sample.Uptime >= anchor.Uptime &&
+            sample.Uptime - anchor.Uptime <= DateTimeOffset.MaxValue - anchor.WallTime)
+        {
+            TimeSpan elapsed = sample.Uptime - anchor.Uptime;
+            elapsedObserved = elapsed > TimeSpan.Zero;
+            projected = anchor.WallTime.ToUniversalTime() + elapsed;
+            if (now - projected > SleepCountingClockTolerance)
+            {
+                // Keep the last agreement while wall time stays ahead. Only a gap needs a durable anchor.
+                if (!reminderSleepAnchorStored && anchor.BootId is Guid boot && boot != Guid.Empty)
+                {
+                    session.Live.SetMeta(ReminderClockMetaKey, JsonSerializer.Serialize(anchor, ProtocolJson.Options));
+                    reminderSleepAnchorStored = true;
+                }
+
+                return (projected, elapsedObserved);
+            }
+        }
+
+        if (reminderSleepAnchorStored)
+        {
+            session.Live.SetMeta(ReminderClockMetaKey, string.Empty);
+            reminderSleepAnchorStored = false;
+        }
+
+        reminderSleepAnchor = new(now, sample.Uptime, sample.BootId);
+        // A backward correction can land before a closing already reached by elapsed time on this pass.
+        return (projected > now ? projected : now, elapsedObserved);
+    }
+
+    private (List<PendingEvent> Pending, Action Committed) ReminderEvents(EstateModel model, DateTimeOffset now, long clockStamp,
+        SleepCountingClockSample? sleepSample, EventJournal events)
     {
         if (model.CurrentEstate is not { } charter || EstateModel.BodyString(charter, "operator") is not { } estateOperator) return ([], static () => { });
 
@@ -195,7 +253,9 @@ public sealed partial class EstateService
         var windows = FlowReminderWindows(model, now, estateOperator, errors).Concat(DutyReminderWindows(model, now, estateOperator, errors))
             .ToDictionary(window => window.Occurrence, StringComparer.Ordinal);
         Dictionary<string, KeptWindow> kept = ReadReminders();
-        (DateTimeOffset confirmedTime, bool elapsedObserved) = ObserveReminderClock(now, clockStamp);
+        (DateTimeOffset confirmedTime, bool elapsedObserved) = sleepSample is { } sample
+            ? ObserveSleepCountingReminderClock(now, sample)
+            : ObserveReminderClock(now, clockStamp);
         var pending = new List<PendingEvent>();
         var attempted = new List<ReminderNotice>();
         var withdrawn = new List<string>();
@@ -214,23 +274,30 @@ public sealed partial class EstateService
                 changed = true;
             }
 
-            // Preserve an observed closing across a backward step. An unconfirmed miss can still be withdrawn
-            // if the clock returns to its earlier timeline or the forward step clearly overshot closing.
-            if (now < window.Closing)
+            // Elapsed time can confirm a provisional miss even if the wall clock went back across closing in this pass.
+            bool reachedClosing = sleepSample is not null && elapsedObserved && confirmedTime >= window.Closing;
+            if (reachedClosing || now < window.Closing)
             {
                 var premature = new ReminderNotice(ReminderMissed, window.Closing, [], Generation: state.MissedGeneration);
-                if (state.Notices.TryGetValue(premature.Name, out ReminderNotice? prior) && !prior.ClosingConfirmed &&
-                    (now <= confirmedTime || now < window.Opening || prior.Attempts.Count == 0 ||
-                        prior.Attempts[0].ObservedAt - window.Closing > ReminderClockTolerance))
+                if (state.Notices.TryGetValue(premature.Name, out ReminderNotice? prior) && !prior.ClosingConfirmed)
                 {
-                    state.Notices.Remove(premature.Name);
-                    state = state with
+                    if (reachedClosing)
                     {
-                        MissedGeneration = state.MissedGeneration + 1,
-                        Withdrawal = state.Withdrawal ?? (prior.Attempts.Count == 0 ? null : prior.Name),
-                    };
-                    kept[window.Occurrence] = state;
-                    changed = true;
+                        state.Notices[premature.Name] = prior with { ClosingConfirmed = true };
+                        changed = true;
+                    }
+                    else if (sleepSample is not null || now <= confirmedTime || now < window.Opening ||
+                        prior.Attempts.Count == 0 || prior.Attempts[0].ObservedAt - window.Closing > ReminderClockTolerance)
+                    {
+                        state.Notices.Remove(premature.Name);
+                        state = state with
+                        {
+                            MissedGeneration = state.MissedGeneration + 1,
+                            Withdrawal = state.Withdrawal ?? (prior.Attempts.Count == 0 ? null : prior.Name),
+                        };
+                        kept[window.Occurrence] = state;
+                        changed = true;
+                    }
                 }
             }
 

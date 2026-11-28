@@ -219,19 +219,21 @@ public sealed class WindowReminderTests
     }
 
     [Theory]
-    [InlineData(60)]
-    [InlineData(10)]
-    public void AStableClockAfterSleepConfirmsTheMiss(int sleepMinutes)
+    [InlineData(60, false)]
+    [InlineData(10, false)]
+    [InlineData(60, true)]
+    [InlineData(10, true)]
+    public void AStableClockAfterSleepConfirmsTheMiss(int sleepMinutes, bool countsSleep)
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
         string principal = fixture.Estate.OperatorId;
         TimeSpan sleep = TimeSpan.FromMinutes(sleepMinutes);
-        var clock = new ReminderClock(Utc("12:00:00") - sleep);
+        var clock = new ReminderClock(Utc("12:00:00") - sleep, countsSleep ? Guid.NewGuid() : null);
         using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
         string before = service.AttentionGet(principal).EventsCursor!;
 
-        // Sleep advances the wall clock alone. Wake five hours before closing and then resume normal passes.
-        clock.Now += sleep;
+        // The ordinary timestamp stops during sleep. Wake five hours before closing and then resume normal passes.
+        clock.Sleep(sleep);
         service.DeriveEvents();
         clock.Advance(TimeSpan.FromHours(5) - TimeSpan.FromSeconds(5));
         service.DeriveEvents();
@@ -244,6 +246,182 @@ public sealed class WindowReminderTests
         clock.Advance(TimeSpan.FromSeconds(10));
         Assert.Equal(missed.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
         Assert.DoesNotContain(service.Events(after: missed.Cursor, filter: Due).Events, item => item.Subject.Type == "reminder-missed");
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(15)]
+    public void ABackwardStepJustAfterWakingKeepsTheMissedAlert(int secondsAfterWaking)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("16:00:00"), Guid.NewGuid());
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Sleep(TimeSpan.FromMinutes(90));
+        EventEnvelope missed = Assert.Single(MissedEvents(service, before));
+        Assert.Equal(("raised", "2026-10-16T17:30:00Z"), (missed.Change, missed.At));
+        bool confirmedAtWake = MissedClosingConfirmed(service);
+
+        if (secondsAfterWaking > 10)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            service.DeriveEvents();
+            secondsAfterWaking -= 10;
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(secondsAfterWaking));
+        clock.Now = Utc("16:59:58");
+        service.DeriveEvents();
+        Assert.Empty(MissedEvents(service, missed.Cursor));
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(missed.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
+        Assert.Empty(MissedEvents(service, missed.Cursor));
+        Assert.True(confirmedAtWake);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(20)]
+    [InlineData(120)]
+    [InlineData(3600)]
+    public void AForwardStepCorrectedBeforeClosingWithdrawsTheFalseMiss(int correctedAfterSeconds)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        DateTimeOffset normalTime = Utc("15:00:00");
+        var clock = new ReminderClock(normalTime, Guid.NewGuid());
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Now = Utc("17:00:01");
+        EventEnvelope premature = Assert.Single(MissedEvents(service, before));
+        Assert.Equal(("raised", "2026-10-16T17:00:01Z"), (premature.Change, premature.At));
+
+        for (int elapsed = 0; elapsed < correctedAfterSeconds; elapsed += 10)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            service.DeriveEvents();
+        }
+
+        clock.Now = normalTime.AddSeconds(correctedAfterSeconds);
+        EventEnvelope cleared = Assert.Single(MissedEvents(service, premature.Cursor));
+        Assert.Equal(("cleared", premature.Key, premature.Subject), (cleared.Change, cleared.Key, cleared.Subject));
+        Assert.DoesNotContain(Reminders(service, principal), item => item.State == "missed");
+
+        clock.Advance(Utc("16:59:59") - clock.Now);
+        Assert.Empty(MissedEvents(service, cleared.Cursor));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        EventEnvelope missed = Assert.Single(MissedEvents(service, cleared.Cursor));
+        Assert.Equal(("raised", "2026-10-16T17:00:00Z", premature.Subject), (missed.Change, missed.At, missed.Subject));
+        Assert.NotEqual(premature.Key, missed.Key);
+        Assert.Equal(missed.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
+        Assert.True(MissedClosingConfirmed(service));
+    }
+
+    [Fact]
+    public void ASubsecondForwardStepLeavesTheMissProvisional()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        DateTimeOffset closing = Utc("17:00:00");
+        var clock = new ReminderClock(closing.AddMilliseconds(-500), Guid.NewGuid());
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Now = closing;
+        EventEnvelope premature = Assert.Single(MissedEvents(service, before));
+        Assert.Equal("raised", premature.Change);
+        Assert.False(MissedClosingConfirmed(service));
+
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        clock.Now = closing.AddMilliseconds(-300);
+        EventEnvelope cleared = Assert.Single(MissedEvents(service, premature.Cursor));
+        Assert.Equal(("cleared", premature.Key), (cleared.Change, cleared.Key));
+
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        EventEnvelope missed = Assert.Single(MissedEvents(service, cleared.Cursor));
+        Assert.Equal(("raised", premature.Subject), (missed.Change, missed.Subject));
+        Assert.NotEqual(premature.Key, missed.Key);
+        Assert.True(MissedClosingConfirmed(service));
+    }
+
+    [Fact]
+    public void AnUncorrectedForwardStepConfirmsItsSingleMissAtClosing()
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:00:00"), Guid.NewGuid());
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        string before = service.AttentionGet(principal).EventsCursor!;
+
+        clock.Now = Utc("17:00:01");
+        EventEnvelope missed = Assert.Single(MissedEvents(service, before));
+        Assert.Equal("raised", missed.Change);
+        Assert.False(MissedClosingConfirmed(service));
+
+        clock.Advance(TimeSpan.FromSeconds(20));
+        service.DeriveEvents();
+        Assert.False(MissedClosingConfirmed(service));
+
+        clock.Advance(TimeSpan.FromHours(2) - TimeSpan.FromSeconds(21));
+        service.DeriveEvents();
+        Assert.False(MissedClosingConfirmed(service));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        service.DeriveEvents();
+        Assert.True(MissedClosingConfirmed(service));
+        Assert.Equal(missed.Key, Assert.Single(Reminders(service, principal), item => item.State == "missed").Reminder!.EventKey);
+        Assert.Empty(MissedEvents(service, missed.Cursor));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ARestartOnlyUsesAStoredClockComparisonFromItsOwnBoot(bool reboot, bool storedSample)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        string journalPath = Path.Join(fixture.Estate.Root, "test-journal");
+        DateTimeOffset normalTime = Utc("15:00:00");
+        Guid boot = Guid.NewGuid();
+        var clock = new ReminderClock(normalTime, boot, TimeSpan.FromHours(6));
+        EventEnvelope premature;
+
+        using (EstateService service = Open(fixture, journalPath, clock))
+        {
+            string before = service.AttentionGet(principal).EventsCursor!;
+            clock.Now = Utc("17:00:01");
+            premature = Assert.Single(MissedEvents(service, before));
+            Assert.Equal("raised", premature.Change);
+            Assert.False(MissedClosingConfirmed(service));
+            if (!storedSample) service.Session.Live.SetMeta("reminders-clock:1", string.Empty);
+        }
+
+        // On reboot, the new uptime might already exceed the saved uptime.
+        var restartedClock = new ReminderClock(clock.Now, reboot ? Guid.NewGuid() : boot,
+            reboot ? TimeSpan.FromHours(7) : TimeSpan.FromHours(6));
+        using EstateService restarted = Open(fixture, journalPath, restartedClock);
+        restarted.DeriveEvents();
+        restartedClock.Advance(TimeSpan.FromSeconds(20));
+        restarted.DeriveEvents();
+        bool freshComparison = reboot || !storedSample;
+        Assert.Equal(freshComparison, MissedClosingConfirmed(restarted));
+
+        restartedClock.Now = normalTime.AddSeconds(20);
+        EventEnvelope[] later = MissedEvents(restarted, premature.Cursor);
+        if (freshComparison)
+        {
+            Assert.Empty(later);
+        }
+        else
+        {
+            EventEnvelope cleared = Assert.Single(later);
+            Assert.Equal(("cleared", premature.Key), (cleared.Change, cleared.Key));
+        }
     }
 
     [Fact]
@@ -717,6 +895,18 @@ public sealed class WindowReminderTests
         Assert.Equal("unacknowledged", Assert.Single(Reminders(service, principal), item => item.State == "missed").AttentionState);
     }
 
+    private static EventEnvelope[] MissedEvents(EstateService service, string after) =>
+        [.. service.Events(after: after, filter: Due).Events.Where(item => item.Subject.Type == "reminder-missed")];
+
+    private static bool MissedClosingConfirmed(EstateService service)
+    {
+        using JsonDocument outbox = JsonDocument.Parse(service.Session.Live.Meta("reminders:1")!);
+        JsonElement notices = Assert.Single(outbox.RootElement.EnumerateObject()).Value.GetProperty("notices");
+        JsonElement missed = Assert.Single(notices.EnumerateObject().Select(notice => notice.Value),
+            notice => notice.GetProperty("kind").GetString() == "reminder-missed");
+        return missed.GetProperty("closingConfirmed").GetBoolean();
+    }
+
     private static AttentionAcknowledgeRequest Ack(string principal, AttentionNotice notice) =>
         new(principal, notice.Kind, notice.SubjectType, notice.SubjectId, notice.Revision);
 
@@ -740,7 +930,7 @@ public sealed class WindowReminderTests
 
     private static DateTimeOffset Utc(string time) => DateTimeOffset.Parse("2026-10-16T" + time + "Z", CultureInfo.InvariantCulture);
 
-    private sealed class ReminderClock(DateTimeOffset now) : TimeProvider
+    private sealed class ReminderClock(DateTimeOffset now, Guid? bootId = null, TimeSpan uptime = default) : TimeProvider, ISleepCountingClock
     {
         private long stamp;
         internal DateTimeOffset Now { get; set; } = now;
@@ -748,11 +938,18 @@ public sealed class WindowReminderTests
         public override DateTimeOffset GetUtcNow() => Now;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => stamp;
+        public SleepCountingClockSample? GetSleepCountingSample() => bootId is null ? null : new(uptime, bootId);
 
         internal void Advance(TimeSpan elapsed)
         {
-            Now += elapsed;
+            Sleep(elapsed);
             stamp += elapsed.Ticks;
+        }
+
+        internal void Sleep(TimeSpan elapsed)
+        {
+            Now += elapsed;
+            uptime += elapsed;
         }
     }
 }
