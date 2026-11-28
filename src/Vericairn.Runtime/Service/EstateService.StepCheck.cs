@@ -140,7 +140,9 @@ public sealed partial class EstateService
             {
                 Problem? custodyProblem = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!, facts.Custody);
                 verdict = workspaceContract ?? localProblem ?? (route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : facts.Refusal) ?? custodyProblem;
-                exposureProblem = request.Check ? verdict : workspaceContract ?? runEffects ?? custodyProblem;
+                // Dispatch validates the repository and checkout before it can check that checkout's instruction files.
+                Problem? dispatchProblem = clone is null || facts.CheckoutProblem is not null ? null : runEffects ?? custodyProblem;
+                exposureProblem = request.Check ? verdict : workspaceContract ?? dispatchProblem;
             }
 
             if (!includeBasis) return new(null, null, null, null, exposureProblem);
