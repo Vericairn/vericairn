@@ -77,7 +77,7 @@ public sealed class BoundMcpStdioTests
         {
             // The input is small enough to buffer even when the child refuses the startup ticket.
             await child.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
-            await child.StandardInput.WriteLineAsync($$"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_attempt","arguments":{"assignment":"{{fixture.Assignment}}","workspace":"Fixture","note":"Start the bound run."}}}""");
+            await child.StandardInput.WriteLineAsync($$$$"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_attempt","arguments":{"assignment":"{{{{fixture.Assignment}}}}","workspace":"Fixture","note":"Start the bound run."}}}""");
             child.StandardInput.Close();
             await child.WaitForExitAsync(token).WaitAsync(TestTiming.HangTimeout, token);
             return new(child.ExitCode, await output, await error);

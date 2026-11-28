@@ -25,7 +25,7 @@ public sealed class ConfinedRunSupervisorTests
         directory.Create();
         string report = fixture.Report("confined-action");
         File.WriteAllText(report + ".action", input);
-        var execution = RunEstate.Json($$"""{"confinement":{"record":"{{qualification}}"}}""");
+        var execution = RunEstate.Json($$$"""{"confinement":{"record":"{{{qualification}}}"}}""");
         using var changed = new FileSignal(directory.Path);
         using var abandon = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         RunSupervisor supervisor = RunSupervisor.Start(run, FakeHarness.Command("watch-claude-confined", report), fixture.Clone,
