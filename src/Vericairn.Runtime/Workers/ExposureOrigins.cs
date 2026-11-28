@@ -85,7 +85,8 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             }
             HashSet<string> listed = Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
                 .Select(device => Identity(model, device.GetString()!)).ToHashSet(StringComparer.Ordinal);
-            RecordEnvelope? settlement = run.Revisions.FirstOrDefault(revision => Closes(model, run, revision, listed, keyCustody, supervisedExit, reportedPresence));
+            string? runDevice = Text(exposure, "runDevice");
+            RecordEnvelope? settlement = run.Revisions.FirstOrDefault(revision => Closes(model, run, revision, listed, keyCustody, runDevice, supervisedExit, reportedPresence));
             if (settlement is null && !keyCustody)
                 settlement = run.Revisions.Where(revision =>
                         EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled"
@@ -93,25 +94,27 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                     .SelectMany(revision => reconciliations[revision.Reference.ToString()])
                     .FirstOrDefault(record => record.By != run.Principal
                         && record.Signatures.All(signature => !listed.Contains(Identity(model, signature.Device))));
-            return new Interval(run, settlement, listed, Text(exposure, "runDevice"),
+            return new Interval(run, settlement, listed, runDevice,
                 exposure.ValueKind != JsonValueKind.Object || unverified && devices.ValueKind != JsonValueKind.Array,
                 unverified || held || Counted(exposure, "holds"), unverified || outside || Counted(exposure, "reads"), keyCustody);
         }).ToArray();
     }
 
-    private static bool Closes(EstateModel model, AgentRuns.Run run, RecordEnvelope revision, HashSet<string> listed, bool keyCustody,
+    private static bool Closes(EstateModel model, AgentRuns.Run run, RecordEnvelope revision, HashSet<string> listed, bool keyCustody, string? runDevice,
         Func<RecordEnvelope, RecordReference?>? supervisedExit, Func<RecordEnvelope, string?>? reportedPresence)
     {
         if (EstateModel.BodyString(revision, "status") is not ("observed-success" or "known-failure" or "canceled")
-            || revision.By == run.Principal || revision.Signatures.Count == 0) return false;
+            || revision.Signatures.Count == 0) return false;
 
         HashSet<string> signers = revision.Signatures.Select(signature => Identity(model, signature.Device)).ToHashSet(StringComparer.Ordinal);
         if (signers.Overlaps(listed)) return false;
+        // A supervisor and the agent can share a principal. Only the protected intent key can witness the exit.
         bool worker = keyCustody && revision.By == run.Intent.By && supervisedExit?.Invoke(revision) == run.Intent.Reference
+            && (runDevice is null || !signers.Contains(Identity(model, runDevice)))
             && signers.SetEquals(run.Intent.Signatures.Select(signature => Identity(model, signature.Device)));
         return worker
             ? SignatureChecks.IsAuthentic(model, revision)
-            : !string.IsNullOrWhiteSpace(EstateModel.BodyString(revision, "reconciliation"))
+            : revision.By != run.Principal && !string.IsNullOrWhiteSpace(EstateModel.BodyString(revision, "reconciliation"))
                 && SignatureChecks.IsAuthentic(model, revision) && SignedWithHumanPresence(model, revision, reportedPresence);
     }
 
