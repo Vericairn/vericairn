@@ -56,6 +56,7 @@
 > as a fallback. Authorization uses the code flow, S256 PKCE, an exact registered redirect and resource binding at authorization
 > and exchange. Success and any redirectable error carry the authorization server issuer in `iss`. The OAuth listener serves no
 > `/v1` operations. On the local socket, `POST /v1/runtime/mcp/authorize` issues an approval under an administrator's authority.
+> If the configured public listener failed to start, the operation returns `409` with the reason and remedy.
 
 ## docs/api-compatibility-0.9.5.md
 

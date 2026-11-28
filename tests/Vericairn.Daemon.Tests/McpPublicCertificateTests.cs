@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.IO.Pipes;
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -149,6 +151,79 @@ public sealed class McpPublicCertificateTests
     }
 
     [Fact]
+    public async Task AnInvalidPersistedPublicBindLeavesLocalAndSignedMcpRunning()
+    {
+        using var estate = new TestEstate(3);
+        McpPublicEndpoint endpoint = Endpoint(estate, 8443) with { Bind = "127.0.0.1:8444" };
+        new RuntimeSettings { Mcp = true, PublicEndpoint = endpoint }
+            .Save(Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!);
+
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, cancellationToken: Stop);
+        await AssertUnavailableAsync(host, estate, "public-mcp-listener", "The public bind port must match the published port",
+            "set the published host and port and a matching public bind port");
+    }
+
+    [Fact]
+    public async Task McpApprovalConflictIncludesThePublicListenerFailureAndRemedy()
+    {
+        using var estate = new TestEstate(3);
+        McpPublicEndpoint endpoint = Endpoint(estate, 8443) with { Bind = "127.0.0.1:8444" };
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false,
+            options: PublicOptions(endpoint), cancellationToken: Stop);
+        PublicMcpFailure failure = Assert.IsType<PublicMcpFailure>(host.Endpoint.PublicMcpFailure);
+
+        using var local = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            ConnectCallback = async (_, token) =>
+            {
+                if (host.Endpoint.Kind == "pipe")
+                {
+                    var pipe = new NamedPipeClientStream(".", host.Endpoint.Address, PipeDirection.InOut, PipeOptions.Asynchronous);
+                    try
+                    {
+                        await pipe.ConnectAsync(token);
+                        return pipe;
+                    }
+                    catch { pipe.Dispose(); throw; }
+                }
+
+                var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                try
+                {
+                    await socket.ConnectAsync(new UnixDomainSocketEndPoint(host.Endpoint.Address), token);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch { socket.Dispose(); throw; }
+            },
+        }) { BaseAddress = new Uri("http://vericairn/") };
+        using HttpResponseMessage response = await local.PostAsJsonAsync(
+            "/v1/runtime/mcp/authorize", new McpAuthorizeRequest(estate.BuilderId, estate.OperatorId, "read"), ProtocolJson.Options, Stop);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Problem? problem = await response.Content.ReadFromJsonAsync<Problem>(ProtocolJson.Options, Stop);
+        Assert.NotNull(problem);
+        Assert.Equal("refused", problem.Code);
+        Assert.Equal(failure.Reason + " " + failure.Remedy, problem.Message);
+    }
+
+    [Fact]
+    public async Task AClientAuthenticationCertificateCannotStopLocalAndSignedMcp()
+    {
+        TestPrerequisites.RequireLocalIpc();
+        TestPrerequisites.RequireLoopback();
+        TestPrerequisites.RequireTlsCertificates();
+        using var estate = new TestEstate(3);
+        McpPublicEndpoint endpoint = Endpoint(estate, 8443);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var clientAuthentication = new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], false);
+        WriteCertificate(endpoint, now.AddDays(-1), now.AddDays(30), clientAuthentication);
+
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, options: PublicOptions(endpoint), cancellationToken: Stop);
+        await AssertUnavailableAsync(host, estate, "public-mcp-certificate", "could not start TLS",
+            "certificate and key for the published host");
+    }
+
+    [Fact]
     public async Task ARunningCertificateRaisesAttentionThenOnlyItsListenerExpires()
     {
         TestPrerequisites.RequireLoopback();
@@ -265,13 +340,15 @@ public sealed class McpPublicCertificateTests
         return WriteCertificate(endpoint, now.AddDays(-1), now.AddDays(30));
     }
 
-    private static string WriteCertificate(McpPublicEndpoint endpoint, DateTimeOffset start, DateTimeOffset end)
+    private static string WriteCertificate(McpPublicEndpoint endpoint, DateTimeOffset start, DateTimeOffset end,
+        X509Extension? usage = null)
     {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName("localhost");
         request.CertificateExtensions.Add(names.Build());
+        if (usage is not null) request.CertificateExtensions.Add(usage);
         using X509Certificate2 certificate = request.CreateSelfSigned(start, end);
         File.WriteAllText(endpoint.CertificatePath, certificate.ExportCertificatePem());
         File.WriteAllText(endpoint.KeyPath, key.ExportPkcs8PrivateKeyPem());
