@@ -93,9 +93,27 @@ public sealed class RunExposureJourneyTests
         run.Service.Providers.Register(new JourneyLauncher());
         RemoveOperatorKey(run);
 
+        Problem? routeRefusal = null;
+        Problem? writeRefusal = null;
+        run.Service.WorkerOptions = run.Service.WorkerOptions with
+        {
+            BeforeReadersStart = directory =>
+            {
+                string ticket = File.ReadAllText(RunMcpBinding.TicketFile(directory));
+                var routed = run.Service.ForRunMcpOperation(ticket, "POST /v1/work/attempt");
+                using (routed.Scope) routeRefusal = routed.Problem;
+                using IDisposable? binding = run.Service.ForRunMcp(ticket);
+                RecordEnvelope intent = run.Estate.Load().ById[directory.Run];
+                string assignment = RunExposure.Text(intent.Body.GetProperty("target"), "assignment")!;
+                writeRefusal = run.Service.Attempt(new(assignment, run.Estate.BuilderId, "Fixture", "An ordinary attempt.")).Problem;
+            },
+        };
+
         GoalStepResponse step = FlowStepRoutingTests.Step(run, goal, "triage");
 
         Assert.True(step.Ok, step.Message);
+        Assert.Equal("operation.triage-scope", routeRefusal?.Code);
+        Assert.Equal("operation.triage-scope", writeRefusal?.Code);
         Assert.Equal("observed-success", run.Settled(step.Run!.Run).Status);
         JsonElement execution = Execution(run, step.Run.Run);
         Assert.Equal("read-only", execution.GetProperty("toolSet").GetString());
