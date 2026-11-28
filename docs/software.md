@@ -1170,8 +1170,9 @@ A process that escaped the worker's tracking is outside this check.
 Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
 presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
 unconfined run. The command defaults to the estate's root operator, and `--by <person>` selects another
-person. The signed observation pins each exact settlement and closes those runs for every reader. A run that
-opens later and lists the signing device leaves the earlier reconciliation valid.
+person. The signed observation pins each exact settlement and closes those runs for every reader. A later run
+that lists the signing device pins the earlier reconciliation when its runtime has seen it. Readers without
+that pin or trustworthy write order treat the two records as possibly overlapping.
 
 From a paired connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as the
 paired principal. Use `vericairn --json run reconcile --settled --connection <id>` to prepare the exact observation
