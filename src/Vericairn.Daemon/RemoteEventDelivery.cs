@@ -6,14 +6,6 @@ using Vericairn.Runtime.Events;
 
 namespace Vericairn.Daemon;
 
-/// <summary>The journal notice that a later occurrence can update or resolve.</summary>
-internal readonly record struct RemoteNoticeIdentity(string Kind, string Type, string Id, string Category)
-{
-    internal static RemoteNoticeIdentity Of(EventEnvelope envelope) => envelope.Kind == "due"
-        ? new(envelope.Kind, envelope.Subject.Type, envelope.Key, envelope.Category!)
-        : new(envelope.Kind, envelope.Subject.Type, envelope.Subject.Id, envelope.Category!);
-}
-
 /// <summary>The runtime's bounded notification projection of one authenticated Remote event subscription.</summary>
 internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, string device = "")
 {

@@ -6,6 +6,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Store;
@@ -25,14 +26,21 @@ namespace Vericairn.Runtime.Events;
 /// <param name="Private">True for per-principal state, which reaches only <paramref name="To"/>.</param>
 /// <param name="Related">Record ids a subjects filter matches: the subject, its sources and the goals they belong to. Never sent.</param>
 internal sealed record JournalEntry(long Position, string At, string Key, string Kind, string Change, EventReference Subject,
-    IReadOnlyList<EventReference> Sources, string? To, string? Category, bool Private, IReadOnlyList<string> Related);
+    IReadOnlyList<EventReference> Sources, string? To, string? Category, bool Private, IReadOnlyList<string> Related)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectionItem { get; init; }
+}
 
 /// <summary>A projection's changed items, as a derivation pass found them: those now derived, and those no longer derived.</summary>
 internal sealed record ProjectionUpdate(string Projection, IReadOnlyDictionary<string, EventItem> Upserts, IReadOnlyCollection<string> Removed);
 
 /// <summary>An event a derivation pass appends, before the journal gives it a position.</summary>
 internal sealed record PendingEvent(string Key, string Kind, string Change, EventReference Subject, IReadOnlyList<EventReference> Sources,
-    string? To, string? Category, bool Private, IReadOnlyList<string> Related);
+    string? To, string? Category, bool Private, IReadOnlyList<string> Related)
+{
+    public string? ProjectionItem { get; init; }
+}
 
 /// <summary>
 /// One runtime's bounded, ordered event journal, kept as owner-only machine state in a SQLite database beside the live store: at most
@@ -375,7 +383,10 @@ internal sealed class EventJournal : IDisposable
             foreach (PendingEvent pending in events)
             {
                 position++;
-                var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related);
+                var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related)
+                {
+                    ProjectionItem = pending.ProjectionItem,
+                };
                 using SqliteCommand insert = connection.CreateCommand();
                 insert.Transaction = transaction;
                 insert.CommandText = "INSERT INTO events (position, stamp, key, entry) VALUES ($position, $stamp, $key, $entry);";

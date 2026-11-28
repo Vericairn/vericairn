@@ -36,6 +36,9 @@ public sealed record EventEnvelope(string Format, string Key, string Cursor, str
     /// <summary>An opaque journal occurrence identity supplied by Remote delivery, stable across replays of this entry.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Occurrence { get; init; }
+
+    [JsonIgnore]
+    internal string? ProjectionItem { get; init; }
 }
 
 /// <summary>

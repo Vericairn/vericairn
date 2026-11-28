@@ -716,7 +716,7 @@ public sealed partial class EstateService
         // identity, so two items on one subject (attention of two kinds about one record, say) stay two events.
         var collapsed = derived.Select((e, index) => (e, index))
             .GroupBy(x => x.e.Item, StringComparer.Ordinal)
-            .Select(g => g.Last()).OrderBy(x => x.index).Select(x => x.e.Event);
+            .Select(g => g.Last()).OrderBy(x => x.index).Select(x => x.e.Event with { ProjectionItem = x.e.Item });
         appended.AddRange(collapsed);
         events.Commit(at, appended, observedNow, updates, touched, dropped, initialize: !events.Initialized);
         EventsDerived?.Invoke();

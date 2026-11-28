@@ -240,7 +240,11 @@ public sealed class EventSubscription
 
             // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
             string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
-            EventEnvelope envelope = EstateService.Envelope(journal, notice, Principal) with { Occurrence = journal.Name("remote-occurrence", identity) };
+            EventEnvelope envelope = EstateService.Envelope(journal, notice, Principal) with
+            {
+                Occurrence = journal.Name("remote-occurrence", identity),
+                ProjectionItem = notice.ProjectionItem,
+            };
             if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
             else if (!closesAsk) readableLiveCount++;
             delivered.Add(envelope);

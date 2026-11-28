@@ -34,3 +34,13 @@ internal sealed record EventItem(string Kind, EventReference Subject, IReadOnlyL
     public string Key(string state) =>
         "sha256:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { kind = Kind, subject = Subject, sources = Sources, state, to = To }, ProtocolJson.Options)));
 }
+
+/// <summary>The journal notice that a later occurrence can update or resolve.</summary>
+internal readonly record struct RemoteNoticeIdentity(string Kind, string Type, string Id, string Category)
+{
+    internal static RemoteNoticeIdentity Of(EventEnvelope envelope) =>
+        Of(envelope.Kind, envelope.Subject, envelope.Category!, envelope.Key, envelope.ProjectionItem);
+
+    internal static RemoteNoticeIdentity Of(string kind, EventReference subject, string category, string key, string? projectionItem) =>
+        new(kind, subject.Type, kind == "due" ? key : projectionItem ?? subject.Id, category);
+}

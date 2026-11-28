@@ -440,6 +440,24 @@ public sealed class RemoteEventRouteTests
         Assert.NotEqual(checkpoint, drained.Cursor);
     }
 
+    [Fact]
+    public async Task SameCategoryProjectionItemsOnOneRecordRemainIndependent()
+    {
+        await using var fixture = new DeliveryRoute();
+        string checkpoint = fixture.Service.Events(principal: fixture.Estate.OperatorId).Cursor;
+        PendingEvent failed = fixture.Notice("failed-check", 'a');
+        PendingEvent unknown = fixture.Notice("failed-check", 'b');
+        string projection = "attention:" + fixture.Estate.OperatorId + "\n";
+        failed = failed with { ProjectionItem = projection + "failed-check:" + failed.Subject.Type + ":" + failed.Subject.Id };
+        unknown = unknown with { ProjectionItem = projection + "unknown-check:" + unknown.Subject.Type + ":" + unknown.Subject.Id };
+        PendingEvent latest = failed with { Key = fixture.Notice("failed-check", 'c').Key, Change = "changed" };
+        fixture.Append(failed, unknown, latest);
+
+        await using var resumed = new EventFollower(token => fixture.FollowAsync(["failed-check"], token, checkpoint));
+        Assert.Equal(unknown.Key, (await resumed.NextEventAsync(timeout: TimeSpan.FromSeconds(5))).Key);
+        Assert.Equal(latest.Key, (await resumed.NextEventAsync(timeout: TimeSpan.FromSeconds(5))).Key);
+    }
+
     [Theory]
     [InlineData("blocked", "raised")]
     [InlineData("information", "changed")]
