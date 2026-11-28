@@ -16,7 +16,7 @@ This guide covers what is built and labels what is planned:
 | Availability and quiet hours on a person's communication setting | Built in 0.9.4 (`GOAL-11`) |
 | Routing past an away person, the session route, the widened hand-over | Built in 0.9.4 (`GOAL-11`) |
 | Remote's local-network notifications | Built in 0.9.5 (`REMOTE-05`) |
-| Pre-deadline reminders | Planned for 0.9.5 (`WATCH-04`) |
+| Supervised-window reminders and missed-window alerts | Built in 0.9.5 (`WATCH-04`) |
 | The carrier's reassignment after a lapse | Planned for 0.9.6 (`GOAL-10`) |
 | Signed, filtered webhooks | Planned (`CODE-50`, the `future-work` backlog) |
 
@@ -118,16 +118,31 @@ in its date schedule. The duty retains its existing UTC opening and deadline and
 date-source evidence. Its declared zone describes the schedule for the reader.
 
 The daemon's live UTC clock (`TimeProvider.System` in production) drives delivery even
-when nobody is connected. It keeps each due reminder and its delivery attempts in owner-only
-runtime state. Remote follows the recipient's private `due` events and checks current attention
-after reconnecting or resetting its cursor. The phone keeps the event keys it has already
-presented for this account. A reminder that falls inside a quiet window is eligible at the
-start of quiet hours. Reminders share the allowance for their category, and the delivery
-summary includes reminders held by that allowance. The runtime trims routine information
-before pending reminders. Remote applies both allowances to phone alerts after a reset. A
-missed-window alert is eligible only once the actual window closes and follows the recipient's quiet hours for its category.
-The person can see the original UTC window, scheduled zone, attempts and acknowledgement
-in their attention and human status. Work completion still uses the step or duty's own evidence.
+when nobody is connected. It keeps current reminders and their delivery attempts in owner-only
+runtime state. Remote follows the recipient's private `due` events and checks Attention
+after reconnecting or resetting its cursor. The phone keeps claims for current eligible reminders
+for that estate and account. It also retains an open window's claims through a temporary absence.
+An advance or opening reminder scheduled inside a quiet window
+is eligible at the start of quiet hours. A missed-window alert becomes eligible after closing.
+If the daemon wakes in quiet hours, a missed alert waits until quiet hours end unless its
+category is set to break through.
+
+Reminders share their category's allowance. Remote shows a count while its delivery backlog
+waits. The runtime gives pending reminders priority over routine information. On catch-up the
+phone gives missed and blocked reminders priority over information and keeps the newest
+within each priority. A reminder that missed a phone alert slot can alert if it arrives again
+when the phone has room. The phone's alert window is 100 milliseconds shorter than the
+runtime's two-minute window to allow for arrival jitter.
+
+If the runtime clock crosses a closing time and is then corrected back before it, the daemon
+withdraws the missed notice. An already posted system alert can remain in the phone's
+notification history. Remote removes the withdrawn notice from its list and a tap checks
+the current Attention state. If the window really closes unattended, a new alert has
+the same window occurrence and a fresh event key.
+
+Human status shows the reminder text with its UTC window and scheduled zone. The Attention
+API exposes the exact source revision, delivery attempts, and the recipient's acknowledgement.
+Work completion still uses the step or duty's own evidence.
 
 #### Worked reconciliation
 
