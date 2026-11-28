@@ -129,10 +129,10 @@ public sealed class SignedInterventionApiTests
         WriteOutcome refused = await DeviceSignedRecords.WriteAsync(phone, request, key, device,
             plan => { prepared = plan; return true; }, token);
 
-        Assert.NotNull(prepared);
+        Assert.Null(prepared);
         Assert.Null(refused.Written);
-        Assert.Equal("refused", refused.Problem?.Code);
-        Assert.Contains("admitted presence device", refused.Problem?.Message, StringComparison.Ordinal);
+        Assert.Equal("presence-required", refused.Problem?.Code);
+        Assert.Contains(device, refused.Problem?.Message, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType(request.Type));
         Assert.Null(directory.ReadStop());
     }
@@ -165,6 +165,7 @@ public sealed class SignedInterventionApiTests
         CancellationToken token = TestContext.Current.CancellationToken;
         var (request, directory) = ReviewedCancel(f, person);
 
+        request = request with { SigningDevice = device };
         RecordPrepared first = Assert.IsType<RecordPrepared>((await phone.PrepareRecordAsync(request, token)).Prepared);
         RecordPrepared second = Assert.IsType<RecordPrepared>((await phone.PrepareRecordAsync(request, token)).Prepared);
         Assert.NotEqual(first.Id, second.Id);

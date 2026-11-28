@@ -1601,6 +1601,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return WriteLocked(accepting, model);
             }
 
+            if (LocalRecordPresenceRefusal(model, accepting) is Problem presenceRequired) return WriteOutcome.Fail(presenceRequired);
+
             // The closing and the acceptance are judged together and stored as one batch, both announced before the first presence prompt.
             var closingDraft = new RecordDraft("goal-status", request.By, JsonSerializer.SerializeToElement(closing.Body()), current.Reference);
             using IDisposable counted = presence.Action("goal accept " + current.Id, SignsWithPresence(model, request.By) ? [DescribeRecord(closingDraft, model), DescribeRecord(accepting, model)] : null);
@@ -1739,6 +1741,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 _ => ("abandoned", "Stopped by its sponsor."),
             };
             var body = new JsonObject { ["status"] = next, ["note"] = string.IsNullOrWhiteSpace(request.Note) ? note : request.Note };
+            if (request.ExpectedActiveStatusHash is { } activeStatus && session.Manifest.RecordFormat >= 3)
+                body["activeStatusHash"] = activeStatus;
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             outcome = WriteLocked(new RecordDraft("goal-status", request.By, document.RootElement, current.Reference), model);
             // From 0.9.4 (GOAL-07; design/standing-agents.md § 5): a pause with stop-runs asks the goal's runs in flight to stop, and a standing
@@ -3015,12 +3019,25 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (signers is null)
         {
             string? refusal = ResolveSigner(current, draft, out IRecordSigner? signer);
+            if (RecordPresenceRefusal(current, draft, signer?.DeviceId) is Problem presenceRequired)
+            {
+                return (null, presenceRequired);
+            }
+
             if (refusal is not null)
             {
                 return Refused(refusal);
             }
 
             signers = signer is null ? [] : [signer];
+        }
+        else
+        {
+            foreach (IRecordSigner signer in signers)
+            {
+                if (RecordPresenceRefusal(current, draft, signer.DeviceId) is Problem presenceRequired)
+                    return (null, presenceRequired);
+            }
         }
 
         if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
@@ -3371,6 +3388,18 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         try
         {
             BeforeValidatingRecords?.Invoke(records);
+            EstateModel? current = null;
+            foreach (RecordEnvelope record in records.Select(authored => authored.Envelope))
+            {
+                var draft = new RecordDraft(record.Type, record.By, record.Body, record.Subject, record.Supersedes);
+                if (!IsPresenceJudgment(draft)) continue;
+                current ??= session.Load();
+                foreach (string? signer in record.Signatures.Select(signature => signature.Device).DefaultIfEmpty())
+                {
+                    if (RecordPresenceRefusal(current, draft, signer) is Problem presenceRequired)
+                        return presenceRequired;
+                }
+            }
             EstateModel proposed = LoadWith(records);
             foreach (RecordEnvelope checkpoint in records.Select(record => record.Envelope)
                 .Where(record => record.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(record.Body)))

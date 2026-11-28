@@ -160,7 +160,12 @@ public sealed record RecordResponse(string Path, string Id, string Type, string 
 /// <param name="At">Authoring time.</param>
 /// <param name="Id">Explicit id (root operator only).</param>
 /// <param name="Expected">Required for policy and placement authoring: the current predecessor or policy hash, or canonical body hash for a creation.</param>
-public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null);
+public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null)
+{
+    /// <summary>When preparing a device-signed record, the intended signing device. When omitted, the requesting device is checked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SigningDevice { get; init; }
+}
 
 /// <summary>A brief: everything a contributor needs, from the records alone.</summary>
 /// <param name="Markdown">Human form.</param>
