@@ -614,6 +614,30 @@ public sealed class RemoteEventDeliveryTests
         Assert.False(delivery.Holding);
     }
 
+    [Theory]
+    [InlineData("cleared")]
+    [InlineData("acknowledged")]
+    public void CatchUpDropsResolvedNoticesWhetherOrNotTheyWereAdmitted(string resolution)
+    {
+        var rate = new RemoteNoticeRate();
+        var live = new RemoteEventDelivery(rate, "live");
+        var resumed = new RemoteEventDelivery(rate, "resumed");
+        CommunicationProfile profile = Profile();
+        EventEnvelope admitted = Event("cond", "failed-check");
+        EventEnvelope resolved = admitted with { Change = resolution };
+        EventEnvelope unadmitted = Event("other", "failed-check");
+        EventEnvelope otherResolved = unadmitted with { Change = resolution, Category = null };
+
+        Assert.Equal([admitted], live.Advance([admitted], profile, Midnight, _ => true));
+        Assert.Empty(live.Advance([resolved], profile, Midnight.AddSeconds(10), _ => true));
+
+        EventEnvelope[] history = [admitted, resolved, unadmitted, otherResolved];
+        Assert.Empty(resumed.Advance(history, profile, Midnight.AddMinutes(2), _ => true, history.Length));
+        Assert.False(resumed.Holding);
+        Assert.Null(resumed.NextDelivery);
+        Assert.False(rate.IsAdmitted(unadmitted));
+    }
+
     [Fact]
     public void AWriteRetryUsesThePersonsExistingAdmission()
     {

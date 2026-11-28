@@ -181,20 +181,20 @@ public sealed class EventSubscription
         foreach (JournalEntry entry in entries)
         {
             Interlocked.Exchange(ref position, entry.Position);
-            if (!service.EventReadable(Principal, entry) || !matcher.MatchesIgnoringCategory(entry, Principal, service))
+            if (entry.To != Principal || !service.EventReadable(Principal, entry))
                 continue;
 
             EventEnvelope envelope;
-            if (matcher.AdmitsCategory(entry.Category))
+            if (matcher.Matches(entry, Principal, service))
             {
                 // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
                 string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
                 envelope = EstateService.Envelope(journal, entry, Principal) with { Occurrence = journal.Name("remote-occurrence", identity) };
                 if (entry.Position > remoteCatchUpThrough) readableLiveCount++;
             }
-            else if (entry.Change is "cleared" or "acknowledged" || entry.Category is not null && entry.Change is "raised" or "changed")
+            else if (entry.Change is "changed" or "cleared" or "acknowledged" || entry.Category is not null && entry.Change == "raised")
             {
-                // A state outside the requested categories can supersede older history, but is never a delivery candidate.
+                // A readable state outside the filter can invalidate queued history without becoming a delivery candidate.
                 envelope = EstateService.Envelope(journal, entry, Principal) with { Category = null };
             }
             else
@@ -315,13 +315,9 @@ internal sealed class EventMatcher
 
     /// <summary>Whether an entry passes the filter; a subjects match counts only through an id the reader may read.</summary>
     public bool Matches(JournalEntry entry, string principal, EstateService service) =>
-        AdmitsCategory(entry.Category) && MatchesIgnoringCategory(entry, principal, service);
-
-    public bool AdmitsCategory(string? category) => categories is null || category is not null && categories.Contains(category);
-
-    public bool MatchesIgnoringCategory(JournalEntry entry, string principal, EstateService service) =>
         (kinds is null || kinds.Contains(entry.Kind))
         && (types is null || types.Contains(entry.Subject.Type))
         && (to is null || entry.To is not null && to.Contains(entry.To))
+        && (categories is null || entry.Category is not null && categories.Contains(entry.Category))
         && (subjects is null || entry.Related.Any(id => subjects.Contains(id) && service.CanReadEventReference(principal, new EventReference("record", id))));
 }

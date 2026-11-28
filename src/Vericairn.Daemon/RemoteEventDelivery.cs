@@ -46,14 +46,21 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
 
             var currentSubject = CatchUpSubject(envelope);
             bool update = envelope.Change is "raised" or "changed";
-            if (update && catchUpBySubject.TryGetValue(currentSubject, out var superseded))
+            bool resolved = envelope.Change is "cleared" or "acknowledged";
+            if ((update || resolved) && catchUpBySubject.TryGetValue(currentSubject, out var superseded))
                 RemoveCatchUp(superseded);
+
+            if (resolved && envelope.Category is null)
+            {
+                foreach (string previousCategory in EventVocabulary.Categories)
+                    waiting.Remove((currentSubject.Type, currentSubject.Id, previousCategory));
+            }
 
             if (envelope.Category is not string category || !EventVocabulary.Categories.Contains(category))
                 continue;
 
             var subject = (currentSubject.Type, currentSubject.Id, category);
-            if (envelope.Change is "cleared" or "acknowledged")
+            if (resolved)
             {
                 waiting.Remove(subject);
                 continue;
