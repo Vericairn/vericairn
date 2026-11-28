@@ -73,6 +73,74 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ClaimsForAbsentOpenWindowsSurviveUntilClosingWhileExpiredClaimsArePruned()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        DirectoryInfo home = Directory.CreateTempSubdirectory("vericairn-reminder-expiry-");
+        try
+        {
+            var storage = new LocalNetworkConnections(home.FullName, new FileKeyStore(home.FullName));
+            connections.ReminderStorage = storage;
+            AttentionNotice future = Reminder(11);
+            future = future with
+            {
+                Kind = "information",
+                State = "reminder",
+                Reminder = future.Reminder! with { Kind = "reminder-start", Closing = "2026-11-23T20:00:00Z" },
+            };
+            AttentionNotice past = Reminder(12);
+            connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", [future, past]) { EventsCursor = "current" };
+            var stream = Channel.CreateUnbounded<EventStreamItem>();
+            connections.NotificationStream = (_, _, _, token) => stream.Reader.ReadAllAsync(token);
+            var clock = new TestClock();
+
+            await fixture.UiAsync(async () =>
+            {
+                var presenter = new TestPresenter();
+                var model = new RemoteViewModel(connections, clock, presenter);
+                await model.RefreshCommand.ExecuteAsync();
+                try
+                {
+                    Assert.Equal(Key(12), await presenter.NextAsync());
+                    Assert.Equal(Key(11), await presenter.NextAsync());
+                    connections.NotificationAttention = connections.NotificationAttention with
+                    {
+                        Items = [past with { Reminder = past.Reminder! with { Deliverable = false } }],
+                    };
+
+                    await ObserveClaimsAsync(20);
+                    Assert.True(storage.RememberReminder(phone, Key(12)));
+                    Assert.False(storage.RememberReminder(phone, Key(11)));
+
+                    clock.Now += TimeSpan.FromHours(2);
+                    await ObserveClaimsAsync(21);
+                    Assert.True(storage.RememberReminder(phone, Key(11)));
+                    return true;
+                }
+                finally { model.Selected = null; }
+
+                async Task ObserveClaimsAsync(int sentinel)
+                {
+                    EventEnvelope reminder = new(EventVocabulary.Format, Key(12), "current", "due", "raised", "2026-11-23T19:00:00Z",
+                        new("reminder-missed", "same-window"), [], phone.Principal, "blocked");
+                    await stream.Writer.WriteAsync(new("current", reminder));
+                    await stream.Writer.WriteAsync(new("current", reminder with
+                    {
+                        Kind = "attention",
+                        Key = Key(sentinel),
+                        Category = "incident",
+                    }));
+                    Assert.Equal(Key(sentinel), await presenter.NextAsync());
+                }
+            });
+        }
+        finally { home.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ACheckedReminderReadWithdrawsTheStaleMissFromTheNotificationsList()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -110,6 +178,12 @@ public sealed class RemoteReminderClaimTests(HeadlessFixture fixture)
         Reminder = new("same-window", "reminder-missed", "2026-11-23T18:00:00Z", "2026-11-23T18:30:00Z", "UTC",
             "2026-11-23T18:30:00Z", Key(id), true, ["2026-11-23T19:00:00Z"]),
     };
+
+    private sealed class TestClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 11, 23, 19, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
 
     private sealed class TestPresenter : IRemoteNotificationPresenter
     {

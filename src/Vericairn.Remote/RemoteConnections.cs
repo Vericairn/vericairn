@@ -74,8 +74,11 @@ public interface IRemoteConnections
     /// <summary>Claims a durable reminder key for one account. False when this phone has already presented it.</summary>
     bool RememberReminder(RuntimeConnection connection, string key) => true;
 
-    /// <summary>Prunes this account's claims against a complete, checked snapshot of current reminders.</summary>
-    void PruneReminderClaims(RuntimeConnection connection, IReadOnlySet<string> currentKeys) { }
+    /// <summary>Claims a reminder for this account and retains its closing time while the window is open.</summary>
+    bool RememberReminder(RuntimeConnection connection, WindowReminder reminder) => RememberReminder(connection, reminder.EventKey);
+
+    /// <summary>Prunes this account's expired claims against a complete, checked snapshot of current reminders.</summary>
+    void PruneReminderClaims(RuntimeConnection connection, IReadOnlyList<WindowReminder> reminders, DateTimeOffset now) { }
 
     /// <summary>Restores the stream's replay-safe checkpoint for this exact pairing.</summary>
     string? LoadNotificationCheckpoint(RuntimeConnection connection) => null;

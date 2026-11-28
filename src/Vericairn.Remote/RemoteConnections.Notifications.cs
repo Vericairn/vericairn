@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
@@ -135,7 +137,14 @@ public sealed partial class LocalNetworkConnections
     }
 
     /// <inheritdoc />
-    public bool RememberReminder(RuntimeConnection connection, string key)
+    public bool RememberReminder(RuntimeConnection connection, string key) =>
+        RememberReminder(connection, key, null);
+
+    /// <inheritdoc />
+    public bool RememberReminder(RuntimeConnection connection, WindowReminder reminder) =>
+        RememberReminder(connection, reminder.EventKey, reminder.Closing);
+
+    private bool RememberReminder(RuntimeConnection connection, string key, string? closing)
     {
         if (key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) || !key.Skip(7).All(Uri.IsHexDigit))
             throw new ArgumentException("A reminder key must be an event digest.", nameof(key));
@@ -149,6 +158,7 @@ public sealed partial class LocalNetworkConnections
         try
         {
             using var claim = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            if (closing is not null) claim.Write(Encoding.UTF8.GetBytes(closing));
             return true;
         }
         catch (IOException) when (File.Exists(path))
@@ -158,29 +168,40 @@ public sealed partial class LocalNetworkConnections
     }
 
     /// <inheritdoc />
-    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlySet<string> currentKeys)
+    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlyList<WindowReminder> reminders, DateTimeOffset now)
     {
+        var eligible = reminders.Where(reminder => reminder.Deliverable || WindowIsOpen(reminder.Closing, now))
+            .DistinctBy(reminder => reminder.EventKey).ToDictionary(reminder => reminder.EventKey, reminder => reminder.Closing, StringComparer.Ordinal);
         string directory = ReminderClaimsPath(connection);
         foreach (string path in ReminderClaimFiles(directory))
         {
-            if (!currentKeys.Contains("sha256:" + Path.GetFileName(path))) File.Delete(path);
-        }
-
-        // Older builds kept claims under the pairing. A checked read can migrate its current keys to the account.
-        foreach (string path in ReminderClaimFiles(Path.Combine(NotificationDirectory, Binding(connection))))
-        {
-            string fileName = Path.GetFileName(path);
-            if (currentKeys.Contains("sha256:" + fileName))
+            if (eligible.TryGetValue("sha256:" + Path.GetFileName(path), out string? closing))
             {
-                Directory.CreateDirectory(directory);
-                File.Move(path, Path.Combine(directory, fileName), overwrite: true);
+                if (new FileInfo(path).Length == 0) SaveNotificationFile(path, closing);
             }
-            else
+            else if (!WindowIsOpen(File.ReadAllText(path), now))
             {
                 File.Delete(path);
             }
         }
+
+        // Older builds kept empty claims under the pairing. A checked read can migrate its current keys to the account.
+        foreach (string path in ReminderClaimFiles(Path.Combine(NotificationDirectory, Binding(connection))))
+        {
+            string fileName = Path.GetFileName(path);
+            if (eligible.TryGetValue("sha256:" + fileName, out string? closing))
+            {
+                string migrated = Path.Combine(directory, fileName);
+                if (!File.Exists(migrated)) SaveNotificationFile(migrated, closing);
+            }
+
+            File.Delete(path);
+        }
     }
+
+    private static bool WindowIsOpen(string closing, DateTimeOffset now) =>
+        DateTimeOffset.TryParseExact(closing, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTimeOffset end) && end > now;
 
     private static IEnumerable<string> ReminderClaimFiles(string directory) =>
         Directory.Exists(directory)

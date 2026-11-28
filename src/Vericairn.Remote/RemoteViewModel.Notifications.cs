@@ -295,9 +295,9 @@ public sealed partial class RemoteViewModel
             {
                 // An unavailable journal can omit reminders from Attention without retiring their windows.
                 if (string.IsNullOrEmpty(attention.EventsCursor)) return;
-                var current = attention.Items.Select(item => item.Reminder).OfType<WindowReminder>()
-                    .Select(reminder => reminder.EventKey).ToHashSet(StringComparer.Ordinal);
-                connections.PruneReminderClaims(estate.Connection, current);
+                WindowReminder[] reminders = attention.Items.Select(item => item.Reminder).OfType<WindowReminder>().ToArray();
+                connections.PruneReminderClaims(estate.Connection, reminders, clock.GetUtcNow());
+                var current = reminders.Select(reminder => reminder.EventKey).ToHashSet(StringComparer.Ordinal);
                 RemoteNotification[] remaining = Notifications.Where(item => !item.Reminder || current.Contains(item.Key)).ToArray();
                 if (remaining.Length == Notifications.Count) return;
                 Notifications = remaining;
@@ -315,22 +315,22 @@ public sealed partial class RemoteViewModel
                 {
                     string category = ReminderCategory(reminder);
                     if ((key is null || reminder.EventKey == key) && preferences.Categories.Contains(category, StringComparer.Ordinal))
-                        ShowNotification(reminder.EventKey, reminder.Occurrence, category, reminder: true, catchUp);
+                        ShowNotification(reminder.EventKey, reminder.Occurrence, category, reminder, catchUp);
                 }
 
                 if (catchUp is { Count: > 0 })
                     Notifications = catchUp.Concat(Notifications).Take(NoticeLimit).ToArray();
             }
 
-            void ShowNotification(string key, string occurrence, string category, bool reminder = false, List<RemoteNotification>? catchUp = null)
+            void ShowNotification(string key, string occurrence, string category, WindowReminder? reminder = null, List<RemoteNotification>? catchUp = null)
             {
                 DateTimeOffset now = clock.GetUtcNow();
                 bool shown = seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now;
-                if ((shown && !reminder) || recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
+                if ((shown && reminder is null) || recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
                     return;
 
                 var slot = presenter is null ? null : AvailablePhoneAlertSlot(category, now);
-                if (slot is not null && reminder && !connections.RememberReminder(estate.Connection, key)) return;
+                if (slot is not null && reminder is not null && !connections.RememberReminder(estate.Connection, reminder)) return;
 
                 DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
                 if (!shown)
@@ -343,10 +343,10 @@ public sealed partial class RemoteViewModel
                             throw new InvalidDataException("The notification stream did not advance its checkpoint.");
                     }
 
-                    if (!reminder || !Notifications.Any(item => item.Key == key && item.Occurrence == occurrence))
+                    if (reminder is null || !Notifications.Any(item => item.Key == key && item.Occurrence == occurrence))
                     {
                         string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
-                        var item = new RemoteNotification(key, text) { Occurrence = occurrence, Reminder = reminder };
+                        var item = new RemoteNotification(key, text) { Occurrence = occurrence, Reminder = reminder is not null };
                         if (catchUp is null)
                             Notifications = new[] { item }.Concat(Notifications).Take(NoticeLimit).ToArray();
                         else if (catchUp.Count < NoticeLimit)
