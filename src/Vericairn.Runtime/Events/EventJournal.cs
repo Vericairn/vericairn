@@ -298,6 +298,16 @@ internal sealed class EventJournal : IDisposable
             if (disposed) return false;
 
             var notice = RemoteNoticeIdentity.Of(entry.Kind, entry.Subject, entry.Category!, entry.Key, entry.ProjectionItem);
+            // A decision and its Attention mirror use one Remote alert. An acknowledgment of the
+            // mirror resolves the queued alert for that exact record revision too.
+            string decisionAttentionKind = entry switch
+            {
+                { Kind: "ask", Subject.Type: "ask", Subject.Hash: not null, Category: "decision-needed" } => "required-decision",
+                { Kind: "request", Subject.Type: "operator-request", Subject.Hash: not null, Category: "decision-needed" } => "operator-request",
+                _ => string.Empty,
+            };
+            string decisionMirror = decisionAttentionKind.Length == 0 ? string.Empty :
+                $"attention:{entry.To}\n{decisionAttentionKind}:{entry.Subject.Type}:{entry.Subject.Id}";
             using SqliteCommand command = connection.CreateCommand();
             command.CommandText = """
                 SELECT 1 FROM events
@@ -315,6 +325,15 @@ internal sealed class EventJournal : IDisposable
                     AND json_extract(entry, '$.subject.type') = $type
                     AND json_extract(entry, '$.category') = $category
                     AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                UNION ALL
+                SELECT 1 FROM events
+                WHERE $decisionMirror <> '' AND position > $after AND json_extract(entry, '$.to') = $to
+                    AND json_extract(entry, '$.kind') = 'attention'
+                    AND json_extract(entry, '$.subject.type') = $type
+                    AND COALESCE(json_extract(entry, '$.projectionItem'), json_extract(entry, '$.subject.id')) IN ($decisionMirror, $subject)
+                    AND json_extract(entry, '$.category') = $category
+                    AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                    AND json_extract(entry, '$.change') = 'acknowledged'
                 LIMIT 1;
                 """;
             command.Parameters.AddWithValue("$after", entry.Position);
@@ -325,6 +344,8 @@ internal sealed class EventJournal : IDisposable
             command.Parameters.AddWithValue("$type", notice.Type);
             command.Parameters.AddWithValue("$id", notice.Id);
             command.Parameters.AddWithValue("$category", notice.Category);
+            command.Parameters.AddWithValue("$decisionMirror", decisionMirror);
+            command.Parameters.AddWithValue("$subject", entry.Subject.Id);
             return command.ExecuteScalar() is not null;
         }
     }

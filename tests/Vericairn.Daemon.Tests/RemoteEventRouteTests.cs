@@ -718,6 +718,28 @@ public sealed class RemoteEventRouteTests
     }
 
     [Fact]
+    public async Task AcknowledgingTheAttentionItemMakesTheQueuedAskObsolete()
+    {
+        await using var fixture = new DeliveryRoute();
+        string principal = fixture.Estate.OperatorId;
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["decision-needed"], token));
+        Assert.False((await phone.NextAsync()).Reset);
+        Assert.False((await phone.NextAsync()).DeliveryUnavailable);
+
+        RecordEnvelope ask = fixture.Ask(principal);
+        fixture.Service.DeriveEvents();
+        EventEnvelope queued = await phone.NextEventAsync();
+        Assert.Equal(("ask", ask.Id), (queued.Kind, queued.Subject.Id));
+        Assert.Equal(StatusCodes.Status200OK, await fixture.NoticeStatusAsync(queued.Key, queued.Occurrence));
+
+        AttentionNotice mirror = Assert.Single(fixture.Service.AttentionGet(principal).Items, item => item.SubjectId == ask.Id);
+        Assert.True(fixture.Service.AttentionAcknowledge(new(principal, mirror.Kind, mirror.SubjectType, mirror.SubjectId, mirror.Revision)).Ok);
+        fixture.Service.DeriveEvents();
+        Assert.Equal(StatusCodes.Status404NotFound, await fixture.NoticeStatusAsync(queued.Key, queued.Occurrence));
+        Assert.Equal(StatusCodes.Status200OK, await fixture.NoticeStatusAsync(queued.Key, occurrence: null));
+    }
+
+    [Fact]
     public async Task UnavailableDeliverySaysSoOnTheStreamAndStillDeliversBreakthrough()
     {
         await using var fixture = new DeliveryRoute(person: false);
