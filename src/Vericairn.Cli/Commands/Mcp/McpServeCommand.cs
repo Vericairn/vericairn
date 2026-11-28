@@ -100,7 +100,7 @@ internal sealed class McpServeCommand : Command, ITextOutputCommand
             server.RunAsync(Console.In, context.Output, context.Error, context.CancellationToken).GetAwaiter().GetResult();
             return Clean;
          // Judge each call afresh for the life of the server (FIX-148).
-        }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket, mcpServing: true);
+        }, readOnly: false, upgrade: false, presence: false, longLived: true, runMcpTicket: ticket, mcpServing: true, mcpPrincipal: actingAs);
     }
 
     private static string? Argument(JsonObject? arguments, string name) =>

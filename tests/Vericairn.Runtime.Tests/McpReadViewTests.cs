@@ -110,6 +110,49 @@ public sealed class McpReadViewTests
     }
 
     [Fact]
+    public void LocalSessionUsesOnlyItsAdmittedHeldOrdinaryDeviceControlMetadata()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        EstateService service = estate.Service;
+        string principal = estate.Estate.BuilderId;
+        string operatorId = estate.Estate.OperatorId;
+        string ordinary;
+        string run;
+        string pending;
+        using (service.ForMcpRequest())
+        {
+            ordinary = RunEstate.Ok(service.DeviceCreate(new(principal, Outside, "file"))).Id;
+            RunEstate.Ok(service.DeviceAdmit(new(ordinary, operatorId, Outside)));
+            run = RunEstate.Ok(service.DeviceCreate(new(principal, Outside, "file") { Purpose = "run" })).Id;
+            RunEstate.Ok(service.DeviceAdmit(new(run, operatorId, Outside)));
+            pending = RunEstate.Ok(service.DeviceCreate(new(principal, Outside, "file"))).Id;
+        }
+
+        using (service.ForMcpRequest(principal: principal))
+        {
+            IReadOnlyList<DeviceRow> devices = service.Devices();
+            DeviceRow control = Assert.Single(devices, device => device.Id == ordinary);
+            Assert.Equal(principal, control.Principal);
+            Assert.Equal("admitted", control.Admission);
+            Assert.True(control.HeldHere);
+            Assert.Null(control.Name);
+            Assert.Null(control.PrincipalName);
+            Assert.Null(control.Platform);
+            Assert.Null(control.Custody);
+            Assert.Null(control.Profiles);
+            Assert.DoesNotContain(devices, device => device.Id == run || device.Id == pending);
+            Assert.Throws<McpExposureRefusal>(() => service.Record(ordinary));
+        }
+
+        using (service.ForMcpRequest(principal: operatorId))
+            Assert.DoesNotContain(service.Devices(), device => device.Id == ordinary);
+
+        new FileKeyStore(service.Session.Home).Remove(ordinary);
+        using (service.ForMcpRequest(principal: principal))
+            Assert.DoesNotContain(service.Devices(), device => device.Id == ordinary);
+    }
+
+    [Fact]
     public void ASectionAndItsBriefWithholdSelectedOutsideRecordText()
     {
         using var estate = new TestEstate(3);
