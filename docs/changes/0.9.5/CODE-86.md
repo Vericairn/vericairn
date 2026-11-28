@@ -24,8 +24,10 @@
 
 > Remote also displays exposure stops from its latest status observation, with the exact operation and operator request,
 > the reported reason and the exposure facts. It also shows open reading intervals and identifies stops that could not
-> be rendered. A stop clears from the view after a valid exact completion by the addressed operator with verified
-> presence and a clean exposure origin observed by the runtime.
+> be rendered. A stop clears after the addressed operator records a valid completion of the exact request or a valid
+> terminal operation revision. Either change requires an authentic signature, verified presence and a clean origin
+> observed by the runtime. The same checks govern a revision of the displayed request. Revisions that fail these
+> checks leave the stop visible.
 
 ## docs/api-v1.md
 
@@ -44,3 +46,6 @@
 > From 0.9.5 a worker with a readable installation id signs it in `target.machine` on an agent-run intent. It identifies
 > the installation without a machine name or path. An older intent or a worker without a usable id appears under
 > Machine unknown.
+>
+> A format-3 outward-effect operation can record its exposure at intent, with a verdict of `pass` or `stop`.
+> An operator request for an exposure stop pins the exact operation intent.

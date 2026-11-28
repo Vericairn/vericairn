@@ -59,14 +59,28 @@ internal static class RunExposureStatus
     internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins)
     {
         var stops = new List<ExposureStopRow>();
-        foreach (RecordEnvelope request in model.Current("operator-request"))
+        foreach (RecordEnvelope opened in model.OfType("operator-request"))
         {
-            // Merely requesting a review of a push must not make it an exposure stop.
-            if (request.Subject is not { Type: "operation", Hash: { } hash } subject
-                || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.Type != "operation" || operation.ComputedHash != hash
-                || Text(Child(operation.Body, "exposure"), "verdict") != "stop"
-                || EstateModel.BodyString(model.Latest(operation), "status") is not ("not-started" or "dispatched" or "uncertain")
-                || OperatorRequests.Closures(model, request).Any(close => ClearsStop(model, origins, request, close)))
+            if (opened.Supersedes is not null || opened.Subject is not { Type: "operation", Hash: { } hash } subject
+                || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.ComputedHash != hash
+                || !OutwardExposure.IsStop(operation) || !Valid(model, operation) || !Valid(model, opened))
+                continue;
+
+            string? addressed = EstateModel.BodyString(opened, "to");
+            RecordEnvelope currentOperation = model.Latest(operation);
+            if (EstateModel.BodyString(currentOperation, "status") is not ("not-started" or "dispatched" or "uncertain")
+                && Authorized(model, origins, currentOperation, addressed))
+                continue;
+
+            // An invalid successor cannot remove the request or replace the exact revision a person is asked to review.
+            RecordEnvelope current = model.Latest(opened);
+            RecordEnvelope request = model.Chain(current).Reverse()
+                .Select(id => model.ById.GetValueOrDefault(id))
+                .FirstOrDefault(revision => revision is not null && revision.Id != opened.Id
+                    && revision.Subject == opened.Subject && Authorized(model, origins, revision, addressed)) ?? opened;
+            if (OperatorRequests.Closures(model, request).Any(close => close.Type == "operator-request-close"
+                && close.Subject == request.Reference && EstateModel.BodyString(close, "outcome") == "done"
+                && Authorized(model, origins, close, addressed)))
                 continue;
 
             JsonElement exposure = Child(operation.Body, "exposure");
@@ -79,13 +93,19 @@ internal static class RunExposureStatus
         return stops.OrderBy(stop => stop.Request.Id, StringComparer.Ordinal).ToArray();
     }
 
-    private static bool ClearsStop(EstateModel model, ExposureOrigins origins, RecordEnvelope request, RecordEnvelope close) =>
-        close.Type == "operator-request-close" && close.Subject == request.Reference
-        && EstateModel.BodyString(close, "outcome") == "done" && close.By == EstateModel.BodyString(request, "to")
-        && model.HasRoleAt(close.By, Roles.Operator, close)
-        && !model.Findings.Any(finding => finding.Severity == Severity.Error
-            && (finding.Location == close.ExpectedPath || finding.Location.StartsWith(close.ExpectedPath + "#", StringComparison.Ordinal)))
-        && origins.CanCut(close);
+    private static bool Authorized(EstateModel model, ExposureOrigins origins, RecordEnvelope revision, string? addressed) =>
+        revision.By == addressed && model.HasRoleAt(revision.By, Roles.Operator, revision) && HasNoErrors(model, revision)
+        && origins.CanCut(revision);
+
+    private static bool Valid(EstateModel model, RecordEnvelope record) =>
+        HasNoErrors(model, record) && SignatureChecks.IsAuthentic(model, record);
+
+    private static bool HasNoErrors(EstateModel model, RecordEnvelope record)
+    {
+        string path = record.ExpectedPath;
+        return !model.Findings.Any(finding => finding.Severity == Severity.Error
+            && (finding.Location == path || finding.Location.StartsWith(path + "#", StringComparison.Ordinal)));
+    }
 
     internal static string Render(IReadOnlyList<RunExposureRow> runs, IReadOnlyList<ReadingRunsRow> reading, IReadOnlyList<ExposureStopRow> stops)
     {

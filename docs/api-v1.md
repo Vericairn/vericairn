@@ -1237,8 +1237,10 @@ fields, currentness, completeness and all surface mappings.
 - `readingRunsByMachine` groups open reading intervals by `machine` and lists their run ids in `runs`. A null machine
   means unknown. Membership also uses this runtime's local run markers and supervision evidence. Clones may differ.
 - `exposureStops` gives the exact `operation` and `request` references, `action`, `code`, `reason` and recorded
-  `exposure`. Clearing a stop in this view requires an exact, valid completion signed by the addressed operator with
-  verified presence. The runtime's observed-write and exposure evidence determines whether it counts.
+  `exposure`. The request pins a format-3 operation intent whose exposure verdict is `stop`. The stop clears after
+  the addressed operator records a valid completion of the exact request or a valid terminal operation revision.
+  Either change requires verified presence, an authentic signature and a clean origin observed by the serving runtime.
+  The same checks govern a revision of the displayed request. Revisions that fail these checks leave the stop visible.
 
 The remaining record-derived status sections are portable for the same records and repository checks. In full-history
 mode the run rows are also record-derived. `statusHash` continues to hash the base record-derived status document.

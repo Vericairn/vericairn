@@ -17,7 +17,7 @@ public sealed class OperatorRequestType : IRecordType
     /// <inheritdoc />
     public string Name => "operator-request";
     /// <inheritdoc />
-    public string Summary => "An action requested of an operator: why, recommendation, exact content by hash, destination and the work or release it serves. A changed draft supersedes the request; a signed close or observation preserves its outcome.";
+    public string Summary => "An action requested of an operator: why, recommendation, exact content by hash, destination and the work or release it serves. A changed draft supersedes the request; a signed close or observation preserves its outcome. A request for a stopped outward effect pins its exact operation intent.";
     /// <inheritdoc />
     public string? SubjectType => null;
     /// <inheritdoc />
@@ -90,8 +90,13 @@ public sealed class OperatorRequestType : IRecordType
             context.Error("operator-request.author", "The requester must be a known principal.");
         if (context.Record.Subject?.Type == "migration")
             InstructionReviewUpgrade.Validate(context, to);
+        else if (context.Record.Subject?.Type == "operation")
+        {
+            if (context.Find(context.Record.Subject.Id) is not { } operation || !OutwardExposure.IsStop(operation))
+                context.Error("operator-request.subject", "A request pins an operation only when its exact intent records an exposure stop.");
+        }
         else if (context.Record.Subject?.Type is not ("work-order" or "release"))
-            context.Error("operator-request.subject", "A request pins the work order, release or qualifying instruction-review upgrade it serves.");
+            context.Error("operator-request.subject", "A request pins the work order, release, qualifying instruction-review upgrade or exposure stop it serves.");
 
         RecordEnvelope? previous = context.Find(context.Record.Supersedes);
         if (previous is { Type: "operator-request" })
