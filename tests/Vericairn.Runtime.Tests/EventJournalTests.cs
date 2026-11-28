@@ -135,6 +135,53 @@ public sealed class EventJournalTests : IDisposable
         await closing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task RemoteHistoryReadsAtMost1024EntriesBeforeAllowingTheNextJournalWrite()
+    {
+        using var estate = new TestEstate();
+        using EstateService service = EstateService.Open(estate.Root);
+        service.EnableEvents(Path.Combine(directory, "service"));
+        using EventJournal journal = EventJournal.Open(Path_, capacity: 2_050);
+        Assert.Null(EventMatcher.Create(new EventFilter(Categories: ["incident"]), out EventMatcher? matcher));
+        var notice = new PendingEvent("key", "attention", "raised", new("notice", "subject"), [], estate.OperatorId, "incident", true, []);
+        journal.Commit("2026-11-07T12:00:00Z", Enumerable.Repeat(notice, 2_050).ToArray(), [], [], [], []);
+        var subscription = new EventSubscription(service, journal, estate.OperatorId, null, null, null, matcher!, 0, false);
+
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        var processingPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        int inspected = 0;
+        service.EventReadRule = (_, _) =>
+        {
+            if (++inspected == 1)
+            {
+                processingPage.SetResult();
+                Assert.True(resume.Wait(TestTiming.HangTimeout, cancellation));
+            }
+            return true;
+        };
+
+        Task<EventBatch> read = Task.Run(subscription.ReadForRemoteDelivery, cancellation);
+        try
+        {
+            await processingPage.Task.WaitAsync(TestTiming.HangTimeout, cancellation);
+            // Prune beyond the first possible page while the reader is processing it. It must reach the next read,
+            // see that part of its interval is gone, and reset without exposing any of the partially read events.
+            journal.Commit("2026-11-07T12:00:01Z", Enumerable.Repeat(notice, 1_025).ToArray(), [], [], [], []);
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        EventBatch batch = await read.WaitAsync(TestTiming.HangTimeout, cancellation);
+        Assert.InRange(inspected, 1, 1_024);
+        Assert.True(batch.Reset);
+        Assert.Empty(batch.Events);
+        Assert.True(journal.TryOpen(subscription.Cursor, estate.OperatorId, out long position));
+        Assert.Equal(journal.Head, position);
+    }
+
     [Theory]
     [InlineData(256, 0)]
     [InlineData(257, 257)]
@@ -149,8 +196,9 @@ public sealed class EventJournalTests : IDisposable
 
         var notice = new PendingEvent("key", "attention", "raised", new("notice", "subject"), [], estate.OperatorId, "incident", true, []);
         PendingEvent[] entries = [
-            .. Enumerable.Repeat(notice with { To = estate.BuilderId }, 256),
-            .. Enumerable.Repeat(notice with { Category = "information" }, 256),
+            // The first 256 readable events end one journal page. The extra readable event spans a second one.
+            .. Enumerable.Repeat(notice with { To = estate.BuilderId }, 384),
+            .. Enumerable.Repeat(notice with { Category = "information" }, 384),
             .. Enumerable.Repeat(notice, readable),
         ];
         journal.Commit("2026-11-07T12:00:00Z", entries, [], [], [], []);
