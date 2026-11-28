@@ -199,8 +199,9 @@ public sealed partial class RemoteViewModel
             if (!IsCurrentWatch()) return;
             List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection, out historyReset).ToList();
             if (historyReset) NotificationMessage = ReplayHistoryResetMessage;
-            List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection).ToList();
-            List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : connections.LoadPhoneAlertTimes(estate.Connection, breakthrough: true).ToList();
+            DateTimeOffset loadedAt = clock.GetUtcNow();
+            List<DateTimeOffset> ordinaryAlerts = presenter is null ? [] : LoadPhoneAlerts(loadedAt, breakthrough: false);
+            List<DateTimeOffset> breakthroughAlerts = presenter is null ? [] : LoadPhoneAlerts(loadedAt, breakthrough: true);
             string? cursor = savedCursor;
             if (cursor is null)
             {
@@ -339,8 +340,29 @@ public sealed partial class RemoteViewModel
                 bool breakthrough = categories.Contains(category, StringComparer.Ordinal);
                 List<DateTimeOffset> alerts = breakthrough ? breakthroughAlerts : ordinaryAlerts;
                 int limit = breakthrough ? EventVocabulary.RemoteBreakthroughNoticesPerWindow : EventVocabulary.RemoteNoticesPerWindow;
+                ClampFutureAlerts(alerts, now, breakthrough);
                 alerts.RemoveAll(at => now - at >= PhoneAlertWindow);
                 return alerts.Count < limit ? (alerts, breakthrough) : null;
+            }
+
+            List<DateTimeOffset> LoadPhoneAlerts(DateTimeOffset now, bool breakthrough)
+            {
+                List<DateTimeOffset> alerts = connections.LoadPhoneAlertTimes(estate.Connection, breakthrough).ToList();
+                ClampFutureAlerts(alerts, now, breakthrough);
+                return alerts;
+            }
+
+            void ClampFutureAlerts(List<DateTimeOffset> alerts, DateTimeOffset now, bool breakthrough)
+            {
+                bool changed = false;
+                for (int index = 0; index < alerts.Count; index++)
+                {
+                    if (alerts[index] <= now) continue;
+                    alerts[index] = now;
+                    changed = true;
+                }
+
+                if (changed) connections.SavePhoneAlertTimes(estate.Connection, alerts, breakthrough);
             }
         }
         catch (Exception exception)

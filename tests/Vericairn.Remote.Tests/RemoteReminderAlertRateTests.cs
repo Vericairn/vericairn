@@ -204,6 +204,74 @@ public sealed class RemoteReminderAlertRateTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FutureAllowanceStampsClampAfterThePhoneClockMovesBack(bool restart)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", EventVocabulary.Categories));
+        var clock = new TestClock();
+        var opened = Channel.CreateUnbounded<ChannelWriter<EventStreamItem>>();
+        connections.NotificationAttention = new(phone.Principal, "2026-11-23T19:00:00Z", []) { EventsCursor = "current" };
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            var stream = Channel.CreateUnbounded<EventStreamItem>();
+            opened.Writer.TryWrite(stream.Writer);
+            return stream.Reader.ReadAllAsync(token);
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new TestPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
+            await model.RefreshCommand.ExecuteAsync();
+            try
+            {
+                ChannelWriter<EventStreamItem> stream = await OpenedAsync();
+                int limit = EventVocabulary.RemoteNoticesPerWindow;
+                for (int id = 1; id <= limit; id++)
+                {
+                    await stream.WriteAsync(new("first", LiveEvent(phone, id, "information")));
+                    Assert.Equal(Key(id), await presenter.NextAsync());
+                }
+
+                await stream.WriteAsync(new("first", LiveEvent(phone, 90, "incident")));
+                Assert.Equal(Key(90), await presenter.NextAsync());
+                clock.Now -= TimeSpan.FromHours(6);
+                if (restart)
+                {
+                    model.Selected = null;
+                    model = new RemoteViewModel(connections, clock, presenter);
+                    await model.RefreshCommand.ExecuteAsync();
+                    stream = await OpenedAsync();
+                    Assert.All(connections.LoadPhoneAlertTimes(phone), at => Assert.Equal(clock.Now, at));
+                    Assert.All(connections.LoadPhoneAlertTimes(phone, breakthrough: true), at => Assert.Equal(clock.Now, at));
+                }
+
+                await stream.WriteAsync(new("after-correction", LiveEvent(phone, 91, "blocked")));
+                await stream.WriteAsync(new("after-correction", LiveEvent(phone, 92, "incident")));
+                Assert.Equal(Key(92), await presenter.NextAsync()); // The clamped ordinary window is still full.
+                Assert.Equal(limit, connections.LoadPhoneAlertTimes(phone).Count);
+                Assert.All(connections.LoadPhoneAlertTimes(phone), at => Assert.Equal(clock.Now, at));
+                Assert.All(connections.LoadPhoneAlertTimes(phone, breakthrough: true), at => Assert.Equal(clock.Now, at));
+
+                clock.Now += TimeSpan.FromMinutes(30);
+                await stream.WriteAsync(new("next-window", LiveEvent(phone, 93, "blocked")));
+                await stream.WriteAsync(new("next-window", LiveEvent(phone, 94, "incident")));
+                Assert.Equal(Key(93), await presenter.NextAsync());
+                Assert.Equal(Key(94), await presenter.NextAsync());
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+
+        Task<ChannelWriter<EventStreamItem>> OpenedAsync() =>
+            opened.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     [Fact]
     public async Task PhoneAllowanceStorageIsScopedToTheEstateAndPersonAndClearedOnSignOut()
     {
