@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Tests;
 
@@ -52,6 +53,29 @@ public class HarnessConfinementTests
         RecordEnvelope record = estate.Add("harness-qualification", estate.OperatorId, body.ToJsonString());
         Assert.Contains(estate.Load().Findings, f => f.Code == expected && f.Location.StartsWith(record.ExpectedPath, StringComparison.Ordinal)
             && (defect != "raw" || f.Location.EndsWith(".confinement.report", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void TheQualificationDigestBindsItsObservedEvidence()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        JsonObject body = JsonNode.Parse(HarnessQualificationTests.Body())!.AsObject();
+        var evidence = new JsonObject
+        {
+            ["file"] = "readable", ["host"] = "blocked",
+            ["digest"] = ContentHash.Sha256("first controlled probe"u8),
+        };
+        const string platform = "osx-arm64";
+        var outcomes = HarnessConfinementRecord.Checks(platform).ToDictionary(check => check, _ => "unknown", StringComparer.Ordinal);
+        outcomes["reads"] = "reachable";
+        body["confinement"] = HarnessConfinementRecord.Create(body, platform, outcomes, evidence);
+        estate.Add("harness-qualification", estate.OperatorId, body.ToJsonString());
+        Assert.DoesNotContain(estate.Load().Findings, finding => finding.Severity == Severity.Error);
+
+        evidence["digest"] = ContentHash.Sha256("another controlled probe"u8);
+        RecordEnvelope changed = estate.Add("harness-qualification", estate.OperatorId, body.ToJsonString());
+        Assert.Contains(estate.Load().Findings, finding => finding.Code == "harness-qualification.confinement-digest"
+            && finding.Location.StartsWith(changed.ExpectedPath, StringComparison.Ordinal));
     }
 
     internal static JsonObject WithConfinement(string platform, string? custody = null, string? secondCustody = null)
