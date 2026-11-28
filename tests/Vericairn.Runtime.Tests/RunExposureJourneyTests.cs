@@ -333,6 +333,40 @@ public sealed class RunExposureJourneyTests
     }
 
     [Fact]
+    public void RevokingTheQualificationReopensTheReadingRunAndRestoresItsMachineDevices()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true, workspaceVisibility: "public");
+        (string dispatcher, string device) = Dispatcher(run);
+        var launcher = new JourneyLauncher();
+        run.Service.Providers.Register(launcher);
+        ConfigureBriefReach(run, launcher, "read-only");
+        CreateRunDevice(run);
+        launcher.Qualify(run);
+        Action restoreOperatorKey = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
+
+        RunResponse response = run.Start(launcher.Launcher, "claude", run.Report("revoked-confinement"), by: dispatcher);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal("observed-success", run.Settled(response.Run).Status);
+        EstateModel model = run.Service.Session.Load();
+        var admission = RunAdmissionServiceTests.Admission(run, new object());
+        ExposureOrigins before = admission.Origins(model);
+        Assert.False(before.IsOpenReadingRun(response.Run));
+        Assert.False(before.ListsDevice(response.Run, device));
+
+        restoreOperatorKey();
+        string id = Execution(run, response.Run).GetProperty("confinement").GetProperty("record").GetString()!;
+        RecordEnvelope qualification = model.ById[id];
+        JsonObject revoked = JsonNode.Parse(qualification.Body.GetRawText())!.AsObject();
+        revoked["status"] = "revoked";
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("harness-qualification", run.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(revoked), Supersedes: id)));
+
+        ExposureOrigins after = admission.Origins(run.Service.Session.Load());
+        Assert.True(after.IsOpenReadingRun(response.Run));
+        Assert.True(after.ListsDevice(response.Run, device));
+    }
+
+    [Fact]
     public void BatchReconciliationChecksPresenceOnceAndRefusesAListedDevice()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);

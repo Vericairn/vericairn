@@ -87,6 +87,7 @@ internal sealed class HarnessConfinement
         string? id = Text(evidence, "record");
         return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? qualification) || qualification.Type != "harness-qualification"
             || EstateModel.BodyString(qualification, "status") != "qualified" || qualification.ComputedHash != Text(evidence, "hash")
+            || !model.IsCurrent(qualification)
             || !qualification.Body.TryGetProperty("confinement", out JsonElement confinement) || confinement.ValueKind != JsonValueKind.Object
             || model.Findings.HasErrors || IncidentAfter(model, qualification);
     }
