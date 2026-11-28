@@ -8,7 +8,8 @@ namespace Vericairn.Daemon;
 /// <summary>The runtime's bounded notification projection of one authenticated Remote event subscription.</summary>
 internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
 {
-    private const int MaxSubjects = 512;
+    private const int MaxPendingNotices = 512;
+    private const int MaxPendingAsks = 512;
     private const int MaxAsks = 3;
     private static readonly TimeSpan AskDeliveryGap = TimeSpan.FromSeconds(1);
     private readonly Dictionary<(string Type, string Id, string Category), PendingNotice> waiting = [];
@@ -17,6 +18,8 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
     private DateTimeOffset nextAskDelivery;
     private DateTimeOffset nextBreakthroughSummary;
     private DateTimeOffset nextOrdinarySummary;
+    private int overflowedOrdinaryAsks;
+    private int overflowedBreakthroughAsks;
     private long sequence;
 
     internal bool Holding => waiting.Count > 0;
@@ -97,7 +100,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
                 continue;
             }
 
-            if (rate.Admit(profile.Recipient!, pending.Key, (item.Key, item.Occurrence ?? item.At), breakthrough, now, out bool rateLimited) is DateTimeOffset retryAt)
+            if (rate.Admit(profile.Recipient!, pending.Key, (item.Key, item.Occurrence ?? item.At), breakthrough, ask, now, out bool rateLimited) is DateTimeOffset retryAt)
             {
                 if (rateLimited) (breakthrough ? limitedBreakthroughs : limitedOrdinary).Add(pending.Key);
                 WakeAt(retryAt);
@@ -109,29 +112,48 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null)
             due.Add(item);
         }
 
-        // Keep asks even when the pending queue fills. Trim lower priority notices first, newest first within the same rank.
-        if (waiting.Count > MaxSubjects)
-        {
-            foreach (var excess in waiting.Where(p => !IsAsk(p.Value.Envelope))
-                .OrderByDescending(p => CategoryPriority(p.Value.Envelope)).ThenBy(p => p.Value.HasDeliveredState)
-                .ThenByDescending(p => p.Value.Sequence).Take(waiting.Count - MaxSubjects).ToArray())
-            {
-                waiting.Remove(excess.Key);
-            }
-        }
-
-        int ordinary = Summarize(limitedOrdinary, now, ref nextOrdinarySummary);
-        int breakthroughCount = Summarize(limitedBreakthroughs, now, ref nextBreakthroughSummary);
+        TrimWaiting(profile);
+        int ordinary = Summarize(limitedOrdinary, now, ref nextOrdinarySummary, ref overflowedOrdinaryAsks,
+            profile.Unavailable is null && AvailabilityRules.DeliverAt(profile.QuietHours, "decision-needed", now) <= now);
+        int breakthroughCount = Summarize(limitedBreakthroughs, now, ref nextBreakthroughSummary, ref overflowedBreakthroughAsks,
+            includeOverflow: true);
         if (ordinary > 0 || breakthroughCount > 0)
             Summary = new(ordinary, breakthroughCount);
 
         return due;
     }
 
-    private int Summarize(List<(string Type, string Id, string Category)> limited, DateTimeOffset now, ref DateTimeOffset nextSummary)
+    private void TrimWaiting(CommunicationProfile profile)
+    {
+        if (waiting.Count <= Math.Min(MaxPendingNotices, MaxPendingAsks)) return;
+
+        foreach (var lane in waiting.Where(p => !IsAsk(p.Value.Envelope)).ToArray()
+            .GroupBy(p => IsBreakthrough(profile, p.Key.Category)))
+        {
+            foreach (var excess in lane.OrderByDescending(p => p.Value.HasDeliveredState)
+                .ThenBy(p => CategoryPriority(p.Value.Envelope)).ThenBy(p => p.Value.Sequence).Skip(MaxPendingNotices))
+                waiting.Remove(excess.Key);
+        }
+
+        foreach (var excess in waiting.Where(p => IsAsk(p.Value.Envelope)).OrderByDescending(p => p.Value.Sequence)
+            .Skip(MaxPendingAsks).ToArray())
+        {
+            waiting.Remove(excess.Key);
+            if (IsBreakthrough(profile, excess.Key.Category)) overflowedBreakthroughAsks++;
+            else overflowedOrdinaryAsks++;
+        }
+    }
+
+    private int Summarize(List<(string Type, string Id, string Category)> limited, DateTimeOffset now,
+        ref DateTimeOffset nextSummary, ref int overflowedAsks, bool includeOverflow)
     {
         if (now < nextSummary) return 0;
         int count = limited.Count(waiting.ContainsKey);
+        if (includeOverflow)
+        {
+            count += overflowedAsks;
+            overflowedAsks = 0;
+        }
         if (count > 0) nextSummary = now + RemoteNoticeRate.Window;
         return count;
     }
@@ -189,7 +211,7 @@ internal sealed class RemoteNoticeRate
     }
 
     internal DateTimeOffset? Admit(string person, (string Type, string Id, string Category) subject, (string Key, string Id) occurrence,
-        bool breakthrough, DateTimeOffset now, out bool rateLimited)
+        bool breakthrough, bool ask, DateTimeOffset now, out bool rateLimited)
     {
         rateLimited = false;
         lock (people)
@@ -227,10 +249,17 @@ internal sealed class RemoteNoticeRate
                 return inAllowance.Min(notice => notice.Until);
             }
 
-            deliveries.Add(new(subject, occurrence, breakthrough, now + Window));
+            // Even a continuous stream of asks leaves a slot for the person's other notices in this allowance.
+            if (ask && inAllowance.Count(notice => notice.Ask) >= allowance - 1)
+            {
+                rateLimited = true;
+                return inAllowance.Where(notice => notice.Ask).Min(notice => notice.Until);
+            }
+
+            deliveries.Add(new(subject, occurrence, breakthrough, ask, now + Window));
             return null;
         }
     }
 
-    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, (string Key, string Id) Occurrence, bool Breakthrough, DateTimeOffset Until);
+    private sealed record DeliveredNotice((string Type, string Id, string Category) Subject, (string Key, string Id) Occurrence, bool Breakthrough, bool Ask, DateTimeOffset Until);
 }

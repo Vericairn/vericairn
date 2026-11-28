@@ -248,6 +248,92 @@ public sealed class RemoteEventDeliveryTests
         Assert.Equal(new RemoteNotificationBacklog(1, 0), delivery.Summary);
     }
 
+    [Fact]
+    public void FiftyThousandAsksKeepOnlyRecentAsksAndLeaveOtherNoticesDeliverable()
+    {
+        var delivery = new RemoteEventDelivery();
+        var profile = Profile() with { QuietHours = new("UTC", [new(["mon"], "00:00", "08:00")]) };
+        for (int batch = 0; batch < 200; batch++)
+        {
+            EventEnvelope[] asks = Enumerable.Range(batch * 250, 250)
+                .Select(n => Event("ask-" + n, "decision-needed", kind: "ask")).ToArray();
+            Assert.Empty(delivery.Advance(asks, profile, Midnight.AddSeconds(batch), _ => true));
+        }
+
+        EventEnvelope incident = Event("incident", "incident");
+        EventEnvelope updated = incident with { Key = "changed-incident", Change = "changed" };
+        EventEnvelope failure = Event("failure", "failed-check");
+        EventEnvelope information = Event("update", "information");
+        Assert.Equal([incident], delivery.Advance([incident], profile, Midnight.AddMinutes(5), _ => true));
+        Assert.Empty(delivery.Advance([updated, failure, information], profile, Midnight.AddSeconds(310), _ => true));
+        Assert.Equal([updated], delivery.Advance([], profile, Midnight.AddMinutes(7), _ => true));
+
+        IReadOnlyList<EventEnvelope> released = delivery.Advance([], profile, Midnight.AddHours(8), _ => true);
+        Assert.Equal(["ask-49488", "ask-49489", "ask-49490", failure.Key, information.Key], released.Select(item => item.Key));
+        Assert.Equal(new RemoteNotificationBacklog(49_488, 0), delivery.Summary);
+
+        int asksDelivered = 3;
+        for (int seconds = 1; delivery.Holding && seconds < 12_000; seconds++)
+        {
+            DateTimeOffset now = Midnight.AddHours(8).AddSeconds(seconds);
+            if (delivery.NextDelivery > now) continue;
+            asksDelivered += delivery.Advance([], profile, now, _ => true).Count;
+        }
+        Assert.Equal(512, asksDelivered);
+        Assert.False(delivery.Holding);
+    }
+
+    [Fact]
+    public void AFullOrdinaryQueueCannotTrimAnAskOrAWaitingBreakthrough()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] ordinary = Enumerable.Range(0, 600).Select(n => Event("blocked-" + n, "blocked")).ToArray();
+        EventEnvelope[] incidents = Enumerable.Range(0, 60).Select(n => Event("incident-" + n, "incident")).ToArray();
+        Assert.Equal(72, delivery.Advance([.. ordinary, .. incidents], profile, Midnight, _ => true).Count);
+
+        EventEnvelope ask = Event("ask", "decision-needed", kind: "ask");
+        EventEnvelope breakthrough = Event("new-incident", "incident");
+        EventEnvelope latest = incidents[0] with { Key = "latest-incident", Change = "changed" };
+        Assert.Empty(delivery.Advance([ask, breakthrough, latest], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(new RemoteNotificationBacklog(0, 1), delivery.Summary);
+
+        IReadOnlyList<EventEnvelope> delivered = delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true);
+        Assert.Equal([latest, breakthrough, ask], delivered.Take(3));
+    }
+
+    [Fact]
+    public void ContinuousAsksLeaveRoomForOtherOrdinaryNotices()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] asks = Enumerable.Range(0, 20).Select(n => Event("ask-" + n, "decision-needed", kind: "ask")).ToArray();
+        for (int second = 0; second < 5; second++)
+            delivery.Advance(second == 0 ? asks : [], profile, Midnight.AddSeconds(second), _ => true);
+
+        EventEnvelope blocked = Event("blocked", "blocked");
+        Assert.Equal([blocked], delivery.Advance([blocked], profile, Midnight.AddSeconds(5), _ => true));
+    }
+
+    [Fact]
+    public void AnAskSurvivesAFullQueueOfOtherDecisionNeededNotices()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] notices = Enumerable.Range(0, 600)
+            .Select(n => Event("decision-" + n, "decision-needed")).ToArray();
+        EventEnvelope ask = Event("ask", "decision-needed", kind: "ask");
+        delivery.Advance(notices, profile, Midnight, _ => true);
+        Assert.Empty(delivery.Advance([ask], profile, Midnight.AddSeconds(1), _ => true));
+
+        var delivered = new List<EventEnvelope>();
+        for (int minute = 2; delivery.Holding && minute < 100; minute += 2)
+            delivered.AddRange(delivery.Advance([], profile, Midnight.AddMinutes(minute), _ => true));
+
+        Assert.Contains(ask, delivered);
+        Assert.Equal(513, delivered.Count);
+    }
+
     private static CommunicationProfile Profile() => CommunicationResolution.Resolve("person", null, []);
 
     private static EventEnvelope Event(string key, string category, string? subject = null, string kind = "attention") =>
