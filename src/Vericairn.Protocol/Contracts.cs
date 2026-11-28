@@ -899,7 +899,11 @@ public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string
 /// <param name="Settlement">The exact operation revision pin.</param>
 /// <param name="ObservedAt">The time in the retained record's observation.</param>
 /// <param name="Observation">The settlement's recorded observation.</param>
-public sealed record RunReconcileItem(string Run, string Status, string Settlement, string? ObservedAt, string? Observation);
+public sealed record RunReconcileItem(string Run, string Status, string Settlement, string? ObservedAt, string? Observation)
+{
+    /// <summary>The supervising principal that recorded the exit observation.</summary>
+    public string? ObservedBy { get; init; }
+}
 
 /// <summary>The preview or batch reconciliation result.</summary>
 /// <param name="By">The principal selected.</param>

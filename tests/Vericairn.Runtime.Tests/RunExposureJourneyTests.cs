@@ -316,6 +316,7 @@ public sealed class RunExposureJourneyTests
             listed => listed.GetString() == device);
         Assert.Equal(settled.Intent.Reference, ExitReceipt(run, settled));
         Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).IsOpenReadingRun(response.Run));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
     }
 
     [Theory]
@@ -388,7 +389,7 @@ public sealed class RunExposureJourneyTests
     public void BatchReconciliationChecksPresenceOnceAndRefusesAListedDevice()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
-        (string dispatcher, _) = Dispatcher(run);
+        string dispatcher = UnlistedDispatcher(run);
         var listedStore = new RecordingCustody(Path.Combine(run.Scratch, "listed-device"));
         var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
         string listed = AddReconciliationDevice(run, listedStore);
@@ -413,6 +414,7 @@ public sealed class RunExposureJourneyTests
             Assert.All(preview.Runs, item =>
             {
                 Assert.NotNull(item.ObservedAt);
+                Assert.Equal(dispatcher, item.ObservedBy);
                 Assert.Contains("exited with code 0", item.Observation, StringComparison.Ordinal);
             });
             Assert.Null(preview.Written);
@@ -439,6 +441,64 @@ public sealed class RunExposureJourneyTests
             Assert.Empty(run.Service.RunReconcile(new()).Runs);
         }
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
+    public void AClaimedCancellationOfANeverDispatchedRunHasNoExitReceiptAndDoesNotEnterTheBatch()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        var externalStore = new RecordingCustody(Path.Combine(run.Scratch, "external-device"));
+        AddReconciliationDevice(run, externalStore);
+        AllowLocalEngineering(run, run.Estate.BuilderId);
+        RemoveOperatorKey(run);
+        var admission = RunAdmissionServiceTests.Admission(run, new object());
+        var admitted = RunAdmissionServiceTests.Prepare(run, admission);
+        RecordEnvelope intent = run.Service.Session.Load().ById[admitted.Intent.Id];
+
+        Assert.True(admission.Origins(run.Service.Session.Load()).IsOpenReadingRun(intent.Id));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+        JsonObject body = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+        body["status"] = "canceled";
+        body["observed"] = new JsonObject
+        {
+            ["summary"] = "The harness exited after cancellation.",
+            ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+        };
+        RecordWritten claimed = RunEstate.Ok(run.Service.NewRecord(new("operation", run.Estate.BuilderId,
+            JsonSerializer.SerializeToElement(body), Subject(intent.Subject!), intent.Id)));
+        EstateModel model = run.Service.Session.Load();
+        RecordEnvelope terminal = model.ById[claimed.Id];
+        Assert.Equal(run.Estate.BuilderId, terminal.By);
+        Assert.Null(ExitReceipt(run, AgentRuns.Find(model, intent.Id)!));
+        Assert.Empty(run.Service.RunReconcile(new()).Runs);
+
+        run.Service.KeyStores = [externalStore];
+        RunEstate.Ok(WriteReconciliation(run, terminal.Reference.ToString()));
+        Assert.True(admission.Origins(run.Service.Session.Load()).IsOpenReadingRun(intent.Id));
+    }
+
+    private static WriteOutcome WriteReconciliation(RunEstate run, string settlement) =>
+        run.Service.NewRecord(new("observation", run.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+        {
+            kind = "run-reconciliation",
+            asOf = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+            summary = "Confirmed the retained exit.",
+            facts = new { settlements = new[] { settlement } },
+            limitations = Array.Empty<string>(),
+        }), Subject(run.Service.Session.Load().CurrentEstate!.Reference)));
+
+    private static string Subject(RecordReference reference) => $"{reference.Type}:{reference.Id}:{reference.Hash}";
+
+    // The fixture represents a supervisor key held outside the inventory under test.
+    private static string UnlistedDispatcher(RunEstate run)
+    {
+        (string dispatcher, string device) = Dispatcher(run);
+        string custody = Path.Combine(run.Scratch, "worker-custody");
+        string keys = Path.Combine(custody, "keys");
+        Directory.CreateDirectory(keys);
+        File.Move(Path.Combine(VericairnHome.Path(), "keys", device + ".p8"), Path.Combine(keys, device + ".p8"));
+        run.Service.KeyStores = [new FileKeyStore(VericairnHome.Path()), new FileKeyStore(custody)];
+        return dispatcher;
     }
 
     private static RecordReference? ExitReceipt(RunEstate run, AgentRuns.Run settled) =>

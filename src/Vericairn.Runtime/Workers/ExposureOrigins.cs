@@ -23,8 +23,11 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal Func<RecordEnvelope, IReadOnlyList<RecordReference>>? SettlementsSeenAtWrite { get; init; }
 
     private sealed record Interval(AgentRuns.Run Run, RecordEnvelope? Settlement, HashSet<string> Devices, string? RunDevice,
-        bool Legacy, bool Holds, bool Reads, bool ConfinedCustody)
+        bool Legacy, bool Holds, bool Reads, bool ConfinedCustody, bool HasWorkerSettlement)
     {
+        internal RecordEnvelope? Settlement { get; set; } = Settlement;
+        internal bool OpenForReconciliation => Settlement is null && !ConfinedCustody && (Reads || Legacy);
+
         internal bool AppliesTo(string author, HashSet<string> signers) => signers.Count > 0
             && (Legacy || signers.Overlaps(Devices) || Run.Principal == author && RunDevice is not null && signers.Contains(RunDevice));
     }
@@ -35,8 +38,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         interval.Run.Id == run && interval.Settlement is null && (interval.Reads || interval.Legacy));
 
     internal IEnumerable<AgentRuns.Run> SettledReadingRuns() => intervals
-        .Where(interval => interval.Settlement is null && !interval.ConfinedCustody && (interval.Reads || interval.Legacy)
-            && !interval.Run.InFlight && Child(interval.Run.Latest.Body, "observed").ValueKind == JsonValueKind.Object)
+        .Where(interval => interval.OpenForReconciliation && interval.HasWorkerSettlement)
         .Select(interval => interval.Run);
 
     internal bool ListsDevice(string run, string device) =>
@@ -46,14 +48,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         Func<RecordEnvelope, string?>? reportedPresence)
     {
         var qualifications = new Dictionary<(string?, string?), (bool Unverified, bool KeyCustody)>();
-        var reconciliations = model.OfType("observation")
-            .Where(record => EstateModel.BodyString(record, "kind") == ObservationType.RunReconciliation
-                && record is { Subject.Type: "estate", Supersedes: null } && model.Counts(record)
-                && SignatureChecks.IsAuthentic(model, record) && SignedWithHumanPresence(model, record, reportedPresence))
-            .SelectMany(record => Items(Child(Child(record.Body, "facts"), "settlements"))
-                .Where(pin => pin.ValueKind == JsonValueKind.String).Select(pin => (Pin: pin.GetString()!, Record: record)))
-            .ToLookup(item => item.Pin, item => item.Record, StringComparer.Ordinal);
-        return AgentRuns.All(model).Select(run =>
+        Interval[] intervals = AgentRuns.All(model).Select(run =>
         {
             JsonElement execution = Child(run.Intent.Body, "execution");
             JsonElement exposure = Child(execution, "exposure");
@@ -75,37 +70,59 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             HashSet<string> listed = Items(devices).Where(device => device.ValueKind == JsonValueKind.String)
                 .Select(device => Identity(model, device.GetString()!)).ToHashSet(StringComparer.Ordinal);
             string? runDevice = Text(exposure, "runDevice");
-            RecordEnvelope? settlement = run.Revisions.FirstOrDefault(revision => Closes(model, run, revision, listed, keyCustody, runDevice, supervisedExit, reportedPresence));
-            if (settlement is null && !keyCustody)
-                settlement = run.Revisions.Where(revision =>
-                        EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled"
-                        && Child(revision.Body, "observed").ValueKind == JsonValueKind.Object)
-                    .SelectMany(revision => reconciliations[revision.Reference.ToString()])
-                    .FirstOrDefault(record => record.By != run.Principal
-                        && record.Signatures.All(signature => !listed.Contains(Identity(model, signature.Device))));
+            bool workerSettled = WorkerSettlement(model, run, run.Latest, listed, runDevice, supervisedExit);
+            RecordEnvelope? settlement = keyCustody && workerSettled ? run.Latest
+                : run.Revisions.FirstOrDefault(revision => HumanReconciliation(model, run, revision, listed, reportedPresence));
             return new Interval(run, settlement, listed, runDevice,
                 exposure.ValueKind != JsonValueKind.Object || unverified && devices.ValueKind != JsonValueKind.Array,
-                unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"), keyCustody);
+                unverified || Counted(exposure, "holds"), unverified || Counted(exposure, "reads"), keyCustody, workerSettled);
         }).ToArray();
+
+        ApplyBatchReconciliations(model, intervals, reportedPresence);
+        return intervals;
     }
 
-    private static bool Closes(EstateModel model, AgentRuns.Run run, RecordEnvelope revision, HashSet<string> listed, bool keyCustody, string? runDevice,
-        Func<RecordEnvelope, RecordReference?>? supervisedExit, Func<RecordEnvelope, string?>? reportedPresence)
+    private static void ApplyBatchReconciliations(EstateModel model, Interval[] intervals, Func<RecordEnvelope, string?>? reportedPresence)
     {
-        if (EstateModel.BodyString(revision, "status") is not ("observed-success" or "known-failure" or "canceled")
-            || revision.Signatures.Count == 0) return false;
+        var batches = intervals.Where(interval => interval.OpenForReconciliation && interval.HasWorkerSettlement)
+            .ToDictionary(interval => interval.Run.Latest.Reference.ToString(), StringComparer.Ordinal);
+        if (batches.Count == 0) return;
+
+        foreach (RecordEnvelope record in model.OfType("observation")
+            .Where(record => EstateModel.BodyString(record, "kind") == ObservationType.RunReconciliation
+                && record is { Subject.Type: "estate", Supersedes: null } && model.Counts(record)
+                && SignatureChecks.IsAuthentic(model, record) && SignedWithHumanPresence(model, record, reportedPresence)))
+        {
+            foreach (JsonElement pin in Items(Child(Child(record.Body, "facts"), "settlements")))
+                if (pin.ValueKind == JsonValueKind.String && batches.TryGetValue(pin.GetString()!, out Interval? interval)
+                    && interval.Settlement is null && record.By != interval.Run.Principal
+                    && record.Signatures.All(signature => !interval.Devices.Contains(Identity(model, signature.Device))))
+                    interval.Settlement = record;
+        }
+    }
+
+    private static bool WorkerSettlement(EstateModel model, AgentRuns.Run run, RecordEnvelope revision, HashSet<string> listed,
+        string? runDevice, Func<RecordEnvelope, RecordReference?>? supervisedExit)
+    {
+        if (!Terminal(revision) || Child(revision.Body, "observed").ValueKind != JsonValueKind.Object
+            || revision.By != run.Intent.By || revision.Signatures.Count == 0 || supervisedExit?.Invoke(revision) != run.Intent.Reference)
+            return false;
 
         HashSet<string> signers = revision.Signatures.Select(signature => Identity(model, signature.Device)).ToHashSet(StringComparer.Ordinal);
-        if (signers.Overlaps(listed)) return false;
-        // A supervisor and the agent can share a principal. Only the protected intent key can witness the exit.
-        bool worker = keyCustody && revision.By == run.Intent.By && supervisedExit?.Invoke(revision) == run.Intent.Reference
-            && (runDevice is null || !signers.Contains(Identity(model, runDevice)))
-            && signers.SetEquals(run.Intent.Signatures.Select(signature => Identity(model, signature.Device)));
-        return worker
-            ? SignatureChecks.IsAuthentic(model, revision)
-            : revision.By != run.Principal && !string.IsNullOrWhiteSpace(EstateModel.BodyString(revision, "reconciliation"))
-                && SignatureChecks.IsAuthentic(model, revision) && SignedWithHumanPresence(model, revision, reportedPresence);
+        // A supervisor and the agent can share a principal. Only the intent's distinct, unlisted signing device can witness exit.
+        return !signers.Overlaps(listed) && (runDevice is null || !signers.Contains(Identity(model, runDevice)))
+            && signers.SetEquals(run.Intent.Signatures.Select(signature => Identity(model, signature.Device)))
+            && SignatureChecks.IsAuthentic(model, revision);
     }
+
+    private static bool HumanReconciliation(EstateModel model, AgentRuns.Run run, RecordEnvelope revision, HashSet<string> listed,
+        Func<RecordEnvelope, string?>? reportedPresence) => Terminal(revision) && revision.By != run.Principal
+        && !string.IsNullOrWhiteSpace(EstateModel.BodyString(revision, "reconciliation"))
+        && revision.Signatures.All(signature => !listed.Contains(Identity(model, signature.Device)))
+        && SignatureChecks.IsAuthentic(model, revision) && SignedWithHumanPresence(model, revision, reportedPresence);
+
+    private static bool Terminal(RecordEnvelope revision) =>
+        EstateModel.BodyString(revision, "status") is "observed-success" or "known-failure" or "canceled";
 
     private readonly Dictionary<RecordEnvelope, long?> stamps = new();
 

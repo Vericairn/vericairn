@@ -103,6 +103,6 @@ public sealed partial class EstateService
         {
             JsonElement observed = RunExposure.Child(run.Latest.Body, "observed");
             return new RunReconcileItem(run.Id, run.Status, run.Latest.Reference.ToString(),
-                RunExposure.Text(observed, "at"), RunExposure.Text(observed, "summary"));
+                RunExposure.Text(observed, "at"), RunExposure.Text(observed, "summary")) { ObservedBy = run.Latest.By };
         })];
 }
