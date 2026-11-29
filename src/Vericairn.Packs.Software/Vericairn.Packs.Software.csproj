@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Companions/*.cs" LogicalName="companion-source/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../Vericairn.Runtime/Portability/ExportZip.cs" LogicalName="companion-source/ExportZip.cs" />
     <ProjectReference Include="../Vericairn.Runtime/Vericairn.Runtime.csproj" />
     <ProjectReference Include="../Vericairn.Records/Vericairn.Records.csproj" />
   </ItemGroup>

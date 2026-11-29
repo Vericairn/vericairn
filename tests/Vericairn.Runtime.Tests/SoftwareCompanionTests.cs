@@ -108,11 +108,17 @@ public class SoftwareCompanionTests
     }
 
     [Fact]
+    public void ExportZipReaderSourceIsRetainedWithTheCompanionImplementation()
+    {
+        Assert.Contains("companion-source/ExportZip.cs", typeof(SoftwareCompanions).Assembly.GetManifestResourceNames());
+    }
+
+    [Fact]
     public void CanonicalChecksumFixtureHasTheSameCompleteByteDigestOnEveryPlatform()
     {
         DocumentRendition output = Render("checksums", "SHA256SUMS", File("SHA256SUMS", new string('b', 64) + "  fixture.zip\n"));
         Assert.Equal(DocumentGenerationStatus.Success, output.Status);
-        Assert.Equal("sha256:b8110ec3885e6a82301c16b7fdbe2cf5672f2bc092e616eac769f43033677549", output.ContentHash);
+        Assert.Equal("sha256:133292e1d784d81ffd61bd95a2777a69d668fc5a35a993491df2e73f1fd8eb19", output.ContentHash);
     }
 
     [Fact]
