@@ -75,7 +75,16 @@ public class FlowDecisionRoutingTests
                 break;
         }
 
-        WriteOutcome written = run.Service.Result(request);
+        WriteOutcome written;
+        try
+        {
+            written = run.Service.Result(request);
+        }
+        finally
+        {
+            // Disposal reloads the estate to remove the fixture's device keys.
+            if (linkTarget == "outside-at-admission") File.Delete(link);
+        }
         Assert.False(written.Ok, "The invalid decision was stored.");
         Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
         if (expected == "refused")
