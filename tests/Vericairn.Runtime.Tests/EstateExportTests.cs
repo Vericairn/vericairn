@@ -271,11 +271,16 @@ public sealed class EstateExportTests : IDisposable
         Assert.Equal(1, opens);
     }
 
-    [Fact]
-    public void BytesChangedInTheOpenedArchiveAreNeverWritten()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BytesChangedInTheOpenedArchiveLeaveOnlyEarlierFiles(bool earlierFile)
     {
         string content = new('a', 64);
-        string archive = WriteExport([("docs/probe.md", content)]);
+        (string Path, string Content)[] members = earlierFile
+            ? [("docs/first.md", "verified first"), ("docs/probe.md", content), ("docs/last.md", "verified last")]
+            : [("docs/probe.md", content), ("docs/last.md", "verified last")];
+        string archive = WriteExport(members);
         byte[] bytes = File.ReadAllBytes(archive);
         int offset = bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(content));
         Assert.True(offset >= 0);
@@ -293,8 +298,19 @@ public sealed class EstateExportTests : IDisposable
             }), ZipArchiveMode.Read)));
 
         Assert.True(changed);
-        Assert.Contains("inventory", exception.Message, StringComparison.Ordinal);
-        Assert.Empty(Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories));
+        Assert.Contains("'docs/probe.md' no longer matches the inventory.", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("The destination, any directories created for this restore, and any files already restored remain.", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Retry with a fresh export into an empty directory.", exception.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(destination, "docs", "probe.md")));
+        Assert.False(File.Exists(Path.Combine(destination, "docs", "last.md")));
+        if (earlierFile)
+        {
+            Assert.Equal("verified first", File.ReadAllText(Path.Combine(destination, "docs", "first.md")));
+        }
+        else
+        {
+            Assert.Empty(Directory.EnumerateFileSystemEntries(destination));
+        }
     }
 
     [Fact]

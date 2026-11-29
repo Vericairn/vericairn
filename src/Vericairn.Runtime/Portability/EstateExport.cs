@@ -340,7 +340,7 @@ public static class EstateExport
 
     /// <summary>
     /// Restores a verified export into an empty directory as a repository-synced estate (its records as files),
-    /// whatever the source profile was. Nothing is restored unless every byte verifies. Returns the summary.
+    /// whatever the source profile was. All entries must verify before extraction starts. Returns the summary.
     /// </summary>
     public static ExportSummary Restore(string zipPath, string destination) => Restore(zipPath, destination, ZipFile.OpenRead);
 
@@ -434,7 +434,9 @@ public static class EstateExport
                 // The open archive fixes its identity, but a writer holding that same file can still change its bytes.
                 if (ExportZip.ReadEntry(member.Entry) is not { } bytes || bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
                 {
-                    throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory.");
+                    throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory. "
+                        + "The destination, any directories created for this restore, and any files already restored remain. "
+                        + "Retry with a fresh export into an empty directory.");
                 }
 
                 if (relative == EstateLayout.ManifestPath) bytes = AsRepositorySynced(bytes);
