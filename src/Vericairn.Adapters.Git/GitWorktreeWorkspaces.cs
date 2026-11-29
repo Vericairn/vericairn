@@ -384,7 +384,8 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
 
     private static string? CloneHead(string clone, string branch) => Git(clone, out string head, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch) == 0 ? head.Trim() : null;
 
-    private static string Registration(string common, string branch) => Path.Combine(VericairnHome.Path(), "workspaces",
+    // Resolve the configured home once. The catalogue and its entries must remain unredirected beneath it.
+    private static string Registration(string common, string branch) => Path.Combine(CanonicalRoot(VericairnHome.Path()), "workspaces",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((OperatingSystem.IsLinux() ? common : common.ToUpperInvariant()) + "\n" + branch))) + ".json");
 
     private static string? ReadRegistration(string registration) =>

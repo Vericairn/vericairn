@@ -105,6 +105,8 @@
 > verified, including in ignored directories. Correct the setup command if it creates them. Ordinary
 > file links may point outside the workspace. Choose a readable workspace ancestry without instruction
 > files, up through the Vericairn home or to the filesystem root when the workspace is outside that home.
+> The configured Vericairn home and temporary directory may be reached through symbolic links.
+> Workspace catalogue and Git metadata reads still refuse links below the resolved directories.
 >
 > Once the upgrade request is settled, the addressed operator can run
 > `vericairn operator done <request-revision> --by <operator>` on the runtime with the local review
