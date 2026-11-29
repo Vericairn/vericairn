@@ -1179,18 +1179,19 @@ that pin or trustworthy write order treat the two records as possibly overlappin
 
 From a paired CLI connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as
 the paired principal. A CLI connection's device has declared presence and cannot sign a reconciliation batch.
-On the runtime's machine, run `vericairn run reconcile --settled` with an admitted device that verifies presence,
+On the runtime's Mac with the Secure Enclave helper, run `vericairn run reconcile --settled` with an admitted device that verifies presence,
 created there without pairing using `vericairn devices create` after the runs started and unlisted by every open unconfined run.
 For the SDK, authenticate as a paired request device for the same person and sign with that locally enrolled
 presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can
-sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. Reading runs stay open
-until a batch is signed or the runs are reconciled individually.
+sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. On Linux and Windows,
+`vericairn devices create` cannot create a presence device. Batch and individual reconciliation there wait for
+that pairing. Reading runs stay open until a batch is signed or the runs are reconciled individually.
 
 To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
 Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
 paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an
-admitted presence device created on the runtime's machine with `vericairn devices create` after the runs started.
-Every open unconfined run must leave that device unlisted.
+admitted presence device created on the runtime's Mac with the Secure Enclave helper after the runs started.
+Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
 
 The three-platform run for RUN-06 scope line 7 remains with the merge queue.
 

@@ -139,7 +139,10 @@ public sealed partial class EstateService
     }
 
     private static Problem ReconciliationDeviceProblem() => new("run.reconcile-device",
-        "Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. Nothing was written.", []);
+        "Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. "
+        + "The local command and SDK signing with a locally created presence device require a Mac with the Secure Enclave helper. "
+        + "On Linux and Windows, devices create cannot create a presence device. "
+        + "Batch and individual reconciliation there require REMOTE-13 to pair a verified Android phone. Nothing was written.", []);
 
     private StoreSigner? ReconciliationSigner(EstateModel model, RecordDraft draft, ExposureOrigins origins)
     {
