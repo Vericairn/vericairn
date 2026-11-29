@@ -347,15 +347,33 @@ record for the same person describing custody and presence.
 | Where | Request key | Presence key |
 | --- | --- | --- |
 | iPhone or iPad | `ios-secure-enclave`, presence `none`. The key stays on its device and is available while it is unlocked. | `ios-secure-enclave`, presence `declared`. Remote configures Face ID, Touch ID or the device passcode for every signature. The runtime cannot verify those access controls. |
-| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. The hardware requires an authentication token for each signature. |
+| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. New enrollments require an approved Remote signer and an OS security patch no older than 12 months. The development signer adds `developmentBuild: true`. The hardware requires an authentication token for each signature. |
 | Android 8 to 10 | As above. | None: per-use authentication with the device credential needs Android 11, so the phone signs no decision. |
 | iOS simulator | `file-owner-only`, presence `none`: the simulator has no Secure Enclave, so the key is an owner-only file in the app's storage. | None: an owner-only file cannot require presence, so a simulator build claims none and signs no decision. |
 
 The request key signs requests and connection certificates without prompting. Starting in 0.9.5 (REMOTE-12), the runtime
 verifies Android presence keys during pairing. It validates the certificate chain with Google's pinned attestation root keys
 and certificate status list. It matches the leaf public key and the exchange's fresh challenge, and checks for hardware-backed
-per-use authentication, a locked bootloader and verified boot. It checks the `com.vericairn.remote` package name, requires
-the package's signer digests and checks the OS version and patch dates reported by the platform.
+per-use authentication, a locked bootloader and verified boot. It checks the `com.vericairn.remote` package name and
+the OS version and patch metadata reported by the platform.
+
+From 0.9.5 (FIX-183), every signing certificate in the Android attestation for a new presence key must match one of
+two SHA-256 fingerprints shipped by the runtime.
+
+- Vericairn Remote release certificate, `sha256:e9c29327ae070e48dc78ff5708c8abf51745365cc462e676596c66f4f2a3af9a`
+- Approved Android debug certificate, `sha256:c945e31c969021d7843298af7db187719760a66704431ad387d0344b3a2c2155`
+
+A release changes the allowlist by updating these public certificate fingerprints in the Android attestation application
+policy and shipping the updated runtime. Use an updated Remote client for new development enrollments so it can sign the
+device record with `developmentBuild: true`. The same mark is in the admission evidence and is shown in status,
+`vericairn devices list` and Remote. [Android attestation application policy](../src/Vericairn.Records/Authoring/AndroidAttestationApplication.cs)
+
+At enrollment, the OS patch must be at least as recent as the UTC date 12 calendar months before the runtime's
+current date. The attestation reports a month (`YYYYMM`), so the runtime uses the first day of that month.
+`pairing.attestation-signer` identifies an unapproved certificate, and `pairing.attestation-patch` reports an
+older OS patch and names the phone's patch month. Earlier verified enrollments keep their status under the existing
+evidence and revocation checks.
+
 A failed check refuses the pairing. The estate keeps the verification method on the device record and typed evidence,
 including the certificate chain, in the administrator's signed admission. The runtime rechecks that evidence and revocation
 status when it lists devices and before a different device signs a prepared record. If the runtime cannot obtain a fresh
