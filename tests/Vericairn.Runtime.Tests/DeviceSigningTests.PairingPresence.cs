@@ -190,6 +190,17 @@ public sealed partial class DeviceSigningTests
         Assert.Null(row.DevelopmentBuild);
     }
 
+    [Fact]
+    public void StatusTextListsTheAndroidPresenceKeyEnrolledWithTheDevelopmentSigningKey()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        RecordEnvelope device = AddSignedAndroidEnrollment(estate, service, SyntheticAndroidAttestation.DevelopmentDigest, marked: true);
+
+        Assert.Contains($"\nAndroid presence devices enrolled with the development signing key\n  {device.Id}  Test phone\n",
+            service.Status().Text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(SyntheticAndroidAttestation.DevelopmentDigest, true)]
     [InlineData(SyntheticAndroidAttestation.ReleaseDigest, false)]
