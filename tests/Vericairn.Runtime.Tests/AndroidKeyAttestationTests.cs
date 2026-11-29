@@ -5,6 +5,7 @@ using System.Buffers.Text;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Vericairn.Records.Authoring;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -33,7 +34,7 @@ public sealed class AndroidKeyAttestationTests
         using var authority = new SyntheticAndroidAttestation();
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         byte[] nonce = RandomNumberGenerator.GetBytes(32);
-        IReadOnlyList<string> certificates = authority.Issue(key.ExportSubjectPublicKeyInfo(), nonce, policy);
+        IReadOnlyList<string> certificates = authority.Issue(key.ExportSubjectPublicKeyInfo(), nonce, policy, osPatch: 202411);
         using X509Certificate2 leaf = X509CertificateLoader.LoadCertificate(Base64Url.DecodeFromChars(certificates[0]));
         byte[] description = leaf.Extensions[AndroidKeyAttestation.KeyDescriptionOid]!.RawData;
         Assert.Null(AndroidKeyAttestation.ReadEvidence(certificates, leaf, description, nonce, Base64Url.EncodeToString(nonce)));
@@ -48,7 +49,7 @@ public sealed class AndroidKeyAttestationTests
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         byte[] nonce = RandomNumberGenerator.GetBytes(32);
         string challenge = Base64Url.EncodeToString(nonce);
-        IReadOnlyList<string> certificates = authority.Issue(key.ExportSubjectPublicKeyInfo(), nonce, policy);
+        IReadOnlyList<string> certificates = authority.Issue(key.ExportSubjectPublicKeyInfo(), nonce, policy, osPatch: 202411);
         using X509Certificate2 leaf = X509CertificateLoader.LoadCertificate(Base64Url.DecodeFromChars(certificates[0]));
         byte[] description = leaf.Extensions[AndroidKeyAttestation.KeyDescriptionOid]!.RawData;
 
@@ -65,11 +66,55 @@ public sealed class AndroidKeyAttestationTests
         Assert.Equal("verified", evidence.VerifiedBootState);
         Assert.Equal("com.vericairn.remote", evidence.PackageName);
         Assert.Equal(1, evidence.PackageVersion);
-        Assert.Equal("sha256:" + Convert.ToHexStringLower(SHA256.HashData("fixture app signer"u8)), Assert.Single(evidence.SigningDigests));
+        Assert.Equal("sha256:" + SyntheticAndroidAttestation.ReleaseDigest.ToLowerInvariant(), Assert.Single(evidence.SigningDigests));
         Assert.Equal(140000, evidence.OsVersion);
         Assert.Equal(202411, evidence.OsPatchLevel);
         Assert.Equal(20241105, evidence.VendorPatchLevel);
         Assert.Equal(20241105, evidence.BootPatchLevel);
+    }
+
+    [Theory]
+    [InlineData(SyntheticAndroidAttestation.ReleaseDigest, false)]
+    [InlineData(SyntheticAndroidAttestation.DevelopmentDigest, true)]
+    public void ApprovedSignersAreAdmittedAndOnlyDevelopmentIsMarked(string digest, bool expectedDevelopment)
+    {
+        var (certificates, evidence) = ReadEnrollment([Convert.FromHexString(digest)], 202901);
+        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out bool developmentBuild));
+        Assert.Equal(expectedDevelopment, developmentBuild);
+        Assert.Equal(expectedDevelopment, AndroidAttestationApplication.HasSigner(certificates, AndroidAttestationApplication.DevelopmentSignerSha256));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AllSignersMustBeApproved(bool includeApprovedSigner)
+    {
+        byte[] unknown = SHA256.HashData("fixture unapproved signer"u8);
+        byte[][] signers = includeApprovedSigner ? [Convert.FromHexString(SyntheticAndroidAttestation.ReleaseDigest), unknown] : [unknown];
+        var (_, evidence) = ReadEnrollment(signers, 202901);
+        Assert.Equal("pairing.attestation-signer", AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out _)?.Code);
+    }
+
+    [Fact]
+    public void EnrollmentAcceptsThePatchAtTwelveMonthsAndRefusesItOneDayLater()
+    {
+        var (_, evidence) = ReadEnrollment([Convert.FromHexString(SyntheticAndroidAttestation.ReleaseDigest)], 202901);
+        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out _));
+        var refusal = AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt.AddDays(1), out _);
+        Assert.Equal("pairing.attestation-patch", refusal?.Code);
+        Assert.Contains("2029-01", refusal?.Message, StringComparison.Ordinal);
+    }
+
+    private static (IReadOnlyList<string> Certificates, AndroidAttestationEvidence Evidence) ReadEnrollment(byte[][] signers, int patch)
+    {
+        using var authority = new SyntheticAndroidAttestation();
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] nonce = RandomNumberGenerator.GetBytes(32);
+        IReadOnlyList<string> certificates = authority.Issue(key.ExportSubjectPublicKeyInfo(), nonce, signingDigests: signers, osPatch: patch);
+        using X509Certificate2 leaf = X509CertificateLoader.LoadCertificate(Base64Url.DecodeFromChars(certificates[0]));
+        byte[] description = leaf.Extensions[AndroidKeyAttestation.KeyDescriptionOid]!.RawData;
+        var evidence = AndroidKeyAttestation.ReadEvidence(certificates, leaf, description, nonce, Base64Url.EncodeToString(nonce));
+        return (certificates, Assert.IsType<AndroidAttestationEvidence>(evidence));
     }
 
     [Fact]

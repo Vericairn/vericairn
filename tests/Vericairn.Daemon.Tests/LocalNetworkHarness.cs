@@ -127,7 +127,8 @@ internal sealed class LocalNetworkHarness : IAsyncDisposable
     public RuntimeConnection Pair(string principal, string name = "Phone", params string[] profiles) =>
         Connections.Add(Address, Issue(principal, profiles).Code, new PairingOptions(name));
 
-    internal AndroidPresenceKeyStandIn AndroidPresence(string? home = null) => new(home ?? DeviceHome, attestation);
+    internal AndroidPresenceKeyStandIn AndroidPresence(string? home = null, IReadOnlyList<byte[]>? signingDigests = null, int? osPatch = null) =>
+        new(home ?? DeviceHome, attestation, signingDigests, osPatch);
 
     /// <summary>The signer of a paired device, its key held on the second machine.</summary>
     public DeviceRequestSigner Signer(RuntimeConnection connection) => new(DeviceKeys, connection.Device);

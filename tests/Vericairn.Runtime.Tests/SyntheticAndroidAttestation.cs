@@ -13,6 +13,8 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>A fixture authority for test-only Android chains, with no access to platform keys or Google.</summary>
 public sealed class SyntheticAndroidAttestation : IDisposable
 {
+    internal const string ReleaseDigest = "E9C29327AE070E48DC78FF5708C8ABF51745365CC462E676596C66F4F2A3AF9A";
+    internal const string DevelopmentDigest = "C945E31C969021D7843298AF7DB187719760A66704431AD387D0344B3A2C2155";
     private static readonly DateTimeOffset From = new(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset To = new(2044, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private readonly ECDsa issuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -24,8 +26,8 @@ public sealed class SyntheticAndroidAttestation : IDisposable
         root = Root(1);
     }
 
-    internal AndroidKeyAttestation Verifier(Func<IReadOnlySet<string>?>? revocations = null) =>
-        new(new X509Certificate2Collection(root), TimeProvider.System, revocations ?? (() => new HashSet<string>()));
+    internal AndroidKeyAttestation Verifier(Func<IReadOnlySet<string>?>? revocations = null, TimeProvider? clock = null) =>
+        new(new X509Certificate2Collection(root), clock ?? TimeProvider.System, revocations ?? (() => new HashSet<string>()));
 
     /// <summary>Uses this test root and an empty recorded status list for a test runtime.</summary>
     public void UseFor(EstateService service)
@@ -59,14 +61,17 @@ public sealed class SyntheticAndroidAttestation : IDisposable
     }
 
     /// <summary>Issues a synthetic certificate for a fixture public key and challenge.</summary>
-    public IReadOnlyList<string> Issue(byte[] key, byte[] nonce, string policy = "per-use", bool expired = false, bool rootVariant = false)
+    public IReadOnlyList<string> Issue(byte[] key, byte[] nonce, string policy = "per-use", bool expired = false, bool rootVariant = false,
+        IReadOnlyList<byte[]>? signingDigests = null, int? osPatch = null)
     {
         using ECDsa leafKey = ECDsa.Create();
         leafKey.ImportSubjectPublicKeyInfo(key, out _);
         var request = new CertificateRequest("CN=Vericairn Test Android Key", leafKey, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        request.CertificateExtensions.Add(new X509Extension(AndroidKeyAttestation.KeyDescriptionOid, Description(nonce, policy), false));
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        request.CertificateExtensions.Add(new X509Extension(AndroidKeyAttestation.KeyDescriptionOid,
+            Description(nonce, policy, signingDigests ?? [Convert.FromHexString(ReleaseDigest)], osPatch ?? (now.Year * 100 + now.Month)), false));
         using X509Certificate2 leaf = request.Create(root.SubjectName, X509SignatureGenerator.CreateForECDsa(issuer), From, expired ? From.AddDays(1) : To, [2]);
         using X509Certificate2? variant = rootVariant ? Root(3) : null;
         return [Base64Url.EncodeToString(leaf.RawData), Base64Url.EncodeToString((variant ?? root).RawData)];
@@ -86,7 +91,7 @@ public sealed class SyntheticAndroidAttestation : IDisposable
         return request.Create(subject, X509SignatureGenerator.CreateForECDsa(issuer), From, To, [serial]);
     }
 
-    private static byte[] Description(byte[] nonce, string policy)
+    private static byte[] Description(byte[] nonce, string policy, IReadOnlyList<byte[]> signingDigests, int osPatch)
     {
         SecurityLevel level = policy switch
         {
@@ -107,7 +112,7 @@ public sealed class SyntheticAndroidAttestation : IDisposable
             {
                 if (policy == "software-auth") Integer(writer, 504, 3);
                 if (policy == "software-boot") RootOfTrust(writer, policy);
-                if (policy != "missing-app") AttestationApplicationId(writer, policy);
+                if (policy != "missing-app") AttestationApplicationId(writer, policy, signingDigests);
             }
             using (writer.PushSequence())
             {
@@ -120,7 +125,7 @@ public sealed class SyntheticAndroidAttestation : IDisposable
                 Integer(writer, 702, 0);
                 if (policy is not ("missing-boot" or "software-boot")) RootOfTrust(writer, policy);
                 Integer(writer, 705, policy == "old-os" ? 100000 : 140000);
-                if (policy != "missing-patch") Integer(writer, 706, policy == "bad-patch" ? 202413 : 202411);
+                if (policy != "missing-patch") Integer(writer, 706, policy == "bad-patch" ? 202413 : osPatch);
                 if (policy == "device-id")
                 {
                     using (writer.PushSequence(Explicit(713))) writer.WriteOctetString("fixture serial"u8);
@@ -144,7 +149,7 @@ public sealed class SyntheticAndroidAttestation : IDisposable
         }
     }
 
-    private static void AttestationApplicationId(AsnWriter writer, string policy)
+    private static void AttestationApplicationId(AsnWriter writer, string policy, IReadOnlyList<byte[]> signingDigests)
     {
         var embedded = new AsnWriter(AsnEncodingRules.DER);
         using (embedded.PushSequence())
@@ -158,7 +163,8 @@ public sealed class SyntheticAndroidAttestation : IDisposable
             }
             using (embedded.PushSetOf())
             {
-                embedded.WriteOctetString(policy == "bad-app-signer" ? [1, 2, 3] : SHA256.HashData("fixture app signer"u8));
+                if (policy == "bad-app-signer") embedded.WriteOctetString([1, 2, 3]);
+                else foreach (byte[] digest in signingDigests) embedded.WriteOctetString(digest);
             }
         }
         using (writer.PushSequence(Explicit(709))) writer.WriteOctetString(embedded.Encode());

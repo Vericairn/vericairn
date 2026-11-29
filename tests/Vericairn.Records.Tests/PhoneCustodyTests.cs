@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Text;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -41,6 +45,60 @@ public sealed class PhoneCustodyTests : IDisposable
         Assert.Contains(early.Load().Findings, f => f.Code == "body.enum" && f.Location == old.ExpectedPath + "#body.custody");
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AndroidDevelopmentBuildMarkerMatchesTheInitialAdmission(bool markDevice, bool markEvidence)
+    {
+        using var fixture = new HistoryFixture();
+        TestEstate estate = fixture.Estate;
+        RecordEnvelope device = Device(estate, "android", DeviceKeyStores.AndroidKeystoreKind, "required", verified: true, developmentBuild: markDevice);
+        byte[] standIn = [1];
+        var evidence = new AndroidAttestationEvidence([Base64Url.EncodeToString(standIn)], ContentHash.Sha256(standIn), Base64Url.EncodeToString(new byte[32]),
+            "trusted-environment", "trusted-environment", 1, true, "verified", AndroidAttestationEvidence.RemotePackage, 1, [ContentHash.Sha256(standIn)],
+            130000, 202610, null, null);
+        JsonObject attestation = JsonNode.Parse(evidence.ToElement().GetRawText())!.AsObject();
+        if (markEvidence) attestation["developmentBuild"] = true;
+        var body = new JsonObject
+        {
+            ["principal"] = estate.OperatorId,
+            ["status"] = "admitted",
+            ["note"] = "Attested in a fixture for record validation.",
+            [AndroidAttestationEvidence.Field] = attestation,
+        };
+        RecordEnvelope admission = estate.Add("admission", estate.OperatorId, body.ToJsonString(), device.Reference, signer: fixture.OperatorSigner);
+
+        List<Finding> findings = estate.Load().Findings.ToList();
+        if (markDevice == markEvidence)
+            Assert.DoesNotContain(findings, f => f.Severity == Severity.Error && f.Location.StartsWith(admission.ExpectedPath, StringComparison.Ordinal));
+        else
+            Assert.Contains(findings, f => f.Code == "admission.attestation-development-build" && f.Location.StartsWith(admission.ExpectedPath, StringComparison.Ordinal));
+        Assert.DoesNotContain(findings, f => f.Severity == Severity.Error && f.Location.StartsWith(device.ExpectedPath, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnUnattestedAndroidDeviceCannotClaimTheDevelopmentBuildMarker()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope device = Device(estate, "android", DeviceKeyStores.AndroidKeystoreKind, "required", developmentBuild: true);
+
+        Assert.Contains(estate.Load().Findings, f => f.Code == "device.development-build" && f.Location.StartsWith(device.ExpectedPath, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ADeviceRevisionKeepsTheDevelopmentBuildMarkerForTheSameKey()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope device = Device(estate, "android", DeviceKeyStores.AndroidKeystoreKind, "required", verified: true, developmentBuild: true);
+        JsonObject body = JsonNode.Parse(device.Body.GetRawText())!.AsObject();
+        body["name"] = "Renamed phone";
+        body.Remove("developmentBuild");
+        RecordEnvelope rename = estate.Add("device", estate.OperatorId, body.ToJsonString(), supersedes: device.Id, signer: new StoreSigner(new FileKeyStore(home), device.Id));
+
+        Assert.Contains(estate.Load().Findings, f => f.Code == "device.development-build" && f.Location.StartsWith(rename.ExpectedPath, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ThePlatformsPointAndDerSignatureBecomeTheDeviceKeyContractsEncodings()
     {
@@ -64,12 +122,15 @@ public sealed class PhoneCustodyTests : IDisposable
 
     public void Dispose() => Directory.Delete(home, recursive: true);
 
-    private RecordEnvelope Device(TestEstate estate, string platform, string custody, string? presence, string? principal = null)
+    private RecordEnvelope Device(TestEstate estate, string platform, string custody, string? presence, string? principal = null,
+        bool verified = false, bool developmentBuild = false)
     {
         var store = new FileKeyStore(home);
         string id = Ulid.NewUlid(estate.Clock.AddSeconds(1)).Value;
         string publicKey = RecordSigning.EncodePublicKey(store.Create(id));
         string extra = presence is null ? "" : $$""","presence":"{{presence}}","purpose":"signing" """;
+        if (verified) extra += ",\"presenceVerification\":\"android-key-attestation\"";
+        if (developmentBuild) extra += ""","developmentBuild":true""";
         string owner = principal ?? estate.OperatorId;
         return estate.Add("device", estate.OperatorId, $$"""{"principal":"{{owner}}","name":"Phone","platform":"{{platform}}","custody":"{{custody}}","algorithm":"ecdsa-p256-sha256","publicKey":"{{publicKey}}","profiles":["local-network"]{{extra}}}""", id: id, signer: new StoreSigner(store, id));
     }

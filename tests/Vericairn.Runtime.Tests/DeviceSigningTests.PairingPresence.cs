@@ -39,8 +39,10 @@ public sealed partial class DeviceSigningTests
         }
     }
 
-    [Fact]
-    public void AndroidRecordsRequiredAndItsMethodOnlyAfterVerification()
+    [Theory]
+    [InlineData(SyntheticAndroidAttestation.ReleaseDigest, false)]
+    [InlineData(SyntheticAndroidAttestation.DevelopmentDigest, true)]
+    public void AndroidRecordsRequiredAndItsMethodOnlyAfterVerification(string signerDigest, bool developmentBuild)
     {
         SyntheticAndroidAttestation.RequireNativeTrust();
         using var estate = new TestEstate(3);
@@ -54,9 +56,11 @@ public sealed partial class DeviceSigningTests
         PairingDevice request = Device(requestKey, "android", DeviceKeyStores.AndroidKeystoreKind, "none");
         PairingDevice second = Device(presenceKey, "android", DeviceKeyStores.AndroidKeystoreKind, "required") with
         {
-            AndroidAttestation = evidence.Issue(presenceKey.ExportSubjectPublicKeyInfo(), Base64Url.DecodeFromChars(plan.RuntimeNonce)),
+            AndroidAttestation = evidence.Issue(presenceKey.ExportSubjectPublicKeyInfo(), Base64Url.DecodeFromChars(plan.RuntimeNonce),
+                signingDigests: [Convert.FromHexString(signerDigest)]),
         };
-        var result = service.PairDevice(plan, Profiles, request, Sign(plan, plan.Record, request, requestKey), authority, "Test pairing.", second, Sign(plan, plan.PresenceRecord!, second, presenceKey));
+        var result = service.PairDevice(plan, Profiles, request, Sign(plan, plan.Record, request, requestKey), authority, "Test pairing.", second,
+            Sign(plan, plan.PresenceRecord!, second, presenceKey, developmentBuild));
         Assert.True(result.Device.Ok, result.Device.Problem?.Message);
         Assert.True(result.PresenceDevice?.Ok, result.PresenceDevice?.Problem?.Message);
         RecordEnvelope record = estate.Load().ById[plan.PresenceRecord!];
@@ -73,7 +77,21 @@ public sealed partial class DeviceSigningTests
         Assert.True(retained.GetProperty("perUse").GetBoolean());
         Assert.True(retained.GetProperty("deviceLocked").GetBoolean());
         Assert.Equal("verified", retained.GetProperty("verifiedBootState").GetString());
-        Assert.Equal("required", Assert.Single(service.Devices(), device => device.Id == record.Id).Presence);
+        Assert.Equal(developmentBuild, record.Body.TryGetProperty("developmentBuild", out JsonElement deviceMark));
+        Assert.Equal(developmentBuild, retained.TryGetProperty("developmentBuild", out JsonElement admissionMark));
+        if (developmentBuild)
+        {
+            Assert.True(deviceMark.GetBoolean());
+            Assert.True(admissionMark.GetBoolean());
+        }
+
+        DeviceRow row = Assert.Single(service.Devices(), device => device.Id == record.Id);
+        Assert.Equal("required", row.Presence);
+        Assert.Equal(developmentBuild ? true : (bool?)null, row.DevelopmentBuild);
+        StatusResponse status = service.Status();
+        Assert.Equal(developmentBuild, status.Json.TryGetProperty("developmentBuildDevices", out JsonElement statusDevices));
+        if (developmentBuild)
+            Assert.Equal(record.Id, Assert.Single(statusDevices.EnumerateArray()).GetProperty("id").GetString());
 
         // Retaining the marker in a revision cannot make the issued evidence stand for another key.
         using ECDsa rotatedKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -129,6 +147,47 @@ public sealed partial class DeviceSigningTests
         using EstateService reopened = EstateService.Open(estate.Root);
         reopened.PairingAttestation = attestation.Verifier(() => revocations);
         Assert.Equal("declared", Assert.Single(reopened.Devices(), row => row.Id == plan.Record).Presence);
+    }
+
+    [Fact]
+    public void ExistingVerifiedAndroidEnrollmentKeepsItsStatusUnderTheNewPolicy()
+    {
+        SyntheticAndroidAttestation.RequireNativeTrust();
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        PairingAuthority authority = Authority(estate, service);
+        using var attestation = new SyntheticAndroidAttestation();
+        service.PairingAttestation = attestation.Verifier();
+        PairingPlan plan = service.PairingPlan(estate.OperatorId);
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] unknown = SHA256.HashData("historical app signer"u8);
+        byte[] nonce = Base64Url.DecodeFromChars(plan.RuntimeNonce);
+        IReadOnlyList<string> certificates = attestation.Issue(key.ExportSubjectPublicKeyInfo(), nonce, signingDigests: [unknown], osPatch: 202401);
+        PairingDevice phone = Device(key, "android", DeviceKeyStores.AndroidKeystoreKind, "required") with { AndroidAttestation = certificates };
+        DateTimeOffset admittedAt = DateTimeOffset.Parse(plan.At, CultureInfo.InvariantCulture).AddSeconds(1);
+        var evidence = attestation.Verifier().Verify(certificates, plan.RuntimeNonce, phone.PublicKey, admittedAt);
+        Assert.NotNull(evidence);
+
+        // Reproduce the exact device and admission records the old enrollment wrote.
+        estate.SetClock(admittedAt.AddSeconds(-2));
+        JsonObject body = DeviceRecords.Body(plan.Principal, phone.Name, phone.Platform, phone.Custody, phone.PublicKey, Profiles, plan.Format, phone.Presence);
+        body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+        RecordEnvelope original = estate.Add("device", estate.OperatorId, body.ToJsonString(), id: plan.Record, signer: new FixtureSigner(plan.Record, key));
+        var admission = new JsonObject
+        {
+            ["principal"] = estate.OperatorId,
+            ["status"] = "admitted",
+            ["note"] = DeviceRecords.PairingAdmissionNote,
+            [AndroidAttestationEvidence.Field] = JsonNode.Parse(evidence.ToElement().GetRawText()),
+        };
+        estate.Add("admission", estate.OperatorId, admission.ToJsonString(), subject: original.Reference,
+            signer: new StoreSigner(DeviceKeyStores.Named("file"), authority.Device));
+
+        using EstateService reopened = EstateService.Open(estate.Root);
+        reopened.PairingAttestation = attestation.Verifier();
+        DeviceRow row = Assert.Single(reopened.Devices(), device => device.Id == original.Id);
+        Assert.Equal("required", row.Presence);
+        Assert.Null(row.DevelopmentBuild);
     }
 
     [Theory]
@@ -237,10 +296,11 @@ public sealed partial class DeviceSigningTests
     private static PairingDevice Device(ECDsa key, string platform, string custody, string presence) =>
         new("Test phone", platform, custody, Base64Url.EncodeToString(key.ExportSubjectPublicKeyInfo()), presence);
 
-    private static string Sign(PairingPlan plan, string record, PairingDevice device, ECDsa key)
+    private static string Sign(PairingPlan plan, string record, PairingDevice device, ECDsa key, bool developmentBuild = false)
     {
         var body = DeviceRecords.Body(plan.Principal, device.Name, device.Platform, device.Custody, device.PublicKey, Profiles, plan.Format, device.Presence);
         if (device.AndroidAttestation is not null) body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+        if (developmentBuild) body["developmentBuild"] = true;
         var draft = DeviceRecords.Draft(plan.Principal, record, DateTimeOffset.Parse(plan.At, CultureInfo.InvariantCulture), plan.Format, body);
         return Base64Url.EncodeToString(key.SignHash(RecordSigning.Digest(DeviceRecords.Hash(draft)), DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
     }

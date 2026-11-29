@@ -60,6 +60,7 @@ public sealed class RuntimeConnections
             Relay = paired.Relay,
             PresenceDevice = paired.PresenceDevice,
             PresenceDevicePublicKey = paired.PresenceDevicePublicKey,
+            PresenceDevelopmentBuild = paired.PresenceDevice is not null && paired.DevelopmentBuild ? true : null,
         };
         Save(connection);
         foreach (RuntimeConnection earlier in List().Where(c => c.Id != connection.Id && c.Estate == connection.Estate && (c.Identity != connection.Identity || c.Principal == connection.Principal)))
@@ -82,7 +83,12 @@ public sealed class RuntimeConnections
         ArgumentNullException.ThrowIfNull(presenceKeys);
         var options = new PairingOptions(name) { KeyStore = presenceKeys, Presence = true, Joining = connection, Timeout = PresencePairingTimeout };
         PairedRuntime paired = await RuntimePairing.PairAsync(connection.Address, code, options, cancellationToken).ConfigureAwait(false);
-        RuntimeConnection updated = (Find(connection.Id) ?? connection) with { PresenceDevice = paired.Device, PresenceDevicePublicKey = paired.DevicePublicKey };
+        RuntimeConnection updated = (Find(connection.Id) ?? connection) with
+        {
+            PresenceDevice = paired.Device,
+            PresenceDevicePublicKey = paired.DevicePublicKey,
+            PresenceDevelopmentBuild = paired.DevelopmentBuild ? true : null,
+        };
         if (File.Exists(PathOf(connection.Id)))
         {
             Save(updated);

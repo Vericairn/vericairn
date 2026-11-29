@@ -30,7 +30,7 @@ public sealed class AdmissionType : IRecordType
         new("status", "admitted|revoked", true, "admitted, or revoked by a superseding record."),
         new("note", "string", true, "Why."),
         new("revokedAt", FieldKinds.Timestamp, false, "When the admission ended; required when revoked; records signed by the device at or after this time are invalid."),
-        new(AndroidAttestationEvidence.Field, "object", false, "Runtime-verified Android hardware presence evidence for the exact first device record named by this admission.", 2),
+        new(AndroidAttestationEvidence.Field, "object", false, "Runtime-verified Android hardware presence evidence for the exact first device record named by this admission. Includes developmentBuild: true for evidence from the allowed development certificate.", 2),
     ];
 
     /// <inheritdoc />
@@ -66,7 +66,7 @@ public sealed class AdmissionType : IRecordType
 
         if (attestation is not null)
         {
-            AndroidAttestationEvidence.Validate(attestation);
+            bool developmentBuild = AndroidAttestationEvidence.Validate(attestation);
             // The device record a pairing writes in the same batch is not yet in the model the early check reads (FIX-158), so the
             // device's own fields are judged in the full judgment; the admission's own fields are judged in both.
             bool judgeDevice = !context.CheckingBody || device is not null;
@@ -76,6 +76,9 @@ public sealed class AdmissionType : IRecordType
                 || EstateModel.BodyString(device, "presence") != "required"
                 || EstateModel.BodyString(device, "presenceVerification") != DeviceRecords.AndroidKeyAttestation))
                 body.Error("admission.attestation-device", AndroidAttestationEvidence.Field, "Android attestation belongs on an initial admission of the original Android presence device record.");
+
+            if (device is { Type: "device" } && developmentBuild != DeviceRecords.IsDevelopmentBuild(device.Body))
+                attestation.RelationshipError("admission.attestation-development-build", DeviceRecords.DevelopmentBuildField, "The development build marker must match the attested device record.");
         }
 
         if (status == "revoked" && context.Record.Supersedes is null)

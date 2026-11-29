@@ -66,6 +66,29 @@ public sealed class RemoteConnectionStateTests(HeadlessFixture fixture) : IDispo
 {
     private readonly TestEstate estate = RemoteFixtures.Seeded();
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public async Task NodesShowsTheDevelopmentBuildMarkerOnlyWhenTheEnrollmentRecordedIt(bool? developmentBuild)
+    {
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection kept = await connections.PairAsync("192.168.1.20:7443", "fixture code", "Test phone", TestContext.Current.CancellationToken);
+        connections.Kept[0] = kept with { PresenceDevice = "test-presence-key", PresenceDevelopmentBuild = developmentBuild };
+        await fixture.UiAsync(() =>
+        {
+            var model = new RemoteViewModel(connections, new RemoteFixtures.FixedTime());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                TextBlock label = view.FindControl<TextBlock>("PresenceDevelopmentBuild")!;
+                Assert.Equal(developmentBuild == true, label.IsVisible);
+                Assert.Equal("Presence key enrolled with an Android development build", label.Text);
+                return Task.FromResult(true);
+            }
+            finally { window.Close(); }
+        });
+    }
+
     [Fact]
     public async Task PairingShowsTheHomeWithTheEstatesWorkAndProductsCurrent()
     {

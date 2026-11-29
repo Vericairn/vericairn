@@ -7,6 +7,7 @@ using System.Buffers.Text;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace Vericairn.Protocol;
 
@@ -49,6 +50,10 @@ public sealed record PairingHello(string Nonce, string Mac)
 
     /// <summary>Whether this client can pair presence keys under the runtime's attestation rules.</summary>
     public bool? PresenceAttestation { get; init; }
+
+    /// <summary>Whether this client can sign a device record marked as an Android development build.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DevelopmentBuildRecords { get; init; }
 }
 
 /// <summary>
@@ -81,6 +86,10 @@ public sealed record PairingChallenge(string DeviceNonce, string RuntimeNonce, s
 
     /// <summary>True when the runtime accepts attestation and distinguishes declared from verified presence.</summary>
     public bool? PresenceAttestation { get; init; }
+
+    /// <summary>The runtime release's Android development signer, as a sha256:hex digest, covered by the challenge MAC.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DevelopmentSignerSha256 { get; init; }
 }
 
 /// <summary>The new device as it presents itself, including any Android evidence of its presence key.</summary>
@@ -347,6 +356,11 @@ public static class PairingProtocol
         if (challenge.PresenceAttestation == true)
         {
             transcript.Add("presence-attestation");
+        }
+        if (challenge.DevelopmentSignerSha256 is string developmentSigner)
+        {
+            transcript.Add("development-signer");
+            transcript.Add(developmentSigner);
         }
 
         return transcript.ToArray();

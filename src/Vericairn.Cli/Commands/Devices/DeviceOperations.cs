@@ -23,7 +23,7 @@ internal sealed class DeviceOperations(CommandContext context)
         IReadOnlyList<DeviceRow> rows = api.Devices();
         if (json)
         {
-            context.Output.WriteLine(JsonSerializer.Serialize(rows.Select(r => new { id = r.Id, principal = r.Principal, principalName = r.PrincipalName, name = r.Name, platform = r.Platform, custody = r.Custody, presence = r.Presence, purpose = r.Purpose, admission = r.Admission, heldHere = r.HeldHere, profiles = r.Profiles })));
+            context.Output.WriteLine(JsonSerializer.Serialize(rows, ProtocolJson.Options));
         }
         else
         {
@@ -37,8 +37,9 @@ internal sealed class DeviceOperations(CommandContext context)
                     _ => string.Empty,
                 };
                 string purpose = row.Purpose == "recovery" ? "  recovery" : string.Empty;
+                string developmentBuild = row.DevelopmentBuild == true ? "  development build" : string.Empty;
                 string profiles = row.Profiles is { Count: > 0 } ? "  profiles " + string.Join(", ", row.Profiles) : string.Empty;
-                context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");
+                context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}{developmentBuild}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");
             }
         }
 

@@ -51,7 +51,11 @@ public sealed record ProductItem(string Name, string Id)
 }
 
 /// <summary>The runtime this phone reaches, as its connection and last check describe it.</summary>
-public sealed record NodeView(string Runtime, string Address, string Estate, string ActingAs, string Device, string Profiles, string PairedAt, string State, string Message, string LastCurrent);
+public sealed record NodeView(string Runtime, string Address, string Estate, string ActingAs, string Device, string Profiles, string PairedAt, string State, string Message, string LastCurrent)
+{
+    /// <summary>Whether the runtime verified the presence key during enrollment under an Android development build.</summary>
+    public bool PresenceDevelopmentBuild { get; init; }
+}
 
 /// <summary>
 /// Remote's shell: first use explains the companion role and pairs with an authorized estate; the home then shows the selected
@@ -542,7 +546,10 @@ public sealed partial class RemoteViewModel : Observable
         ConnectionMessage = message;
         Node = new NodeView(
             RuntimeIdentityScheme.Fingerprint(c.Identity), c.Address, c.EstateName ?? c.Estate, c.PrincipalName ?? c.Principal, c.Device, string.Join(", ", c.Profiles), c.PairedAt,
-            ConnectionLabel, message, c.LastCurrent?.At ?? "never");
+            ConnectionLabel, message, c.LastCurrent?.At ?? "never")
+        {
+            PresenceDevelopmentBuild = c.PresenceDevice is not null && c.PresenceDevelopmentBuild == true,
+        };
     }
 
     private static async Task<IReadOnlyList<ProductItem>> ProductsAsync(IEstateApi api)
