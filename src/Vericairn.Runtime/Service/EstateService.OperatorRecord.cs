@@ -79,7 +79,9 @@ public sealed partial class EstateService
             AuthoredRecord? authored = null;
             lock (gate)
             {
-                RequireOperatorRecord(request.By);
+                var draft = new RecordDraft(request.Type, request.By, request.Body);
+                bool remoteJudgment = requestDevice.Value is { RequireUnattendedSigner: true } && IsPresenceJudgment(draft);
+                EstateModel model = RequireOperatorRecord(request.By, requiresLocalSigner: !remoteJudgment);
                 if (request.WaitSeconds is < 0 or > 240) throw new ProviderRefusedException("Wait seconds must be between 0 and 240.");
                 if (request.Body.ValueKind != JsonValueKind.Object || string.IsNullOrEmpty(request.Type) || RecordTypeRegistry.Find(request.Type) is null)
                     throw new ProviderRefusedException("Name a known record type and supply its JSON object body.");
@@ -89,10 +91,13 @@ public sealed partial class EstateService
                     throw new ProviderRefusedException("The subject must be type:id or type:id:hash.");
                 if (request.Supersedes is not null && !Ulid.IsValid(request.Supersedes))
                     throw new ProviderRefusedException("The superseded record id must be a ULID.");
+                // Refuse the remote judgment before inspecting or finishing an earlier action, which can sign companion records.
+                if (remoteJudgment && LocalRecordPresenceRefusal(model, draft) is Problem presenceRequired)
+                    return AuthoringRefused(presenceRequired);
                 // In an estate that has adopted history checkpoints, a revocation, a key rotation or a narrowing grant revision is written
                 // with its closing in the same batch, which this path, one signed record carried through a checked merge, cannot carry (OPS-07).
                 // A role removal's closing (ID-14) is refused where removals are, so that a resumed action is judged again there too.
-                if (ClosingRequired(session.Load(), request.Type, request.Body, subject, request.Supersedes) is { } closes && closes.Kind != "role")
+                if (ClosingRequired(model, request.Type, request.Body, subject, request.Supersedes) is { } closes && closes.Kind != "role")
                     return new(identity, "refused", OperatorRecordClosingRefusal(closes), false, ClosingCommand(closes, request.By));
                 configuration = OperatorConfiguration(request.Product);
                 if (configuration.Required.Count == 0) throw new ProviderRefusedException("The estate product declares no required checks; declare them before recording an action.");
@@ -752,7 +757,7 @@ public sealed partial class EstateService
         return files;
     }
 
-    private void RequireOperatorRecord(string by)
+    private EstateModel RequireOperatorRecord(string by, bool requiresLocalSigner = true)
     {
         EstateModel model = session.Load();
         if (session.Profile != "repository-synced" || session.Manifest.RecordFormat < 3)
@@ -764,9 +769,11 @@ public sealed partial class EstateService
         if (RequestDeviceRefusal(model) is Problem denied) throw new ProviderRefusedException(denied.Message);
         if (requestDevice.Value is { Closed: false } request && Standing(model, request.Device)?.Principal != by)
             throw new ProviderRefusedException("An operator command can act only for the requesting device's own principal.");
-        string? refusal = ResolveSigner(model, new RecordDraft("acceptance", by, default), out IRecordSigner? signer);
+        if (!requiresLocalSigner) return model;
+        string? refusal = ResolveSigner(model, new RecordDraft("operation", by, default), out IRecordSigner? signer);
         if (refusal is not null || signer is null)
             throw new ProviderRefusedException("The operator needs their own admitted signing device on this machine. Run the command on that device; no unsigned record is accepted.");
+        return model;
     }
 
     private ChangeConfiguration OperatorConfiguration(string? product)

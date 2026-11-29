@@ -47,6 +47,7 @@ public sealed record DaemonOptions
     internal Func<Uri, CancellationToken, Task<WebSocket>>? ConnectRelay { get; init; }
 
     internal Uri? RelayUrl { get; init; }
+    internal string? McpGatewayDomain { get; init; }
 
     /// <summary>The clock that pairing codes and the certificate's schedule are judged by; the system's when null.</summary>
     public TimeProvider? Time { get; init; }
@@ -104,8 +105,8 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private static readonly object LoopbackMarker = new();
     private static readonly object LocalSocketMarker = new();
-    private static readonly object LocalNetworkMarker = new();
-    private static readonly object RelayMarker = new();
+    internal static readonly object LocalNetworkMarker = new();
+    internal static readonly object RelayMarker = new();
     private static readonly object PublicMcpMarker = new();
     private static readonly object CertificateMarker = new();
     private static readonly object TlsEstablishedMarker = new();
@@ -278,6 +279,8 @@ public sealed class DaemonHost : IAsyncDisposable
         IPEndPoint? localNetwork;
         RuntimeSettings settings;
         Uri? relayUrl;
+        string? gatewayDomain;
+        int? gatewayAcme;
         McpPublicEndpoint? publicMcp;
         try
         {
@@ -286,7 +289,15 @@ public sealed class DaemonHost : IAsyncDisposable
             relayUrl = options.RelayUrl ?? (settings.Relay is null ? null : new Uri(settings.Relay));
             bool paired = localNetwork is not null || relayUrl is not null;
             identity = paired ? RuntimeIdentity.LoadOrCreate(directory, options.IdentityStore, options.Log) : null;
-            publicMcp = (options.Mcp ?? settings.Mcp) ? options.PublicMcp ?? settings.PublicEndpoint : null;
+            bool mcpEnabled = options.Mcp ?? settings.Mcp;
+            gatewayDomain = mcpEnabled ? options.McpGatewayDomain ?? settings.McpGatewayDomain : null;
+            gatewayAcme = gatewayDomain is null ? null : settings.McpGatewayAcmePort;
+            if (gatewayDomain is not null && (relayUrl is null || !RelayProtocol.IsGatewayDomain(gatewayDomain)))
+            {
+                throw new InvalidOperationException("The MCP gateway requires a configured relay and a DNS domain.");
+            }
+
+            publicMcp = mcpEnabled && gatewayAcme is null ? options.PublicMcp ?? settings.PublicEndpoint : null;
             certificates = loopback || paired ? new RuntimeCertificates(directory) : null;
         }
         catch
@@ -299,15 +310,22 @@ public sealed class DaemonHost : IAsyncDisposable
         service.DesktopHandoffNode = identity?.Fingerprint;
         var host = new DaemonHost(service, file, directory, options, certificates, identity);
         host.Mcp = new McpEndpoint(host, options.Mcp ?? settings.Mcp, options.McpAllowedOrigins ?? settings.AllowedOrigins);
-        IPEndPoint? publicBind = publicMcp is null ? null : host.ConfigurePublicMcp(publicMcp);
+        IPEndPoint? publicBind;
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
             service.EnableEvents(directory, host.Time, options.EventCapacity);
-            host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay);
+            host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay,
+                gatewayDomain, gatewayAcme);
+            publicBind = publicMcp is null ? null : host.ConfigurePublicMcp(publicMcp, host.Relay?.GatewayName);
+            if (host.Relay is { GatewayName: not null } gatewayRelay && host.OAuth is not null)
+            {
+                gatewayRelay.EnableGatewayMcp();
+            }
         }
         catch
         {
+            host.Relay?.Dispose();
             DisposeChain(host.publicMcpChain);
             host.publicMcpCertificate?.Dispose();
             certificates?.Dispose();
@@ -333,6 +351,10 @@ public sealed class DaemonHost : IAsyncDisposable
         if (host.Relay is { } relay)
         {
             builder.Services.AddSingleton<IConnectionListenerFactory>(relay.Listener);
+            if (relay.GatewayListener is { } gateway)
+            {
+                builder.Services.AddSingleton<IConnectionListenerFactory>(gateway);
+            }
         }
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -428,9 +450,10 @@ public sealed class DaemonHost : IAsyncDisposable
                 listen.Use(TlsEstablished);
             }
 
-            if (publicBind is not null)
+            EndPoint? publicListener = publicBind ?? host.Relay?.GatewayListener?.EndPoint;
+            if (publicListener is not null)
             {
-                kestrel.Listen(publicBind, listen =>
+                kestrel.Listen(publicListener, listen =>
                 {
                     listen.Protocols = HttpProtocols.Http1;
                     listen.Use(host.TrackPublic);
@@ -499,8 +522,10 @@ public sealed class DaemonHost : IAsyncDisposable
         host.Publish(new DaemonEndpoint(pipe ? "pipe" : "unix", address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
         {
             Mcp = host.Mcp.Enabled && (loopbackEndpoint is not null || localNetworkEndpoint is not null) ? McpEndpoint.Path : null,
+            McpGateway = host.Relay?.GatewayName,
             PublicMcp = host.OAuth is not null && host.publicMcpExpiresAt is DateTimeOffset expires
                 ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
+            VericairnHome = VericairnHome.Path(),
         });
         if (certificates is not null)
         {
@@ -679,6 +704,15 @@ public sealed class DaemonHost : IAsyncDisposable
             ? RuntimeCertificate.Fingerprint(certificate)
             : Certificates?.Fingerprint ?? string.Empty;
 
+    /// <summary>Proves a network connection's current runtime certificate to the client certificate that asked.</summary>
+    internal RuntimeIdentityProof? ProveIdentity(HttpContext context, string nonce)
+    {
+        string certificate = CertificateOf(context);
+        return Identity is { } identity && context.Connection.ClientCertificate is { } client && certificate == Certificates?.Fingerprint
+            ? identity.Prove(Service.Session.Manifest.Estate, certificate, RuntimeIdentityScheme.CertificateFingerprint(client.RawData), nonce)
+            : null;
+    }
+
     internal void Log(string message) => options.Log?.Invoke(message);
 
     /// <summary>Answers with a problem whose length is stated, so a client reading the raw exchange knows where it ends.</summary>
@@ -830,6 +864,18 @@ public sealed class DaemonHost : IAsyncDisposable
                 // stands, they end now, streams included. A device that stands keeps them, whoever named it, and its sessions are
                 // swept this way at most once in a few seconds.
                 Mcp.Sessions.Sweep(Service, named);
+            }
+
+            // The client can trust this refusal only after verifying that this TLS connection reached its pinned runtime.
+            if ((localNetwork || viaRelay) && RequestAuthenticator.Operation(context) == RequestAuthenticator.ProofRoute)
+            {
+                string? nonce = context.Request.Query["nonce"];
+                string? ticketDevice = viaRelay ? items![RelayListener.TicketDevice] as string : null;
+                if (PairingProtocol.IsNonce(nonce) && Authenticator.TakeIdentityProof(context, ticketDevice)
+                    && ProveIdentity(context, nonce!) is { } proof)
+                {
+                    context.Response.Headers[RuntimeIdentityScheme.RefusalProofHeader] = proof.Signature;
+                }
             }
 
             await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);
@@ -991,11 +1037,20 @@ public sealed class DaemonHost : IAsyncDisposable
         }
     };
 
-    private IPEndPoint? ConfigurePublicMcp(McpPublicEndpoint endpoint)
+    private IPEndPoint? ConfigurePublicMcp(McpPublicEndpoint endpoint, string? gatewayName)
     {
         try
         {
-            IPEndPoint bind = endpoint.BindAddress();
+            if (gatewayName is not null && (endpoint.Bind is not null
+                || !new Uri(endpoint.Issuer).IdnHost.Equals(gatewayName, StringComparison.OrdinalIgnoreCase)))
+            {
+                string problem = $"The MCP gateway endpoint must use {gatewayName} and have no direct public bind address.";
+                Log(problem);
+                Service.McpGatewayAttention = problem;
+                return null;
+            }
+
+            IPEndPoint? bind = gatewayName is null ? endpoint.BindAddress() : null;
             publicMcpCertificate = endpoint.LoadCertificate(Time.GetUtcNow());
             publicMcpChain = endpoint.LoadChain(publicMcpCertificate);
             DateTimeOffset expires = publicMcpCertificate.NotAfter.ToUniversalTime();

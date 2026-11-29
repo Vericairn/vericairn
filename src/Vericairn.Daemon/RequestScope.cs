@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Daemon;
@@ -27,6 +28,8 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
 
     /// <summary>The profile a loopback device must be permitted for network MCP, rechecked under the write lock as the local network's is.</summary>
     internal const string LoopbackProfile = "loopback";
+
+    internal const string McpApprovalLocalOnly = "MCP approval is issued only over the runtime's local socket.";
 
     /// <inheritdoc />
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
@@ -92,17 +95,14 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         // A network MCP write is kept in the ledger on loopback too (MCP-03): every network write names the device that asked.
         if (!device.LocalNetwork && signing is null)
         {
-            return await WriteAsync(context, next, device, profile, signing).ConfigureAwait(false);
+            return await WriteAsync(context, next, device, profile, signing, requireUnattendedSigner: false).ConfigureAwait(false);
         }
 
-        // A write a paired device asks for is signed by a device of its principal that this machine holds: never by one whose every
-        // signature needs its owner's presence here, which would ask the person at this machine to approve what someone else sent.
-        // A device-signed record is signed by the paired device itself. Attention acknowledgment is unsigned presentation state.
-        // Neither exception asks a signer on this machine, and both still enter the local-network ledger below.
-        // A network MCP write (MCP-03) is signed by its own device, never here, so it asks no signer on this machine either.
-        if (signing is null && !operation.Equals("POST /v1/records/signed", StringComparison.OrdinalIgnoreCase) &&
-            !operation.Equals("POST /v1/handoff/desktop", StringComparison.OrdinalIgnoreCase) &&
-            !operation.Equals("POST /v1/attention/acknowledge", StringComparison.OrdinalIgnoreCase) && service.PresenceRefusal(device.Principal) is string presence)
+        // Direct writes from the local network must leave the person's presence key at this machine untouched. The runtime
+        // refuses judgments at the signing boundary with the route's structured response. Other writes retain the preflight.
+        bool requireUnattendedSigner = RequiresUnattendedSigner(operation, device, signing);
+        if (requireUnattendedSigner && !JudgmentRequest(operation, context.Arguments) &&
+            service.PresenceRefusal(device.Principal) is string presence)
         {
             return Denied(context.HttpContext, device, presence);
         }
@@ -123,7 +123,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         object? result;
         try
         {
-            result = await WriteAsync(context, next, device, profile, signing).ConfigureAwait(false);
+            result = await WriteAsync(context, next, device, profile, signing, requireUnattendedSigner).ConfigureAwait(false);
         }
         catch
         {
@@ -136,13 +136,36 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
     }
 
     /// <summary>Carries the verified device and key to each write, where the service rechecks them under its gate.</summary>
-    private async ValueTask<object?> WriteAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next, AuthenticatedDevice device, string? profile, DeviceSigning? signing)
+    private async ValueTask<object?> WriteAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next, AuthenticatedDevice device,
+        string? profile, DeviceSigning? signing, bool requireUnattendedSigner)
     {
-        using EstateService.RequestDeviceScope request = service.ForDeviceRequest(device.Identity, device.PublicKey, profile, signing, device.Token?.Current);
+        using EstateService.RequestDeviceScope request = service.ForDeviceRequest(device.Identity, device.PublicKey, profile, signing,
+            requireUnattendedSigner, device.Token?.Current);
         beforeWrite?.Invoke();
         object? result = await next(context).ConfigureAwait(false);
         return request.Refusal is Problem denied ? Denied(context.HttpContext, device, denied.Message) : result;
     }
+
+    // Signed records and network MCP writes bring their own signature. Handoff preparation and attention acknowledgment only
+    // change presentation state, so none of these operations asks a signing key on this machine.
+    private static bool RequiresUnattendedSigner(string operation, AuthenticatedDevice device, DeviceSigning? signing) =>
+        device.LocalNetwork && signing is null &&
+        !operation.Equals("POST /v1/records/signed", StringComparison.OrdinalIgnoreCase) &&
+        !operation.Equals("POST /v1/handoff/desktop", StringComparison.OrdinalIgnoreCase) &&
+        !operation.Equals("POST /v1/attention/acknowledge", StringComparison.OrdinalIgnoreCase);
+
+    private static bool JudgmentRequest(string operation, IList<object?> arguments) => arguments.Any(argument => argument switch
+    {
+        NewRecordRequest request => EstateService.IsPresenceJudgment(new RecordDraft(request.Type, request.By, request.Body)),
+        OperatorRecordRequest request => EstateService.IsPresenceJudgment(new RecordDraft(request.Type, request.By, request.Body)),
+        ResultRequest request => EstateService.IsPresenceJudgment(new RecordDraft("result", request.By, request.Body)),
+        PromptUseRequest request => request.Ask is not null,
+        GoalActionRequest request => request.ExpectedActiveStatusHash is not null &&
+            operation.Equals("POST /v1/goals/{id}/pause", StringComparison.OrdinalIgnoreCase),
+        DecisionNewRequest or OperatorActRequest or OperatorAnswerRequest or OperatorCloseRequest or OperatorRequestCloseRequest or
+            ResultReviewRequest or DocumentReviewRequest or GoalAcceptRequest or GoalDecideRequest or GoalEvaluateRequest => true,
+        _ => false,
+    });
 
     /// <summary>
     /// Keeps the outcome of a write a paired device asked for, under its intent's id: the record it produced, or for a run's stop the
@@ -174,7 +197,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         string? run = value is RunStopResponse { Ok: true } stop ? stop.Run : null;
         bool done = !failed && status < 300 && value is not WriteOutcome { Ok: false } and not WorkProgressResponse { Ok: false } and not RunStopResponse { Ok: false } and not TakeoverResponse { Ok: false } and not OperatorRecordResponse { Ok: false } and not PackagesResponse { Ok: false } and not SecurityReportsResponse { Ok: false } and not ObserversResponse { Ok: false } and not StopDrillResponse { Ok: false };
         if (value is DesktopHandoffResponse { Problem: not null }) done = false;
-        if (value is AttentionAcknowledgeResponse { Ok: false } or WorkMovePlanResponse { Ok: false } or RunSettleResponse { Ok: false } or OperatorCloseResponse { Ok: false } or OperatorAnswerResponse { Ok: false } or OperatorActResponse { Ok: false } or ReleaseReviewBriefResponse { Ok: false } or DocumentPassAssignResponse { Ok: false } || operation == "POST /v1/releases/withdraw" && value is ReleaseResponse { Ok: false }) done = false;
+        if (value is AttentionAcknowledgeResponse { Ok: false } or WorkMovePlanResponse { Ok: false } or RunSettleResponse { Ok: false } or OperatorCloseResponse { Ok: false } or OperatorAnswerResponse { Ok: false } or OperatorActResponse { Ok: false } or PromptUseResponse { Ok: false } or ReleaseReviewBriefResponse { Ok: false } or DocumentPassAssignResponse { Ok: false } || operation == "POST /v1/releases/withdraw" && value is ReleaseResponse { Ok: false }) done = false;
         try
         {
             ledger.Settle(new LocalNetworkWrite(at, device.Identity, device.Principal, operation, written?.Id ?? run, written?.Hash, written?.Path, id, done ? "written" : "failed"));
@@ -510,7 +533,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         [typeof(StopDrillRequest)] = (_, _, _) => "The stop drill starts a scratch run on the runtime's machine and signs its verification with a device held there; run it over the local socket on that machine.",
         [typeof(RunSettleRequest)] = (_, r, d) => Acting(((RunSettleRequest)r).By, d),
         [typeof(PairingIssueRequest)] = (_, r, d) => Acting(((PairingIssueRequest)r).By, d),
-        [typeof(McpAuthorizeRequest)] = (_, r, d) => Acting(((McpAuthorizeRequest)r).By, d),
+        [typeof(McpAuthorizeRequest)] = (_, r, d) => Acting(((McpAuthorizeRequest)r).By, d) ?? McpApprovalLocalOnly,
 
         // No principal acts in these: the rotation's authority is the operation's, and the pairing exchange is the code's.
         [typeof(CertificateRotateRequest)] = (_, _, _) => null,

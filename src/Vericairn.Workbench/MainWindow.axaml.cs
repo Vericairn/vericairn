@@ -21,6 +21,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer updatesTimer = new() { Interval = TimeSpan.FromHours(1) };
 
+    internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
+
     /// <summary>The shell over the production connection and runtime manager.</summary>
     public MainWindow() : this(new ShellViewModel(root => new DaemonConnection(root), new CliRuntimeManager(), new Preferences()))
     {
@@ -44,14 +46,16 @@ public partial class MainWindow : Window
         ApplyLayout();
         Closing += OnClosing;
         progressTimer.Tick += (_, _) => _ = shell.RefreshProgressAsync();
+        TicketTimer.Tick += (_, _) => { if (shell.RelayRefreshDue) _ = shell.RefreshAsync(); };
         updatesTimer.Tick += async (_, _) => await shell.RefreshUpdatesAsync().ConfigureAwait(true);
         Opened += async (_, _) =>
         {
             progressTimer.Start();
             updatesTimer.Start();
+            TicketTimer.Start();
             await shell.RefreshUpdatesAsync().ConfigureAwait(true);
         };
-        Closed += (_, _) => { progressTimer.Stop(); updatesTimer.Stop(); shell.CancelCurrentRequest(); };
+        Closed += (_, _) => { progressTimer.Stop(); TicketTimer.Stop(); updatesTimer.Stop(); shell.Dispose(); };
     }
 
     /// <summary>The view model.</summary>
@@ -102,7 +106,7 @@ public partial class MainWindow : Window
         }
         else if (command && e.Key == Key.O)
         {
-            FocusRegion(EstatePathBox);
+            FocusOpenEstate();
         }
         else if (command && !shift && e.Key == Key.G)
         {
@@ -366,6 +370,12 @@ public partial class MainWindow : Window
         {
             shell.RememberSizes(left, right, bottom);
         }
+    }
+
+    private async void OnOpenPairedEstate(object? sender, RoutedEventArgs e)
+    {
+        if (PairedEstatesBox.SelectedItem is PairedEstateTarget target)
+            await shell.OpenPairedEstateAsync(target.Id).ConfigureAwait(true);
     }
 
     private async void OnOpenEstate(object? sender, RoutedEventArgs e) => await shell.OpenEstateAsync(shell.EstatePath).ConfigureAwait(true);
@@ -752,7 +762,13 @@ public partial class MainWindow : Window
 
     private T? DocumentOf<T>(object? sender) where T : Document => (sender as Control)?.DataContext as T ?? shell.SelectedDocument as T;
 
-    private void OnFocusOpen(object? sender, RoutedEventArgs e) => FocusRegion(EstatePathBox);
+    private void OnFocusOpen(object? sender, RoutedEventArgs e) => FocusOpenEstate();
+
+    private void FocusOpenEstate()
+    {
+        shell.ShowOpenEstate();
+        FocusRegion(EstatePathBox);
+    }
 
     private void OnRefresh(object? sender, RoutedEventArgs e) => _ = shell.RefreshAsync();
 

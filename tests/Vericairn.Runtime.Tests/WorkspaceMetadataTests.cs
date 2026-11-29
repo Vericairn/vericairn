@@ -19,8 +19,8 @@ public class WorkspaceMetadataTests
             File.WriteAllText(file, "ordinary contents");
             Directory.CreateSymbolicLink(alias, scratch.CreateSubdirectory("ordinary-directory").FullName);
 
-            Assert.Throws<IOException>(() => WorkspaceMetadata.OpenUnixDirectory(-1, file).Dispose());
-            Assert.Throws<IOException>(() => WorkspaceMetadata.OpenUnixDirectory(-1, alias).Dispose());
+            Assert.Throws<IOException>(() => DirectoryHandles.OpenUnix(file).Dispose());
+            Assert.Throws<IOException>(() => DirectoryHandles.OpenUnix(alias).Dispose());
         }
         finally
         {
