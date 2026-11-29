@@ -90,7 +90,9 @@ public sealed class WindowReminderTests
             Assert.NotEqual(advance.Reminder!.Occurrence, missed.Reminder.Occurrence);
             Assert.Equal(revised.ComputedHash, missed.Target?.Hash);
             clock.Now = clock.Now.AddMinutes(6);
-            Assert.Contains(service.AttentionGet(principal).Items, notice => notice.SubjectType == "observer" && notice.State == "silent");
+            AttentionNotice observer = Assert.Single(service.AttentionGet(principal).Items,
+                notice => notice.SubjectType == "observer" && notice.State == "silent");
+            Assert.Contains("over the local network or relay", observer.Why, StringComparison.Ordinal);
             Assert.Empty(service.Events(after: before, filter: Due).Events);
             Assert.True(service.AttentionAcknowledge(Ack(principal, missed)).Ok);
             Assert.Equal("missed", Assert.Single(Reminders(service, principal)).State);

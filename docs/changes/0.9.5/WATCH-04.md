@@ -49,6 +49,7 @@
 > window is unreadable.
 > Remote needs an admitted connection and local notification permission to announce an alert.
 > A journal append and a signed read over the local network or relay each describe a runtime observation.
+> The silent-delivery observer names both paired paths when it reports a missed alert after five minutes without a signed read.
 > Remote queues live alerts that reach a full phone allowance and rechecks them when slots become available.
 > The retained queue can resume after the phone restarts. Remote also applies the allowance when it recovers current reminders
 > after a stream reset.

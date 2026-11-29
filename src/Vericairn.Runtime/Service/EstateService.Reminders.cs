@@ -562,7 +562,7 @@ public sealed partial class EstateService
                     && first.ObservedAt + ReminderDeliveryGrace <= now)
                 {
                     yield return new("failed check", "Observer for supervised window notifications",
-                        "The event journal has kept a missed-window alert for at least five minutes without a signed local-network read of the alert.",
+                        "The event journal has kept a missed-window alert for at least five minutes without a signed read of the alert over the local network or relay.",
                         "silent", RecordParser.FormatTimestamp(first.ObservedAt),
                         "Check the paired phone and its notification connection. Inspect the original window in attention.", "observer", id, id);
                 }
