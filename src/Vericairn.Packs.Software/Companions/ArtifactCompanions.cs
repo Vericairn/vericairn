@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
+using Vericairn.Runtime.Portability;
 using static Vericairn.Packs.Software.CompanionInput;
 
 namespace Vericairn.Packs.Software;
@@ -139,9 +140,9 @@ internal sealed class ExportCompanion() : SoftwareCompanion("export-contents")
                 || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000 || (size += entry.Length) > 64L * 1024 * 1024)
                 throw new CompanionUnavailableException();
         }
-        byte[] inventoryBytes = Read("export/inventory.json");
+        byte[] inventoryBytes = ReadMetadata(EstateExport.InventoryEntry);
         using JsonDocument inventoryDocument = JsonDocument.Parse(inventoryBytes);
-        using JsonDocument summaryDocument = JsonDocument.Parse(Read("export/export.json"));
+        using JsonDocument summaryDocument = JsonDocument.Parse(ReadMetadata(EstateExport.SummaryEntry));
         JsonElement summary = summaryDocument.RootElement;
         CheckUnique(summary);
         CheckUnique(inventoryDocument.RootElement);
@@ -154,28 +155,24 @@ internal sealed class ExportCompanion() : SoftwareCompanion("export-contents")
             string path = String(item, "path");
             string hash = String(item, "hash");
             long bytes = item.GetProperty("bytes").GetInt64();
-            if (!DocumentPatterns.IsSafeSourcePath(path) || !listed.Add(path) || !ContentHash.IsValid(hash) || bytes < 0 || path is "export/export.json" or "export/inventory.json") throw new CompanionUnavailableException();
-            string observation = !members.TryGetValue(path, out ZipArchiveEntry? entry) || entry.FullName != path ? "Missing" : entry.Length != bytes || ContentHash.Sha256(Read(path)) != hash ? "Bytes differ" : "Bytes match the inventory";
-            Row(text, path, bytes.ToString(CultureInfo.InvariantCulture), hash, observation);
+            if (!DocumentPatterns.IsSafeSourcePath(path) || !listed.Add(path) || !ContentHash.IsValid(hash) || bytes < 0 || path is EstateExport.SummaryEntry or EstateExport.InventoryEntry) throw new CompanionUnavailableException();
+            Row(text, path, bytes.ToString(CultureInfo.InvariantCulture), hash, Observe(path, bytes, hash));
         }
-        foreach (ZipArchiveEntry entry in members.Values.Where(e => !e.FullName.EndsWith('/') && e.FullName is not ("export/export.json" or "export/inventory.json") && !listed.Contains(e.FullName)).OrderBy(e => e.FullName, StringComparer.Ordinal))
+        foreach (ZipArchiveEntry entry in members.Values.Where(e => !e.FullName.EndsWith('/') && e.FullName is not (EstateExport.SummaryEntry or EstateExport.InventoryEntry) && !listed.Contains(e.FullName)).OrderBy(e => e.FullName, StringComparer.Ordinal))
             Row(text, entry.FullName, "Not recorded", "Not recorded", "Present but unlisted");
         return text.ToString();
 
-        byte[] Read(string path)
+        byte[] ReadMetadata(string path)
         {
             if (!members.TryGetValue(path, out ZipArchiveEntry? entry) || entry.FullName != path) throw new CompanionUnavailableException();
-            using Stream stream = entry.Open();
-            using var output = new MemoryStream();
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = stream.Read(buffer)) != 0)
-            {
-                if (output.Length + count > entry.Length) throw new CompanionUnavailableException();
-                output.Write(buffer, 0, count);
-            }
-            if (output.Length != entry.Length) throw new CompanionUnavailableException();
-            return output.ToArray();
+            return ExportZip.ReadEntry(entry) ?? throw new CompanionUnavailableException();
+        }
+
+        string Observe(string path, long size, string hash)
+        {
+            if (!members.TryGetValue(path, out ZipArchiveEntry? entry) || entry.FullName != path) return "Missing";
+            if (ExportZip.ReadEntry(entry) is not { } payload) return "Unreadable ZIP entry";
+            return payload.LongLength != size || ContentHash.Sha256(payload) != hash ? "Bytes differ" : "Bytes match the inventory";
         }
     }
 }

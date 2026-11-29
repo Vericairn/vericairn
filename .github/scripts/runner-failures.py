@@ -27,6 +27,7 @@ from urllib.parse import quote
 # Steps that run before anything of the change is built or tested, by the name GitHub's jobs API gives them.
 SETUP_STEPS = frozenset({
     "Set up job",
+    "Require the runner's .NET 11 runtime",
     "Restore (locked)",
     "Install a secret service",
     "Install gitleaks for the scanner's tests",
