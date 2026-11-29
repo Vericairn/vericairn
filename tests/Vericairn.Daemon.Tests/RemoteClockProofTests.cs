@@ -114,12 +114,14 @@ public sealed class RemoteClockProofTests
     }
 
     [Theory]
-    [InlineData(960, true, -2, "16 minutes ahead of")]
-    [InlineData(-86400, true, -2, "24 hours behind")]
-    [InlineData(660, true, -2, null)]
-    [InlineData(960, false, -2, null)]
-    [InlineData(0, false, 720, "2 minutes before its TLS credential becomes valid")]
-    public async Task AnUnprovenRefusalCanExplainSkewOnlyWithEvidenceOfACredentialTimeMismatch(int seconds, bool sendDate, int issuedSeconds, string? estimate)
+    [InlineData(960, true, -2, false, "16 minutes ahead of")]
+    [InlineData(-86400, true, -2, false, "24 hours behind")]
+    [InlineData(660, true, -2, false, null)]
+    [InlineData(960, false, -2, false, null)]
+    [InlineData(0, false, 720, false, "2 minutes before its TLS credential becomes valid")]
+    [InlineData(960, true, -2, true, null)]
+    public async Task OnlyADirectUnprovenRefusalWithACredentialTimeMismatchCanExplainSkew(int seconds, bool sendDate, int issuedSeconds,
+        bool relayed, string? estimate)
     {
         DateTimeOffset runtime = new(2026, 11, 28, 21, 10, 46, TimeSpan.Zero);
         var phone = new ManualTime(runtime.AddSeconds(seconds));
@@ -134,17 +136,22 @@ public sealed class RemoteClockProofTests
         var name = new X500DistinguishedName("CN=phone fixture");
         using X509Certificate2 credential = new CertificateRequest(name, deviceKey, HashAlgorithmName.SHA256)
             .Create(name, X509SignatureGenerator.CreateForECDsa(deviceKey), issued.AddMinutes(-10), issued.AddDays(1), [1]);
+        string certificate = RuntimeIdentityScheme.CertificateFingerprint("runtime certificate"u8);
+        string client = RuntimeIdentityScheme.CertificateFingerprint(credential.RawData);
+        // Leave the relayed refusal open and give it a signature for a different nonce.
+        string? wrongProof = relayed ? Base64Url.EncodeToString(deviceKey.SignHash(
+            RuntimeIdentityScheme.Digest(connection.Estate, certificate, client, PairingProtocol.NewNonce()),
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) : null;
         byte[] problem = JsonSerializer.SerializeToUtf8Bytes(new Problem("denied", "A new device pairs first.", []), ProtocolJson.Options);
         int requests = 0;
         using var stream = new ProofStream(_ =>
         {
             ++requests;
-            return HttpResponse("401 Unauthorized", sendDate ? runtime : null, problem, close: true);
+            return HttpResponse("401 Unauthorized", sendDate ? runtime : null, problem, close: !relayed, refusalProof: wrongProof);
         });
 
         RuntimeConnectionException refusal = await Assert.ThrowsAsync<RuntimeConnectionException>(() => LocalNetworkTransport.ProveAsync(
-            stream, connection, signer, RuntimeIdentityScheme.CertificateFingerprint("runtime certificate"u8),
-            RuntimeIdentityScheme.CertificateFingerprint(credential.RawData), clock, TestContext.Current.CancellationToken, credential));
+            stream, connection, signer, certificate, client, clock, TestContext.Current.CancellationToken, credential, relayed: relayed));
         Assert.Equal(ConnectionStates.Unavailable, refusal.State);
         Assert.Equal(estimate is not null, refusal.ClockDiagnostic);
         if (estimate is not null)
