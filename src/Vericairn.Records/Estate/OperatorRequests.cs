@@ -116,7 +116,7 @@ public static class OperatorRequests
                 string? problem = InstructionReviewUpgrade.LocalClosureProblem(model, request);
                 if (problem is null)
                 {
-                    held.Add(new Held(request, "settled", "Each instruction file in the upgrade inventory has a passing review at its exact hash. The operator closes the request."));
+                    held.Add(new Held(request, "settled", "Each listed instruction file has a passing review at its exact hash. Close when the registered clones' committed HEADs have the same paths and bytes. For inventory changes, the migration author signs a revision with presence. Keep unchanged reviews and review the changed or new files."));
                     continue;
                 }
 

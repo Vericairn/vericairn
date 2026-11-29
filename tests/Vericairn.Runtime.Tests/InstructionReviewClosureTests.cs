@@ -258,11 +258,12 @@ public sealed class InstructionReviewClosureTests
                 Assert.Contains($"Run {earlier.Run} ", message, StringComparison.Ordinal);
                 Assert.Contains(cause, message, StringComparison.Ordinal);
                 Assert.Contains("vericairn run reconcile --settled --check", message, StringComparison.Ordinal);
-                Assert.Contains("On the runtime's machine, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+                Assert.Contains("On the runtime's Mac with the Secure Enclave helper, use vericairn run reconcile --settled with an admitted device that verifies presence, "
                     + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run.", message, StringComparison.Ordinal);
                 Assert.Contains("For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
                     + "to sign with that same locally enrolled presence device.", message, StringComparison.Ordinal);
                 Assert.Contains("The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it.", message, StringComparison.Ordinal);
+                Assert.Contains("On Linux and Windows, devices create cannot create a presence device. Batch and individual reconciliation there wait for that pairing.", message, StringComparison.Ordinal);
             }
         }
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }

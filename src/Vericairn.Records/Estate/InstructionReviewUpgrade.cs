@@ -174,7 +174,7 @@ public static class InstructionReviewUpgrade
         return Ulid.IsValid(id) ? id : null;
     }
 
-    private static File? Parse(string text)
+    internal static File? Parse(string text)
     {
         string[] parts = text.Split(' ', 4);
         if (parts.Length != 4) return null;
