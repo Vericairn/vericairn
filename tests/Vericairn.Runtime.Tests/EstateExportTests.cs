@@ -176,6 +176,82 @@ public sealed class EstateExportTests : IDisposable
     }
 
     [Fact]
+    public void ZipChecksumMatchesTheByteWiseCalculationOverRandomInputs()
+    {
+        var random = new Random(188);
+        byte[] bytes = new byte[1024 * 1024 + 8];
+        random.NextBytes(bytes);
+        var byteWiseTable = new uint[256];
+        for (uint index = 0; index < byteWiseTable.Length; index++)
+        {
+            uint remainder = index;
+            for (int bit = 0; bit < 8; bit++)
+            {
+                remainder = (remainder >> 1) ^ ((remainder & 1) == 0 ? 0 : 0xedb88320u);
+            }
+            byteWiseTable[index] = remainder;
+        }
+
+        for (int offset = 0; offset < 8; offset++)
+        {
+            for (int length = 0; length < 64; length++)
+            {
+                AssertSameChecksum(bytes.AsSpan(offset, length));
+            }
+        }
+
+        for (int sample = 0; sample < 64; sample++)
+        {
+            int offset = random.Next(8);
+            int length = random.Next(64, bytes.Length - offset + 1);
+            AssertSameChecksum(bytes.AsSpan(offset, length));
+        }
+        AssertSameChecksum(bytes);
+
+        void AssertSameChecksum(ReadOnlySpan<byte> input)
+        {
+            // Keep the previous byte-wise algorithm as the reference.
+            uint crc = uint.MaxValue;
+            foreach (byte value in input)
+            {
+                crc = (crc >> 8) ^ byteWiseTable[(crc ^ value) & 0xff];
+            }
+
+            Assert.Equal(~crc, ExportZip.Crc32(input));
+        }
+    }
+
+    [Theory]
+    [InlineData(CompressionLevel.NoCompression)]
+    [InlineData(CompressionLevel.Optimal)]
+    public void ZipEntryReadChecksTheChecksumAcrossChunks(CompressionLevel level)
+    {
+        const string path = "docs/chunked.bin";
+        byte[] bytes = new byte[3 * 8192 + 5];
+        new Random(188).NextBytes(bytes);
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using Stream output = zip.CreateEntry(path, level).Open();
+            for (int offset = 0; offset < bytes.Length; offset += 1003)
+            {
+                output.Write(bytes.AsSpan(offset, Math.Min(1003, bytes.Length - offset)));
+            }
+        }
+
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            Assert.Equal(bytes, ExportZip.ReadEntry(zip.GetEntry(path)!));
+        }
+
+        byte[] archive = buffer.ToArray();
+        int central = ExportArchiveFixture.MemberHeaders(archive, path).Central;
+        archive[central + 16] ^= 1;
+        using var damaged = new ZipArchive(new MemoryStream(archive), ZipArchiveMode.Read);
+        Assert.Null(ExportZip.ReadEntry(damaged.GetEntry(path)!));
+    }
+
+    [Fact]
     public void InvalidZipIsReportedBeforeRestoringAnything()
     {
         string archive = Path.Combine(scratch, "unreadable.zip");
