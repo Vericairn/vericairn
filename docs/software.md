@@ -912,8 +912,9 @@ adapter and GitHub provider still ship inside the command line; they are not sep
 
 ## Coding agents: the worker and its launchers
 
-From 0.9.5, see [holds, reads and sends](holds-reads-sends.md) for the admission rule,
-current restrictions and the procedure for reviewing a repository's history and instruction files. The worker applies the custody precondition described below to every agent launch.
+From 0.9.5, the worker applies exposure and custody admission to every agent launch. The procedure
+covers tool sets, refusals and reviews of repository history and instruction files.
+[Holds, reads and sends](holds-reads-sends.md)
 
 **Workspace behavior in 0.7.3.** FIX-19 gives each workspace its own repository and writable Git
 administration, then retains the audited branch with a guarded update. The seventh live Codex run
@@ -929,7 +930,7 @@ Software Domain Pack ships three launchers and the Git workspace provider (whose
 
 | Launcher | Runs |
 |---|---|
-| `claude-code` | `claude -p "/goal <condition>" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's MCP configuration> --strict-mcp-config --setting-sources "" --settings '{"hooks":{},"enabledPlugins":{}}' --tools Bash,Read,Write,Edit,Glob,Grep,TaskOutput,TaskStop,EndConversation`, in the workspace, with a fresh configuration directory and only its approved login imported. From 0.9.4 a run whose brief permits retrieval adds `WebFetch,WebSearch` to `--tools` and allows exactly those two in `--settings` (RUN-04). It watches provisional message tokens and settles tokens from the stream's complete final result. |
+| `claude-code` | `claude -p "/goal <condition>" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's MCP configuration> --strict-mcp-config --setting-sources "" --settings '{"hooks":{},"enabledPlugins":{}}' --tools Bash,Read,Write,Edit,Glob,Grep,TaskOutput,TaskStop,EndConversation`, in the workspace, with a fresh configuration directory and only its approved login imported. In 0.9.4 a run whose brief permits retrieval adds `WebFetch,WebSearch` to `--tools` and allows exactly those two in `--settings` (RUN-04). In 0.9.5, the `read-only` set removes Bash, Write and Edit. Retrieval and `edit` stay refused. It watches provisional message tokens and settles tokens from the stream's complete final result. |
 | `codex` | `codex exec --json --cd <canonical workspace> --sandbox workspace-write -c 'mcp_servers={vericairn={...}}' -c 'projects={"<canonical workspace>"={trust_level="untrusted"}}' -c 'sandbox_workspace_write={writable_roots=["<canonical workspace>/.git"]}' --ignore-rules <qualified feature overrides> "/goal <condition>"`, with a fresh configuration home. Before a run is recorded, `codex features list` must show `goals` enabled. Before launch, an effective `codex mcp list --json` probe must match exactly the approved server and transport. It adds up the input and output tokens of each completed turn. |
 | `generic` | Describes the command its `command` setting names, then the arguments its `arguments` setting names (a JSON array) with `{condition}`, `{brief}`, `{mcp-config}` and `{workspace}` replaced. Worker dispatch remains refused because the generic launcher has no complete inventory qualification. |
 
@@ -1032,8 +1033,9 @@ The launch binding records the hash of the file the start runs, found by the sam
    is refused the same way. The directory stays available for inspection. The worker then runs any configured setup
    command and checks its changes before recording the intent.
 3. Records the intent, the `agent-run` operation with the run's cap from the goal's budget, before anything starts.
-4. Configures the MCP server for the agent, `vericairn --estate <estate root> mcp serve --as <agent>`, in a file outside
-   the workspace, and launches the harness in the workspace with an environment built from an allowlist: the path, the
+4. Configures the MCP server for the agent, `vericairn --estate <estate root> mcp serve --as <agent> --run <run id>`, in
+   a file outside the workspace. A bound run also supplies a local run ticket through the server's environment. It launches
+   the harness in the workspace with an environment built from an allowlist: the path, the
    home and temporary directories, the locale and the platform's own variables, what the MCP server needs to find the
    agent's key (`VERICAIRN_HOME`), and the harness's own configuration (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). No variable
    whose name marks a credential passes, whatever the worker's environment holds: no GitHub, cloud, package-registry or
@@ -1110,10 +1112,13 @@ variables. It runs in its own process group (a Job Object on Windows) under its 
 output is discarded, and whatever it leaves running is ended when it exits. The workspace must then still be the
 branch's own repository, with a complete inventory and no change outside the permitted paths since before setup.
 The instruction-file audit checks links before and after setup, including in ignored directories. Ordinary file links
-such as a virtual environment's interpreter can point outside the workspace. Directory links must resolve inside
-the workspace, and instruction-file names must refer to reviewed regular files. When
-setup fails, times out or cannot be observed to its end, the run is refused before its intent, with the command's status,
-exit code and duration, and nothing is recorded; run the command in the workspace to see its output. When it succeeds,
+such as a virtual environment's interpreter can point outside the workspace. Links whose target type cannot be established
+refuse launch, directory links must resolve inside the workspace, and instruction-file names must refer to reviewed
+regular files. The audit checks the actual workspace volume and refuses instruction files in the inspected ancestors.
+[Instruction review procedure](holds-reads-sends.md#review-later-commits-and-instruction-files)
+
+When setup fails, times out or cannot be observed to its end, the run is refused before its intent with the command's
+status, exit code and duration. Run the command in the workspace to see its output. When setup succeeds,
 the intent's evidence records its status, exit code and duration, never its command, environment or output, and
 settlement judges the agent's changes from what setup left. A workspace a setup command ran in is kept when the run is
 refused afterwards. Setup counts within the fifteen minutes a client observes a run's start, so its deadline is at most
@@ -1165,8 +1170,8 @@ or the CLI lists the machine's devices even when the qualification shows key cus
 qualification reopens a reading interval that closed on the worker's settlement and restores the device inventory
 from intent.
 
-An unconfined run stays open after settlement. For a reading run, signatures from its listed devices count as outside-derived
-during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
+An unconfined reading run stays open for exposure after settlement. Signatures from its listed devices count as
+outside-derived during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
 recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
 that the worker's recorded processes are gone. It compares process identities and start times when the state file
 records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched,
@@ -1187,10 +1192,10 @@ the paired principal. A CLI connection's device has declared presence and cannot
 On the runtime's Mac with the Secure Enclave helper, run `vericairn run reconcile --settled` with an admitted device that verifies presence,
 created there without pairing using `vericairn devices create` after the runs started and unlisted by every open unconfined run.
 For the SDK, authenticate as a paired request device for the same person and sign with that locally enrolled
-presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can
-sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. On Linux and Windows,
+presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. Phone reconciliation is planned for
+REMOTE-13. It requires a paired phone with verified presence that no open unconfined run lists. On Linux and Windows,
 `vericairn devices create` cannot create a presence device. Batch and individual reconciliation there wait for
-that pairing. Reading runs stay open until a batch is signed or the runs are reconciled individually.
+REMOTE-13. Reading runs stay open until a batch is signed or the runs are reconciled individually.
 
 To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
 Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
@@ -1236,7 +1241,10 @@ of those paths beside its own files. A process of the same user can still read i
 shows reach; it blocks nothing and refuses no run: on today's launchers a run reads what its user can read. Run the worker as
 another operating-system user, one that cannot read those paths, to reduce it.
 
-**Public retrieval for research runs (RUN-04).** From 0.9.4 a run retrieves public sources only when the brief of the
+**Public retrieval for research runs (RUN-04).** Shipped launchers refuse retrieval in 0.9.5 because it requires
+qualifying confinement. RUN-10's confinement redesign is planned. The RUN-04 behavior below describes 0.9.4.
+
+In 0.9.4 a run retrieves public sources only when the brief of the
 assignment it runs permits it, with `"retrieval": "public"` (record format 3); no other field, text or setting permits it, and
 a run whose brief does not gets no web tool: a harness that uses one anyway is stopped as a tool outside its admitted
 inventory. Before anything is recorded, and again at the intent and before dispatch, an interim check refuses a retrieval run
@@ -1251,8 +1259,8 @@ context package and the searches its intent fixes are judged too, once assembled
 written: any `credential-reference` they name, a search-selected one among them, refuses. The refusal names every reason.
 The check reads records as recorded: a resource's visibility is trusted, not verified at the forge; a credential named only
 inside another record the run reads (two hops away) is not found; and a repository that turns private after dispatch does
-not stop the run. What the run's operating-system user can read on the machine is not checked until confined reads
-are qualified; the run's `execution.reach` shows it. Only the `claude-code` launcher enables retrieval: it adds `WebFetch` and
+not stop the run. The 0.9.4 interim admission uses the repository and credential records, and the run's
+`execution.reach` shows observed same-user reach. Only the `claude-code` launcher enables retrieval in 0.9.4: it adds `WebFetch` and
 `WebSearch` to `--tools`, allows exactly those two in the run's `--settings`, and admits them in the inventory with the route
 `public-web`, which the intent's `execution.retrieval: "public"` alone allows. The `codex` launcher keeps web search disabled and
 refuses a retrieval run before its intent, because Codex's events report only a search's query, never what it retrieved. The
@@ -2333,6 +2341,13 @@ temporary directory, and a test host on the loopback interface, and runs the sam
 place. A format-3 qualification records the outcome as `reach`: `file` (`readable`, `blocked` or `unknown`) and `host`
 (`reachable`, `blocked` or `unknown`). The reach is evidence about the installation, not an admission identity: admission
 still matches the six probe digests, and a revocation may omit it.
+
+From 0.9.5, `vericairn worker qualify --launcher <launcher> --by <principal>` can record controlled
+confinement observations for the exact platform, version and configuration. They are diagnostic for
+the shipped launchers. `--confinement` refuses a shipped launcher, and no shipped launcher is counted
+as confined in admission. Narrower Codex tool sets, edit and retrieval stay refused. RUN-10's
+confinement redesign is planned. [Confinement channels and limits](holds-reads-sends.md#choose-the-run-tools-and-record-reach)
+
 Raw probe output, command bindings, machine paths and credential values never enter the qualification record.
 The MCP check first compares the actual local command, arguments and environment to the generated configuration;
 only then does its digest normalize run-specific paths and acting-principal bindings. A record from another machine
@@ -2409,9 +2424,12 @@ Claude Code refuses `.claude` settings, hooks, skills, plugins, agents, commands
 by a flag. Codex refuses `.codex` project configuration and `.agents` customization sources, including separate user
 `.agents` skills outside `CODEX_HOME`. Uninspected links, inaccessible discovery roots or an inspection exceeding
 100,000 entries, 128 instruction files or 30 seconds also refuse. A customization directory containing only recognized
-instruction files is allowed. `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` and `CLAUDE.local.md` are hashed and
-recorded as `configuration` components with version `content`, never as tools or executable authority. Readable
-instruction-file links are permitted. Refusals name discovered configuration using logical relative locations.
+instruction files is allowed by the launcher inventory. Recognized instruction files are hashed as `configuration`
+components with version `content`. Refusals name discovered configuration using logical relative locations.
+The 0.9.5 worker's separate RUN-08 audit covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`,
+`CLAUDE.local.md` and `GEMINI.md` and refuses links with those names. Commit each instruction file as a
+regular file at an exact reviewed path. A repository review covers the bytes under those names at their
+pinned commits. [Instruction review procedure](holds-reads-sends.md#review-later-commits-and-instruction-files)
 
 The operator's `RunEnvironmentPolicy` must still exactly match the established inventory; observing it does not grant
 permission to admit it. The worker records its components, canonical `inventoryHash` and harness version in the intent.
