@@ -249,6 +249,32 @@ public sealed partial class DeviceSigningTests
     }
 
     [Fact]
+    public void HistoricalDevelopmentSignerDoesNotMarkARotatedKey()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        using ECDsa initialKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        RecordEnvelope initial = AddSignedAndroidEnrollment(estate, service, SyntheticAndroidAttestation.DevelopmentDigest, marked: false, initialKey);
+        Assert.True(Assert.Single(service.Devices(), row => row.Id == initial.Id).DevelopmentBuild);
+
+        // Keep the old attestation method in an invalid revision to exercise the reader's separate key check.
+        using ECDsa nextKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        JsonObject body = JsonNode.Parse(initial.Body.GetRawText())!.AsObject();
+        body["publicKey"] = RecordSigning.EncodePublicKey(nextKey.ExportSubjectPublicKeyInfo());
+        using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
+        DateTimeOffset at = estate.Clock.AddSeconds(1);
+        var draft = new RecordDraft("device", initial.By, document.RootElement.Clone(), Supersedes: initial.Id,
+            At: at, Id: Ulid.NewUlid(at).Value, Format: 3);
+        AuthoredRecord rotation = RecordAuthor.Create(draft, [new FixtureSigner(initial.Id, initialKey), new FixtureSigner(initial.Id, nextKey)]);
+        RecordAuthor.Write(estate.Root, rotation);
+
+        EstateModel model = estate.Load();
+        Assert.Equal(rotation.Envelope.Id, model.Latest(model.ById[initial.Id]).Id);
+        Assert.Contains(model.Findings, finding => finding.Code == "device.presence-verification" && finding.Location == rotation.Envelope.ExpectedPath);
+        Assert.Null(Assert.Single(service.Devices(), row => row.Id == initial.Id).DevelopmentBuild);
+    }
+
+    [Fact]
     public void RevokedDevelopmentEnrollmentRemainsInDevicesButLeavesStatus()
     {
         using var estate = new TestEstate(3);
@@ -268,9 +294,14 @@ public sealed partial class DeviceSigningTests
 
     private static RecordEnvelope AddSignedAndroidEnrollment(TestEstate estate, EstateService service, string digest, bool marked)
     {
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return AddSignedAndroidEnrollment(estate, service, digest, marked, key);
+    }
+
+    private static RecordEnvelope AddSignedAndroidEnrollment(TestEstate estate, EstateService service, string digest, bool marked, ECDsa key)
+    {
         PairingAuthority authority = Authority(estate, service);
         using var attestation = new SyntheticAndroidAttestation();
-        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         PairingDevice phone = Device(key, "android", DeviceKeyStores.AndroidKeystoreKind, "required");
         string challenge = PairingProtocol.NewNonce();
         byte[] nonce = Base64Url.DecodeFromChars(challenge);
