@@ -26,6 +26,20 @@
 
 > From 0.9.5 (REMOTE-05), only waiting asks carry the `decision-needed` category in the event journal. Answering or withdrawing an ask still emits an `ask` change without a category. This applies to all consumers of the stream. Followers that filter on `decision-needed` see waiting asks, while followers that need closing changes can follow the `ask` kind without a category filter.
 >
-> A Remote delivery response reports the stream's authenticated path in `Vericairn-Event-Path` as `local-network` or `relay`. The SDK exposes it as `NotificationPath` on each item from that response.
->
 > From 0.9.5 (REMOTE-05), a signed paired device can follow `GET /v1/events?delivery=remote` with `Accept: text/event-stream` and at least one `category`. The runtime binds this subscription to the device's principal, applies communication settings and quiet hours and confirms delivery mode with `Vericairn-Event-Delivery: remote`. Notifications keep the content-free event envelope. During a quiet-hours hold the stream uses a replay-safe checkpoint; a later breakthrough can arrive before the held event. Continue from the latest stream cursor and deduplicate by event key and the opaque `occurrence` on Remote event envelopes. A recurring key has a new occurrence and uses one slot for the person. Every following device shares that admission while the daemon remembers it, even after the rolling allowance renews. Each device receives live notices ahead of catch-up. Each catches up independently at up to 32 older occurrences per second, keeping only the latest unresolved state for each notice, identified by its subject, kind and category. An ask or operator request and its matching decision-needed Attention item share one notice on streams that follow both kinds. An update or clearing can also identify its exact predecessor in older retained history. Catch-up uses the device’s own rolling allowances and the same ask cap as live delivery. Catch-up checks held lanes by category and processes up to 1,024 ready notices in a pass. The runtime reads catch-up history in journal pages of up to 1,024 entries. The stream may replay an occurrence so the phone can recover an alert it had not posted. The phone suppresses duplicate alerts using its receipts. The SDK's `WatchRemoteNotificationsAsync` checks the delivery mode on each connection. A `remote-delivery` status frame uses a boolean payload to report whether delivery settings are unavailable. A `remote-backlog` frame reports `ordinary` and `breakthrough` totals. Its optional `catchUp` counts by category are included in those totals and describe released history available in Attention. Its cursor is safe to resume after all delivered or summarized notices the stream has advanced past. The stream sends both counts as zero when it first has nothing held or summarized, including at the start of a stream with no backlog.
+>
+> From 0.9.5 (REMOTE-05), a Remote delivery response reports the stream's authenticated path in `Vericairn-Event-Path` as `local-network` or `relay`. Older runtimes omit the header. The SDK exposes the path as `EventStreamItem.NotificationPath` on each item from that response.
+
+## docs/api-compatibility-0.9.5.md
+
+### Under the 0.9.5 changes
+
+> ## Remote notification streams (REMOTE-05)
+>
+> - The optional `Vericairn-Event-Path` response header on `GET /v1/events?delivery=remote` reports the authenticated path as
+>   `local-network` or `relay`. Older runtimes omit it. `EventVocabulary.RemotePathHeader` names the header, and the nullable
+>   `EventStreamItem.NotificationPath` property exposes its value for each item from that response.
+> - `VericairnClient.WatchRemoteNotificationsAsync` follows runtime-selected notifications for the paired device's principal.
+>   `EventStreamItem.DeliveryUnavailable` reports when delivery settings are unavailable.
+>   `EventStreamItem.NotificationBacklog` exposes a `RemoteNotificationBacklog` with ordinary and breakthrough totals and
+>   optional catch-up counts by category.
