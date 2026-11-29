@@ -363,10 +363,10 @@ two SHA-256 fingerprints shipped by the runtime.
 - Vericairn Remote release certificate, `sha256:e9c29327ae070e48dc78ff5708c8abf51745365cc462e676596c66f4f2a3af9a`
 - Approved Android debug certificate, `sha256:c945e31c969021d7843298af7db187719760a66704431ad387d0344b3a2c2155`
 
-A release changes the allowlist by updating these public certificate fingerprints in the Android attestation application
-policy and shipping the updated runtime. Use an updated Remote client for new development enrollments so it can sign the
+A release changes the allowlist by updating these public certificate fingerprints in `AndroidAttestationApplication.cs`
+and shipping the updated runtime. Use an updated Remote client for new development enrollments so it can sign the
 device record with `developmentBuild: true`. The same mark is in the admission evidence and is shown in status,
-`vericairn devices list` and Remote. [Android attestation application policy](../src/Vericairn.Records/Authoring/AndroidAttestationApplication.cs)
+`vericairn devices list` and Remote.
 
 At enrollment, the OS patch must be at least as recent as the UTC date 12 calendar months before the runtime's
 current date. The attestation reports a month (`YYYYMM`), so the runtime uses the first day of that month.
