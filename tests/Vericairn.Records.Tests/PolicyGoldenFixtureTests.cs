@@ -34,6 +34,8 @@ public class PolicyGoldenFixtureTests
         using PolicyFixture requests = OperatorRequestTests.RecordedFixture();
         // From 0.9.4 (OPS-16) a decision of the operator's act answers an ask with its recommendation.
         DecisionActTests.AddAct(requests);
+        // A stopped outward effect records its exposure and the request pins the exact intent.
+        ExposureStopFixture.Record(requests);
         EstateModel requestModel = requests.Estate.Load();
         Assert.False(requestModel.Findings.HasErrors, string.Join('\n', requestModel.Findings));
         using TestEstate firstParty = FirstPartyTemplateTests.RecordedFixture();
