@@ -102,4 +102,39 @@ public partial class RelayTests
         Assert.False((await client.StatusAsync(TestStop)).HasErrors);
         Assert.Equal(ConnectionPaths.Relayed, client.ConnectionPath);
     }
+
+    [Theory]
+    [InlineData(960, "16 minutes ahead of")]
+    [InlineData(-86460, "24 hours behind")]
+    public async Task ARelayCapablePhoneAtHomeReportsSkewBeyondTheCredentialWindow(int seconds, string estimate)
+    {
+        // Kestrel's Date on a credential refusal comes from the system clock.
+        await using var relay = new InProcessRelay(TimeProvider.System);
+        await using LocalNetworkHarness runtime = await StartRelayRuntimeAsync(relay);
+        RuntimeConnection phone = runtime.Pair(runtime.Estate.BuilderId);
+        Assert.NotNull(phone.Relay);
+        using (VericairnClient direct = runtime.Connections.Connect(phone))
+        {
+            Assert.Equal(phone.Estate, (await direct.HealthAsync(TestStop)).Estate);
+            Assert.Equal(ConnectionPaths.Direct, direct.ConnectionPath);
+        }
+
+        var store = new RuntimeConnections(runtime.DeviceHome, runtime.DeviceKeys)
+        {
+            Clock = new SkewedPhoneClock(TimeSpan.FromSeconds(seconds)),
+            UseRuntimeTime = true,
+            ConnectRelay = (_, _) => Task.FromResult(relay.Connect()),
+        };
+
+        ConnectionStatus probe = await store.ProbeAsync(phone, cancellationToken: TestStop);
+        Assert.Equal(ConnectionStates.Unavailable, probe.State);
+        Assert.Contains("The phone's clock may be wrong", probe.Message, StringComparison.Ordinal);
+        Assert.Contains(estimate, probe.Message, StringComparison.Ordinal);
+        Assert.Equal(ConnectionPaths.Direct, probe.Path);
+    }
+
+    private sealed class SkewedPhoneClock(TimeSpan offset) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + offset;
+    }
 }
