@@ -28,7 +28,7 @@ internal sealed partial class ReleaseCoordinationService(
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, string> retainBasis,
     Func<DateTimeOffset> now,
     Action<string> boundary,
-    Func<string?, bool, bool, IReadOnlyList<FindingDto>> securityReports,
+    Func<string?, bool, bool, EstateModel?, IReadOnlyList<FindingDto>> securityReports,
     Func<long> basisBound)
 {
     private readonly object gate = recordAccess.Gate;
@@ -324,14 +324,25 @@ internal sealed partial class ReleaseCoordinationService(
         return checkpoint.Value is null ? response : response with { Checkpoint = checkpoint.Value };
     }
 
-    internal ReleaseResponse ReleaseCheck(ReleaseSubmitRequest request) => Submit(request, checkOnly: true);
+    internal ReleaseResponse ReleaseCheck(ReleaseSubmitRequest request, Func<EstateModel, string, EstateModel>? readView = null) =>
+        Submit(request, checkOnly: true, readView: readView);
 
-    private ReleaseResponse Submit(ReleaseSubmitRequest request, bool checkOnly, System.Runtime.CompilerServices.StrongBox<TriggeredCheckpoint?>? checkpoint = null)
+    private ReleaseResponse Submit(ReleaseSubmitRequest request, bool checkOnly,
+        System.Runtime.CompilerServices.StrongBox<TriggeredCheckpoint?>? checkpoint = null, Func<EstateModel, string, EstateModel>? readView = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         request = request with { Product = request.Product ?? "", By = request.By ?? "", Version = request.Version ?? "" };
+        bool withheld = false;
+        EstateModel ReadModel()
+        {
+            EstateModel model = session.Read();
+            EstateModel visible = readView is null ? model : readView(model, request.Product);
+            withheld |= !ReferenceEquals(model, visible);
+            return visible;
+        }
+
         EstateModel prepared;
-        lock (gate) prepared = session.Read();
+        lock (gate) prepared = ReadModel();
         List<FindingDto> setup = [];
         if (!Ulid.IsValid(request.By) || !Ulid.IsValid(request.Product))
             setup.Add(new("error", "release.principal", "release", "The recording principal and the product must be ULIDs."));
@@ -373,7 +384,7 @@ internal sealed partial class ReleaseCoordinationService(
         string? releaseCommit = request.Commit ?? (settings.TryGetValue("ref", out string? exactRef) && Patterns.Commit.IsMatch(exactRef) ? exactRef : null);
         // Security reports are read before the gate is taken and only here, before any durable claim: their objections are never
         // retained or written into an intent, so no advisory identity reaches a record through a refused or canceled submission.
-        IReadOnlyList<FindingDto> security = securityReports(request.By, !checkOnly, request.SecurityReportsUnread);
+        IReadOnlyList<FindingDto> security = securityReports(request.By, !checkOnly, request.SecurityReportsUnread, readView is null ? null : prepared);
         // A copy this machine saw hold a newer checkpoint than it holds now may have been rewritten: no release goes from it (OPS-07).
         setup.AddRange(recordAccess.HistoryObjections(prepared));
         List<string> basisEvidence = [];
@@ -406,7 +417,7 @@ internal sealed partial class ReleaseCoordinationService(
                 }
             }
 
-            EstateModel model = session.Read();
+            EstateModel model = ReadModel();
             RecordEnvelope? current = model.Current("operation").FirstOrDefault(r => EstateModel.BodyString(r, "identity") == identity);
             string? status = current is null ? null : EstateModel.BodyString(current, "status");
             JsonObject intentBody = ReleaseFlow.IntentBody(providerId, destination, settings, request.Version, request.Product);
@@ -432,9 +443,13 @@ internal sealed partial class ReleaseCoordinationService(
             if (checkOnly)
             {
                 List<ReleaseObjection> objections = first.Objections.Distinct().Select(Objection).ToList();
+                string message = withheld
+                    ? "The visible records raised no submission objection at the requested commit."
+                    : "Submission check passed at the requested commit.";
                 ReleaseResponse checkedResponse = objections.Count == 0
-                    ? new(identity, "checked", "Submission check passed at the requested commit. Nothing was signed, recorded, retained or dispatched; submission will check again.", true, Policies: first.Assessment.View)
+                    ? new(identity, "checked", message + " Nothing was signed, recorded, retained or dispatched; submission will check again.", true, Policies: first.Assessment.View)
                     : GateRefusal(identity, "check-refused", first.Assessment, first.Objections);
+                if (withheld) checkedResponse = checkedResponse with { Message = checkedResponse.Message + " Some estate records were withheld." };
                 return checkedResponse with { Check = new(releaseCommit, request.Expected, request.ClientBuild, EstateService.Version, first.BasisBytes, objections) };
             }
             if (first.Objections.Count > 0) return GateRefusal(identity, status is "not-started" ? "uncertain" : status ?? "not-started", first.Assessment, first.Objections);

@@ -65,8 +65,23 @@ public sealed partial class EstateService
         List<ContextAssembly.Source> sources;
         try
         {
-            sources = ContextSelection.Work(model, files, order, Providers.Source("git"),
-                McpActive ? record => !McpWithholds(model, record) : null);
+            if (McpActive)
+            {
+                var access = new Dictionary<string, bool>(StringComparer.Ordinal);
+                sources = ContextSelection.Work(model, files, order, Providers.Source("git"), record =>
+                {
+                    if (!access.TryGetValue(record.Id, out bool allowed))
+                    {
+                        allowed = McpCanServe(model, record);
+                        access.Add(record.Id, allowed);
+                    }
+                    return allowed;
+                });
+            }
+            else
+            {
+                sources = ContextSelection.Work(model, files, order, Providers.Source("git"));
+            }
         }
         catch (UnauthorizedAccessException)
         {
@@ -77,19 +92,7 @@ public sealed partial class EstateService
             return ContextRefusal("incomplete-context", "A selected original could not be read from this copy; no complete package was produced.");
         }
 
-        if (McpActive)
-        {
-            bool Withheld(ContextAssembly.Source source)
-            {
-                string? id = source.Identity["id"]?.GetValue<string>() ?? source.Identity["revision"]?.GetValue<string>();
-                return id is null || !model.ById.TryGetValue(id, out RecordEnvelope? record) || !McpCanServe(model, record);
-            }
-            if (sources.Any(source => source.Mandatory && Withheld(source)))
-                return ContextRefusal("mcp.exposure", McpExposure("A required original contains outside text.").Message);
-            sources.RemoveAll(Withheld);
-        }
-
-        List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null).ToList();
+        List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null && !s.AccessWithheld).ToList();
         if (missing.Count > 0)
         {
             const string message = "Context refused: required originals are unavailable; restore their exact pinned bytes or use a complete estate clone with matching local history before the dependent step. Shallow or missing history cannot supply originals; no other revision is substituted.";

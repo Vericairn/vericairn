@@ -7,7 +7,12 @@ namespace Vericairn.Protocol;
 
 /// <summary>A read of a brief, record, pinned document or context package; identifiers grant no authority.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record ResourceRequest(string Kind, string Key, long? MaxBytes = null, string? Recipient = null, string? Assignment = null, string? Form = null, string? Estate = null);
+public sealed record ResourceRequest(string Kind, string Key, long? MaxBytes = null, string? Recipient = null, string? Assignment = null, string? Form = null, string? Estate = null)
+{
+    /// <summary>For a record subscription, refuse operator queue entries before reading the record.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ForSubscription { get; init; }
+}
 
 /// <summary>A discoverable read, with no body or retained state. The runtime rechecks access on retrieval.</summary>
 public sealed record ResourceEntry(string Name, string Description, string MimeType, ResourceRequest Request);

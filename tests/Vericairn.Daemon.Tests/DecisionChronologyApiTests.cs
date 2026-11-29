@@ -4,13 +4,16 @@
 using System.Net;
 using System.Net.Http.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Sdk;
+using Vericairn.TestSupport;
 using static Vericairn.Records.Tests.DecisionTimestampHistoryTests;
 using static Vericairn.Runtime.Tests.DecisionTimestampWriteTests;
 
@@ -88,11 +91,14 @@ public sealed class DecisionChronologyApiTests
     {
         using var estate = new TestEstate(3);
         using EstateService service = EstateService.Open(estate.Root);
-        WriteOutcome created = service.DeviceCreate(new(estate.OperatorId, "Test signing device", "file"));
-        Assert.True(created.Ok, created.Problem?.Message);
-        string device = created.Written!.Id;
+        string device = Ulid.NewUlid(estate.Clock.AddSeconds(1)).Value;
+        var keys = new PresenceKeyStandIn(Path.Combine(estate.Root, "fixture-keys"), SecureEnclaveCustody.Kind);
+        string publicKey = RecordSigning.EncodePublicKey(keys.Create(device));
+        var body = DeviceRecords.Body(estate.OperatorId, "Test desktop presence device", "macos", keys.Kind, publicKey, ["embedded"], 3, "required");
+        var signer = new StoreSigner(keys, device);
+        estate.Add("device", estate.OperatorId, body.ToJsonString(), id: device, signer: signer);
+        service.KeyStores = [keys];
         Assert.True(service.DeviceAdmit(new(device, estate.OperatorId, "Admit the test device.")).Ok);
-        string publicKey = EstateModel.BodyString(service.Session.Load().ById[device], "publicKey")!;
         var clock = new FixedTime(DateTimeOffset.UtcNow.AddSeconds(1));
         service.PreparedClock = clock;
         string at = RecordParser.FormatTimestamp(clock.Now);
@@ -116,8 +122,7 @@ public sealed class DecisionChronologyApiTests
         RecordPrepared plan = prepared.Prepared!;
         Assert.Equal(at, plan.At);
         clock.Now += TimeSpan.FromMinutes(1);
-        var keys = new FileKeyStore(VericairnHome.Path());
-        string signature = new StoreSigner(keys, device).Sign(RecordSigning.Digest(plan.Hash)).Signature;
+        string signature = signer.Sign(RecordSigning.Digest(plan.Hash)).Signature;
         WriteOutcome written = await client.NewSignedRecordAsync(new(plan.Plan, signature), TestContext.Current.CancellationToken);
         Assert.True(written.Ok, written.Problem?.Message);
         RecordEnvelope decision = service.Session.Load().ById[written.Written!.Id];

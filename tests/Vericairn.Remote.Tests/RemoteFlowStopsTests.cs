@@ -46,25 +46,13 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
         });
     }
 
-    [Fact]
-    public async Task RuntimeExposureStopReachesRemoteWithoutOfferingACut()
+    [Theory]
+    [InlineData("request")]
+    [InlineData("operation")]
+    public async Task RuntimeExposureStopReachesRemoteWithoutOfferingACut(string supersession)
     {
         using var estate = new FlowFixture();
-        string by = estate.Estate.OperatorId;
-        RecordEnvelope operation = estate.Estate.Add("operation", by, """
-            {"action":"push","provider":"git","intent":"Push the test changes.","target":{"branch":"main"},
-             "status":"not-started","exposure":{"verdict":"stop","facts":[
-               {"kind":"reads","name":"uncovered workspace commits","state":"present","source":"fixture repository"}]},
-             "evidence":[{"summary":"Test intent."}]}
-            """);
-        var requestBody = new JsonObject
-        {
-            ["to"] = by, ["askedBy"] = by, ["action"] = "Review the push.", ["kind"] = "action",
-            ["why"] = "The push carries outside text and private material.", ["recommendation"] = "Review the exact changes.",
-            ["consequence"] = "The push waits.", ["destination"] = "fixture repository",
-            ["content"] = new JsonArray(new JsonObject { ["kind"] = "file", ["name"] = "review.md", ["hash"] = operation.ComputedHash }),
-        };
-        RecordEnvelope request = estate.Estate.Add("operator-request", by, requestBody.ToJsonString(), operation.Reference);
+        (RecordEnvelope operation, RecordEnvelope request) = ExposureStopFixture.Record(estate.Policies);
         using var connections = new FakeConnections(estate.Estate.Root);
 
         await fixture.UiAsync(async () =>
@@ -82,6 +70,15 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
                 Assert.Contains($"operator-request {request.Id} at {request.ComputedHash}", stop.Detail, StringComparison.Ordinal);
                 Assert.Contains("uncovered workspace commits (present) from fixture repository", stop.Detail, StringComparison.Ordinal);
                 Assert.Empty(list.GetLogicalDescendantsOfType<Button>());
+                RecordEnvelope predecessor = supersession == "request" ? request : operation;
+                JsonObject body = PolicyFixture.Body(predecessor);
+                if (supersession == "operation") body["status"] = "canceled";
+                estate.Estate.Add(predecessor.Type, estate.Estate.BuilderId, body.ToJsonString(), supersedes: predecessor.Id);
+
+                await model.RefreshCommand.ExecuteAsync();
+                Assert.True(list.IsVisible);
+                stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
+                Assert.Contains($"operator-request {request.Id} at {request.ComputedHash}", stop.Detail, StringComparison.Ordinal);
                 Assert.Equal(0, connections.SignedWrites);
             }
             finally

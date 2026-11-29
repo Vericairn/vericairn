@@ -10,6 +10,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
+using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
 
@@ -180,9 +181,9 @@ internal sealed class GoalOperations(CommandContext context)
             return context.Fail("--subject, --flow-option and --until configure a run, and go with --flow or --standing.");
         }
 
-        if (proposal.Flow is null && proposal.FlowPaths is { Length: > 0 })
+        if (proposal.Flow is null && !standing && proposal.FlowPaths is { Length: > 0 })
         {
-            return context.Fail("--flow-path configures a run and goes with --flow.");
+            return context.Fail("--flow-path configures routed steps and goes with --flow or --standing.");
         }
 
         if (!standing && ((proposal.Triggers?.Length ?? 0) > 0 || (proposal.Period?.Length ?? 0) > 0 || proposal.RunsOn is not null || proposal.AwaitingReview is not null || (proposal.Outputs?.Length ?? 0) > 0))
@@ -201,7 +202,10 @@ internal sealed class GoalOperations(CommandContext context)
                 }
             }
 
-            WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes));
+            WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes)
+            {
+                FromRun = RunEnvironment.IsRunProcess,
+            });
             int code = ReportGoalWrite(outcome, json);
             // A standing agent's preview: its triggers, what would be due and its caps, before its sponsor activates it.
             if (standing && outcome.Ok && !json && outcome.Written is RecordWritten written && api.GoalDue(written.Id) is GoalDueResponse due)
@@ -398,6 +402,11 @@ internal sealed class GoalOperations(CommandContext context)
             ["period"] = period,
             ["until"] = proposal.Until ?? RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(Vericairn.Records.Estate.StandingAgents.DefaultDays)),
         };
+        if (proposal.FlowPaths is { Length: > 0 } paths)
+        {
+            plan["paths"] = new Json.JsonArray(paths.Select(path => (Json.JsonNode)path).ToArray());
+        }
+
         if (proposal.RunsOn is not null)
         {
             plan["runsOn"] = proposal.RunsOn;

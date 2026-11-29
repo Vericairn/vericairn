@@ -63,14 +63,15 @@ public sealed partial class EstateService
             if (RequestDeviceRefusal(model) is not null) return ResourceProblem(new("denied", ContextDenied, []));
             if (!RunMcpCanReadResource(model, request)) return ResourceMissing();
             if (request.Estate is not null && request.Estate != model.Manifest!.Estate) return ResourceMissing();
-            return ReadResourceLocked(request);
+            return ReadResourceLocked(model, request);
         }
     }
 
-    private ResourceResponse ReadResourceLocked(ResourceRequest request)
+    private ResourceResponse ReadResourceLocked(EstateModel model, ResourceRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Key)) return ResourceProblem(new("invalid", "A resource key is required.", []));
-        if (request.Kind is not ("brief" or "context") && request.MaxBytes is not null ||
+        if (request.Kind != "record" && request.ForSubscription ||
+            request.Kind is not ("brief" or "context") && request.MaxBytes is not null ||
             request.Kind != "brief" && (request.Recipient is not null || request.Assignment is not null) ||
             request.Kind != "context" && request.Form is not null)
             return ResourceProblem(new("invalid", "These options do not apply to this resource kind.", []));
@@ -81,6 +82,9 @@ public sealed partial class EstateService
                 if (brief is null) return ResourceMissing();
                 return brief.Problem is { } briefProblem ? ResourceProblem(briefProblem) : ResourceBytes(Encoding.UTF8.GetBytes(brief.Markdown), "text/markdown");
             case "record":
+                if (request.ForSubscription && model.ById.TryGetValue(request.Key, out RecordEnvelope? entry)
+                    && (entry.Type is "operator-request" or "operator-request-close") && RunMcpCanRead(model, entry))
+                    return ResourceProblem(new("invalid", "The operator queue stays off MCP: an operator request and its closing are not subscribable.", []));
                 try
                 {
                     RecordResponse? record = Record(request.Key);

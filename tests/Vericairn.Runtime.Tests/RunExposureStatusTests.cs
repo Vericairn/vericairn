@@ -5,7 +5,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
@@ -94,21 +96,15 @@ public sealed class RunExposureStatusTests
     [Fact]
     public void AnExposureStopNamesItsOpenRequestAndExactOperation()
     {
-        using var run = new RunEstate(recordFormat: 3);
-        string by = run.Estate.OperatorId;
-        var operation = run.Estate.Add("operation", by,
-            """{"action":"push","provider":"git","intent":"Push the test changes.","target":{"branch":"main"},"status":"not-started","exposure":{"verdict":"stop","facts":[{"kind":"holds","name":"private paths","source":"fixture repository","state":"present"}]},"evidence":[{"summary":"Test intent."}]}""");
-        string request = """{"to":"PERSON","askedBy":"PERSON","action":"Review the push.","why":"The push carries outside text and private material.","recommendation":"Review the exact changes.","consequence":"The push waits.","kind":"action","destination":"fixture repository","content":[{"kind":"file","name":"review.md","hash":"HASH"}]}"""
-            .Replace("PERSON", by, StringComparison.Ordinal).Replace("HASH", operation.ComputedHash, StringComparison.Ordinal);
-        var open = run.Estate.Add("operator-request", by, request, operation.Reference);
-        run.Estate.Add("operator-request", by, request, operation.Reference with { Hash = "sha256:" + new string('0', 64) });
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        (RecordEnvelope operation, RecordEnvelope open) = WriteStop(run);
 
         StatusResponse status = run.Service.Status();
         JsonElement stop = Assert.Single(status.Json.GetProperty("exposureStops").EnumerateArray());
         Assert.Equal("operation.exposure", stop.GetProperty("code").GetString());
         Assert.Equal(operation.ComputedHash, stop.GetProperty("operation").GetProperty("hash").GetString());
         Assert.Equal(open.Id, stop.GetProperty("request").GetProperty("id").GetString());
-        Assert.Contains("The push carries outside text and private material.", status.Text, StringComparison.Ordinal);
+        Assert.Contains(ExposureStopFixture.Reason, status.Text, StringComparison.Ordinal);
         JsonElement worker = JsonSerializer.SerializeToElement(run.Service.Runs(), ProtocolJson.Options);
         Assert.Equal(open.Id, Assert.Single(worker.GetProperty("exposureStops").EnumerateArray()).GetProperty("request").GetProperty("id").GetString());
     }
@@ -147,45 +143,381 @@ public sealed class RunExposureStatusTests
     }
 
     [Theory]
+    [InlineData("request", false)]
+    [InlineData("request", true)]
+    [InlineData("operation", false)]
+    [InlineData("operation", true)]
+    public void AnAgentSupersessionCannotRemoveAnExposureStop(string type, bool hasSignature)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        RecordEnvelope predecessor = type == "request" ? request : operation;
+        JsonObject body = PolicyFixture.Body(predecessor);
+        if (type == "operation") body["status"] = "canceled";
+        run.Estate.SetClock(request.AtTime);
+        IRecordSigner? author = hasSignature ? new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.BuilderDevice) : null;
+        RecordEnvelope revision = run.Estate.Add(predecessor.Type, run.Estate.BuilderId, body.ToJsonString(),
+            supersedes: predecessor.Id, signer: author);
+        var model = run.Estate.Load();
+        Assert.Equal(revision.Id, model.Latest(predecessor).Id);
+        Assert.Equal(hasSignature, model.ById[revision.Id].HasSignatures);
+        Assert.Contains(model.Findings, finding => finding.Severity == Severity.Error && finding.Location == revision.ExpectedPath);
+        AssertStop(run, request.Id, operation.Id);
+    }
+
+    [Theory]
+    [InlineData("unsigned-request")]
+    [InlineData("signed-request")]
+    [InlineData("signed-operation")]
+    [InlineData("operator-and-agent-request")]
+    public void DivergentRevisionsCannotHideAnExposureStop(string scenario)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        RecordEnvelope original = scenario == "signed-operation" ? operation : request;
+        JsonObject body = PolicyFixture.Body(original);
+        if (scenario == "signed-operation") body["status"] = "canceled";
+        if (scenario == "operator-and-agent-request")
+        {
+            body["why"] = "Review the exact changes and their destination.";
+            RunEstate.Ok(run.Service.NewRecord(new(original.Type, original.By, PolicyFixture.Element(body), Subject(operation), original.Id)));
+            AssertValid(run);
+        }
+
+        run.Estate.SetClock(request.AtTime);
+        IRecordSigner? signer = scenario == "unsigned-request" ? null : new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.BuilderDevice);
+        int agentRevisions = scenario == "operator-and-agent-request" ? 1 : 2;
+        for (int i = 0; i < agentRevisions; i++)
+            run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Id, signer: signer);
+
+        Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "reconcile.successors" && finding.Location == original.ExpectedPath);
+        AssertStop(run, request.Id, operation.Id);
+    }
+
+    [Theory]
+    [InlineData("request", false)]
+    [InlineData("request", true)]
+    [InlineData("operation", false)]
+    [InlineData("operation", true)]
+    public void DuplicateIdentifiersCannotHideAnExposureStop(string type, bool duplicateRevision)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        RecordEnvelope original = type == "request" ? request : operation;
+        JsonObject body = PolicyFixture.Body(original);
+        if (type == "request") body["why"] = "Fixture request revision.";
+        else body["status"] = "canceled";
+        RecordEnvelope? revision = null;
+        if (duplicateRevision)
+        {
+            run.Estate.SetClock(request.AtTime);
+            revision = run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Id);
+        }
+
+        RecordEnvelope copy = WriteDuplicate(run, revision ?? original, body);
+        EstateModel model = run.Estate.Load();
+        Assert.True(model.IsUnreadable(original.Id));
+        Assert.Equal(2, model.Findings.Count(finding => finding.Code == "record.duplicate-id"));
+        AssertUnreadableStop(run, operation, request);
+
+        if (revision is not null) File.Delete(Path.Combine(run.Estate.Root, revision.ExpectedPath));
+        File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
+        AssertValid(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
+        presence.Write(run, new NewRecordRequest("operator-request-close", request.By,
+            RunEstate.Json("""{"outcome":"done"}"""), Subject(request)));
+        AssertStop(run, null, operation.Id);
+    }
+
+    [Fact]
+    public void AClosureCannotClearAnExposureStopWhileItsOperationLineIsUnreadable()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
+        presence.Write(run, new NewRecordRequest("operator-request-close", request.By,
+            RunEstate.Json("""{"outcome":"done"}"""), Subject(request)));
+        AssertStop(run, null, operation.Id);
+
+        RecordEnvelope copy = WriteDuplicate(run, operation, PolicyFixture.Body(operation));
+        AssertUnreadableStop(run, operation, request);
+
+        File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
+        AssertValid(run);
+        AssertStop(run, null, operation.Id);
+    }
+
+    private static RecordEnvelope WriteDuplicate(RunEstate run, RecordEnvelope original, JsonObject body)
+    {
+        run.Estate.SetClock(original.AtTime.AddMonths(1));
+        return run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Supersedes, id: original.Id);
+    }
+
+    private static void AssertUnreadableStop(RunEstate run, RecordEnvelope operation, RecordEnvelope request)
+    {
+        StatusResponse response = run.Service.Status();
+        JsonElement row = Assert.Single(response.Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Contains("duplicate identifiers", response.Text, StringComparison.OrdinalIgnoreCase);
+        ExposureStopRow status = Assert.IsType<ExposureStopRow>(row.Deserialize<ExposureStopRow>(ProtocolJson.Options));
+        ExposureStopRow listed = Assert.Single(run.Service.Runs().ExposureStops!);
+        foreach (ExposureStopRow stop in new[] { status, listed })
+        {
+            Assert.Equal(new AttentionReference(operation.Type, operation.Id, operation.ComputedHash), stop.Operation);
+            Assert.Equal(new AttentionReference(request.Type, request.Id, request.ComputedHash), stop.Request);
+            Assert.Contains("duplicate identifiers", stop.Reason, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Outward effect", stop.Action);
+            Assert.Equal(JsonValueKind.Null, stop.Exposure.ValueKind);
+        }
+    }
+
+    [Fact]
+    public void ADuplicateOperationIdentityCannotHideAnExposureStop()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        JsonObject duplicate = PolicyFixture.Body(operation);
+        duplicate.Remove("exposure");
+        run.Estate.SetClock(request.AtTime);
+        run.Estate.Add("operation", operation.By, duplicate.ToJsonString(), signer: new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.OperatorDevice));
+
+        Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "operation.duplicate-identity" && finding.Location == operation.ExpectedPath);
+        AssertStop(run, request.Id, operation.Id);
+    }
+
+    [Fact]
+    public void ADuplicateCarriedAskCannotHideAnExposureStop()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = run.Estate.OperatorId;
+        var signer = new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.OperatorDevice);
+        RecordEnvelope work = run.Estate.Load().Current("work-order").Single();
+        var askBody = new JsonObject
+        {
+            ["to"] = by, ["question"] = "Review the push?", ["recommendation"] = "Review the exact changes.",
+            ["consequence"] = "The push waits.", ["state"] = "open",
+        };
+        RecordWritten ask = RunEstate.Ok(run.Service.NewRecord(new("ask", by, PolicyFixture.Element(askBody), Subject(work))));
+        RecordWritten operation = RunEstate.Ok(run.Service.NewRecord(new("operation", by, PolicyFixture.Element(ExposureStopFixture.Operation()))));
+        JsonObject body = ExposureStopFixture.Request(run.Estate);
+        body["sourceAsk"] = ask.Id;
+        body["sourceAskHash"] = ask.Hash;
+        RecordWritten request = RunEstate.Ok(run.Service.OperatorRequestWrite(new(by, PolicyFixture.Element(body), $"operation:{operation.Id}:{operation.Hash}")));
+        AssertValid(run);
+        AssertStop(run, request.Id, operation.Id);
+
+        RecordEnvelope opened = run.Estate.Load().ById[request.Id];
+        run.Estate.SetClock(opened.AtTime);
+        run.Estate.Add("operator-request", by, body.ToJsonString(), work.Reference, signer: signer);
+        Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "operator-request.duplicate" && finding.Location == opened.ExpectedPath);
+        AssertStop(run, request.Id, operation.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIntrinsicallyInvalidStopRootDoesNotAppear(bool invalidRequest)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        var signer = new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.OperatorDevice);
+        JsonObject operation = ExposureStopFixture.Operation();
+        JsonObject request = ExposureStopFixture.Request(run.Estate);
+        if (invalidRequest) request["why"] = "";
+        else operation["intent"] = "";
+        run.Estate.SetClock(run.Estate.Load().Current("work-order").Single().AtTime);
+        RecordEnvelope intent = run.Estate.Add("operation", run.Estate.OperatorId, operation.ToJsonString(), signer: signer);
+        RecordEnvelope opened = run.Estate.Add("operator-request", run.Estate.OperatorId, request.ToJsonString(), intent.Reference, signer: signer);
+
+        string path = invalidRequest ? opened.ExpectedPath : intent.ExpectedPath;
+        EstateModel model = run.Estate.Load();
+        Assert.True(SignatureChecks.IsAuthentic(model, intent));
+        Assert.True(SignatureChecks.IsAuthentic(model, opened));
+        Assert.Contains(model.Findings, finding => finding.Code == "body.length" && finding.Location.StartsWith(path, StringComparison.Ordinal));
+        AssertStop(run, null, intent.Id);
+
+        RecordEnvelope invalid = invalidRequest ? opened : intent;
+        WriteDuplicate(run, invalid, invalidRequest ? request : operation);
+        Assert.True(run.Estate.Load().IsUnreadable(invalid.Id));
+        AssertStop(run, null, intent.Id);
+    }
+
+    [Theory]
+    [InlineData("file-key", false)]
+    [InlineData("presence", true)]
+    [InlineData("unobserved-presence", false)]
+    [InlineData("invalid-presence", false)]
+    public void OnlyAValidAuthorizedCancellationRemovesAnExposureStop(string signing, bool clears)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        JsonObject canceled = PolicyFixture.Body(operation);
+        canceled["status"] = "canceled";
+        if (signing is "file-key" or "presence")
+        {
+            var change = new NewRecordRequest("operation", operation.By, PolicyFixture.Element(canceled), Supersedes: operation.Id);
+            if (signing == "presence")
+            {
+                run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
+                presence.Write(run, change);
+            }
+            else RunEstate.Ok(run.Service.NewRecord(change));
+            AssertValid(run);
+        }
+        else
+        {
+            if (signing == "invalid-presence") canceled["intent"] = "";
+            run.Estate.SetClock(request.AtTime);
+            RecordEnvelope revision = run.Estate.Add("operation", operation.By, canceled.ToJsonString(), supersedes: operation.Id, signer: presence);
+            if (signing == "invalid-presence")
+            {
+                ExposureWriteReceipts.Remember(run.Service.Session.Home, run.Service.Session.Manifest.Estate, revision, new(revision.AtTime.UtcTicks, [], []));
+                Assert.True(run.Estate.Load().Findings.HasErrors);
+            }
+            else AssertValid(run);
+        }
+
+        AssertStop(run, clears ? null : request.Id, operation.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyAnAuthorizedRequestRevisionBecomesTheDisplayedRequest(bool usesPresence)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        JsonObject body = PolicyFixture.Body(request);
+        body["why"] = "Review the exact changes and the destination.";
+        var change = new NewRecordRequest("operator-request", request.By, PolicyFixture.Element(body), Subject(operation), request.Id);
+        run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
+        string revision = usesPresence ? presence.Write(run, change) : RunEstate.Ok(run.Service.NewRecord(change)).Id;
+
+        AssertValid(run);
+        AssertStop(run, usesPresence ? revision : request.Id, operation.Id);
+        if (usesPresence)
+        {
+            RecordEnvelope displayed = run.Estate.Load().ById[revision];
+            presence.Write(run, new NewRecordRequest("operator-request-close", request.By, RunEstate.Json("""{"outcome":"done"}"""), Subject(displayed)));
+            AssertStop(run, null, operation.Id);
+        }
+    }
+
+    [Theory]
     [InlineData("unsigned-agent", true)]
     [InlineData("signed-agent", true)]
     [InlineData("file-key", true)]
     [InlineData("presence-dismissal", true)]
+    [InlineData("unobserved-presence", true)]
+    [InlineData("open-reading-run", true)]
     [InlineData("presence", false)]
     public void OnlyAValidAuthorizedCutClearsTheExposureStop(string closure, bool stillOpen)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
-        string by = run.Estate.OperatorId;
-        var operation = run.Estate.Add("operation", by,
-            """{"action":"push","provider":"git","intent":"Push the test changes.","target":{"branch":"main"},"status":"not-started","exposure":{"verdict":"stop","facts":[{"kind":"holds","name":"private paths","source":"fixture repository","state":"present"}]},"evidence":[{"summary":"Test intent."}]}""");
-        string request = """{"to":"PERSON","askedBy":"PERSON","action":"Review the push.","why":"The push carries outside text and private material.","recommendation":"Review the exact changes.","consequence":"The push waits.","kind":"action","destination":"fixture repository","content":[{"kind":"file","name":"review.md","hash":"HASH"}]}"""
-            .Replace("PERSON", by, StringComparison.Ordinal).Replace("HASH", operation.ComputedHash, StringComparison.Ordinal);
-        RecordEnvelope open = run.Estate.Add("operator-request", by, request, operation.Reference);
-        Assert.Single(run.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        (RecordEnvelope operation, RecordEnvelope open) = WriteStop(run);
+        AssertStop(run, open.Id, operation.Id);
 
+        string by = open.By;
         if (closure is "unsigned-agent" or "signed-agent")
         {
-            string words = $$$"""{"outcome":"{{{(closure == "signed-agent" ? "done" : "dismissed")}}}","reason":"Cited the operator.","operatorWords":{"by":"{{{by}}}","statement":"Leave the push here.","source":"Fixture conversation","at":"{{{open.At}}}"}}""";
-            var author = closure == "signed-agent" ? new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.BuilderDevice) : null;
-            RecordEnvelope agentClose = run.Estate.Add("operator-request-close", run.Estate.BuilderId, words, open.Reference, signer: author);
+            var words = Vericairn.Records.Tests.OperatorRequestTests.Words(run.Estate);
+            words["at"] = open.At;
+            JsonObject agentBody = new() { ["outcome"] = "done", ["operatorWords"] = words };
+            IRecordSigner? author = closure == "signed-agent" ? new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.BuilderDevice) : null;
+            run.Estate.SetClock(open.AtTime);
+            RecordEnvelope agentClose = run.Estate.Add("operator-request-close", run.Estate.BuilderId, agentBody.ToJsonString(), open.Reference, signer: author);
             if (author is null)
-                Assert.Contains(run.Service.Session.Load().Findings, finding => finding.Code == "signature.required" && finding.Location == agentClose.ExpectedPath);
+                Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "signature.required" && finding.Location == agentClose.ExpectedPath);
+            else AssertValid(run);
         }
         else
         {
-            // The outward-effect producer is a separate work order. Use its proposed stop records to exercise the projection,
-            // and stand in for the runtime observing the author's exact signed close.
-            IRecordSigner signer = closure == "file-key" ? new StoreSigner(new FileKeyStore(run.Service.Session.Home), run.OperatorDevice) : presence;
-            string body = closure == "presence-dismissal" ? """{"outcome":"dismissed","reason":"The effect never goes out."}""" : """{"outcome":"done"}""";
-            RecordEnvelope close = run.Estate.Add("operator-request-close", by, body, open.Reference, signer: signer);
-            ExposureWriteReceipts.Remember(run.Service.Session.Home, run.Service.Session.Manifest.Estate, close,
-                new(close.AtTime.UtcTicks, [], []));
-            Assert.DoesNotContain(run.Service.Session.Load().Findings,
-                finding => finding.Severity == Severity.Error && finding.Location.StartsWith(close.ExpectedPath, StringComparison.Ordinal));
+            JsonElement body = RunEstate.Json(closure == "presence-dismissal"
+                ? """{"outcome":"dismissed","reason":"The effect never goes out."}""" : """{"outcome":"done"}""");
+            var close = new NewRecordRequest("operator-request-close", by, body, Subject(open));
+            run.Service.PreparedClock = new SteppedClock(open.AtTime.AddSeconds(1));
+            if (closure == "file-key") RunEstate.Ok(run.Service.NewRecord(close));
+            else if (closure == "unobserved-presence")
+            {
+                run.Estate.SetClock(open.AtTime);
+                run.Estate.Add("operator-request-close", by, body.GetRawText(), open.Reference, signer: presence);
+            }
+            else
+            {
+                if (closure == "open-reading-run") OpenLegacyRun(run);
+                presence.Write(run, close);
+            }
+            AssertValid(run);
         }
 
-        Assert.Equal(stillOpen, run.Service.Status().Json.GetProperty("exposureStops").GetArrayLength() == 1);
-        Assert.Equal(stillOpen, run.Service.Runs().ExposureStops!.Count == 1);
+        AssertStop(run, stillOpen ? open.Id : null, operation.Id);
+    }
+
+    private static void OpenLegacyRun(RunEstate run)
+    {
+        var body = new JsonObject
+        {
+            ["action"] = "agent-run", ["provider"] = "fixture", ["identity"] = "agent-run:legacy",
+            ["intent"] = "A run from before exposure was recorded.", ["status"] = "not-started", ["evidence"] = new JsonArray(),
+            ["cap"] = new JsonObject { ["wallMinutes"] = 1 },
+            ["target"] = new JsonObject
+            {
+                ["assignment"] = run.Assignment, ["principal"] = run.Estate.BuilderId, ["workspace"] = "Fixture workspace",
+            },
+        };
+        RecordEnvelope assignment = run.Estate.Load().ById[run.Assignment];
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", run.Estate.OperatorId, PolicyFixture.Element(body), Subject(assignment))));
+        Assert.Single(run.Service.Runs().ReadingRunsByMachine!);
+    }
+
+    private static (RecordEnvelope Operation, RecordEnvelope Request) WriteStop(RunEstate run)
+    {
+        string by = run.Estate.OperatorId;
+        RecordWritten operation = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", by,
+            PolicyFixture.Element(ExposureStopFixture.Operation()))));
+        var request = new OperatorRequestWriteRequest(by, PolicyFixture.Element(ExposureStopFixture.Request(run.Estate)),
+            $"operation:{operation.Id}:{operation.Hash}");
+        RecordWritten opened = RunEstate.Ok(run.Service.OperatorRequestWrite(request));
+        var model = run.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        return (model.ById[operation.Id], model.ById[opened.Id]);
+    }
+
+    private static string Subject(RecordEnvelope record) => $"{record.Type}:{record.Id}:{record.ComputedHash}";
+
+    private static void AssertValid(RunEstate run)
+    {
+        var findings = run.Estate.Load().Findings;
+        Assert.False(findings.HasErrors, string.Join('\n', findings));
+    }
+
+    private static void AssertStop(RunEstate run, string? request, string operation)
+    {
+        JsonElement status = run.Service.Status().Json.GetProperty("exposureStops");
+        IReadOnlyList<ExposureStopRow> worker = run.Service.Runs().ExposureStops!;
+        if (request is null)
+        {
+            Assert.Empty(status.EnumerateArray());
+            Assert.Empty(worker);
+            return;
+        }
+
+        JsonElement row = Assert.Single(status.EnumerateArray());
+        Assert.Equal(request, row.GetProperty("request").GetProperty("id").GetString());
+        Assert.Equal(operation, row.GetProperty("operation").GetProperty("id").GetString());
+        ExposureStopRow listed = Assert.Single(worker);
+        Assert.Equal(request, listed.Request.Id);
+        Assert.Equal(operation, listed.Operation.Id);
     }
 }

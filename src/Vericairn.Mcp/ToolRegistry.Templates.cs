@@ -12,9 +12,9 @@ public sealed partial class ToolRegistry
 {
     private static IEnumerable<ToolDefinition> TemplateTools()
     {
-        JsonObject render = Arguments(("request", "Complete TemplateRenderRequest: exact template, subject and depth; optional authored fields, explanation, allocation, candidate and retained adoption. Creates no record."));
+        JsonObject render = Arguments(("request", "Complete TemplateRenderRequest: exact template, subject and depth; optional authored fields, explanation, allocation, candidate, retained adoption and contextPins (exact context pins for record originals). Creates no record."));
         render["properties"]!["request"]!["type"] = "object";
-        yield return Read("template_render", "Prepare or check a complete presentation from an explicitly adopted pinned template. Missing facts or references fail at every depth; this read records no adoption, review or acceptance.", render, "request",
+        yield return Read("template_render", "Prepare or check a presentation from an explicitly adopted pinned template. A withheld subject is refused, and withheld related originals are identified without their content. This read records no adoption, review or acceptance.", render, "request",
             async (api, a, token) =>
             {
                 TemplateRenderRequest request = Body(a, "request").Deserialize<TemplateRenderRequest>(ProtocolJson.Options)

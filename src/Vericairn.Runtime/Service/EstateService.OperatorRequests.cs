@@ -33,7 +33,7 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (!TryParseSubject(request.Subject, out RecordReference? subject)) return Refuse("Supply the work or release subject as type:id:hash.");
+            if (!TryParseSubject(request.Subject, out RecordReference? subject)) return Refuse("Supply the request subject as type:id:hash.");
             if (request.Supersedes is string prior && (!model.ById.TryGetValue(prior, out RecordEnvelope? previous) ||
                 previous.Type != "operator-request" || !model.IsCurrent(previous) || previous.ComputedHash != request.Expected))
                 return RequestConflict();

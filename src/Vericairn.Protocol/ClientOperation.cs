@@ -123,12 +123,22 @@ public sealed class ClientUnavailableException(bool outcomeUnknown, Exception in
     public bool OutcomeUnknown { get; } = outcomeUnknown;
 }
 
+/// <summary>A refusal that can carry the runtime's structured problem.</summary>
+public interface IProblemRefusal
+{
+    /// <summary>The runtime's problem when the refusal has one.</summary>
+    Problem? Problem { get; }
+}
+
 /// <summary>A definite refusal, before dispatch or in the runtime's answer; no effect is uncertain.</summary>
 public sealed class ClientRefusedException(string message, Exception? innerException = null, HttpStatusCode? statusCode = null)
-    : HttpRequestException(message, innerException, statusCode), IClientOperationFailure
+    : HttpRequestException(message, innerException, statusCode), IClientOperationFailure, IProblemRefusal
 {
     /// <inheritdoc />
     public bool OutcomeUnknown => false;
+
+    /// <inheritdoc />
+    public Problem? Problem { get; init; }
 }
 
 /// <summary>The shared CLI, MCP and Workbench interpretation of an interrupted request.</summary>

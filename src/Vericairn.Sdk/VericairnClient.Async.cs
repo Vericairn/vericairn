@@ -81,7 +81,7 @@ public sealed partial class VericairnClient
         asyncHttp = http;
         http.Timeout = Timeout.InfiniteTimeSpan;
         Endpoint = new DaemonEndpoint("http", string.Empty, 0, string.Empty, string.Empty, ApiVersion.Current);
-        Transport = "http";
+        transport = "http";
     }
 
     // Legacy calls keep HttpClient's timeout and exact exceptions; async calls use per-operation deadlines.
@@ -557,6 +557,12 @@ public sealed partial class VericairnClient
             return true;
         }, true, OperationTimeout?.Invoke(nameof(Shutdown)), cancellationToken);
 
+    /// <summary>Requests a one-time MCP approval code over this runtime's local socket.</summary>
+    public Task<(McpApprovalIssued? Issued, Problem? Problem)> IssueMcpApprovalAsync(McpAuthorizeRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<(McpApprovalIssued? Issued, Problem? Problem)>(nameof(IssueMcpApprovalAsync),
+            token => PostOrProblemAsync<McpAuthorizeRequest, McpApprovalIssued>("/v1/runtime/mcp/authorize", request, token),
+            true, OperationTimeout?.Invoke(nameof(IssueMcpApprovalAsync)), cancellationToken);
+
     /// <summary>The cancellable IssuePairing operation, with a deadline covering the complete response.</summary>
     public Task<(PairingIssued? Issued, Problem? Problem)> IssuePairingAsync(PairingIssueRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<(PairingIssued? Issued, Problem? Problem)>(nameof(IssuePairing), async token => (await PostOrProblemAsync<PairingIssueRequest, PairingIssued>("/v1/pairings", request, cancellationToken: token).ConfigureAwait(false)), true, OperationTimeout?.Invoke(nameof(IssuePairing)), cancellationToken);
@@ -659,8 +665,8 @@ public sealed partial class VericairnClient
         try
         {
             Problem? problem = await response.Content.ReadFromJsonAsync<Problem>(ProtocolJson.Options, cancellationToken).ConfigureAwait(false);
-            if (problem is { Code: "refused" or "denied", Message: not null })
-                throw new ClientRefusedException(problem.Message, statusCode: response.StatusCode);
+            if (problem is { Code: "refused" or "denied" or "mcp.exposure", Message: not null })
+                throw new ClientRefusedException(problem.Message, statusCode: response.StatusCode) { Problem = problem };
         }
         catch (Exception exception) when (IsRejection(response) && exception is (IOException or JsonException or OperationCanceledException))
         {

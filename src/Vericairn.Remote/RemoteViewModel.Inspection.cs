@@ -21,7 +21,14 @@ public sealed partial class RemoteViewModel
     private int selectedArea;
 
     /// <summary>The selected home area; opening a work subject moves to Work.</summary>
-    public int SelectedArea { get => selectedArea; set => Set(ref selectedArea, value); }
+    public int SelectedArea
+    {
+        get => selectedArea;
+        set
+        {
+            if (Set(ref selectedArea, value)) SetCompanionsOpen(false);
+        }
+    }
 
     /// <summary>The selected notice; selection writes nothing.</summary>
     public AttentionItem? SelectedAttention { get => selectedAttention; set { if (Set(ref selectedAttention, value)) NotifyInspectionCommands(); } }
@@ -30,7 +37,19 @@ public sealed partial class RemoteViewModel
     /// <summary>The selected assignment.</summary>
     public AssignmentItem? SelectedAssignment { get => selectedAssignment; set { if (Set(ref selectedAssignment, value)) NotifyInspectionCommands(); } }
     /// <summary>The current or explicitly cached detail.</summary>
-    public RemoteWorkDetail? WorkDetail { get => workDetail; private set { if (Set(ref workDetail, value)) { Raise(nameof(HasWorkDetail)); Raise(nameof(ShowWorkList)); } } }
+    public RemoteWorkDetail? WorkDetail
+    {
+        get => workDetail;
+        private set
+        {
+            if (!Set(ref workDetail, value)) return;
+            InterventionTarget = null;
+            Raise(nameof(InterventionTargets));
+            Raise(nameof(HasWorkDetail));
+            Raise(nameof(ShowWorkList));
+            NotifyHandoffCommands();
+        }
+    }
     /// <summary>Whether a detail has been observed.</summary>
     public bool HasWorkDetail => WorkDetail is not null;
     /// <summary>The work list is replaced by the opened detail until the reader goes back.</summary>
@@ -110,6 +129,7 @@ public sealed partial class RemoteViewModel
     /// <summary>Advances displayed ages locally. This sends no request, including while offline.</summary>
     public void RefreshFreshness()
     {
+        if (companionPage is not null) Raise(nameof(CompanionFreshness));
         if (Selected?.Observation is not { } observation) return;
         ObservationAge = RemoteFreshness.Age(observation.AsOf, clock);
         // Keep the selected list row and scroll position stable while the shared observation age advances.
@@ -126,7 +146,7 @@ public sealed partial class RemoteViewModel
 
     private static string StopObservation(RunStop stop) => $"Stop {stop.State}: requested {stop.RequestedAt} by {stop.RequestedBy}; {stop.Reason ?? "no reason recorded"}"
         + (stop.TransmittedAt is null ? "" : $"\nTransmitted {stop.TransmittedAt}: {stop.Transmission}")
-        + (stop.AcknowledgedAt is null ? "" : $"\nAcknowledged by the worker {stop.AcknowledgedAt}: {stop.Acknowledgment}")
+        + (stop.AcknowledgedAt is null ? "" : $"\nHarness acknowledgment observed {stop.AcknowledgedAt}: {stop.Acknowledgment}")
         + (stop.EscalatedAt is null ? "" : $"\nEscalated {stop.EscalatedAt}: {stop.Escalation}")
         + (stop.ContainedAt is null ? "\nContainment not observed." : $"\nContainment observed {stop.ContainedAt}");
 

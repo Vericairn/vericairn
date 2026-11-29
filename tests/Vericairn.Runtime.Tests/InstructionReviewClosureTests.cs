@@ -7,6 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
@@ -129,6 +130,145 @@ public sealed class InstructionReviewClosureTests
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
     }
 
+    [Fact]
+    public void TheExactInventoryCanCloseAfterTheRepositoryResourceIsResaved()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+
+        presence.Write(run, Review(run, commit));
+        Assert.True(InstructionReviewUpgrade.Settled(run.Estate.Load(), request));
+        RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
+        RunEstate.Ok(service.NewRecord(new("resource", run.Estate.BuilderId, resource.Body, null, resource.Id)));
+        Assert.False(InstructionReviewUpgrade.Settled(run.Estate.Load(), request));
+
+        presence.Write(run, Review(run, commit));
+        EstateModel model = run.Estate.Load();
+        Assert.True(InstructionReviewUpgrade.Settled(model, request));
+        Assert.Equal("settled", Assert.Single(OperatorRequests.WaitingOf(model, run.Estate.OperatorId, DateTimeOffset.UtcNow).Withdrawn).State);
+        Close(run, service, request);
+
+        resource = run.Estate.Load().Latest(resource);
+        RunEstate.Ok(service.NewRecord(new("resource", run.Estate.BuilderId, resource.Body, null, resource.Id)));
+        model = run.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.Single(OperatorRequests.Closures(model, request));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARequestWithoutLocalReviewReceiptsWaitsInTheQueueAndEstateCheck(bool legacyRun)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: legacyRun ? 2 : 3);
+        if (legacyRun)
+        {
+            RunResponse earlier = Start(run, "legacy");
+            Assert.True(earlier.Ok, earlier.Message);
+            Assert.Equal("observed-success", run.Settled(earlier.Run).Status);
+        }
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        if (legacyRun)
+        {
+            run.Reopen();
+            service = Wire(run, fixture, client);
+        }
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        presence.Write(run, Review(run, commit));
+
+        EstateModel model = run.Estate.Load();
+        Assert.Equal(!legacyRun, InstructionReviewUpgrade.Settled(model, request));
+        Assert.Equal(legacyRun, EstateChecks.Run(model).Any(finding => finding.Code == "instructions.repository"));
+        string receipts = ExposureReceiptFiles.DirectoryFor(VericairnHome.Path(), model.Manifest!.Estate);
+        string hidden = receipts + ".parked";
+        Directory.Move(receipts, hidden);
+        try
+        {
+            model = run.Estate.Load();
+            Assert.False(InstructionReviewUpgrade.Settled(model, request));
+            Assert.Equal(request.Id, Assert.Single(OperatorRequests.Open(model)).Id);
+            Assert.Contains("Waiting on a local write receipt", OperatorRequests.RenderText(model), StringComparison.Ordinal);
+            Assert.Equal("waiting", OperatorRequests.Derive(model)["delivered"]![0]!["state"]!.GetValue<string>());
+            var findings = EstateChecks.Run(model);
+            Assert.Equal(legacyRun, findings.Any(finding => finding.Code == "instructions.repository"));
+            Assert.Contains(findings, finding => finding.Code == "instructions.upgrade-receipt"
+                && finding.Location == $"operator-request:{request.Id}");
+
+            // The portable record check accepts this exact review without receipts. Only the storing
+            // runtime can refuse writing a new closure because this machine lacks the receipt.
+            Assert.True(InstructionReviewUpgrade.Settled(model, request, before: null,
+                review => RepositoryInstructionReview.HasReviewForCheck(model, review)));
+            WriteOutcome refused = service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash));
+            Assert.False(refused.Ok);
+            Assert.Contains("local write receipt", refused.Problem!.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Close on the machine that stored the review, or sign the review again here.", refused.Problem.Message, StringComparison.Ordinal);
+            Assert.Empty(OperatorRequests.Closures(run.Estate.Load(), request));
+        }
+        finally { Directory.Move(hidden, receipts); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReviewRefusalNamesTheOrdinaryRunAndHowToReconcileIt(bool hideRunReceipt)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => new([new(presence.DeviceId, "macos-secure-enclave")], []);
+        try
+        {
+            RunResponse earlier = Start(run, "ordinary");
+            Assert.True(earlier.Ok, earlier.Message);
+            Assert.Equal("observed-success", run.Settled(earlier.Run).Status);
+            string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+            using var fixture = new PublishedReleaseFixture("0.9.5");
+            using var client = new HttpClient(fixture);
+            EstateService service = Wire(run, fixture, client);
+            RecordEnvelope request = Upgrade(run, service);
+            presence.Write(run, Review(run, commit));
+
+            if (hideRunReceipt)
+            {
+                EstateModel model = run.Estate.Load();
+                string path = ExposureReceiptFiles.PathFor(VericairnHome.Path(), model.Manifest!.Estate, model.ById[earlier.Run!])!;
+                File.Move(path, path + ".parked");
+            }
+
+            string cause = hideRunReceipt ? "is missing local write receipts" : "remains open for exposure accounting";
+            WriteOutcome closed = service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash));
+            Assert.False(closed.Ok);
+            AssertRunRemedy(closed.Problem!.Message);
+
+            RunResponse refused = Start(run, "must-review-again");
+            Assert.Equal("operation.exposure", refused.Problem?.Code);
+            AssertRunRemedy(refused.Message);
+
+            void AssertRunRemedy(string message)
+            {
+                Assert.Contains($"Run {earlier.Run} ", message, StringComparison.Ordinal);
+                Assert.Contains(cause, message, StringComparison.Ordinal);
+                Assert.Contains("vericairn run reconcile --settled --check", message, StringComparison.Ordinal);
+                Assert.Contains("On the runtime's Mac with the Secure Enclave helper, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+                    + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run.", message, StringComparison.Ordinal);
+                Assert.Contains("For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
+                    + "to sign with that same locally enrolled presence device.", message, StringComparison.Ordinal);
+                Assert.Contains("The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it.", message, StringComparison.Ordinal);
+                Assert.Contains("On Linux and Windows, devices create cannot create a presence device. Batch and individual reconciliation there wait for that pairing.", message, StringComparison.Ordinal);
+            }
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
     private static void Reconcile(RunEstate run, EstateService service, RunExposureJourneyTests.PresenceDevice presence, string runId)
     {
         RunReconcileResponse preview = service.RunReconcile(new());
@@ -147,7 +287,8 @@ public sealed class InstructionReviewClosureTests
 
     private static NewRecordRequest Review(RunEstate run, string commit)
     {
-        var resource = run.Estate.Load().ById[run.Resource];
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope resource = model.Latest(model.ById[run.Resource]);
         return new("review", run.Estate.OperatorId, RunEstate.Json($$"""
             {"independence":"self","outcome":"pass","summary":"Read the exact instructions.","findings":[],
              "files":[{"path":"AGENTS.md","hash":"{{RepositoryInstructionAdmissionTests.Hash(Instruction)}}","commit":"{{commit}}"}]}

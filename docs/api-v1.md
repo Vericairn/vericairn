@@ -442,8 +442,9 @@ the declared requirements, exact-head gate, scan and reconciliation rules.
 Status and progress JSON add a compact `attention` array, independent of response
 depth and recipient settings. Each item preserves the source type, id and complete
 hash, subject, current state, recorded freshness, reason and inspection command.
-It carries no envelope. Status JSON remains identical on every machine for the
-same records; its attention reads records alone. Progress additionally includes
+It carries no envelope. Status attention reads records alone. From 0.9.5, status
+also includes run exposure intervals and stops that depend on the serving runtime's
+local evidence. Progress additionally includes
 runtime-local worker concerns, labelled `Local worker observations`, as do human
 status and Workbench. API, SDK, MCP and CLI machine reads share these projections;
 record reads remain complete. [Required attention](required-attention.md) specifies
@@ -1236,8 +1237,13 @@ fields, currentness, completeness and all surface mappings.
 - `readingRunsByMachine` groups open reading intervals by `machine` and lists their run ids in `runs`. A null machine
   means unknown. Membership also uses this runtime's local run markers and supervision evidence. Clones may differ.
 - `exposureStops` gives the exact `operation` and `request` references, `action`, `code`, `reason` and recorded
-  `exposure`. Clearing a stop in this view requires an exact, valid completion signed by the addressed operator with
-  verified presence. The runtime's observed-write and exposure evidence determines whether it counts.
+  `exposure`. The request pins a format-3 operation intent whose exposure verdict is `stop`. The stop clears after
+  the addressed operator records a valid completion of the exact request or a valid terminal operation revision.
+  Either change requires verified presence, an authentic signature and a clean origin observed by the serving runtime.
+  The same checks govern a revision of the displayed request. Revisions that fail these checks leave the stop visible.
+  When duplicate identifiers leave either record line unreadable, the stop keeps the exact original references, sets
+  `exposure` to null and reports the conflict in `reason`. The runtime considers a close or terminal revision once it
+  can read both lines again.
 
 The remaining record-derived status sections are portable for the same records and repository checks. In full-history
 mode the run rows are also record-derived. `statusHash` continues to hash the base record-derived status document.

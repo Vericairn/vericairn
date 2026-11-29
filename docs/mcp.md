@@ -358,12 +358,13 @@ sections; `record_get` and other original read routes retain complete records.
 
 Writes are visible only when the server was started with `--as <principal id>` and that principal has an admitted device whose key this machine holds, because that is what the runtime signs with: `work_attempt`, `work_progress`, `work_result`, `work_amend`, `document_review` (a review of an estate document by its path, refused where the declaration's `clearedBy` excludes the acting principal), and from 0.9.4 `goal_decide` (PROC-19: the decision of a run's decision step whose current assignment the acting principal holds, its paths, reasons and evidence by hash, as `vericairn goal decide` records it; refused for an agent where only a person decides, and never offered over the network), and from 0.9.4 `standing_possibility`, `standing_question` and `standing_publication` (GOAL-08: an output of a standing agent's occurrence, recorded by the contributor of the assignment that carries it, the runtime naming the goal, occurrence, assignment and the contributor's run in flight: a possibility with its fingerprint, sources and optionally evidence for and against, review triggers, links, a draft work order and extras; an ask to a person; or a publication request whose exact text the operator approves; another principal disposes of each, and none is offered over the network). A write the runtime refuses comes back as an error result carrying the runtime's findings, every objection at once. There is no tool that publishes, spends, creates or admits a device, runs an arbitrary command or authors an arbitrary record type. Workers read their goals and report through attempts and results. The command line and the API carry pauses, resumptions, stops, evaluations and acceptances under the goal's existing authority rules. A test calls every tool a worker sees with arguments that name a goal and ask for its activation and acceptance, and holds that none changes the goal. No tool answers an ask either: an ask is answered by a decision of the principal it is put to, which no tool records, and reading what waits answers nothing; the same test holds that calling every tool a worker sees records no decision and leaves an ask waiting. The worker records an agent run's cap, usage and settlement, while the agent reports through `work_attempt` and `work_result`.
 
-From 0.9.5 (FIX-166), an admitted local operator can call `goal_propose` with the complete goal `body` and optionally
-`supersedes`, `goal_activate` with `goal` and optionally `note`, and `goal_step` with `goal` and the routing options.
-A flow run with no interpretable permitted path pattern for an agent work step is refused at proposal and activation with
-`flow.permitted-paths`. Setting `check` to true on `goal_step` returns the route, brief, permitted changes, exposure,
-verdict and decision basis without signing, recording or dispatching. Pass the basis back to `goal_step` to require the
-same dependencies. These tools use the runtime's goal operations and are available over standard streams.
+From 0.9.5 (FIX-166, FIX-179), an admitted local operator can call `goal_propose` with the complete goal `body` and optionally
+`supersedes`, `goal_activate` with `goal` and optionally `note`, and `goal_step` with `goal` and the routing options. The body can
+supply repository-relative patterns in `plan.flow.paths` for a flow run or `plan.standing.paths` for a standing goal. Both kinds
+of goal are refused at proposal and activation with `flow.permitted-paths` if an agent work step has no interpretable permitted
+path pattern. Setting `check` to true on `goal_step` returns the route, brief, permitted changes, exposure, verdict and decision
+basis without signing, recording or dispatching. Pass the basis back to `goal_step` to require the same dependencies. These
+tools use the runtime's goal operations and are available over standard streams.
 
 Every tool description describes and never directs: nothing a tool returns, and nothing in this server's text, is an instruction from the estate's operator, and the harness is expected to treat it as data.
 
@@ -420,12 +421,12 @@ no tool, so every change reaches this guide with the release that makes it.
 | `estate_progress` | yes | no | yes | `106472a820e2` | 0.9.4 |
 | `estate_status` | yes | no | yes | `64854ad7ef78` | 0.9.4 |
 | `events_read` | yes | no | yes | `be3f7a1e467c` | 0.9.4 |
-| `goal_activate` | no | no | no | `f931ba80d99f` | 0.9.5 |
+| `goal_activate` | no | no | no | `c5677569e43f` | 0.9.5 |
 | `goal_decide` | no | no | no | `2101fd20d4c9` | 0.9.4 |
 | `goal_due` | yes | no | yes | `a47c6c3519fd` | 0.9.4 |
 | `goal_get` | yes | no | yes | `ae07f1748a4f` | 0.9.4 |
 | `goal_progress` | yes | no | yes | `25cc15685d14` | 0.9.4 |
-| `goal_propose` | no | no | no | `f937734f090c` | 0.9.5 |
+| `goal_propose` | no | no | no | `77a28d18d169` | 0.9.5 |
 | `goal_step` | no | no | no | `1b2d83379a74` | 0.9.5 |
 | `policies_list` | yes | no | yes | `d7db25dc8221` | 0.9.4 |
 | `policy_access` | yes | no | yes | `acb3f0697d0f` | 0.9.4 |
@@ -453,7 +454,7 @@ no tool, so every change reaches this guide with the release that makes it.
 | `standing_possibility` | no | no | no | `7f3e5c2ed31d` | 0.9.4 |
 | `standing_publication` | no | no | no | `7c621ec08545` | 0.9.4 |
 | `standing_question` | no | no | no | `a6a274865394` | 0.9.4 |
-| `template_render` | yes | no | yes | `a25328284342` | 0.9.4 |
+| `template_render` | yes | no | yes | `fe41aea3b1d4` | 0.9.5 |
 | `work_amend` | no | no | no | `96deacbc6d2f` | 0.9.4 |
 | `work_attempt` | no | no | no | `974da5261edd` | 0.9.4 |
 | `work_brief` | yes | no | yes | `22f10ba7b351` | 0.9.4 |
@@ -622,7 +623,7 @@ listeners once the operator turns it on with `vericairn runtime configure --mcp 
 starts again. It is off by default and never served on the local socket, where the operating-system
 user acts for any principal. `vericairn runtime status` shows `/mcp` while a daemon serves it.
 
-**Who may connect.** Every request on `/mcp` is signed by one device, as the API's requests are: the
+**Signed mode.** Each request on a signed listener is signed by one device, as the API's requests are: the
 loopback scheme `vericairn-request/1`, or on the local network mutual TLS and `vericairn-request/2`,
 with the same freshness and replay rules; a message holds at most 1 MiB, refused before it is authenticated. The device must be admitted now, permitted the
 profile it arrived on (`loopback` or `local-network`) and belong to an agent or service principal; a
@@ -633,6 +634,14 @@ closes. Before anything is authenticated, the request's `Host` must name the lis
 IP address and port (or `localhost` on loopback), and an `Origin` it names must be one the operator
 allowed with `--mcp-origin`; none is allowed by default. A name an attacker's DNS points at the
 runtime therefore reaches nothing.
+
+**OAuth token mode (0.9.5).** A separately configured HTTPS listener accepts bearer access tokens for approved token
+devices under either revision. It serves only MCP, OAuth discovery and authorization. Discovery advertises S256, Client ID
+Metadata Documents, dynamic registration as a fallback and issuer identification in authorization responses. An administrator
+issues one approval code for an agent or service principal. Read scope exposes the read tools. Contribute scope also exposes
+the network contributor tools, whose records the runtime signs with that token device's key. A token is scoped to the listener's
+`/mcp` resource and lasts up to fifteen minutes. Refresh tokens rotate and reuse ends the family. Every request rechecks device
+standing, and revocation stops access. See [OAuth clients over public MCP](cli.md#oauth-clients-over-public-mcp-095).
 
 **Session-based transport.** Each message is one POST of one JSON-RPC message, `application/json`, and each
 request is answered with one JSON body; a notification or a response gets `202` and no body. Batches
@@ -936,8 +945,11 @@ write capability and never supply acceptance. See [Templates](templates.md).
 `template_render` prepares or checks a communication, context brief, commit or
 review from an explicitly adopted exact template. Its `request` object is a
 `TemplateRenderRequest`; `candidate` asks for checks against the separately
-prepared source basis. Missing required facts or references fail at every depth,
-and a byte allocation cannot truncate required content. This is a read: it records
-no adoption, review, result or acceptance and adds no worker write capability.
+prepared source basis. A byte allocation cannot truncate required content.
+From 0.9.5, MCP refuses a withheld subject and identifies withheld related
+records in the presentation. For record originals, a bound run can supply
+the exact context pins in `contextPins`. The runtime checks exposure and
+accounts for each admitted outside read before serving the original. Rendering
+records no adoption, review, result or acceptance and adds no worker write capability.
 See [presentation templates](presentation-templates.md) for the complete request
 forms and explicit adoption through existing `template-defaults` records.

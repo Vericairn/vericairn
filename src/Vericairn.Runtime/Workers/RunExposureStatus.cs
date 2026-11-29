@@ -14,6 +14,8 @@ namespace Vericairn.Runtime.Workers;
 /// <summary>The record-derived exposure shared by status and the worker's run listing.</summary>
 internal static class RunExposureStatus
 {
+    private static readonly JsonElement UnavailableExposure = JsonSerializer.SerializeToElement<object?>(null);
+
     internal static RunExposureRow Of(AgentRuns.Run run)
     {
         JsonElement exposure = Child(Child(run.Intent.Body, "execution"), "exposure");
@@ -59,14 +61,28 @@ internal static class RunExposureStatus
     internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins)
     {
         var stops = new List<ExposureStopRow>();
-        foreach (RecordEnvelope request in model.Current("operator-request"))
+        foreach (RecordEnvelope opened in model.OfType("operator-request"))
         {
-            // Merely requesting a review of a push must not make it an exposure stop.
-            if (request.Subject is not { Type: "operation", Hash: { } hash } subject
-                || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.Type != "operation" || operation.ComputedHash != hash
-                || Text(Child(operation.Body, "exposure"), "verdict") != "stop"
-                || EstateModel.BodyString(model.Latest(operation), "status") is not ("not-started" or "dispatched" or "uncertain")
-                || OperatorRequests.Closures(model, request).Any(close => ClearsStop(model, origins, request, close)))
+            if (opened.Supersedes is not null || opened.Subject is not { Type: "operation", Hash: { } hash } subject
+                || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.ComputedHash != hash
+                || !OutwardExposure.IsStop(operation) || !ValidRoot(model, operation) || !ValidRoot(model, opened))
+                continue;
+
+            string? addressed = EstateModel.BodyString(opened, "to");
+            RecordEnvelope currentOperation = model.Latest(operation);
+            if (EstateModel.BodyString(currentOperation, "status") is not ("not-started" or "dispatched" or "uncertain")
+                && Authorized(model, origins, currentOperation, addressed))
+                continue;
+
+            // An invalid successor cannot remove the request or replace the exact revision a person is asked to review.
+            RecordEnvelope current = model.Latest(opened);
+            RecordEnvelope request = model.Chain(current).Reverse()
+                .Select(id => model.ById.GetValueOrDefault(id))
+                .FirstOrDefault(revision => revision is not null && revision.Id != opened.Id
+                    && revision.Subject == opened.Subject && Authorized(model, origins, revision, addressed)) ?? opened;
+            if (OperatorRequests.Closures(model, request).Any(close => close.Type == "operator-request-close"
+                && close.Subject == request.Reference && EstateModel.BodyString(close, "outcome") == "done"
+                && Authorized(model, origins, close, addressed)))
                 continue;
 
             JsonElement exposure = Child(operation.Body, "exposure");
@@ -76,16 +92,65 @@ internal static class RunExposureStatus
                 exposure));
         }
 
+        if (model.UnreadableLines.Count > 0) stops.AddRange(UnreadableStops(model));
         return stops.OrderBy(stop => stop.Request.Id, StringComparer.Ordinal).ToArray();
     }
 
-    private static bool ClearsStop(EstateModel model, ExposureOrigins origins, RecordEnvelope request, RecordEnvelope close) =>
-        close.Type == "operator-request-close" && close.Subject == request.Reference
-        && EstateModel.BodyString(close, "outcome") == "done" && close.By == EstateModel.BodyString(request, "to")
-        && model.HasRoleAt(close.By, Roles.Operator, close)
-        && !model.Findings.Any(finding => finding.Severity == Severity.Error
-            && (finding.Location == close.ExpectedPath || finding.Location.StartsWith(close.ExpectedPath + "#", StringComparison.Ordinal)))
-        && origins.CanCut(close);
+    private static IEnumerable<ExposureStopRow> UnreadableStops(EstateModel model)
+    {
+        // A duplicate leaves the line outside the model. Use exact, authentic roots as evidence of the stop and leave all
+        // revisions and closes to the readable path. A record at a different path cannot supply a replacement root.
+        ILookup<RecordReference, RecordEnvelope> operations = model.UnreadableAtExpectedPaths
+            .Where(operation => OutwardExposure.IsStop(operation) && ValidRoot(model, operation))
+            .ToLookup(operation => operation.Reference);
+        var seen = new HashSet<RecordReference>();
+        foreach (RecordEnvelope request in model.OfType("operator-request")
+                     .Concat(model.UnreadableAtExpectedPaths.Where(record => record.Type == "operator-request")))
+        {
+            if (request.Supersedes is not null || request.Subject is not { Type: "operation", Hash: not null } subject)
+                continue;
+
+            bool operationUnreadable = model.IsUnreadable(subject.Id);
+            if (!operationUnreadable && !model.IsUnreadable(request.Id)) continue;
+
+            RecordEnvelope? operation = operationUnreadable ? operations[subject].FirstOrDefault() : model.ById.GetValueOrDefault(subject.Id);
+            if (operation is null || operation.Reference != subject || !OutwardExposure.IsStop(operation)
+                || (!operationUnreadable && !ValidRoot(model, operation)) || !ValidRoot(model, request, operationUnreadable)
+                || !seen.Add(request.Reference))
+                continue;
+
+            yield return new ExposureStopRow(new(operation.Type, operation.Id, operation.ComputedHash),
+                new(request.Type, request.Id, request.ComputedHash), "Outward effect",
+                Text(Child(operation.Body, "exposure"), "code") ?? "operation.exposure",
+                "The exposure stop cannot be verified while duplicate identifiers leave its request or operation unreadable. Reconcile the record line to review the stop.",
+                UnavailableExposure);
+        }
+    }
+
+    private static bool Authorized(EstateModel model, ExposureOrigins origins, RecordEnvelope revision, string? addressed) =>
+        revision.By == addressed && model.HasRoleAt(revision.By, Roles.Operator, revision) && HasNoErrors(model, revision)
+        && origins.CanCut(revision);
+
+    // A fork or duplicate is a ledger finding, even when reported at the original's path. It cannot clear an authentic stop.
+    private static bool ValidRoot(EstateModel model, RecordEnvelope record, bool subjectUnreadable = false)
+    {
+        if (!HasNoErrors(model, record, root: true, subjectUnreadable) || !SignatureChecks.IsAuthentic(model, record)) return false;
+        return !model.IsUnreadable(record.Id) ||
+            record.Format <= (model.Manifest?.RecordFormat ?? RecordFormats.Current)
+            && !EstateLoader.CheckStoredRecord(model, record).Any(finding => finding.Severity == Severity.Error && RootError(finding, subjectUnreadable));
+    }
+
+    private static bool HasNoErrors(EstateModel model, RecordEnvelope record, bool root = false, bool subjectUnreadable = false)
+    {
+        string path = record.ExpectedPath;
+        return !model.Findings.Any(finding => finding.Severity == Severity.Error
+            && (!root || RootError(finding, subjectUnreadable))
+            && (finding.Location == path || finding.Location.StartsWith(path + "#", StringComparison.Ordinal)));
+    }
+
+    private static bool RootError(Finding finding, bool subjectUnreadable) =>
+        finding.Code is not ("reconcile.successors" or "operation.duplicate-identity" or "operator-request.duplicate" or "record.duplicate-id")
+        && (!subjectUnreadable || finding.Code is not ("record.subject" or "operator-request.subject"));
 
     internal static string Render(IReadOnlyList<RunExposureRow> runs, IReadOnlyList<ReadingRunsRow> reading, IReadOnlyList<ExposureStopRow> stops)
     {
@@ -114,7 +179,9 @@ internal static class RunExposureStatus
             foreach (ExposureStopRow stop in stops)
             {
                 text.Append(RunExposurePresentation.Stop(stop)).Append('\n');
-                foreach (string fact in RunExposurePresentation.Facts(stop.Exposure)) text.Append("    ").Append(fact).Append('\n');
+                (IReadOnlyList<string> lines, bool truncated) = RunExposureCard.RecordedText(stop.Exposure);
+                foreach (string line in lines) text.Append("    ").Append(line).Append('\n');
+                if (truncated) text.Append("    Use vericairn --json status for every exposure fact.\n");
             }
         }
 

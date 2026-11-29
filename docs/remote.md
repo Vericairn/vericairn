@@ -1,12 +1,13 @@
 # Remote
 
-Remote is Vericairn's phone companion for iOS and Android: a client of an estate's runtime on your local network, never a host
+Remote is Vericairn's phone companion for iOS and Android: a client of an estate's runtime over your local network or its configured relay, never a host
 of one and never a separate estate. It uses the same presentation, state language and SDK as Workbench.
 
 This guide describes Remote's pairing, attention, work, decision and policy views, added in 0.9.0 with REMOTE-01 to REMOTE-03
 and POLICY-05, with the estate's history line and the stops of its runs from 0.9.2, the presence key that alone signs a
 decision on the phone (REMOTE-11), from 0.9.4 answering asks with their recommendations in one act (OPS-16), and signing every ready item in one reviewed act (OPS-24). It is a **developer build**: it is not in an app
-store, and no real-device qualification is recorded for it.
+store, and no real-device qualification is recorded for it. From 0.9.5 (REMOTE-04), Remote can request interventions, inspect
+worker observations and prepare desktop tasks for Workbench.
 
 ## What this build does
 
@@ -38,11 +39,11 @@ store, and no real-device qualification is recorded for it.
     ([goals](operator-guide.md#17-goals-predicates-and-evaluation)).
   - **Work:** work orders that are not accepted or retired, and assignments that are not accepted. Open either to inspect
     the goal, admitted scope, attempts, results, runs and requested progress; **Back to work** returns to the list.
-  - **Products:** the estate's products.
-  - **Nodes:** the runtime this phone reaches: its identity, address, who the phone acts as, the phone's device and the last
-    time a check was current. A healthy connection here says nothing about workers running on other machines.
-  - **Handoffs:** policy and duty context can be prepared from their Attention detail. Desktop task delivery and opening remain
-    in Workbench; preparing a package does not establish that a desktop opened it.
+  - **Products:** the estate's products, desktop tasks for a selected revision and [readable companions](#readable-companions).
+  - **Nodes:** the runtime's direct connection, identity, address, current access and last successful check. **Check workers**
+    reads how that runtime sees each in-flight run and shows the last heartbeat when available.
+  - **Handoffs:** desktop tasks prepared for the acting person, with separate observations of preparation, Workbench opening
+    and subject state.
 
 Every area, input and command has a screen-reader name; states are words, never colour alone; long text wraps rather
 than truncating; and text follows the phone's text-size setting (Dynamic Type on iOS, font size on Android) as Remote
@@ -69,6 +70,69 @@ historical context is labeled, including when the current work view does not est
 **Communication**, reachable from the shell, shows the person's effective settings, inheritance, source revisions, conflicts,
 freshness and a preview using the same presentation as Workbench. These settings remain read-only in this step;
 clarifications to running attempts arrive with PROMPT-02, planned for 0.9.5.
+
+## Interventions and nodes
+
+In **Work**, open an order or assignment with a run, expand **Intervene on a run** and select the run. Review the precise target,
+operation and expected effect. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
+authorized person can resume the goal. **Cancel** asks the run's worker to terminate it with the runtime's configured grace
+period. **Containment** requests the same run's launch boundary with no added grace before escalation. You can review
+containment of a run whose earlier Remote cancel is still in progress. The review pins that earlier cancel.
+
+**Request reviewed action** reads the target again. The runtime prepares the exact record and checks the reviewed active
+goal status or run operation revision when the phone submits its signature. The phone signs with your admitted presence
+key. If signing or submission is refused, the app explains why. Inspect the current state and use **Continue in Workbench**
+to prepare a desktop handoff if the intervention is still needed.
+
+The phone keeps the original request after signing and before submission, including across restarts. The result shows the
+recorded pause or the worker's observed request, transmission, harness acknowledgment, escalation and containment.
+If the outcome is pending or uncertain, select the original under **Intervention requests** and choose **Reconcile request**.
+Remote looks for the signed record on the runtime. A stop record confirms receipt, and the worker observations show its effect.
+If the runtime holds no record, Remote shows **not-delivered** and lets you review the current target again. A retry of the same
+review keeps the original request identity. Refused, failed and superseded requests also allow a fresh review.
+
+In **Nodes**, **Reconnect** checks the pinned runtime identity and this phone's current access. **Check workers** reads a
+separately dated view of the work in flight, with every heartbeat and stop observation that runtime can supply. A current
+connection and an unavailable worker observation can appear together. Cached worker facts keep the time they were read.
+
+## Readable companions
+
+From 0.9.5 (READ-05), choose **Readable companions** in **Products**. Select a permitted collection and choose **Open
+collection** to read the **Estate manifest** or browse a list of current record revisions at the runtime's selected snapshot.
+Each record row shows a title, record type, the end of the revision ID and the start of its hash. Select a row and choose
+**Read selected item** to open that exact revision.
+The reader shows the source basis, currentness at observation and audience. Both readers use the same runtime generator
+as Workbench. See [Readable companion contracts](readable-companions.md).
+
+Remote keeps the last collection page and the last item page in memory. Before reusing a page, Remote asks the runtime
+to confirm current access and match the saved source and generator basis. A reused page says **Cached** and shows its
+original observation time and age. Choose **Refresh** to request a fresh rendition. If the phone is offline or its access
+has been revoked, the reader reports that the companion is unavailable and hides its text, item rows and source details.
+A refused or unavailable read or home refresh discards both cached pages.
+
+If the runtime confirms access to the exact item but its rendition is unavailable, choose **Continue in Workbench** to
+prepare a [desktop task](#desktop-tasks) for the pinned revision. Workbench checks access and availability again when you
+open the task in **From Remote**.
+
+When a record collection has no page metadata, Remote still shows its text. If the runtime reports a version older than
+0.9.5, Remote says item navigation requires a newer runtime. Otherwise it says the generator reports no pages.
+
+## Desktop tasks
+
+From a work detail, decision or product choose **Continue in Workbench**. From a policy condition choose **Send task to
+Workbench**. Review the exact subject and edit the next task, reason and optional draft. **Prepare for Workbench** retains
+that context and its evidence references for your principal on the paired runtime. An offline draft is never queued. If the
+response is lost, **Refresh handoffs** checks for the original task. After going Back or restarting Remote, composing for
+the same subject restores the original task, draft and request identity. **Check original preparation** uses that identity.
+
+In Workbench on the serving runtime's machine, use **Hand-over and resume** as the same principal and open the task from
+**From Remote**. Check the pinned revision and evidence, plus any missing originals or newer subject state, before
+continuing. On the phone, **Refresh handoffs** reads the opening time and the independently observed subject state. The
+prepared context grants no authority. The runtime records your admitted phone's device identity when it prepares the task.
+Workbench uses your selected admitted device to record the first opening on the runtime's machine. For tasks prepared
+before the runtime recorded device origin, the preparing device is shown as unavailable. A task expires after 30 days, and the
+runtime keeps up to 32 tasks per person. **Remove selected handoff** in Workbench removes the retained task and its
+opening information.
 
 ## Decisions and acceptances
 
@@ -195,7 +259,7 @@ with their original finding, owner and basis. Acknowledgment neither completes t
 It lasts while the condition is unchanged: a newer basis from unrelated records keeps it, while a changed verdict,
 disposition, evidence, exception, completion or linked ask returns the notice as unacknowledged.
 
-Policy inspection offers **Refresh policy** and **Prepare desktop handoff**. Both recheck the connection and read current policy
+Policy inspection offers **Refresh policy** and **Read context package**. Both recheck the connection and read current policy
 authority and basis. The handoff reads the existing complete context package, then checks the policy basis and authority again;
 if either changed during preparation, that package is discarded and another refresh is needed. The original subject, hash,
 rule and occurrence stay explicit beside any newer history. The desktop route identifies the estate and runtime, exact policy
@@ -214,6 +278,8 @@ The app keeps the last successful home observation and each work detail you open
 connection, estate, runtime identity, principal and device. The cache includes attention, work, products and communication
 settings, policy attention, opened policy histories and prepared policy context. It contains no pairing code or signing key.
 Clearing the app's cached observations removes those local copies; it changes no record, acknowledgment or running work on the runtime.
+
+The [readable companion cache](#readable-companions) lives in memory and requires a runtime check before a page can be reused.
 
 When the runtime cannot be reached, the retained view is labeled **cached**, with its observation time and age. Its age continues
 to advance without sending requests. A detail that was never opened says it was not cached. Restored observations start cached;
@@ -337,5 +403,10 @@ your own Apple signing; Remote is not distributed through the App Store or Googl
 
 - No real-device qualification is recorded; simulator and CI builds prove neither, including the presence prompt on iPhone and
   Android.
-- Remote reaches a runtime only on the same local network; the relay that would reach it from elsewhere is a design.
+- Pair on the runtime's local network. With a relay configured, Remote tries that local address first and uses the
+  relay when that address does not reach the paired runtime. The path Remote's client takes appears beside the connection state
+  on Home and Nodes. A successful check over either authenticated path renews a 24-hour ticket once eight hours have passed since
+  issue. If the ticket expires while the phone is disconnected, return to the runtime's local network to renew it.
+- A device paired without the relay profile must pair again on the runtime's local network to use the relay. Revocation closes
+  the device's relay path. A revoked device away from the runtime's local network sees **unavailable**.
 - The shared libraries are not trim-safe yet, so the phone apps trim only the platform's own assemblies.

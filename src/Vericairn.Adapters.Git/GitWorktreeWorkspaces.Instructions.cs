@@ -103,7 +103,7 @@ public sealed partial class GitWorktreeWorkspaces
         }
     }
 
-    private static string? PreparedInstructionProblem(WorkspaceSnapshot snapshot, IReadOnlyDictionary<string, string> expected)
+    internal static string? PreparedInstructionProblem(WorkspaceSnapshot snapshot, IReadOnlyDictionary<string, string> expected)
     {
         if (snapshot.InstructionProblem is string problem) return problem;
 

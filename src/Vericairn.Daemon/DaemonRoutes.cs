@@ -26,11 +26,29 @@ internal static class DaemonRoutes
     public static void Map(IEndpointRouteBuilder app, DaemonHost host)
     {
         string v = ApiVersion.Prefix;
+        app.MapPost($"{v}/runtime/mcp/authorize", (HttpContext context, McpAuthorizeRequest request) => AuthorizeMcp(host, context, request));
         app.MapPost($"{v}/pairings", (PairingIssueRequest request) => Issue(host, request));
         app.MapPost($"{v}/pairing/hello", (HttpContext context, PairingHello hello) => Hello(host, context, hello));
         app.MapPost($"{v}/pairing/confirm", (HttpContext context, PairingConfirm confirm) => Confirm(host, context, confirm));
-        app.MapGet(RuntimeIdentityScheme.Path, (HttpContext context, string? nonce) => Prove(host, context, nonce));
+        Func<HttpContext, string, RuntimeIdentityProof?> proveIdentity = host.ProveIdentity;
+        app.MapGet(RuntimeIdentityScheme.Path, (HttpContext context, string? nonce) =>
+            Prove(context, nonce, host.Identity is not null, host.Authenticator, proveIdentity));
         app.MapPost($"{v}/runtime/certificate", (HttpContext context, CertificateRotateRequest request) => Rotate(host, context, request));
+    }
+
+    private static IResult AuthorizeMcp(DaemonHost host, HttpContext context, McpAuthorizeRequest request)
+    {
+        if (!DaemonHost.OverLocalSocket(context.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items))
+            return Problem(StatusCodes.Status401Unauthorized, "denied", "MCP approval is issued only over the runtime's local socket.");
+        if (host.OAuth is not { } authorization)
+            return Problem(StatusCodes.Status409Conflict, "refused", "Enable MCP and configure a public endpoint on this runtime before issuing an approval.");
+
+        if (!host.PublicMcpCertificateCurrent)
+            return Problem(StatusCodes.Status409Conflict, "refused", "The public MCP certificate has expired. Install a current certificate and restart the runtime.");
+
+        context.Response.Headers.CacheControl = "no-store";
+        (McpApprovalIssued? issued, string? refused) = authorization.Issue(request.Principal, request.By, request.Scope, request.Days, request.Renew);
+        return issued is null ? Problem(StatusCodes.Status422UnprocessableEntity, "refused", refused!) : Results.Json(issued, ProtocolJson.Options);
     }
 
     /// <summary>Issues a pairing code under an administrator's authority, for a principal and the profiles it will be permitted.</summary>
@@ -47,6 +65,11 @@ internal static class DaemonRoutes
         }
 
         IReadOnlyList<string> profiles = request.Profiles is { Count: > 0 } ? request.Profiles.Distinct(StringComparer.Ordinal).ToList() : host.Relay is null ? [RequestAuthenticator.LocalNetworkProfile] : [RequestAuthenticator.LocalNetworkProfile, RequestAuthenticator.RelayProfile];
+        if (profiles.Contains("token", StringComparer.Ordinal))
+        {
+            return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "Token devices are made by an approved MCP authorization.");
+        }
+
         (PairingAuthority? issuer, string? refusal) = host.Service.PairingIssuer(request.Principal, request.By, profiles);
         if (issuer is null)
         {
@@ -188,9 +211,10 @@ internal static class DaemonRoutes
     /// presented: over the local network only, to a paired device whose request was authenticated, and only while the connection's
     /// certificate is the current one. Written with its length, for a client that reads it before any other request.
     /// </summary>
-    private static IResult Prove(DaemonHost host, HttpContext context, string? nonce)
+    internal static IResult Prove(HttpContext context, string? nonce, bool hasIdentity, RequestAuthenticator authenticator,
+        Func<HttpContext, string, RuntimeIdentityProof?> proveIdentity)
     {
-        if (host.Identity is null || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is not { } client)
+        if (!hasIdentity || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is null)
         {
             return Problem(StatusCodes.Status404NotFound, "not-found", "The runtime identity proves itself to paired devices over the local network only.");
         }
@@ -200,13 +224,16 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "A proof answers a nonce of 32 random bytes in base64url.");
         }
 
-        string certificate = host.CertificateOf(context);
-        if (certificate != host.Certificates?.Fingerprint)
+        if (!authenticator.TakeIdentityProof(context))
+        {
+            return Problem(StatusCodes.Status429TooManyRequests, "unavailable", "The runtime's identity proof limit has been reached. Try again shortly.");
+        }
+
+        if (proveIdentity(context, nonce!) is not { } proof)
         {
             return Problem(StatusCodes.Status409Conflict, "refused", "This connection began under a runtime certificate that has since been replaced; connect again.");
         }
 
-        RuntimeIdentityProof proof = host.Identity.Prove(host.Service.Session.Manifest.Estate, certificate, RuntimeIdentityScheme.CertificateFingerprint(client.RawData), nonce!);
         return Results.Content(JsonSerializer.Serialize(proof, ProtocolJson.Options), "application/json", Encoding.UTF8, StatusCodes.Status200OK);
     }
 

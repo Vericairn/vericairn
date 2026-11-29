@@ -72,7 +72,7 @@ public partial interface IEstateApi
     WriteOutcome CommunicationDelegate(CommunicationDelegateRequest request) =>
         WriteOutcome.Fail(new Problem("unsupported", "This API implementation does not support communication delegation.", []));
 
-    /// <summary>Current status as human text and canonical JSON, identical on every machine for the same records. Attention is derived from records alone.</summary>
+    /// <summary>Current status as human text and canonical JSON. Attention is derived from records alone. Run exposure intervals and stops also use this runtime's local evidence.</summary>
     StatusResponse Status();
 
     /// <summary>Status, optionally including exposure summaries for closed run intervals.</summary>

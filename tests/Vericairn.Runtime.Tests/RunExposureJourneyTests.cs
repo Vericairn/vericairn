@@ -287,7 +287,13 @@ public sealed class RunExposureJourneyTests
 
             string macReview = mac.Write(run, Review(run, resource, range));
             string outsideReview = unlisted.Write(run, Review(run, resource, range));
-            string legacyReview = legacyPhone.Write(run, Review(run, resource, range));
+            NewRecordRequest legacyDraft = Review(run, resource, range);
+            WriteOutcome refused = legacyPhone.Submit(run, legacyDraft);
+            Assert.Null(refused.Written);
+            Assert.Equal("presence-required", refused.Problem?.Code);
+            // Existing records can still carry a legacy phone signature. It cannot cut the exposure.
+            string legacyReview = run.Estate.Add("review", legacyDraft.By, legacyDraft.Body.GetRawText(), resource.Reference,
+                signer: legacyPhone).Id;
             EstateModel model = run.Estate.Load();
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.Contains(origins.Of(model.ById[macReview]), origin => origin.Run?.Id == admitted.Run && origin.Reads);
@@ -474,6 +480,32 @@ public sealed class RunExposureJourneyTests
     }
 
     [Fact]
+    public void WindowsCustodyRefusalExplainsThePresenceRequirement()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        RemoveOperatorKey(run);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => WindowsDeviceInventory.Inspect(["Fixture CNG"], _ => (true, []));
+        try
+        {
+            RunResponse started = run.Start("generic", "generic", run.Report("windows-reconciliation"), wallMinutes: 1, by: dispatcher);
+            Assert.True(started.Ok, started.Message);
+            Assert.Equal("observed-success", run.Settled(started.Run).Status);
+
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            string pin = Assert.Single(preview.Runs).Settlement;
+            Problem refused = Assert.IsType<Problem>(run.Service.RunReconcile(new(preview.By, [pin])).Problem);
+            Assert.Equal("run.reconcile-device", refused.Code);
+            Assert.Equal("Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. "
+                + "The local command and SDK signing with a locally created presence device require a Mac with the Secure Enclave helper. "
+                + "On Linux and Windows, devices create cannot create a presence device. "
+                + "Batch and individual reconciliation there require REMOTE-13 to pair a verified Android phone. Nothing was written.", refused.Message);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
     public void BatchReconciliationChecksPresenceOnceAndRefusesAListedDevice()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
@@ -524,6 +556,16 @@ public sealed class RunExposureJourneyTests
             Assert.Equal(listedChecks, listedStore.Reasons.Count);
             EstateModel model = run.Service.Session.Load();
             Assert.Equal(external, Assert.Single(model.ById[written.Id].Signatures).Device);
+            JsonElement limitations = model.ById[written.Id].Body.GetProperty("limitations");
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "An unconfined agent runs as the same user and can alter the tracking record in the run's state.json.",
+                StringComparison.Ordinal));
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
+                StringComparison.Ordinal));
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "A state file from before RUN-06 has no start time, so only the process ID is matched.",
+                StringComparison.Ordinal));
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.All(ids, id => Assert.False(origins.IsOpenReadingRun(id)));
             Assert.Empty(run.Service.RunReconcile(new()).Runs);
@@ -1005,14 +1047,16 @@ public sealed class RunExposureJourneyTests
         public RecordSignature Sign(ReadOnlySpan<byte> digest) =>
             new(RecordSigning.Algorithm, DeviceId, Base64Url.EncodeToString(key.SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
 
-        internal string Write(RunEstate run, NewRecordRequest request)
+        internal string Write(RunEstate run, NewRecordRequest request) => RunEstate.Ok(Submit(run, request)).Id;
+
+        internal WriteOutcome Submit(RunEstate run, NewRecordRequest request)
         {
             using var scope = run.Service.ForDeviceRequest(DeviceId, publicKey);
             RecordPrepareResponse prepared = run.Service.PrepareRecord(request);
             Assert.True(prepared.Ok, prepared.Problem?.Message);
             RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
             string signature = Sign(RecordSigning.Digest(plan.Hash)).Signature;
-            return RunEstate.Ok(run.Service.NewSignedRecord(new SignedRecordRequest(plan.Plan, signature))).Id;
+            return run.Service.NewSignedRecord(new SignedRecordRequest(plan.Plan, signature));
         }
 
         public void Dispose() => key.Dispose();

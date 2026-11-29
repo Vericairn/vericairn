@@ -20,7 +20,7 @@ public sealed partial class EstateService
         ArgumentNullException.ThrowIfNull(request);
         lock (gate)
         {
-            EstateModel model = session.Load();
+            (EstateModel model, IReadOnlyList<RecordFile> files) = session.LoadWithFiles();
             if (RequestDeviceRefusal(model) is { } denied) return new(null, null, null, null, [], denied);
             try
             {
@@ -36,8 +36,11 @@ public sealed partial class EstateService
                 if (request.Adoption is { } expected && (expected.Type != adoption.Type || expected.Id != adoption.Id || expected.Hash != adoption.ComputedHash))
                     throw new InvalidOperationException("The requested adoption does not match the current recorded choice.");
                 RecordEnvelope subject = ExactPresentationRecord(model, request.Subject);
+                if (!RunMcpCanRead(model, subject))
+                    return new(null, null, null, null, [], new("mcp.record-reach", "The requested original is outside the run's brief.", []));
+
                 Dictionary<string, string> sections;
-                IReadOnlyList<RecordFile> files = session.Files();
+                bool adoptionVisible;
                 if (definition.Id == PresentationTemplates.Context)
                 {
                     if (subject.Type != "work-order" || request.Authored is not null)
@@ -45,12 +48,34 @@ public sealed partial class EstateService
                     ContextResponse context = ContextLocked(model, files, subject);
                     if (context.Package is null) return new(null, null, null, null, [], context.Problem);
                     sections = ContextTemplateSections(context.Package, context.Text);
+                    adoptionVisible = McpCanServe(model, adoption);
                 }
                 else
                 {
+                    var contextPins = new HashSet<string>(request.ContextPins ?? [], StringComparer.Ordinal);
+                    var byPath = files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+                    if (PresentationReadProblem(model, subject, byPath, contextPins) is { } exposure)
+                        return new(null, null, null, null, [], exposure);
+
                     var records = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
-                    AddPresentationRecord(model, subject, records);
-                    AddPresentationRecord(model, adoption, records);
+                    var withheld = new HashSet<RecordReference>();
+                    void AddRecord(RecordEnvelope record)
+                    {
+                        if (records.ContainsKey(record.Id) || withheld.Contains(record.Reference)) return;
+                        if (record != subject && (!RunMcpCanRead(model, record) || PresentationReadProblem(model, record, byPath, contextPins) is not null))
+                        {
+                            withheld.Add(record.Reference);
+                            return;
+                        }
+                        records.Add(record.Id, record);
+                        if (record.Subject is { Hash: { } hash } parent)
+                            AddRecord(ExactPresentationRecord(model, new(parent.Type, parent.Id, hash)));
+                        AddPresentationReferences(model, record.Body, AddRecord);
+                    }
+
+                    AddRecord(subject);
+                    AddRecord(adoption);
+                    adoptionVisible = records.ContainsKey(adoption.Id);
                     sections = new(StringComparer.Ordinal);
                     JsonElement authored = request.Authored ?? JsonSerializer.SerializeToElement(new { });
                     if (authored.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("Authored input is an object.");
@@ -82,14 +107,15 @@ public sealed partial class EstateService
                         }));
                         sections["references"] = CanonicalJson.SerializePretty(JsonSerializer.SerializeToElement(records.Values.OrderBy(r => r.Id, StringComparer.Ordinal).Select(r => r.Reference), ProtocolJson.Options));
                     }
-                    else ReviewTemplateSections(model, subject, authored, records, sections);
-                    AddOriginals(files, records.Values, sections);
+                    else ReviewTemplateSections(model, subject, authored, AddRecord, records, withheld, sections);
+                    AddOriginals(byPath, records.Values, withheld, sections);
                 }
                 if (request.Explanation is { } explanation) sections["explanation"] = explanation;
-                TemplatePresentationResult result = PresentationTemplates.Render(new(definition.Id, definition.Version, definition.Hash), request.Depth ?? PresentationUse(definition, adoption).Depth,
+                PresentationTemplateUse use = PresentationUse(definition, adoption, adoptionVisible);
+                TemplatePresentationResult result = PresentationTemplates.Render(new(definition.Id, definition.Version, definition.Hash), request.Depth ?? use.Depth,
                     adoption.Reference, sections, request.MaxBytes, request.Candidate);
                 bool passed = result.Checks.All(c => c.Outcome == "passed");
-                return new(PresentationUse(definition, adoption), result.Text, result.Hash, result.Bytes, result.Checks.Select(CheckDto).ToArray(),
+                return new(use, result.Text, result.Hash, result.Bytes, result.Checks.Select(CheckDto).ToArray(),
                     passed ? null : new("failed-check", "Required presentation content or its exact source reference has changed or is missing.", []));
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException or JsonException or KeyNotFoundException or IOException)
@@ -99,9 +125,9 @@ public sealed partial class EstateService
         }
     }
 
-    private static PresentationTemplateUse PresentationUse(TemplateDefinition definition, RecordEnvelope adoption) =>
+    private static PresentationTemplateUse PresentationUse(TemplateDefinition definition, RecordEnvelope adoption, bool adoptionVisible = true) =>
         new(new(definition.Id, definition.Version, definition.Hash), new(adoption.Type, adoption.Id, adoption.ComputedHash),
-            adoption.Body.GetProperty("options").TryGetProperty("depth", out JsonElement depth) ? depth.GetString()! : "standard");
+            adoptionVisible && adoption.Body.GetProperty("options").TryGetProperty("depth", out JsonElement depth) ? depth.GetString()! : "standard");
 
     private static PresentationTemplateUse? PresentationUse(EstateModel model, string id) => PresentationTemplates.Adoption(model, id) is { } adoption
         ? PresentationUse(PresentationTemplates.Definitions.Single(d => d.Id == id), adoption) : null;
@@ -110,32 +136,39 @@ public sealed partial class EstateService
         model.ById.TryGetValue(reference.Id, out RecordEnvelope? record) && record.Type == reference.Type && record.ComputedHash == reference.Hash
             ? record : throw new InvalidOperationException("An exact original reference is unavailable; another revision cannot replace it.");
 
-    private static void AddPresentationRecord(EstateModel model, RecordEnvelope record, Dictionary<string, RecordEnvelope> records)
+    private Problem? PresentationReadProblem(EstateModel model, RecordEnvelope record, Dictionary<string, RecordFile> files,
+        HashSet<string> contextPins)
     {
-        if (!records.TryAdd(record.Id, record)) return;
-        if (record.Subject is { Hash: { } hash } subject)
-            AddPresentationRecord(model, ExactPresentationRecord(model, new(subject.Type, subject.Id, hash)), records);
-        AddPresentationReferences(model, record.Body, records);
+        if (McpWithholds(model, record))
+        {
+            if (contextPins.Count == 0 || !files.TryGetValue(record.ExpectedPath, out RecordFile? file)) return McpOutsideRecord(record);
+            // The template's exact record reference selects the source; a context pin must also match its retained bytes.
+            string pin = ContextRetrieval.Pin(ContextAssembly.Record(record, file, true, "").Identity, model.Manifest!.Estate);
+            if (!contextPins.Contains(pin) || !RunMcpCanReadPin(model, pin)) return McpOutsideRecord(record);
+            if (McpReadOutside(model, record) is { } exposure) return exposure;
+        }
+        return McpAccountPrivateRead(model, record);
     }
 
-    private static void AddPresentationReferences(EstateModel model, JsonElement value, Dictionary<string, RecordEnvelope> records)
+    private static void AddPresentationReferences(EstateModel model, JsonElement value, Action<RecordEnvelope> add)
     {
         if (value.ValueKind == JsonValueKind.Array)
-            foreach (JsonElement item in value.EnumerateArray()) AddPresentationReferences(model, item, records);
+            foreach (JsonElement item in value.EnumerateArray()) AddPresentationReferences(model, item, add);
         if (value.ValueKind != JsonValueKind.Object) return;
         if (value.TryGetProperty("type", out JsonElement type) && value.TryGetProperty("id", out JsonElement id) && value.TryGetProperty("hash", out JsonElement hash)
             && type.ValueKind == JsonValueKind.String && id.ValueKind == JsonValueKind.String && hash.ValueKind == JsonValueKind.String)
-            AddPresentationRecord(model, ExactPresentationRecord(model, new(type.GetString()!, id.GetString()!, hash.GetString()!)), records);
-        else foreach (JsonProperty property in value.EnumerateObject()) AddPresentationReferences(model, property.Value, records);
+            add(ExactPresentationRecord(model, new(type.GetString()!, id.GetString()!, hash.GetString()!)));
+        else foreach (JsonProperty property in value.EnumerateObject()) AddPresentationReferences(model, property.Value, add);
     }
 
-    private static void AddOriginals(IReadOnlyList<RecordFile> files, IEnumerable<RecordEnvelope> records, Dictionary<string, string> sections)
+    private static void AddOriginals(Dictionary<string, RecordFile> files, IEnumerable<RecordEnvelope> records,
+        HashSet<RecordReference> withheld, Dictionary<string, string> sections)
     {
         var identities = new List<object>();
         var originals = new List<object>();
         foreach (RecordEnvelope record in records.OrderBy(r => r.Id, StringComparer.Ordinal))
         {
-            byte[] raw = files.SingleOrDefault(f => f.Path == record.ExpectedPath)?.Bytes
+            byte[] raw = files.GetValueOrDefault(record.ExpectedPath)?.Bytes
                 ?? throw new InvalidOperationException("A required original is not retained.");
             using JsonDocument parsed = CanonicalJson.Parse(raw);
             if (ContentHash.Sha256(CanonicalJson.SerializeUtf8(parsed.RootElement, RecordParser.HashExcludedKeys)) != record.ComputedHash)
@@ -147,34 +180,49 @@ public sealed partial class EstateService
         }
         sections["source-identities"] = CanonicalJson.SerializePretty(JsonSerializer.SerializeToElement(identities));
         sections["originals"] = CanonicalJson.SerializePretty(JsonSerializer.SerializeToElement(originals));
-        sections["withheld"] = "[]\nSelection: the exact subject, its pinned record references, ancestry, adoption and declared review evidence. Every selected original is included; unselected estate material is outside this scope.";
+        string selection = "Selection: the exact subject, its pinned record references, ancestry, adoption and declared review evidence.";
+        sections["withheld"] = withheld.Count == 0
+            ? "[]\n" + selection + " Every selected original is included; unselected estate material is outside this scope."
+            : CanonicalJson.SerializePretty(JsonSerializer.SerializeToElement(withheld.OrderBy(r => r.Id, StringComparer.Ordinal), ProtocolJson.Options))
+                + "\n" + selection + " The entries above identify originals withheld from this presentation.";
     }
 
     private static void ReviewTemplateSections(EstateModel model, RecordEnvelope subject, JsonElement authored,
-        Dictionary<string, RecordEnvelope> records, Dictionary<string, string> sections)
+        Action<RecordEnvelope> add, Dictionary<string, RecordEnvelope> records, HashSet<RecordReference> withheld,
+        Dictionary<string, string> sections)
     {
         if (subject.Type != "result") throw new InvalidOperationException("A review presentation selects an exact result and its complete assignment criteria.");
         OnlyFields(authored, "reviewer", "scope", "criteria", "findings", "limits", "next");
         string reviewerId = RequiredText(authored, "reviewer");
         RecordEnvelope reviewer = model.CurrentPrincipal(reviewerId) ?? throw new InvalidOperationException("The reviewer must be a recorded principal.");
-        AddPresentationRecord(model, reviewer, records);
-        if (subject.Subject is not { Type: "attempt" } attemptReference || !records.TryGetValue(attemptReference.Id, out RecordEnvelope? attempt)
-            || attempt.Subject is not { Type: "assignment" } assignmentReference || !records.TryGetValue(assignmentReference.Id, out RecordEnvelope? assignment))
+        add(reviewer);
+        RecordEnvelope? ReviewSource(RecordEnvelope record, string type)
+        {
+            if (record.Subject is { } reference && reference.Type == type)
+            {
+                if (records.TryGetValue(reference.Id, out RecordEnvelope? original)) return original;
+                if (withheld.Contains(reference)) return null;
+            }
             throw new InvalidOperationException("The exact result assignment and criteria are unavailable.");
-        string[] required = assignment.Body.GetProperty("brief").GetProperty("reviewCriteria").EnumerateArray().Select(c => c.GetString()!).ToArray();
+        }
+
+        RecordEnvelope? attempt = ReviewSource(subject, "attempt");
+        RecordEnvelope? assignment = attempt is null ? null : ReviewSource(attempt, "assignment");
+        string[]? required = assignment?.Body.GetProperty("brief").GetProperty("reviewCriteria").EnumerateArray().Select(c => c.GetString()!).ToArray();
         JsonElement criteria = RequiredArray(authored, "criteria");
-        if (criteria.GetArrayLength() != required.Length) throw new InvalidOperationException("Every assignment criterion needs its own verdict, method and evidence.");
+        if (required is not null && criteria.GetArrayLength() != required.Length) throw new InvalidOperationException("Every assignment criterion needs its own verdict, method and evidence.");
         int index = 0;
         foreach (JsonElement criterion in criteria.EnumerateArray())
         {
             OnlyFields(criterion, "criterion", "outcome", "method", "evidence");
-            if (RequiredText(criterion, "criterion") != required[index++]) throw new InvalidOperationException("Review criteria must preserve the assignment's complete text and order.");
+            string text = RequiredText(criterion, "criterion");
+            if (required is not null && text != required[index++]) throw new InvalidOperationException("Review criteria must preserve the assignment's complete text and order.");
             string outcome = RequiredText(criterion, "outcome");
             if (outcome is not ("passed" or "failed" or "unknown" or "not-performed")) throw new InvalidOperationException("A criterion outcome is passed, failed, unknown or not-performed.");
             _ = RequiredText(criterion, "method");
             JsonElement evidence = RequiredArray(criterion, "evidence");
             if (outcome == "passed" && evidence.GetArrayLength() == 0) throw new InvalidOperationException("A passed criterion requires exact evidence references.");
-            foreach (JsonElement reference in evidence.EnumerateArray()) AddReviewEvidence(model, reference, records);
+            foreach (JsonElement reference in evidence.EnumerateArray()) AddReviewEvidence(model, reference, add);
         }
         JsonElement findings = RequiredArray(authored, "findings");
         foreach (JsonElement finding in findings.EnumerateArray())
@@ -183,17 +231,19 @@ public sealed partial class EstateService
             foreach (string key in new[] { "condition", "effect", "disposition" }) _ = RequiredText(finding, key);
             JsonElement evidence = RequiredArray(finding, "evidence");
             if (evidence.GetArrayLength() == 0) throw new InvalidOperationException("A finding retains its exact evidence.");
-            foreach (JsonElement reference in evidence.EnumerateArray()) AddReviewEvidence(model, reference, records);
+            foreach (JsonElement reference in evidence.EnumerateArray()) AddReviewEvidence(model, reference, add);
         }
         JsonElement limits = RequiredArray(authored, "limits");
         if (limits.EnumerateArray().Any(l => l.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(l.GetString()))) throw new InvalidOperationException("Review limits are complete nonempty statements.");
         sections["subject"] = CanonicalJson.SerializePretty(JsonSerializer.SerializeToElement(new { type = subject.Type, id = subject.Id, hash = subject.ComputedHash, acceptance = "not conferred" }));
-        string independence = reviewer.Id == model.CurrentPrincipal(subject.By)?.Id ? "self" : model.HasRole(reviewerId, "operator") ? "operator" : "independent";
+        string independence = !records.ContainsKey(reviewer.Id) ? "withheld"
+            : reviewer.Id == model.CurrentPrincipal(subject.By)?.Id ? "self" : model.HasRole(reviewerId, "operator") ? "operator" : "independent";
         string verdict = criteria.EnumerateArray().Any(c => c.GetProperty("outcome").GetString() == "failed") ? "fail"
-            : findings.GetArrayLength() == 0 && criteria.EnumerateArray().All(c => c.GetProperty("outcome").GetString() == "passed") ? "pass in the examined scope" : "findings or unverified criteria";
+            : withheld.Count == 0 && findings.GetArrayLength() == 0 && criteria.EnumerateArray().All(c => c.GetProperty("outcome").GetString() == "passed")
+                ? "pass in the examined scope" : "findings or unverified criteria";
         sections["verdict"] = verdict + " — " + subject.Reference + " — " + independence + "; review proposal, not acceptance";
         sections["scope"] = RequiredText(authored, "scope");
-        sections["criteria"] = CanonicalJson.SerializePretty(criteria);
+        sections["criteria"] = required is null ? "Assignment criteria withheld." : CanonicalJson.SerializePretty(criteria);
         sections["findings"] = CanonicalJson.SerializePretty(findings);
         sections["independence"] = CanonicalJson.SerializePretty(JsonSerializer.SerializeToElement(new
         {
@@ -209,10 +259,10 @@ public sealed partial class EstateService
         sections["next"] = RequiredText(authored, "next");
     }
 
-    private static void AddReviewEvidence(EstateModel model, JsonElement evidence, Dictionary<string, RecordEnvelope> records)
+    private static void AddReviewEvidence(EstateModel model, JsonElement evidence, Action<RecordEnvelope> add)
     {
         OnlyFields(evidence, "type", "id", "hash");
-        AddPresentationRecord(model, ExactPresentationRecord(model, new(RequiredText(evidence, "type"), RequiredText(evidence, "id"), RequiredText(evidence, "hash"))), records);
+        add(ExactPresentationRecord(model, new(RequiredText(evidence, "type"), RequiredText(evidence, "id"), RequiredText(evidence, "hash"))));
     }
 
     private static string RequiredText(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out JsonElement field)

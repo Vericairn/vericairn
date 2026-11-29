@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -41,7 +42,8 @@ internal sealed partial class RunAdmissionService
 
         var inventories = new Dictionary<string, WorkspaceInstructions>(StringComparer.Ordinal) { [head] = inventory };
         var approvals = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
-        foreach ((RecordEnvelope review, RepositoryInstructionReview file) in RepositoryInstructionReview.Passing(model, repository, before: null, canCut: origins.CanCut))
+        var reviewProblems = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach ((RecordEnvelope review, RepositoryInstructionReview file) in RepositoryInstructionReview.Passing(model, repository, before: null, _ => true))
         {
             if (approvals.ContainsKey(file.Path) || hashes.GetValueOrDefault(file.Path) != file.Hash
                 || !history.Parents.ContainsKey(file.Commit)) continue;
@@ -51,8 +53,12 @@ internal sealed partial class RunAdmissionService
                 inventories.Add(file.Commit, reviewed);
             }
 
-            if (reviewed.Problem is null && reviewed.Files.TryGetValue(file.Path, out byte[]? bytes) && ContentHash.Sha256(bytes) == file.Hash)
+            if (reviewed.Problem is not null || !reviewed.Files.TryGetValue(file.Path, out byte[]? bytes) || ContentHash.Sha256(bytes) != file.Hash)
+                continue;
+            if (origins.CanCut(review))
                 approvals.Add(file.Path, review);
+            else if (origins.InstructionReviewProblem(review) is string problem)
+                reviewProblems.TryAdd(file.Path, problem);
             if (approvals.Count == hashes.Count) break;
         }
 
@@ -67,11 +73,16 @@ internal sealed partial class RunAdmissionService
             else
             {
                 exposure.UnreviewedInstruction(evidence);
-                if (origins.UnreconciledLegacyRun is string run)
-                    exposure.InstructionReviewOriginProblem = $"Run {run} predates 0.9.5 and remains open for exposure accounting. It did not record a device inventory, so it can affect every review signer. {RunExposure.LegacyInstructionReviewRemedy} ";
+                if (reviewProblems.TryGetValue(path, out string? problem))
+                    exposure.InstructionReviewOriginProblem ??= problem;
+                else if (origins.UnreconciledLegacyRun is string run)
+                    exposure.InstructionReviewOriginProblem ??= $"Run {run} predates 0.9.5 and remains open for exposure accounting. It did not record a device inventory, so it can affect every review signer. {RunExposure.InstructionReviewReconciliationRemedy}";
             }
         }
     }
+
+    private static Problem PreparedInstructionRefusal(RunExposure exposure, string detail) =>
+        new("operation.exposure-unknown", detail, exposure.Findings("operation.exposure-unknown"));
 
     private static string? PreparedInstructions(IWorkspaceProvider workspaces, PreparedWorkspace workspace, RunExposure exposure)
     {

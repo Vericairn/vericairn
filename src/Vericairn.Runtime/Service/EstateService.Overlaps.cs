@@ -26,7 +26,6 @@ public sealed partial class EstateService
     public OverlapResponse WorkOverlap(string? repository = null)
     {
         (EstateModel model, RepositoryView view) = Snapshot();
-        RefuseMcpView(model, model.Current("assignment"));
         string? identity = null;
         if (repository is not null && (identity = RepositoryIdentity(model, repository)) is null)
         {
@@ -57,7 +56,6 @@ public sealed partial class EstateService
         }
 
         (EstateModel model, RepositoryView view) = Snapshot();
-        RefuseMcpView(model, model.Current("assignment"));
         string? named = request.Repository ?? TJson.Text(request.Brief, "repository");
         string? identity = named is null ? null : RepositoryIdentity(model, named);
         if (named is not null && identity is null)
@@ -87,7 +85,7 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = McpReadView(session.Load());
             return (model, View(model));
         }
     }

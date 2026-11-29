@@ -101,6 +101,20 @@ public static class EstateLoader
         return bodyFindings;
     }
 
+    /// <summary>Checks the stored form and references of a record kept outside the estate's readable set.</summary>
+    internal static FindingList CheckStoredRecord(EstateModel model, RecordEnvelope record)
+    {
+        var findings = new FindingList();
+        if (FindType(record, findings) is IRecordType type) ValidateStoredRecord(model, record, type, findings);
+        return findings;
+    }
+
+    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
+    {
+        ValidateSubject(model, record, type, findings);
+        type.Validate(new ValidationContext(model, record, findings));
+    }
+
     /// <summary>
     /// The records of a file set as identities only: each parsed record with its id, hash and body, supersession and the manifest,
     /// with parse findings alone. No record type, reference, authority, signature or admission is judged, no clock is read, and no
@@ -206,6 +220,9 @@ public static class EstateLoader
             AuthorityAtRecordTime = authorityAtRecordTime,
             Signatures = signatures,
             UnreadableLines = unreadable,
+            UnreadableAtExpectedPaths = unreadable.Count == 0 ? [] : read
+                .Where(item => item.Location == item.Record.ExpectedPath && !byId.ContainsKey(item.Record.Id))
+                .Select(item => item.Record).ToArray(),
         };
         if (!judge)
         {
@@ -279,16 +296,14 @@ public static class EstateLoader
             {
                 // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                 var own = new FindingList();
-                ValidateSubject(model, record, type, own);
-                type.Validate(new ValidationContext(model, record, own));
+                ValidateStoredRecord(model, record, type, own);
                 foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                 findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
                 continue;
             }
 
-            ValidateSubject(model, record, type, findings);
-            type.Validate(new ValidationContext(model, record, findings));
+            ValidateStoredRecord(model, record, type, findings);
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }

@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli;
 
@@ -66,7 +67,7 @@ internal static class RunConsole
         if (row.Machine is string machine) context.Output.WriteLine($"  worker installation {machine}");
         JsonElement? exposure = row.Execution is { ValueKind: JsonValueKind.Object } execution && execution.TryGetProperty("exposure", out JsonElement report)
             ? report : null;
-        foreach (string line in RunExposurePresentation.Facts(exposure)) context.Output.WriteLine("  " + line);
+        PrintExposure(context, exposure, "  ");
         context.Output.WriteLine($"  cap {Units(row.Cap)}");
         context.Output.WriteLine(row.Usage is JsonElement usage ? $"  usage {Units(usage)}" : "  usage: not settled yet, so charged at its cap");
         context.Output.WriteLine($"  charged {Units(row.Charged)}");
@@ -91,6 +92,13 @@ internal static class RunConsole
         {
             context.Output.WriteLine("  " + Vericairn.Runtime.Workers.IAgentLauncher.GenericLabel);
         }
+    }
+
+    internal static void PrintExposure(CommandContext context, JsonElement? exposure, string indent)
+    {
+        (IReadOnlyList<string> lines, bool truncated) = RunExposureCard.RecordedText(exposure);
+        foreach (string line in lines) context.Output.WriteLine(indent + line);
+        if (truncated) context.Output.WriteLine(indent + "Use vericairn --json worker runs for every exposure fact and hand-off.");
     }
 
     internal static void PrintRefusals(CommandContext context, IReadOnlyList<ExposureRefusalRow> refusals)

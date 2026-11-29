@@ -45,6 +45,16 @@ public class RunApiTests
     }
 
     [Fact]
+    public void OpenApiDistinguishesLocalExposureFromRecordDerivedAttention()
+    {
+        using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);
+        string? summary = contract.RootElement.GetProperty("paths").GetProperty("/v1/status").GetProperty("get")
+            .GetProperty("summary").GetString();
+        Assert.Contains("attention references are derived from records alone", summary, StringComparison.Ordinal);
+        Assert.Contains("Run exposure intervals and stops also use this runtime's local evidence", summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ADaemonRunsTheWorkerAndTheApiListsLaunchersRunsAndStops()
     {
         using var estate = new TestEstate(recordFormat: 2);

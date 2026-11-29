@@ -250,9 +250,12 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     }
 
     // The model immediately before a local write tells which known runs are still open, without comparing clocks.
-    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, RunMcpBinding? binding = null)
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, RunMcpBinding? binding = null) =>
+        AtWrite(record, record.Signatures.Select(signature => signature.Device), binding);
+
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, IEnumerable<string> devices, RunMcpBinding? binding = null)
     {
-        string[] signers = Signers(record);
+        string[] signers = devices.Select(Identity).ToArray();
         var evidence = Listed(signers, interval => interval.Run.Id != record.Id && interval.Settlement is null)
             .Select(origin => new Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
         if (IsAgent(record.By))
@@ -390,6 +393,30 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     {
         return Observed(record) is not null && !Of(record).Any() && SignatureChecks.IsAuthentic(model, record)
             && SignedWithHumanPresence(model, record, reportedPresence);
+    }
+
+    internal string? InstructionReviewProblem(RecordEnvelope review)
+    {
+        if (!RepositoryInstructionReview.HasRecordedPresence(model, review)) return null;
+
+        string? missingReviewReceipt = Observed(review) is null ? InstructionReviewUpgrade.WaitingForReceiptMessage : null;
+        AgentRuns.Run? run = Of(review).Select(origin => origin.Run).OfType<AgentRuns.Run>().FirstOrDefault();
+        if (run is null) return missingReviewReceipt;
+        Interval interval = intervals.First(candidate => candidate.Run.Id == run.Id);
+
+        string reason;
+        if (Child(Child(run.Intent.Body, "execution"), "exposure").ValueKind != JsonValueKind.Object)
+            reason = $"Run {run.Id} predates 0.9.5. It did not record a device inventory, so it can affect every review signer.";
+        else if (Observed(run.Intent) is null || (Terminal(run.Latest) && Observed(run.Latest) is null))
+            reason = $"Run {run.Id} is missing local write receipts. This machine cannot establish that the review was signed outside the run's exposure interval.";
+        else if (interval.OpenForReconciliation)
+            reason = $"Run {run.Id} lists the review's signing device and remains open for exposure accounting.";
+        else
+            reason = $"Run {run.Id} affects the review's origin because the review was signed during its exposure interval.";
+
+        string remedy = interval.OpenForReconciliation ? InstructionReviewReconciliationRemedy
+            : "Record a new review of the named bytes outside the run's exposure interval.";
+        return string.Join(" ", new[] { reason, remedy, missingReviewReceipt }.OfType<string>());
     }
 
     internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence) =>

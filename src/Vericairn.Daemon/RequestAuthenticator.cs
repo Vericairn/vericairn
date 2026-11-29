@@ -28,6 +28,8 @@ namespace Vericairn.Daemon;
 internal sealed record AuthenticatedDevice(string Identity, string Principal, string PublicKey, bool LocalNetwork)
 {
     internal string? NetworkProfile { get; init; } = LocalNetwork ? RequestAuthenticator.LocalNetworkProfile : null;
+
+    internal McpTokenRequest? Token { get; init; }
 }
 
 /// <summary>
@@ -83,6 +85,7 @@ internal sealed class RequestAuthenticator
         "POST /v1/devices/recovery",
         "POST /v1/estate/export",
         "POST /v1/pairings",
+        "POST /v1/runtime/mcp/authorize",
         "POST /v1/runtime/certificate",
         "POST /v1/releases/submit",
         "POST /v1/releases/observe",
@@ -109,6 +112,7 @@ internal sealed class RequestAuthenticator
 
     private readonly EstateService service;
     private readonly ReplayCache replays;
+    private readonly IdentityProofBudget proofBudget;
     private readonly Func<string?> identity;
     private readonly TimeProvider time;
     private DateTimeOffset acceptingSince = DateTimeOffset.MaxValue;
@@ -124,6 +128,7 @@ internal sealed class RequestAuthenticator
         this.identity = identity;
         this.time = time;
         replays = new ReplayCache(replayCapacity);
+        proofBudget = new IdentityProofBudget(time);
     }
 
     /// <summary>Sets the instance's signing cutoff immediately before its listeners open; it is never rounded down.</summary>
@@ -135,6 +140,21 @@ internal sealed class RequestAuthenticator
     /// </summary>
     internal DateTimeOffset FirstSigningTime => DateTimeOffset.FromUnixTimeSeconds(acceptingSince.ToUnixTimeSeconds() + 1);
 
+    /// <summary>Reserves a proof for an authenticated request or a refusal to a client whose certificate came from a recorded device key.</summary>
+    internal bool TakeIdentityProof(HttpContext context, string? ticketDevice = null)
+    {
+        if (context.Items[DeviceItem] is AuthenticatedDevice { LocalNetwork: true } authenticated)
+        {
+            return proofBudget.Take(authenticated.Identity, context.Connection.RemoteIpAddress, refused: false);
+        }
+
+        string? device = Header(context.Request, RequestSigning.DeviceHeader);
+        return device is not null && context.Connection.ClientCertificate is { } certificate
+            && service.Standing(device) is { } standing && (!DaemonHost.OnRelay(context) || standing.Identity == ticketDevice)
+            && IssuedBy(certificate, standing.PublicKey, time.GetUtcNow())
+            && proofBudget.Take(standing.Identity, context.Connection.RemoteIpAddress, refused: true);
+    }
+
     /// <summary>The operation a request reaches, as its method and route pattern, for example POST /v1/shutdown; the path itself when no route matched.</summary>
     internal static string Operation(HttpContext context)
     {
@@ -143,7 +163,7 @@ internal sealed class RequestAuthenticator
     }
 
     /// <summary>Null when a loopback request is authenticated; otherwise the problem to answer with.</summary>
-    public async Task<Problem?> VerifyAsync(HttpContext context)
+    public async Task<Problem?> VerifyAsync(HttpContext context, string? missingSignature = null)
     {
         HttpRequest request = context.Request;
         string? device = Header(request, RequestSigning.DeviceHeader);
@@ -151,7 +171,7 @@ internal sealed class RequestAuthenticator
         string? signature = Header(request, RequestSigning.SignatureHeader);
         if (device is null || signedAt is null || signature is null)
         {
-            return Denied($"Loopback requests are signed by an admitted device: send {RequestSigning.DeviceHeader}, {RequestSigning.SignedAtHeader} and {RequestSigning.SignatureHeader}, or use the local socket.");
+            return Denied(missingSignature ?? $"Loopback requests are signed by an admitted device: send {RequestSigning.DeviceHeader}, {RequestSigning.SignedAtHeader} and {RequestSigning.SignatureHeader}, or use the local socket.");
         }
 
         if (Freshness(signedAt) is Problem freshness)
@@ -161,7 +181,7 @@ internal sealed class RequestAuthenticator
 
         // Read from the model kept for the records as they are now: a request that has proved nothing yet does not reload the estate.
         DeviceStanding? admitted = service.Standing(device);
-        if (admitted is null || admitted.Admission != "admitted")
+        if (admitted is null || admitted.Admission != "admitted" || admitted.Profiles.Contains(McpOAuth.Profile, StringComparer.Ordinal))
         {
             return Denied($"Device {device} is unknown here or not admitted now; an administrator admits devices with 'vericairn devices admit'.");
         }
@@ -191,7 +211,7 @@ internal sealed class RequestAuthenticator
             }
 
             DeviceStanding? standing = service.Standing(device);
-            if (standing is null || standing.Admission != "admitted")
+            if (standing is null || standing.Admission != "admitted" || standing.Profiles.Contains(McpOAuth.Profile, StringComparer.Ordinal))
             {
                 return Denied($"Device {device} is unknown here or not admitted now; an administrator admits devices with 'vericairn devices admit'.");
             }
@@ -250,7 +270,8 @@ internal sealed class RequestAuthenticator
             return Denied(NotPaired);
         }
 
-        if (Admits(service.Standing(device), certificate, profile, ticketDevice) is Problem refused)
+        bool proofRequest = operation == ProofRoute;
+        if (Admits(service.Standing(device), certificate, profile, ticketDevice, proofRequest) is Problem refused)
         {
             return refused;
         }
@@ -268,7 +289,7 @@ internal sealed class RequestAuthenticator
             return Denied("This runtime has no identity to verify local-network requests for.");
         }
 
-        (string, string)? binding = operation == ProofRoute ? null : (service.Session.Manifest.Estate, own);
+        (string, string)? binding = proofRequest ? null : (service.Session.Manifest.Estate, own);
         if (await DigestAsync(context, signedAt, binding).ConfigureAwait(false) is not (byte[] digest, byte[] body))
         {
             return Denied(Late);
@@ -287,7 +308,7 @@ internal sealed class RequestAuthenticator
         }
 
         DeviceStanding? standing = service.Standing(device);
-        Problem? changed = Admits(standing, certificate, profile, ticketDevice);
+        Problem? changed = Admits(standing, certificate, profile, ticketDevice, proofRequest);
         if (changed is not null || standing is null)
         {
             return changed ?? Denied(NotPaired);
@@ -300,7 +321,8 @@ internal sealed class RequestAuthenticator
 
         if (MachineLocal.Contains(operation))
         {
-            return Denied($"{operation} acts on the runtime's own machine and is refused over the local network; run it on that machine.");
+            string path = profile == RelayProfile ? "the relay" : "the local network";
+            return Denied($"{operation} acts on the runtime's own machine and is refused over {path}; run it on that machine.");
         }
 
         context.Items[DeviceItem] = new AuthenticatedDevice(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true) { NetworkProfile = profile };
@@ -316,7 +338,7 @@ internal sealed class RequestAuthenticator
     /// a device exists, is revoked, or is permitted the profile; then revocation counts from the next request on, on an open
     /// connection too.
     /// </summary>
-    private Problem? Admits(DeviceStanding? standing, X509Certificate2? certificate, string profile, string? ticketDevice)
+    private Problem? Admits(DeviceStanding? standing, X509Certificate2? certificate, string profile, string? ticketDevice, bool proofRequest)
     {
         if (standing is null || profile == RelayProfile && standing.Identity != ticketDevice || certificate is null || !IssuedBy(certificate, standing.PublicKey, time.GetUtcNow()))
         {
@@ -333,9 +355,12 @@ internal sealed class RequestAuthenticator
             return Denied($"Device {standing.Identity} is not admitted now; an administrator admits devices.");
         }
 
-        return standing.Profiles.Contains(profile, StringComparer.Ordinal)
-            ? null
-            : Denied($"Device {standing.Identity} is not permitted the {profile} profile; its permitted profiles are {(standing.Profiles.Count == 0 ? "none" : string.Join(", ", standing.Profiles))}.");
+        if (standing.Profiles.Contains(profile, StringComparer.Ordinal)) return null;
+
+        string message = $"Device {standing.Identity} is not permitted the {profile} profile; its permitted profiles are {(standing.Profiles.Count == 0 ? "none" : string.Join(", ", standing.Profiles))}.";
+        return proofRequest && profile == LocalNetworkProfile
+            ? new Problem(RuntimeIdentityScheme.LocalNetworkProfileRefusal, message, [])
+            : Denied(message);
     }
 
     /// <summary>

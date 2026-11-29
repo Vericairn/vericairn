@@ -1387,6 +1387,7 @@ internal static partial class StandingAgents
         standing.Hash("runsOn", false);
         standing.Number("awaitingReview", false, 1, 100);
         StandingOutputs.ValidateCaps(standing.Nested("outputs", false));
+        FlowPermissions.Validate(standing);
         standing.NoOtherKeys();
         if (kind != "stewardship")
         {
@@ -1463,7 +1464,7 @@ internal static partial class StandingAgents
 
         foreach ((string name, string type) in resolved.SubjectFields)
         {
-            FlowRuns.Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"));
+            FlowRuns.Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"), Plan);
         }
 
         foreach (JsonElement role in TJson.Array(context.Record.Body, "roles"))

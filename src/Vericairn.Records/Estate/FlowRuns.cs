@@ -18,6 +18,9 @@ namespace Vericairn.Records.Estate;
 /// </summary>
 public static class FlowRuns
 {
+    internal const int MaxInstanceNameLength = 24;
+    private const int LegacyInstanceNameLength = 100;
+
     /// <summary>The policy rule kind by which an estate policy requires named steps of a flow (design/flow.md § 5).</summary>
     public const string PolicyKind = "vericairn.estate/flow-steps";
 
@@ -566,7 +569,7 @@ public static class FlowRuns
 
         foreach ((string name, string type) in resolved.SubjectFields)
         {
-            Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"));
+            Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"), Plan);
         }
 
         string? product = Product(context.Model, context.Record, resolved);
@@ -627,7 +630,7 @@ public static class FlowRuns
     }
 
     /// <summary>Validates one subject binding against the field the flow declares: a record reference of its type, a text value, or a list of instance names.</summary>
-    internal static void Bind(ValidationContext context, BodyReader subject, string name, string type, string? recordType)
+    internal static void Bind(ValidationContext context, BodyReader subject, string name, string type, string? recordType, Func<RecordEnvelope, JsonElement> plan)
     {
         if (!subject.Has(name))
         {
@@ -662,7 +665,15 @@ public static class FlowRuns
         }
         else
         {
-            IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: 100, itemPattern: Patterns.Slug, patternHint: "an instance name");
+            // Stored goals use the historical length limit. A draft can retain an existing long name.
+            IReadOnlyList<string> retained = context.CheckingBody && context.Find(context.Record.Supersedes) is { Type: "goal" } previous
+                ? TJson.Strings(TJson.Object(plan(previous), "subject"), name).ToArray() : [];
+            int limit = !context.CheckingBody || retained.Any(item => item.Length > MaxInstanceNameLength)
+                ? LegacyInstanceNameLength : MaxInstanceNameLength;
+            IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: limit,
+                itemPattern: Patterns.Slug, patternHint: "an instance name");
+            if (context.CheckingBody && names?.Any(item => item.Length > MaxInstanceNameLength && !retained.Contains(item, StringComparer.Ordinal)) == true)
+                subject.Error("body.length", name, $"New instance names must be 1 to {MaxInstanceNameLength} characters.");
             if (names is not null && names.Distinct(StringComparer.Ordinal).Count() != names.Count)
             {
                 subject.Error("flow.subject", name, "Each instance of a list field is named once.");

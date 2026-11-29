@@ -17,7 +17,7 @@ internal sealed class RunCommand : Command
         var settled = new Option<bool>("--settled") { Required = true, Description = "Include every eligible settled run in the batch." };
         var by = new Option<string?>("--by") { Description = "The person reconciling. Defaults to the estate's root operator or the paired principal." };
         var preview = new Option<bool>("--check") { Description = "List the eligible runs, their exit observations and process liveness without signing or recording." };
-        var connection = new Option<string?>("--connection") { Description = "Use a paired connection by id. Without --check, prepare the exact batch for that connection's presence device. Use --json to get the prepared record." };
+        var connection = new Option<string?>("--connection") { Description = "Preview with --check as the principal of a paired CLI connection." };
         reconcile.Options.Add(settled);
         reconcile.Options.Add(by);
         reconcile.Options.Add(preview);
@@ -29,7 +29,7 @@ internal sealed class RunCommand : Command
             string? person = result.GetValue(by);
             return result.GetValue(connection) is string id
                 ? ReconcilePaired(context, id, person, check, json)
-                : context.WithApi(result.GetValue(context.EstateOption)!, api => Reconcile(context, api, person, null, check, json),
+                : context.WithApi(result.GetValue(context.EstateOption)!, api => Reconcile(context, api, person, check, json),
                     readOnly: check, presence: !check);
         });
         Subcommands.Add(reconcile);
@@ -42,10 +42,17 @@ internal sealed class RunCommand : Command
             var connections = new RuntimeConnections();
             if (connections.Find(id) is not RuntimeConnection connection)
                 return context.Fail($"No connection {id} on this machine. 'vericairn connections list' shows the paired connection ids.");
-            if (!check && connection.PresenceDevice is null)
-                return context.Fail("This paired connection has no presence device. Use a connection paired with an Android device with verified attestation.");
+            if (!check)
+                return context.Fail("A CLI connection's device has declared presence and cannot sign a reconciliation batch. "
+                    + "On a Mac running the runtime with the Secure Enclave helper, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+                    + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run. "
+                    + "For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
+                    + "to sign with that same locally enrolled presence device. "
+                    + "The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. "
+                    + "On Linux and Windows, devices create cannot create a presence device. Batch and individual reconciliation there wait for that pairing. "
+                    + "Reading runs stay open until reconciled.");
             using VericairnClient client = connections.Connect(connection);
-            return Reconcile(context, new CancellationBoundApi(client, context.CancellationToken), by, connection.PresenceDevice, check, json);
+            return Reconcile(context, new CancellationBoundApi(client, context.CancellationToken), by, check: true, json);
         }
         catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException)
             && exception is not IClientOperationFailure)
@@ -54,16 +61,13 @@ internal sealed class RunCommand : Command
         }
     }
 
-    internal static int Reconcile(CommandContext context, IEstateApi api, string? by, string? presenceDevice, bool check, bool json)
+    private static int Reconcile(CommandContext context, IEstateApi api, string? by, bool check, bool json)
     {
         RunReconcileResponse list = api.RunReconcile(new RunReconcileRequest(by));
         if (!list.Ok || check || list.Runs.Count == 0) return Render(list, printRuns: !json);
 
         PrintRuns(json ? context.Error : context.Output, list.Runs);
-        RunReconcileResponse response = api.RunReconcile(new RunReconcileRequest(list.By, [.. list.Runs.Select(run => run.Settlement)])
-        {
-            PresenceDevice = presenceDevice,
-        });
+        RunReconcileResponse response = api.RunReconcile(new RunReconcileRequest(list.By, [.. list.Runs.Select(run => run.Settlement)]));
         return Render(response, printRuns: false);
 
         int Render(RunReconcileResponse result, bool printRuns)
@@ -73,8 +77,6 @@ internal sealed class RunCommand : Command
             {
                 if (printRuns) PrintRuns(context.Output, result.Runs);
                 if (result.Written is { } written) context.Output.WriteLine($"Reconciled {result.Runs.Count} runs in {written.Id}.");
-                if (result.Prepared is { } prepared)
-                    context.Output.WriteLine($"Prepared {prepared.Id} ({prepared.Hash}) for presence device {presenceDevice}. Use --json to get the unsigned record and plan for the device to sign and submit.");
                 if (result.Problem is { } problem) CommandContext.WriteRuntime(context.Error, problem.Message);
                 else if (result.Runs.Count == 0)
                     context.Output.WriteLine(result.OpenRuns == 0

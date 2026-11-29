@@ -3,15 +3,32 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using static Vericairn.Runtime.Workers.RunExposure;
 
 namespace Vericairn.Runtime.Workers;
 
 /// <summary>Exposure presentation only: counted facts stay complete in the signed intent and in the admission gate.</summary>
-internal static class RunExposureCard
+public static class RunExposureCard
 {
     private const int SamplesPerKind = 4;
     private const int PageSize = 100;
+
+    /// <summary>Renders the same bounded samples counted for status and reports whether the complete exposure is larger.</summary>
+    public static (IReadOnlyList<string> Lines, bool Truncated) RecordedText(JsonElement? exposure)
+    {
+        if (Recorded(exposure) is not { } summary)
+            return (RunExposurePresentation.Facts(null).ToArray(), false);
+
+        List<string> lines = RunExposurePresentation.Facts(JsonSerializer.SerializeToElement(summary, ProtocolJson.Options)).ToList();
+        JsonObject counts = summary["factCounts"]!.AsObject();
+        if (counts.Count > 0)
+            lines.Insert(1, "Exposure fact counts " + string.Join(", ", counts.Select(count => $"{count.Key} {count.Value}")));
+
+        bool truncated = summary["factCount"]!.GetValue<int>() > summary["facts"]!.AsArray().Count
+            || summary["handoffCount"]!.GetValue<int>() > summary["handoffs"]!.AsArray().Count;
+        return (lines, truncated);
+    }
 
     internal static JsonObject Facts<T>(IEnumerable<T> facts, Func<T, string?> kind, Func<T, JsonNode?> value, int? offset)
     {

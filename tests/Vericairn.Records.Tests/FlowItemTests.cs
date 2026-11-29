@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 
@@ -16,6 +17,44 @@ namespace Vericairn.Records.Tests;
 public class FlowItemTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    [Theory]
+    [InlineData(24, false)]
+    [InlineData(25, true)]
+    public void NewFlowInstanceNamesAreLimitedTo24Characters(int length, bool rejected)
+    {
+        using var fixture = new FlowFixture(run: false);
+        JsonObject body = fixture.GoalBody(tracks: new JsonArray(new string('a', length)));
+        var draft = new RecordDraft("goal", fixture.Estate.OperatorId, PolicyFixture.Element(body), Format: fixture.Estate.RecordFormat);
+        FindingList findings = EstateLoader.CheckRecordBody(fixture.Estate.Load(), RecordAuthor.Create(draft).Envelope);
+
+        Assert.Equal(rejected, findings.HasErrors);
+        Assert.Equal(rejected, findings.Any(finding => finding.Code == "body.length"
+            && finding.Location.EndsWith("#body.plan.flow.subject.tracks[0]", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(25, false)]
+    [InlineData(100, false)]
+    [InlineData(25, true)]
+    [InlineData(100, true)]
+    public void AStoredLongNameCanBeReadAndRetainedButCannotBeAddedToADraft(int length, bool withSignature)
+    {
+        using var fixture = new FlowFixture(run: false);
+        string legacy = new('a', length);
+        JsonObject body = fixture.GoalBody(tracks: new JsonArray(legacy));
+        RecordEnvelope goal = fixture.Policies.Add("goal", body, sign: withSignature);
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.True(model.Counts(goal));
+        Assert.Equal([legacy], FlowRuns.Items(model, model.ById[goal.Id], "tracks"));
+
+        var draft = new RecordDraft("goal", goal.By, PolicyFixture.Element(body), Supersedes: goal.Id, Format: goal.Format);
+        Assert.False(EstateLoader.CheckRecordBody(model, RecordAuthor.Create(draft).Envelope).HasErrors);
+        body["plan"]!["flow"]!["subject"]!["tracks"] = new JsonArray(legacy, new string('b', 25));
+        Assert.Contains(EstateLoader.CheckRecordBody(model, RecordAuthor.Create(draft with { Body = PolicyFixture.Element(body) }).Envelope),
+            finding => finding.Code == "body.length");
+    }
 
     /// <summary>A flow whose draft closes on the lyrics (reviewed, verified, by an agent writer), optional notes and an optional sketch.</summary>
     private static JsonObject Flow()

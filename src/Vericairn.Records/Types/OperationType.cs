@@ -56,6 +56,7 @@ public sealed class OperationType : IRecordType
         new("evidence", "object[]", true, "summary, optional hash and location; may be empty."),
         new("checks", "object[]", false, "For repository changes: name, head, status and optional conclusion for every reported check. A merge admits only successful checks of its exact head.", 3),
         new("requiredChecks", "string[]", false, "The exact check names from the pinned product declaration; none guessed.", 3),
+        new("exposure", "object", false, "For an outward effect's intent: its holds, reads and sends with their sources, verdict pass or stop, and the refusal code when stopped.", 3),
         new("scan", "object", false, "For a push: tool, version, range, verdict and optional findingCount. Only aggregate scan facts; never matched text, findings or process output.", 3),
         new("cap", "object", false, "For an agent-run: what the run may spend, recorded before it starts and kept in every revision; wallMinutes is required. A run that names its goal starts only while the goal is active, with the units its budget grants, within what remains of them, its concurrency and its attempts per step. Units: " + Caps.Units + ".", 2),
         new("usage", "object", false, "For an agent-run once settled: what it spent as the harness reported it, and the units its cap states that were not reported (unreported), which are charged at the cap.", 2),
@@ -570,6 +571,7 @@ public sealed class OperationType : IRecordType
             }
         }
 
+        OutwardExposure.Read(context);
         ChangeOperationRules.Read(context);
         PackageRecordRules.Operation(context);
         ExecutionRecord.Read(context, status);

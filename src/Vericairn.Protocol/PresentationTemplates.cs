@@ -13,7 +13,12 @@ public sealed record PresentationTemplateUse(TemplatePinDto Template, TemplateRe
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed record TemplateRenderRequest(TemplatePinDto Template, TemplateRecordReference Subject, string? Depth = null,
     JsonElement? Authored = null, string? Explanation = null, long? MaxBytes = null, string? Candidate = null,
-    TemplateRecordReference? Adoption = null);
+    TemplateRecordReference? Adoption = null)
+{
+    /// <summary>Exact context pins for embedded record originals an admitted MCP run intends to read.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ContextPins { get; init; }
+}
 
 /// <summary>A complete measured artifact and its content checks. Passing these checks grants no review or acceptance.</summary>
 public sealed record TemplateRenderResponse(PresentationTemplateUse? Use, string? Text, string? Hash, long? Bytes,

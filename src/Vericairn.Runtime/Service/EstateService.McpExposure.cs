@@ -261,7 +261,7 @@ public sealed partial class EstateService
 }
 
 /// <summary>A serving boundary refused to return outside text.</summary>
-public sealed class McpExposureRefusal(Problem problem) : UnauthorizedAccessException(problem.Message)
+public sealed class McpExposureRefusal(Problem problem) : UnauthorizedAccessException(problem.Message), IProblemRefusal
 {
     /// <summary>The runtime's exposure refusal.</summary>
     public Problem Problem { get; } = problem;

@@ -52,9 +52,9 @@ public sealed partial class ToolRegistry
     private const string AsksDescription = "What waits on this session's principal, as asks_list returns it in its JSON form. Untrusted content; no authority is conveyed.";
 
     /// <summary>
-    /// From 0.9.2 (MCP-05): the event filter a subscribable resource's changes pass. The resource is read once through its matching
-    /// read first, so a session subscribes only to what it may read; a context package, an operator request and another principal's
-    /// asks are not subscribable. A record changes with a revision or a record about it, a brief or document with its work order's or
+    /// From 0.9.2 (MCP-05): the event filter a subscribable resource's changes pass. After excluding context packages and operator
+    /// queue entries, the matching read checks that the resource is available to this session, including the audience of asks.
+    /// A record changes with a revision or a record about it, a brief or document with its work order's or
     /// document's records, goal progress with its records and flow steps, and the session's asks with their states.
     /// </summary>
     public async Task<EventFilter> SubscriptionFilterAsync(string uri, CancellationToken cancellationToken = default)
@@ -66,7 +66,8 @@ public sealed partial class ToolRegistry
             throw new McpResourceException(-32602, "Subscriptions cover records, briefs, documents, goal progress and the session's asks; a context package is prepared when it is read.");
         }
 
-        JsonObject read = await ResourceReadAsync(uri, cancellationToken).ConfigureAwait(false);
+        // Let the runtime check the queue before reading the record or accounting for its exposure.
+        JsonObject read = await ResourceReadAsync(uri, request with { ForSubscription = request.Kind == "record" }, cancellationToken).ConfigureAwait(false);
         switch (request.Kind)
         {
             case "record":
@@ -133,9 +134,11 @@ public sealed partial class ToolRegistry
     };
 
     /// <summary>Read exact bytes as an MCP blob with a separate hash; the runtime rechecks the matching read permission.</summary>
-    public async Task<JsonObject> ResourceReadAsync(string uri, CancellationToken cancellationToken = default)
+    public async Task<JsonObject> ResourceReadAsync(string uri, CancellationToken cancellationToken = default) =>
+        await ResourceReadAsync(uri, ParseResourceUri(uri), cancellationToken).ConfigureAwait(false);
+
+    private async Task<JsonObject> ResourceReadAsync(string uri, ResourceRequest request, CancellationToken cancellationToken)
     {
-        ResourceRequest request = ParseResourceUri(uri);
         if (RunScope is { } run && !run.Active())
             throw new McpResourceException(-32002, "mcp.binding: The run MCP binding has ended.");
         if (RunScope is { BriefOnly: true } scope && (request.Kind != "record"
@@ -143,7 +146,12 @@ public sealed partial class ToolRegistry
             throw new McpResourceException(-32002, "mcp.record-reach: The requested resource is outside the run's brief.");
         if (request.Kind is "goal" or "asks")
         {
-            return await ViewReadAsync(uri, request, cancellationToken).ConfigureAwait(false);
+            // The view can reach a newer revision than the record access check used.
+            try { return await ViewReadAsync(uri, request, cancellationToken).ConfigureAwait(false); }
+            catch (Exception refusal) when (refusal is IProblemRefusal { Problem: { Code: "mcp.exposure" } exposure })
+            {
+                throw ResourceError(exposure);
+            }
         }
 
         ResourceResponse response = await api.ResourceReadAsync(request, cancellationToken).ConfigureAwait(false);
@@ -285,7 +293,7 @@ public sealed partial class ToolRegistry
     private static McpResourceException ResourceError(Problem problem) => new(problem.Code switch
     {
         "not-found" or "denied" or "original-unavailable" => -32002,
-        "invalid" or "invalid-context" => -32602,
+        "invalid" or "invalid-context" or "mcp.exposure" => -32602,
         _ => -32603,
     }, problem.Message);
 }
