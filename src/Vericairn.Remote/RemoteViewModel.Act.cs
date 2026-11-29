@@ -103,7 +103,7 @@ public sealed partial class RemoteViewModel
     private void InitializeActCommands()
     {
         ReadActCommand = Command(ReadActAsync, () => !Busy && Selected?.Current == true);
-        SignActCommand = Command(SignActAsync, CanSignAct);
+        SignActCommand = SigningCommand(SignActAsync, CanSignAct);
     }
 
     private bool CanSignAct() => !Busy && Selected?.Current == true && actCurrent && ActReviewed && HasPresenceKey && ActChoices.Any(c => c.Choice != "wait") &&
@@ -156,10 +156,9 @@ public sealed partial class RemoteViewModel
 
     private async Task SignActAsync()
     {
-        if (!CanSignAct() || Selected is not { Client: { } api } estate) return;
+        if (Selected is not { Client: { } api } estate) return;
         RemoteActChoice[] acting = [.. ActChoices.Where(c => c.Choice != "wait")];
         string principal = estate.Connection.Principal;
-        Busy = true;
         var receipts = new List<string>();
         try
         {
@@ -196,8 +195,8 @@ public sealed partial class RemoteViewModel
                 };
                 // Checked again before the presence key asks and once more before its signature leaves: the exact prepared record and the item
                 // as shown. The runtime checks the record against the estate again when it writes.
-                WriteOutcome outcome = await Task.Run(() => WriteWithReviewedTimeAsync(estate, api, request, runtimeAt,
-                    () => Unchanged(api.OperatorActItemsAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item))).ConfigureAwait(true);
+                WriteOutcome outcome = await WriteWithReviewedTimeAsync(estate, api, request, runtimeAt,
+                    () => Unchanged(api.OperatorActItemsAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item)).ConfigureAwait(true);
                 if (outcome.Written is { } written && outcome.Problem is null)
                 {
                     receipts.Add((choice.Choice == "dismiss" ? "Dismissed " : "Signed ") + item.Id + " as " + written.Id + " at " + written.Hash);
@@ -221,15 +220,14 @@ public sealed partial class RemoteViewModel
         finally
         {
             ActReceipts = receipts;
-            Busy = false;
             if (Selected == estate && estate.Client is not null)
             {
                 try
                 {
                     OperatorActListResponse after = await api.OperatorActItemsAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    SetActChoices(after.Ok ? after.Items : [], after.Ok);
+                    if (Selected == estate) SetActChoices(after.Ok ? after.Items : [], after.Ok);
                 }
-                catch (Exception exception) when (DecisionFailure(exception)) { SetActChoices([], false); }
+                catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetActChoices([], false); }
             }
         }
     }

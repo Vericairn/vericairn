@@ -197,7 +197,7 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>Whether there is a home to return to from the pairing form.</summary>
     public bool HasEstates => Estates.Count > 0;
 
-    /// <summary>Whether a check or a pairing is in flight.</summary>
+    /// <summary>Whether a command holding Remote's shared operation lock is in flight.</summary>
     public bool Busy
     {
         get => busy;
@@ -554,6 +554,8 @@ public sealed partial class RemoteViewModel : Observable
         string? assignmentId = SelectedAssignment?.Id;
         Attention = observation?.Attention.Items.Select(item => AttentionItem.From(item) with
         {
+            Subject = item.Ask?.Question ?? item.Subject,
+            Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
         Work = view?.WorkOrders.Where(w => w.Status is not ("accepted" or "retired")).ToList() ?? [];
@@ -595,6 +597,16 @@ public sealed partial class RemoteViewModel : Observable
         ShowWorkers();
         ShowHandoffs();
         NotifyInspectionCommands();
+    }
+
+    private static string DescribeAsk(AskAttentionPreview ask)
+    {
+        string text = "Recommendation: " + ask.Recommendation;
+        if (ask.Queued is int queued && queued > 0)
+            text += queued == 1 ? "\n1 more ask waits in the queue." : $"\n{queued} more asks wait in the queue.";
+        if (!string.IsNullOrWhiteSpace(ask.Subject))
+            text += "\nSubject: " + ask.Subject;
+        return text;
     }
 
     private void SetClient(RemoteEstate estate, IEstateApi? client)

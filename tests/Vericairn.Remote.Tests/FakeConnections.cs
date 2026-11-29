@@ -230,6 +230,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Func<CompanionRequest, bool>? CompanionRenditionUnavailable { get; set; }
     public Func<CompanionRequest, CompanionResponse, CompanionResponse>? TransformCompanionRendition { get; set; }
     public Func<Task>? WaitBeforeReview { get; set; }
+    public Func<Task>? WaitBeforeOperatorListReply { get; set; }
     public Func<RecordPrepared, RecordPrepared>? ChangePrepared { get; set; }
     public int PreparedCalls { get; private set; }
     public int PresenceSignatures { get; private set; }
@@ -254,6 +255,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             return EventToRetrieve;
         };
         ((CountingApi)client).LoseRunStopResponse = () => LoseRunStopResponse;
+        ((CountingApi)client).WaitBeforeOperatorListReply = () => WaitBeforeOperatorListReply?.Invoke() ?? Task.CompletedTask;
         ((CountingApi)client).PrepareHandoff = (request, token) => PrepareHandoffAsync(connection, request, token);
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
         ((CountingApi)client).RecordRead = record =>
@@ -301,6 +303,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<CompanionRequest, CancellationToken, Task<CompanionResponse>> CompanionSources { get; set; } = null!;
         public Func<bool> LoseAcknowledgmentResponse { get; set; } = null!;
         public Func<bool> LoseRunStopResponse { get; set; } = null!;
+        public Func<Task> WaitBeforeOperatorListReply { get; set; } = null!;
         public Func<DesktopHandoffRequest, CancellationToken, Task<DesktopHandoffResponse>> PrepareHandoff { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
         public Func<EventEnvelope?> EventRead { get; set; } = null!;
@@ -325,6 +328,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
                 {
                     Task<AttentionAcknowledgeResponse> acknowledgment when LoseAcknowledgmentResponse() => LostResponse(acknowledgment),
                     Task<RunStopResponse> requested when LoseRunStopResponse() => LostResponse(requested),
+                    Task<OperatorActListResponse> act => WaitForListReplyAsync(act),
+                    Task<OperatorAnswerCandidatesResponse> answers => WaitForListReplyAsync(answers),
                     _ => result,
                 };
             }
@@ -344,6 +349,13 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         }
 
         private async Task<RecordResponse?> ReadRecord(Task<RecordResponse?> response) => RecordRead(await response.ConfigureAwait(false));
+        private async Task<T> WaitForListReplyAsync<T>(Task<T> response)
+        {
+            T result = await response.ConfigureAwait(false);
+            await WaitBeforeOperatorListReply().ConfigureAwait(false);
+            return result;
+        }
+
         private static async Task<T> LostResponse<T>(Task<T> response)
         {
             _ = await response.ConfigureAwait(false);
@@ -447,6 +459,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
         if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
         RecordSignature signature;
+        BeforePresenceSignature?.Invoke();
         try { signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
         catch (InvalidOperationException exception) { return WriteOutcome.Fail(new("not-signed", $"The presence key did not sign: {exception.Message} Nothing was signed or sent.", [])); }
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));

@@ -30,7 +30,7 @@ public sealed partial class RemoteViewModel
         try
         {
             RuntimeConnection connection = estate.Connection;
-            WriteOutcome written = await Task.Run(() => connections.WriteSignedAsync(connection, request, prepared =>
+            WriteOutcome written = await WriteWithSigningStatusAsync(connection, request, prepared =>
             {
                 exact = PreparedMatches(prepared, request);
                 return exact && Selected == estate && intervention == review;
@@ -54,7 +54,7 @@ public sealed partial class RemoteViewModel
                 receipt = sending;
                 submitted = prepared;
                 return true;
-            })).ConfigureAwait(true);
+            }).ConfigureAwait(true);
 
             if (storageFailed)
             {

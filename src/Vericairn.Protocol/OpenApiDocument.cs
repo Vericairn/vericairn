@@ -1054,6 +1054,13 @@ public static class OpenApiDocument
         policyAttention["nullable"] = true;
         policyAttention["description"] = "Optional exact PolicyFindingDto, including its basis digest and time, with the time origin and OperatorDutyDto preparation and linked asks for this principal. The policy read carries the full basis inventory. Missing on older runtimes; no approval or completion is inferred from a notice.";
         attentionNotice["properties"]!["policy"] = policyAttention;
+        JsonObject askAttention = Object(("question", "string"), ("recommendation", "string"), ("queued", "integer"), ("subject", "string"));
+        askAttention["nullable"] = true;
+        askAttention["required"] = new JsonArray("question", "recommendation");
+        askAttention["description"] = "The exact delivered ask's question and recommendation. Absent on other notices and older runtimes.";
+        askAttention["properties"]!["queued"]!["description"] = "The number of additional asks waiting for the recipient. Omitted when none are queued.";
+        askAttention["properties"]!["subject"]!["description"] = "The subject as it is named for the recipient, when the ask has a subject.";
+        attentionNotice["properties"]!["ask"] = askAttention;
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,
