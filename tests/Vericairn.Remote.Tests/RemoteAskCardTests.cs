@@ -24,7 +24,7 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, clock);
             var card = Assert.Single(model.Attention, item => item.SubjectId == ask.Id);
             Assert.Equal("Which limit should apply?", card.Subject);
-            Assert.Equal("Recommendation: Keep the limit.", card.Why);
+            Assert.Equal("Recommendation: Keep the limit.\nSubject: REMOTE-TEST", card.Why);
             Assert.Equal("decision needed", card.Kind);
 
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
@@ -57,6 +57,27 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
             Assert.Contains(ask.Id, model.DecisionIdentity, StringComparison.Ordinal);
             Assert.Contains(ask.ComputedHash, model.DecisionIdentity, StringComparison.Ordinal);
             Assert.Contains(ask.Subject!.Hash!, model.DecisionMaterial, StringComparison.Ordinal);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ThreeDeliveredAskCardsShowThatTwoMoreWait()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        for (int i = 0; i < 5; i++)
+            RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            var cards = model.Attention.Where(item => item.Notice?.SubjectType == "ask").ToArray();
+            Assert.Equal(3, cards.Length);
+            Assert.All(cards, card =>
+            {
+                Assert.Equal("Which limit should apply?", card.Subject);
+                Assert.Equal("Recommendation: Keep the limit.\n2 more asks wait in the queue.\nSubject: REMOTE-TEST", card.Why);
+            });
             return true;
         });
     }

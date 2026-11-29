@@ -22,7 +22,7 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PolicyAttention? Policy { get; init; }
 
-    /// <summary>The question and recommendation of the exact delivered ask. Absent on other notices and older runtimes.</summary>
+    /// <summary>A preview of the exact delivered ask. Absent on other notices and older runtimes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AskAttentionPreview? Ask { get; init; }
 }
@@ -31,7 +31,16 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
 public sealed record PolicyAttention(PolicyFindingDto Finding, string Origin, IReadOnlyList<OperatorDutyDto> Operator);
 
 /// <summary>The authored question and recommendation already available to the recipient of a delivered ask.</summary>
-public sealed record AskAttentionPreview(string Question, string Recommendation);
+public sealed record AskAttentionPreview(string Question, string Recommendation)
+{
+    /// <summary>The number of additional asks waiting for the recipient, omitted when none are queued.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Queued { get; init; }
+
+    /// <summary>The subject as it is named for the recipient, when the ask has a subject.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Subject { get; init; }
+}
 
 /// <summary>One principal's complete current attention, including acknowledged items.</summary>
 public sealed record AttentionResponse(string Principal, string AsOf, IReadOnlyList<AttentionNotice> Items)

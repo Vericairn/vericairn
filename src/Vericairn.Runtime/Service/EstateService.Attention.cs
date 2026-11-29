@@ -136,10 +136,14 @@ public sealed partial class EstateService
                 basis = JsonSerializer.Serialize(new { item.Text, observation.Signals, observation.Scope, observation.Stop }, ProtocolJson.Options);
             AskAttentionPreview? ask = null;
             if (item is { Kind: "required-decision", RecordType: "ask", Record: { } askId } &&
-                model.ById.TryGetValue(askId, out RecordEnvelope? delivered) && delivered.ComputedHash == item.Hash &&
+                model.ById.TryGetValue(askId, out RecordEnvelope? delivered) &&
                 EstateModel.BodyString(delivered, "question") is string question &&
                 EstateModel.BodyString(delivered, "recommendation") is string recommendation)
-                ask = new(question, recommendation);
+                ask = new(question, recommendation)
+                {
+                    Queued = item.QueuedAsks,
+                    Subject = delivered.Subject is { } subject ? SubjectKey(model, subject) : null,
+                };
             Add(item.Kind, item.Record ?? "Required attention", item.Text, item.State ?? "unknown", item.Command ?? "vericairn status",
                 item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis, ask);
         }
