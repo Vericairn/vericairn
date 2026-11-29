@@ -77,7 +77,7 @@ public sealed record PairedRuntime(string Address, string Estate, string? Estate
     /// <summary>How the presence device's key is held.</summary>
     public string? PresenceCustody { get; init; }
 
-    /// <summary>Whether the runtime admitted an attested Android development build for this pairing's presence key.</summary>
+    /// <summary>Whether the runtime admitted this pairing's presence key based on attestation that Remote was signed with the development signing key.</summary>
     internal bool DevelopmentBuild { get; init; }
 
     /// <summary>The paired runtime's initial relay route when it has one.</summary>
