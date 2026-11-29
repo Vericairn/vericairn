@@ -208,7 +208,8 @@ A reviewed hand-off in 0.9.5 covers a repository range or passes a declared type
 instruction files have their own exact-byte gate. For commit coverage, a cut is a passing review of the exact
 repository revision and canonical rendering, signed by a person with an admitted device that verifies presence.
 The runtime that uses the cut keeps a local write receipt for the exact signed record. Exact record references
-and local write order can show that the review fell outside a reading run's open interval. The receipt works with the embedded runtime and outlives the event journal.
+and local write order can show that the review fell outside a reading run's open interval. The receipt works
+with the embedded runtime and outlives the event journal.
 Imported reviews without local write evidence, agent reviews and reviews signed with unattended keys cannot cut.
 Changing the reviewed bytes or range requires a new review. A damaged receipt clock blocks all estate record
 writes. The refusal identifies the attempted record. Stop writers and follow the receipt-clock repair
@@ -245,9 +246,9 @@ vericairn run reconcile --settled --connection <connection-id> --check
 The first command previews locally. A paired CLI connection can preview remotely. The runtime checks that the
 recorded processes and process boundary are gone on the worker's machine and accepts an eligible settlement
 regardless of its author. It compares process identities and recorded start times. In older state without start
-times it uses the process ID and a launch-time window to check for reuse. A process that escaped tracking is outside the check,
-and a hostile same-user process can change the worker's `state.json`. A run without sufficient recorded
-liveness evidence stays open.
+times it uses the process ID and a launch-time window to check for reuse. A process that escaped tracking is
+outside the check, and a hostile same-user process can change the worker's `state.json`. A run without
+sufficient recorded liveness evidence stays open.
 
 In 0.9.5, sign on the runtime's Mac with the Secure Enclave helper. Create the person's presence-required
 device there without pairing, after the runs started, and have it admitted. Confirm that every open
