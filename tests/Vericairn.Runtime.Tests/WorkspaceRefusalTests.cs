@@ -207,7 +207,7 @@ public class WorkspaceRefusalTests
 
         Assert.False(refused.Ok);
         Assert.True(Directory.Exists(workspace));
-        Assert.Contains(workspace, refused.Message, StringComparison.Ordinal);
+        Assert.Contains(HarnessWorkspace.Canonical(workspace), refused.Message, StringComparison.Ordinal);
         Assert.Contains("Preserve", refused.Message, StringComparison.Ordinal);
     }
 

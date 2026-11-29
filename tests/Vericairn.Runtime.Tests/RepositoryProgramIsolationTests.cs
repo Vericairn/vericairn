@@ -5,6 +5,7 @@ using System.Diagnostics;
 using Vericairn.Adapters.Git;
 using Vericairn.Records.Hashing;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -83,7 +84,7 @@ public sealed class RepositoryProgramIsolationTests
 
         Assert.Equal((1, 1), (observation.Modified, observation.Untracked));
         Assert.NotNull(arguments);
-        Assert.StartsWith(Path.Combine(Path.GetTempPath(), "vericairn-git-"), view, StringComparison.Ordinal);
+        Assert.StartsWith(Path.Combine(WorkspacePaths.Canonical(Path.GetTempPath()), "vericairn-git-"), view, StringComparison.Ordinal);
         Assert.False(Directory.Exists(view), "The working-tree read's git directory outlived the observation.");
         Assert.Equal("[core]\nrepositoryformatversion = 0\nbare = true\n", configuration);
         Assert.Equal(Path.Combine(view!, "index"), index);
@@ -140,11 +141,12 @@ public sealed class RepositoryProgramIsolationTests
     public void EveryInspectionGitProcessStartsInAnOwnedView()
     {
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Fsmonitor);
+        string viewPrefix = Path.Combine(WorkspacePaths.Canonical(Path.GetTempPath()), "vericairn-git-");
         int calls = 0;
         var adapter = new GitCommandAdapter(info =>
         {
             calls++;
-            Assert.StartsWith(Path.Combine(Path.GetTempPath(), "vericairn-git-"), info.WorkingDirectory, StringComparison.Ordinal);
+            Assert.StartsWith(viewPrefix, info.WorkingDirectory, StringComparison.Ordinal);
             Assert.DoesNotContain(info.ArgumentList, argument => argument.Contains(probe.Repository, StringComparison.Ordinal));
             // From 0.9.5 (CODE-88) one read sees the machine's own configuration, for the line-ending values alone, outside the repository.
             string[] request = [.. info.ArgumentList.SkipWhile(argument => argument != "config")];

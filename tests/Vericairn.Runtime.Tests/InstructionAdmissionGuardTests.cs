@@ -126,8 +126,9 @@ public sealed class InstructionAdmissionGuardTests
         using var run = new RunEstate(recordFormat: 3);
         const string leaf = "AGENT\u0323S.md";
         Assert.False(RepositoryInstructionReview.IsInstruction(leaf));
-        string canonical = Path.Combine(run.Clone, "AGENTS.md");
-        string stored = Path.Combine(run.Clone, leaf);
+        string clone = WorkspacePaths.Canonical(run.Clone);
+        string canonical = Path.Combine(clone, "AGENTS.md");
+        string stored = Path.Combine(clone, leaf);
         if (isLink)
         {
             Assert.SkipWhen(OperatingSystem.IsWindows(), "Symbolic-link creation requires a Windows privilege not granted by this fixture.");
@@ -138,7 +139,7 @@ public sealed class InstructionAdmissionGuardTests
             File.WriteAllText(stored, Instructions);
         }
 
-        WorkspaceSnapshot observed = WorkspaceScopeAudit.CaptureLocal(run.Clone, TestTiming.HangTimeout, includeGit: true,
+        WorkspaceSnapshot observed = WorkspaceScopeAudit.CaptureLocal(clone, TestTiming.HangTimeout, includeGit: true,
             instructionLookup: path => path == canonical ? stored : path);
 
         Assert.Null(observed.Problem);
@@ -151,9 +152,10 @@ public sealed class InstructionAdmissionGuardTests
         using var run = new RunEstate(recordFormat: 3);
         const string leaf = "AGENT\u017F.md";
         Assert.Equal("AGENTS.md", RepositoryInstructionReview.CanonicalName(leaf));
-        string canonical = Path.Combine(run.Clone, "AGENTS.md");
-        string stored = Path.Combine(run.Clone, leaf);
-        string substitute = Path.Combine(run.Clone, "ordinary.md");
+        string clone = WorkspacePaths.Canonical(run.Clone);
+        string canonical = Path.Combine(clone, "AGENTS.md");
+        string stored = Path.Combine(clone, leaf);
+        string substitute = Path.Combine(clone, "ordinary.md");
         // The substitute has exactly the reviewed bytes but is a different physical file.
         File.WriteAllText(stored, Instructions);
         File.WriteAllText(substitute, Instructions);
@@ -166,7 +168,7 @@ public sealed class InstructionAdmissionGuardTests
         Assert.Null(different.Problem);
         Assert.Contains("at \"AGENTS.md\"", different.InstructionProblem, StringComparison.Ordinal);
 
-        WorkspaceSnapshot Observe(string target) => WorkspaceScopeAudit.CaptureLocal(run.Clone, TestTiming.HangTimeout, includeGit: true,
+        WorkspaceSnapshot Observe(string target) => WorkspaceScopeAudit.CaptureLocal(clone, TestTiming.HangTimeout, includeGit: true,
             instructionLookup: path => path == canonical ? target : path);
     }
 
