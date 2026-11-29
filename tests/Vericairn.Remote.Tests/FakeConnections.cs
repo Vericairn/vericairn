@@ -34,6 +34,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Exception? PairFailure { get; set; }
 
     public Queue<(string State, string Message)> Checks { get; } = new();
+    public string? ConnectionPath { get; set; }
+    public CountingApi? ActiveClient { get; private set; }
 
     public IReadOnlyList<RuntimeConnection> List() => Kept;
 
@@ -99,7 +101,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Task<ConnectionStatus> ProbeAsync(RuntimeConnection connection, CancellationToken cancellationToken)
     {
         (string state, string message) = Checks.Count > 0 ? Checks.Dequeue() : (ConnectionStates.Current, "The runtime proved its identity and answered.");
-        var observed = new ConnectionObservation(state, "2026-11-01T12:00:00Z", message);
+        var observed = new ConnectionObservation(state, "2026-11-01T12:00:00Z", message) { Path = ConnectionPath };
         RuntimeConnection updated = connection with { Observed = observed, LastCurrent = state == ConnectionStates.Current ? observed : connection.LastCurrent };
         Kept[Kept.FindIndex(c => c.Id == connection.Id)] = updated;
         return Task.FromResult(new ConnectionStatus(updated, state, message));
@@ -123,6 +125,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Action? BeforeReview { get; set; }
     public Action? AfterWrite { get; set; }
     public Action<string>? BeforeApiCall { get; set; }
+    public Func<IEstateApi>? ConnectOverride { get; set; }
     public Func<CompanionRequest, bool>? CompanionRenditionUnavailable { get; set; }
     public Func<CompanionRequest, CompanionResponse, CompanionResponse>? TransformCompanionRendition { get; set; }
     public Func<Task>? WaitBeforeReview { get; set; }
@@ -133,7 +136,9 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public IEstateApi Connect(RuntimeConnection connection)
     {
         ConnectionsMade++;
+        if (ConnectOverride is not null) return ConnectOverride();
         IEstateApi client = DispatchProxy.Create<IEstateApi, CountingApi>();
+        ActiveClient = (CountingApi)client;
         ((CountingApi)client).Inner = service;
         ((CountingApi)client).Called = () => ApiCalls++;
         ((CountingApi)client).BeforeCall = name => BeforeApiCall?.Invoke(name);
@@ -169,8 +174,18 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy generates a subclass at runtime.")]
-    public class CountingApi : DispatchProxy
+    public class CountingApi : DispatchProxy, IPairedConnectionPath, IDisposable
     {
+        public int Disposals { get; private set; }
+        public string? ConnectionPath { get; private set; }
+        public event EventHandler? ConnectionPathChanged;
+
+        public void ChangeConnectionPath(string path)
+        {
+            ConnectionPath = path;
+            ConnectionPathChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         public IEstateApi Inner { get; set; } = null!;
         public Action Called { get; set; } = null!;
         public Action<string> BeforeCall { get; set; } = null!;
@@ -184,6 +199,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            ObjectDisposedException.ThrowIf(Disposals != 0, this);
             Called();
             BeforeCall(targetMethod!.Name);
             if (targetMethod.Name == nameof(IEstateApi.CompanionsAsync)) return Companions((CancellationToken)args![0]!);
@@ -206,6 +222,18 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             catch (TargetInvocationException exception) when (exception.InnerException is not null)
             { ExceptionDispatchInfo.Capture(exception.InnerException).Throw(); throw; }
         }
+
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        protected virtual void Dispose(bool disposing)
+        {
+            if (disposing) Disposals++;
+        }
+
         private async Task<RecordResponse?> ReadRecord(Task<RecordResponse?> response) => RecordRead(await response.ConfigureAwait(false));
         private static async Task<T> LostResponse<T>(Task<T> response)
         {
