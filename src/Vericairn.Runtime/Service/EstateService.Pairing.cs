@@ -39,7 +39,7 @@ public sealed partial class EstateService
         {
             return new Problem("refused", "Android key attestation did not verify per-use hardware authentication for this key and pairing. Nothing was recorded.", []);
         }
-        if (AndroidKeyAttestation.EnrollmentRefusal(evidence, at, out bool developmentBuild) is { } refusal)
+        if (AndroidKeyAttestation.EnrollmentRefusal(evidence, at, out bool developmentBuild, plan.DevelopmentBuildRecords) is { } refusal)
             return refusal;
 
         evidence = evidence with { DevelopmentBuild = developmentBuild };

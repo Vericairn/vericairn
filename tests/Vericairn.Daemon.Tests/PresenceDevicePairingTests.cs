@@ -96,10 +96,13 @@ public class PresenceDevicePairingTests
         string certificate = "sha256:" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         string nonce = PairingProtocol.NewNonce();
         var attestationOnly = new PairingHello(nonce, PairingProtocol.HelloMac(deviceKey, nonce, certificate)) { PresenceAttestation = true };
-        Assert.Null(DaemonRoutes.Challenge(service, pairing, attestationOnly, identity, certificate).Challenge.DevelopmentSignerSha256);
+        (PairingPlan olderPlan, PairingChallenge olderChallenge) = DaemonRoutes.Challenge(service, pairing, attestationOnly, identity, certificate);
+        Assert.False(olderPlan.DevelopmentBuildRecords);
+        Assert.Null(olderChallenge.DevelopmentSignerSha256);
 
         PairingHello hello = attestationOnly with { DevelopmentBuildRecords = true };
-        PairingChallenge challenge = DaemonRoutes.Challenge(service, pairing, hello, identity, certificate).Challenge;
+        (PairingPlan plan, PairingChallenge challenge) = DaemonRoutes.Challenge(service, pairing, hello, identity, certificate);
+        Assert.True(plan.DevelopmentBuildRecords);
         Assert.Equal("sha256:c945e31c969021d7843298af7db187719760a66704431ad387d0344b3a2c2155", challenge.DevelopmentSignerSha256);
         Assert.True(PairingProtocol.Matches(PairingProtocol.ChallengeMac(runtimeKey, hello, challenge), challenge.Mac));
         Assert.False(PairingProtocol.Matches(PairingProtocol.ChallengeMac(runtimeKey, hello, challenge with { DevelopmentSignerSha256 = null }), challenge.Mac));

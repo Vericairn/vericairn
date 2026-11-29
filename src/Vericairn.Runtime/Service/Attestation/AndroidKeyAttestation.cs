@@ -61,7 +61,8 @@ internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, Ti
     internal DateTimeOffset EnrollmentTime() => DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds());
 
     // Only a new enrollment uses the current release's policy. Verify must also work on historical evidence.
-    internal static Problem? EnrollmentRefusal(AndroidAttestationEvidence evidence, DateTimeOffset at, out bool developmentBuild)
+    internal static Problem? EnrollmentRefusal(AndroidAttestationEvidence evidence, DateTimeOffset at, out bool developmentBuild,
+        bool developmentBuildRecords = true)
     {
         developmentBuild = false;
         if (evidence.SigningDigests.Any(digest => digest is not
@@ -79,7 +80,13 @@ internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, Ti
             return new Problem("pairing.attestation-patch", message, []);
         }
 
-        developmentBuild = evidence.SigningDigests.Contains(AndroidAttestationApplication.DevelopmentSignerSha256, StringComparer.Ordinal);
+        if (evidence.SigningDigests.Contains(AndroidAttestationApplication.DevelopmentSignerSha256, StringComparer.Ordinal))
+        {
+            if (!developmentBuildRecords)
+                return new Problem("pairing.attestation-signer", "The attested Remote app is signed with the development key. Update Remote and pair again to enroll its presence key. Nothing was recorded.", []);
+
+            developmentBuild = true;
+        }
         return null;
     }
 

@@ -3826,6 +3826,9 @@ public sealed record PairingPlan(string Record, string At, long Format, string E
     /// </summary>
     public string? PresenceRecord { get; init; }
 
+    // Network pairing sets this from the challenge that tells the client which record to sign.
+    internal bool DevelopmentBuildRecords { get; init; } = true;
+
     /// <summary>The runtime's per-exchange nonce, also used as the challenge for hardware key attestation.</summary>
     public string RuntimeNonce { get; } = PairingProtocol.NewNonce();
 }

@@ -84,6 +84,20 @@ public sealed class AndroidKeyAttestationTests
         Assert.Equal(expectedDevelopment, AndroidAttestationApplication.HasSigner(certificates, AndroidAttestationApplication.DevelopmentSignerSha256));
     }
 
+    [Fact]
+    public void AnOlderClientReceivesASignerRefusalForTheDevelopmentKey()
+    {
+        var (_, development) = ReadEnrollment([Convert.FromHexString(SyntheticAndroidAttestation.DevelopmentDigest)], 202901);
+        var refusal = AndroidKeyAttestation.EnrollmentRefusal(development, FixtureAt, out _, developmentBuildRecords: false);
+        Assert.Equal("pairing.attestation-signer", refusal?.Code);
+        Assert.Contains("development key", refusal?.Message, StringComparison.Ordinal);
+        Assert.Contains("Update Remote", refusal?.Message, StringComparison.Ordinal);
+
+        var (_, release) = ReadEnrollment([Convert.FromHexString(SyntheticAndroidAttestation.ReleaseDigest)], 202901);
+        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(release, FixtureAt, out bool developmentBuild, developmentBuildRecords: false));
+        Assert.False(developmentBuild);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
