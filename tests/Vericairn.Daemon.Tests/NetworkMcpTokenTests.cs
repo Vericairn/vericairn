@@ -49,6 +49,32 @@ public sealed partial class NetworkMcpTokenTests
         await VerifyOAuthClientJourneyAsync(fixture, metadata: false);
     }
 
+    [Fact]
+    public async Task GatewayServesPublicMcpWithoutOpeningADirectListener()
+    {
+        TestPrerequisites.RequireLoopback();
+        IPAddress wildcard = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
+        int port;
+        using (var reservation = new Socket(SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true })
+        {
+            reservation.Bind(new IPEndPoint(wildcard, 0));
+            port = ((IPEndPoint)reservation.LocalEndPoint!).Port;
+        }
+
+        await using var gateway = new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain);
+        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway, gatewayPort: port);
+
+        Assert.DoesNotContain(fixture.Host.Addresses(), address => Uri.TryCreate(address, UriKind.Absolute, out Uri? uri)
+            && uri.Port == port);
+        Assert.Null(fixture.Host.Endpoint.PublicMcpFailure);
+        // The socket is dual-mode on IPv6-capable machines, so the exclusive wildcard bind checks both families.
+        using var probe = new Socket(SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+        probe.Bind(new IPEndPoint(wildcard, port));
+
+        using HttpResponseMessage response = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     private static async Task VerifyOAuthClientJourneyAsync(PublicHarness fixture, bool metadata)
     {
         HttpClient client = fixture.Http;
@@ -304,7 +330,7 @@ public sealed partial class NetworkMcpTokenTests
             presented is X509Certificate2 x509 && RuntimeCertificate.Fingerprint(x509) == fingerprint;
 
         internal static async Task<PublicHarness> StartAsync(RelayTests.InProcessRelay? gateway = null, TimeProvider? time = null,
-            IReadOnlyList<string>? allowedOrigins = null, Func<IPEndPoint?, IPAddress?>? connectionPeer = null)
+            IReadOnlyList<string>? allowedOrigins = null, Func<IPEndPoint?, IPAddress?>? connectionPeer = null, int gatewayPort = 443)
         {
             DaemonTestHome.Ensure();
             var estate = new TestEstate(3);
@@ -345,7 +371,7 @@ public sealed partial class NetworkMcpTokenTests
                     };
                     await using DaemonHost registration = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: options, cancellationToken: Stop);
                     serverName = Assert.IsType<string>(registration.Endpoint.McpGateway);
-                    port = 443;
+                    port = gatewayPort;
                     bind = null;
                 }
 
