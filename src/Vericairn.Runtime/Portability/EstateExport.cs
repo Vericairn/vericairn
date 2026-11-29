@@ -149,13 +149,13 @@ public static class EstateExport
     public static (ExportSummary? Summary, FindingList Findings) Verify(string zipPath) =>
         ReadArchive(zipPath, ZipFile.OpenRead, destination: null);
 
-    private static VerifiedExport Verify(ZipArchive zip, string zipPath)
+    private static VerifiedExport Verify(IReadOnlyList<ZipArchiveEntry> entries, string zipPath)
     {
         var findings = new FindingList();
         var verified = new VerifiedExport(findings);
         // ZIP stores Unix file type in the high word and DOS/Windows attributes in the low word.
         const int unixFileType = 0xf000, unixSymbolicLink = 0xa000;
-        if (zip.Entries.FirstOrDefault(entry => ((entry.ExternalAttributes >>> 16) & unixFileType) == unixSymbolicLink
+        if (entries.FirstOrDefault(entry => ((entry.ExternalAttributes >>> 16) & unixFileType) == unixSymbolicLink
             || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0) is { } link)
         {
             findings.Error("export.entry-link", link.FullName, "Symbolic links and reparse points are refused.");
@@ -164,7 +164,7 @@ public static class EstateExport
 
         var members = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
         var paths = new ExportPaths(findings);
-        foreach (ZipArchiveEntry entry in zip.Entries)
+        foreach (ZipArchiveEntry entry in entries)
         {
             if (!members.TryAdd(entry.FullName, entry))
             {
@@ -376,11 +376,24 @@ public static class EstateExport
             return (null, findings);
         }
 
+        // Keep this archive open through extraction. Never resolve a name again or reopen the source path.
+        ZipArchive? zip = null;
         try
         {
-            // Keep this archive open through extraction. Never resolve a name again or reopen the source path.
-            using ZipArchive zip = openArchive(zipPath);
-            VerifiedExport verified = Verify(zip, zipPath);
+            IReadOnlyList<ZipArchiveEntry> entries;
+            try
+            {
+                zip = openArchive(zipPath);
+                entries = zip.Entries;
+            }
+            catch (InvalidDataException)
+            {
+                var findings = new FindingList();
+                findings.Error("export.format", zipPath, "The export is not a readable ZIP archive.");
+                return (null, findings);
+            }
+
+            VerifiedExport verified = Verify(entries, zipPath);
             if (destination is not null && verified.Summary is not null && !verified.Findings.HasErrors)
             {
                 Extract(verified.Members, Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)));
@@ -388,11 +401,9 @@ public static class EstateExport
 
             return (verified.Summary, verified.Findings);
         }
-        catch (InvalidDataException)
+        finally
         {
-            var findings = new FindingList();
-            findings.Error("export.format", zipPath, "The export is not a readable ZIP archive.");
-            return (null, findings);
+            zip?.Dispose();
         }
     }
 
