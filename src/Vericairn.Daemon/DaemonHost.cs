@@ -870,7 +870,9 @@ public sealed class DaemonHost : IAsyncDisposable
                 }
             }
 
-            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);
+            bool retryClockProof = context.Items.ContainsKey(RequestAuthenticator.RetryClockProofItem)
+                && (!viaRelay || context.Response.Headers.ContainsKey(RuntimeIdentityScheme.RefusalProofHeader));
+            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: !retryClockProof).ConfigureAwait(false);
             return;
         }
 
