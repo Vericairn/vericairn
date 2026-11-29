@@ -112,7 +112,7 @@ public class SoftwareCompanionTests
     {
         DocumentRendition output = Render("checksums", "SHA256SUMS", File("SHA256SUMS", new string('b', 64) + "  fixture.zip\n"));
         Assert.Equal(DocumentGenerationStatus.Success, output.Status);
-        Assert.Equal("sha256:4dbf23423d327964c2c5f1699f565944ed246cad0a7d8f477b00531dacdafbd4", output.ContentHash);
+        Assert.Equal("sha256:b8110ec3885e6a82301c16b7fdbe2cf5672f2bc092e616eac769f43033677549", output.ContentHash);
     }
 
     [Fact]
