@@ -193,9 +193,9 @@ The following capabilities are in 0.9.4.
   revises it. `vericairn worker` carries one of a goal's assignments with a coding agent (the worker contract
   `vericairn.worker/1`): through an admitted Claude Code or Codex `/goal` run, in a workspace repository of
   its own on a work branch, with each run's cap from the goal's budget recorded before it starts and its observed usage
-  after, unknown usage charged at the cap, a stop's facts kept apart, and nothing launched while an operator's
-  or the sponsor's key on the machine signs without presence, unless the sponsor recorded a custody exception for
-  the goal, with its reason and its expiry. `vericairn goal next` routes a goal's eligible steps by
+  after, unknown usage charged at the cap and a stop's facts kept apart. The worker refuses every agent launch
+  when it cannot establish that no person's key available to it can sign without presence. A custody exception
+  leaves the launch guard in force. `vericairn goal next` routes a goal's eligible steps by
   its roster from the machine it runs on: each reaches the first available principal of its role, an agent where a
   launcher for its harness, its admitted key and the goal's budget allow and a person where needed, while a reserved
   action reaches only a person who holds it or an agent under a grant in force; when none is available the sponsor is

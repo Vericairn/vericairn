@@ -946,9 +946,9 @@ and prose-scoped work order as the new proposal.
 The scheduler runs locally in your own coding-agent harness, using your own
 harness account. No hosted service takes part. The first `goal step --check`
 reports the draft route and typed paths and exits 2 when it cannot establish a
-matching explicit launcher configuration. Set `${launcherCommand}` to your
-worker launcher's executable or JSON argument array for the following checks
-and launch.
+matching explicit launcher configuration. Use `vericairn worker configure` to
+configure the launcher, and set `${launcherCommand}` to its executable or JSON
+argument array for the following check and launch.
 
 In the scratch replay the first launch refuses because the worker can reach
 the operator's unattended file signing key. The operator records a custody
