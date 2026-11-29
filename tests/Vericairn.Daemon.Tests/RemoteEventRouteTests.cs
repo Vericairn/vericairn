@@ -33,7 +33,9 @@ public sealed class RemoteEventRouteTests
     {
         await using var fixture = new DeliveryRoute(networkProfile: networkProfile);
         await using var follower = new EventFollower(token => fixture.FollowAsync(["decision-needed"], token, to: fixture.Estate.BuilderId, kind: "ask"));
-        Assert.Null((await follower.NextAsync()).Event);
+        EventStreamItem opening = await follower.NextAsync();
+        Assert.Null(opening.Event);
+        Assert.Equal(networkProfile, opening.NotificationPath);
 
         RecordEnvelope own = fixture.Ask(fixture.Estate.OperatorId);
         fixture.Service.DeriveEvents();
@@ -833,7 +835,12 @@ public sealed class RemoteEventRouteTests
                     }
                     else if (line.Length == 0 && cursor is not null)
                     {
-                        yield return new EventStreamItem(cursor, envelope, kindName == "reset") { DeliveryUnavailable = unavailable, NotificationBacklog = backlog };
+                        yield return new EventStreamItem(cursor, envelope, kindName == "reset")
+                        {
+                            DeliveryUnavailable = unavailable,
+                            NotificationBacklog = backlog,
+                            NotificationPath = context.Response.Headers[EventVocabulary.RemotePathHeader].ToString(),
+                        };
                         backlog = null;
                         cursor = null;
                         kindName = null;

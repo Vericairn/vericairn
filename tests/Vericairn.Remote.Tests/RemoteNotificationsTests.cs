@@ -244,7 +244,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 Assert.Equal(key, await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
             }
 
-            Assert.Equal("Following local-network notifications.", model.NotificationMessage);
+            Assert.Equal("Following notifications.", model.NotificationMessage);
             model.Selected = null;
             return true;
         });

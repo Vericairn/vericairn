@@ -37,7 +37,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
             var following = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             original.PropertyChanged += (_, args) =>
             {
-                if (args.PropertyName == nameof(original.NotificationMessage) && original.NotificationMessage == "Following local-network notifications.")
+                if (args.PropertyName == nameof(original.NotificationMessage) && original.NotificationMessage == "Following notifications.")
                     following.TrySetResult();
             };
             await watch.Arrivals.WriteAsync(new("held-checkpoint"));
@@ -394,7 +394,7 @@ public sealed class RemoteNotificationResumeTests(HeadlessFixture fixture)
                 EventEnvelope next = Notice("sha256:" + new string('b', 64), account) with { Occurrence = "second" };
                 await arrivals.Writer.WriteAsync(new("held", next));
                 Assert.Equal(next.Key, (await PostedAsync(newPresenter)).Key);
-                Assert.Equal("Following local-network notifications.", restarted.NotificationMessage);
+                Assert.Equal("Following notifications.", restarted.NotificationMessage);
                 restarted.Selected = null;
                 return true;
             });

@@ -56,6 +56,12 @@ public sealed partial class VericairnClient
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
         if (remote && (!response.Headers.TryGetValues("Vericairn-Event-Delivery", out IEnumerable<string>? delivery) || !delivery.SequenceEqual(["remote"])))
             throw new NotSupportedException("The runtime did not serve Remote notification delivery.");
+
+        string? notificationPath = null;
+        if (remote && response.Headers.TryGetValues(EventVocabulary.RemotePathHeader, out IEnumerable<string>? paths) &&
+            paths.Take(2).ToArray() is [string path] && (path is "local-network" or "relay"))
+            notificationPath = path;
+
         Stream body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using (body.ConfigureAwait(false))
         {
@@ -96,7 +102,7 @@ public sealed partial class VericairnClient
                 data.Clear();
                 if (item is not null)
                 {
-                    yield return item;
+                    yield return notificationPath is null ? item : item with { NotificationPath = notificationPath };
                 }
             }
         }

@@ -106,6 +106,10 @@ public sealed record EventSelectResponse(IReadOnlyList<EventEnvelope> Events, IR
 /// <param name="Reset">True when the reader must re-read state before continuing from the cursor.</param>
 public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null, bool Reset = false)
 {
+    /// <summary>The path of the Remote notification stream, <c>local-network</c> or <c>relay</c>, when the runtime reports it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NotificationPath { get; init; }
+
     /// <summary>On a Remote delivery status frame, whether the runtime can currently apply delivery preferences.</summary>
     public bool? DeliveryUnavailable { get; init; }
 
@@ -131,6 +135,9 @@ public static class EventVocabulary
 
     /// <summary>The media type of the server-sent event stream.</summary>
     public const string StreamMediaType = "text/event-stream";
+
+    /// <summary>The optional response header reporting a Remote notification stream's authenticated network path.</summary>
+    public const string RemotePathHeader = "Vericairn-Event-Path";
 
     /// <summary>The most sources one envelope carries.</summary>
     public const int MaxSources = 16;
