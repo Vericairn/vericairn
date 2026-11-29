@@ -54,6 +54,12 @@ public class PolicyGoldenFixtureTests
             ["kind"] = "repository", ["name"] = "Advisories fixture", ["role"] = "Where reports are filed.",
             ["location"] = new JsonObject { ["github"] = "Example/advisories" }, ["visibility"] = "public",
         });
+        // From 0.9.5 (CODE-88) the operator reviews a repository's exact Git configuration by its hashes.
+        lines.Add("review", new JsonObject
+        {
+            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "Read the exact configuration.", ["findings"] = new JsonArray(),
+            ["repositoryConfiguration"] = new JsonObject { ["config"] = "sha256:" + new string('e', 64), ["worktreeConfig"] = "sha256:" + new string('f', 64) },
+        }, subject: advisories.Reference);
         lines.Add("product", new JsonObject
         {
             ["name"] = "Reported", ["slug"] = "reported", ["summary"] = "Fixture product with security reports.",
@@ -71,6 +77,11 @@ public class PolicyGoldenFixtureTests
         Assert.False(lineModel.Findings.HasErrors, string.Join('\n', lineModel.Findings));
         // A run's assignment names its flow step and pins its inputs.
         using FlowFixture flows = FlowFixture.RecordedFixture();
+        EstateModel beforePause = flows.Estate.Load();
+        RecordEnvelope activeGoal = beforePause.Current("goal").First(goal => GoalRules.Status(beforePause, goal) == "active");
+        RecordEnvelope active = GoalRules.Statuses(beforePause, activeGoal)[^1];
+        flows.Estate.Add("goal-status", flows.Estate.OperatorId,
+            $$"""{"status":"paused","note":"Paused from the phone.","activeStatusHash":"{{active.ComputedHash}}"}""", activeGoal.Reference);
         EstateModel flowModel = flows.Estate.Load();
         Assert.False(flowModel.Findings.HasErrors, string.Join('\n', flowModel.Findings));
         // A settled agent run keeps the searches its agent made through the run's MCP server.

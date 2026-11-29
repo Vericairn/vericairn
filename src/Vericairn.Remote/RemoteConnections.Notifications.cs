@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,23 +14,19 @@ namespace Vericairn.Remote;
 public sealed partial class LocalNetworkConnections
 {
     /// <inheritdoc />
-    public async IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(RuntimeConnection connection, string? after,
-        IReadOnlyList<string> categories, [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        using VericairnClient client = store.Connect(connection);
-        await foreach (EventStreamItem item in client.WatchRemoteNotificationsAsync(after, connection.Principal, categories, cancellationToken)
-            .ConfigureAwait(false))
-        {
-            yield return item;
-        }
-    }
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after,
+        IReadOnlyList<string> categories, CancellationToken cancellationToken) =>
+        client is VericairnClient paired
+            ? paired.WatchRemoteNotificationsAsync(after, connection.Principal, categories, cancellationToken)
+            : throw new NotSupportedException("This connection cannot follow notifications.");
 
     /// <inheritdoc />
-    public async Task<bool> PhoneNotificationIsCurrentAsync(RuntimeConnection connection, string key, string occurrence,
+    public async Task<bool> PhoneNotificationIsCurrentAsync(IEstateApi client, RuntimeConnection connection, string key, string occurrence,
         CancellationToken cancellationToken)
     {
-        using VericairnClient client = store.Connect(connection);
-        EventEnvelope? current = await client.CurrentRemoteNoticeAsync(key, occurrence, connection.Principal, cancellationToken).ConfigureAwait(false);
+        if (client is not VericairnClient paired)
+            throw new NotSupportedException("This connection cannot check notifications.");
+        EventEnvelope? current = await paired.CurrentRemoteNoticeAsync(key, occurrence, connection.Principal, cancellationToken).ConfigureAwait(false);
         return current is not null && current.To == connection.Principal && current.Key == key && current.Occurrence == occurrence;
     }
 

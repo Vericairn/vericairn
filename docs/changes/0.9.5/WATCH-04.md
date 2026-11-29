@@ -27,7 +27,7 @@
 
 > - Quiet hours (0.9.4) are evaluated in the person's IANA zone with this machine's time-zone data.
 >   A zone this machine does not know holds nothing. From 0.9.5, quiet hours apply to
->   Remote's local-network notifications and supervised-window reminders.
+>   Remote's paired notifications and supervised-window reminders.
 
 ### In "Event journal limits (0.9.2)", after the paragraph beginning "The daemon's event journal"
 
@@ -62,7 +62,7 @@
 
 ### In "The event stream (0.9.2)", after the paragraph beginning "The SDK adds"
 
-> A paired local-network device can check a queued notice with `GET /v1/events/{key}?occurrence=<token>`.
+> A paired device on the local network or relay can check a queued notice with `GET /v1/events/{key}?occurrence=<token>`.
 > The reply returns that occurrence only while it is current and accessible to that device.
 
 ### In "Required attention (0.7.3 addition)", after the first paragraph
@@ -87,5 +87,5 @@
 > `AttentionNotice.reminder` is optional and appears only for persistent live-clock reminders.
 > `AttentionResponse.retainedMissedReminderKeys` is optional and supports pruning local missed-alert claims.
 > `due` events use the existing event envelope and audience check. The canonical status JSON
-> retains its record-derived time basis. A paired local-network device can recheck the optional
+> retains its record-derived time basis. A paired device can recheck the optional
 > `occurrence` from the Remote event envelope on the existing event-by-key read.

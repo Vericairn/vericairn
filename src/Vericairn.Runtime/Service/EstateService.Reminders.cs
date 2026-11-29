@@ -32,10 +32,12 @@ public sealed partial class EstateService
 
     internal void ObserveReminderRead(string key, string kind, string subjectType, string? profile)
     {
-        if (kind == "due" && subjectType == ReminderMissed && profile == "local-network" &&
+        if (kind == "due" && subjectType == ReminderMissed && PairedReminderProfile(profile) &&
             remindersReadOverNetwork.TryAdd(key, 0))
             MarkEventsDirty();
     }
+
+    private static bool PairedReminderProfile(string? profile) => profile is "local-network" or "relay";
 
     private void ObserveReminderAttentionRead(AttentionResponse attention)
     {

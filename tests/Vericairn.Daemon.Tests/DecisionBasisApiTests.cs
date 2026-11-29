@@ -91,7 +91,7 @@ public sealed class DecisionBasisApiTests
             to = person, question = "Keep the current scope?", recommendation = "Keep the current scope.", consequence = "Work waits for the answer.", state = "open",
         }));
         string head = EstateGit.Init(harness.Estate.Root, harness.Host.Service);
-        var presence = new PresenceKeyStandIn(harness.DeviceHome);
+        var presence = harness.AndroidPresence();
         RuntimeConnection phone = harness.Connections.Add(harness.Address, harness.Issue(person).Code, new PairingOptions("Phone") { PresenceKeyStore = presence });
         using VericairnClient client = harness.Connections.Connect(phone);
 
@@ -100,12 +100,12 @@ public sealed class DecisionBasisApiTests
         Assert.Equal((head, head), (basis.BaseCommit, basis.Head));
 
         // A commit the runtime cannot observe in the estate's repository is no basis.
-        RecordPrepareResponse elsewhere = await client.PrepareRecordAsync(Answer(person, ask, new string('a', 40)), token);
+        RecordPrepareResponse elsewhere = await client.PrepareRecordAsync(Answer(person, ask, new string('a', 40)) with { SigningDevice = phone.PresenceDevice }, token);
         Assert.False(elsewhere.Ok);
         Assert.Contains("full local commit", elsewhere.Problem!.Message, StringComparison.Ordinal);
 
         harness.Estate.WriteFile("design/guide.md", "# Guide\n");
-        RecordPrepareResponse withDocuments = await client.PrepareRecordAsync(Answer(person, ask, head), token);
+        RecordPrepareResponse withDocuments = await client.PrepareRecordAsync(Answer(person, ask, head) with { SigningDevice = phone.PresenceDevice }, token);
         Assert.False(withDocuments.Ok);
         Assert.Contains("design documents changed", withDocuments.Problem!.Message, StringComparison.Ordinal);
         File.Delete(Path.Combine(harness.Estate.Root, "design", "guide.md"));

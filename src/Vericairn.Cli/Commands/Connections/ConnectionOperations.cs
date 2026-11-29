@@ -36,7 +36,7 @@ internal sealed class ConnectionOperations(CommandContext context)
                 context.Output.WriteLine($"  replaced connection {earlier.Id}: device {earlier.Device} stays admitted until an administrator revokes it");
             }
 
-            context.Output.WriteLine($"connection {connection.Id}  {status.State}: {status.Message}");
+            context.Output.WriteLine($"connection {connection.Id}  {StateWithPath(status)}: {status.Message}");
             return Clean;
         }
         catch (PairingException exception)
@@ -73,7 +73,7 @@ internal sealed class ConnectionOperations(CommandContext context)
             foreach (ConnectionStatus status in statuses)
             {
                 RuntimeConnection connection = status.Connection;
-                context.Output.WriteLine($"{connection.Id}  {connection.EstateName ?? connection.Estate}  {connection.Address}  {status.State}  device {connection.Device} ({connection.PrincipalName ?? connection.Principal})");
+                context.Output.WriteLine($"{connection.Id}  {connection.EstateName ?? connection.Estate}  {connection.Address}  {StateWithPath(status)}  device {connection.Device} ({connection.PrincipalName ?? connection.Principal})");
                 context.Output.WriteLine($"  {status.Message}");
             }
 
@@ -111,7 +111,9 @@ internal sealed class ConnectionOperations(CommandContext context)
         }
     }
 
-    private static object ConnectionJson(ConnectionStatus status) => new
+    private static string StateWithPath(ConnectionStatus status) => status.Path is null ? status.State : $"{status.State} ({status.Path})";
+
+    internal static object ConnectionJson(ConnectionStatus status) => new
     {
         id = status.Connection.Id,
         address = status.Connection.Address,
@@ -124,6 +126,7 @@ internal sealed class ConnectionOperations(CommandContext context)
         profiles = status.Connection.Profiles,
         pairedAt = status.Connection.PairedAt,
         state = status.State,
+        path = status.Path,
         message = status.Message,
         lastCurrent = status.Connection.LastCurrent?.At,
     };

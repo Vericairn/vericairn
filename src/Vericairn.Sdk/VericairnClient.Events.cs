@@ -119,7 +119,7 @@ public sealed partial class VericairnClient
         CancellationToken cancellationToken = default) => WatchEventsCoreAsync(after, filter, principal, remote: false, cancellationToken);
 
     /// <summary>
-    /// Follows runtime-selected Remote notifications on a paired local-network client. The runtime applies the device principal's
+    /// Follows runtime-selected Remote notifications on a paired client. The runtime applies the device principal's
     /// delivery policy and sends only content-free event envelopes. A reset requires a fresh attention read.
     /// </summary>
     public IAsyncEnumerable<EventStreamItem> WatchRemoteNotificationsAsync(string? after, string principal, IReadOnlyList<string> categories,

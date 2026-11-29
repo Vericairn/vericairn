@@ -55,10 +55,12 @@ public sealed class RemoteEventRouteTests
         Assert.Equal(StatusCodes.Status200OK, await fixture.NoticeStatusAsync(delivered.Key, occurrence: null));
     }
 
-    [Fact]
-    public async Task AQueuedPhoneNoticeCheckRejectsAnEarlierOccurrenceOfARecurringKey()
+    [Theory]
+    [InlineData("local-network")]
+    [InlineData("relay")]
+    public async Task AQueuedPhoneNoticeCheckRejectsAnEarlierOccurrenceOfARecurringKey(string networkProfile)
     {
-        await using var fixture = new DeliveryRoute();
+        await using var fixture = new DeliveryRoute(networkProfile: networkProfile);
         await using var phone = new EventFollower(token => fixture.FollowAsync(["incident"], token));
         Assert.False((await phone.NextAsync()).Reset);
         PendingEvent raised = fixture.Notice("incident", 'a') with { ProjectionItem = "incident" };
@@ -77,10 +79,12 @@ public sealed class RemoteEventRouteTests
         Assert.Equal(StatusCodes.Status200OK, await fixture.NoticeStatusAsync(recurring.Key, currentOccurrence));
     }
 
-    [Fact]
-    public async Task RemoteDeliveryBindsToTheAuthenticatedRecipientEvenWhenTheQuerySaysOtherwise()
+    [Theory]
+    [InlineData("local-network")]
+    [InlineData("relay")]
+    public async Task RemoteDeliveryBindsToTheAuthenticatedRecipientEvenWhenTheQuerySaysOtherwise(string networkProfile)
     {
-        await using var fixture = new DeliveryRoute();
+        await using var fixture = new DeliveryRoute(networkProfile: networkProfile);
         await using var follower = new EventFollower(token => fixture.FollowAsync(["decision-needed"], token, to: fixture.Estate.BuilderId, kind: "ask"));
         Assert.Null((await follower.NextAsync()).Event);
 
@@ -850,15 +854,15 @@ public sealed class RemoteEventRouteTests
         private readonly AuthenticatedDevice device;
         private readonly bool ownsEstate;
 
-        public DeliveryRoute(bool person = true, PolicyFixture? policies = null, DateTimeOffset? now = null)
+        public DeliveryRoute(bool person = true, PolicyFixture? policies = null, DateTimeOffset? now = null, string networkProfile = "local-network")
         {
             ownsEstate = policies is null;
             Estate = policies?.Estate ?? new TestEstate(3);
             Service = EstateService.Open(Estate.Root);
             Time = new ManualTime(now ?? new DateTimeOffset(2026, 10, 13, 12, 0, 55, TimeSpan.Zero));
-            DeviceStanding authority = Admit(Estate.OperatorId, policies);
-            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId, policies);
-            device = new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
+            DeviceStanding authority = Admit(Estate.OperatorId, policies, networkProfile);
+            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId, policies, networkProfile);
+            device = new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true) { NetworkProfile = networkProfile };
 
             Service.EnableEvents(Estate.Root, Time);
             var host = (DaemonHost)Activator.CreateInstance(typeof(DaemonHost), BindingFlags.Instance | BindingFlags.NonPublic, binder: null,
@@ -879,10 +883,10 @@ public sealed class RemoteEventRouteTests
             return new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
         }
 
-        private DeviceStanding Admit(string principal, PolicyFixture? policies)
+        private DeviceStanding Admit(string principal, PolicyFixture? policies, string profile = "local-network")
         {
             const string note = "Fixture admission.";
-            WriteOutcome created = Service.DeviceCreate(new(principal, "Remote fixture", "file", ["local-network"]));
+            WriteOutcome created = Service.DeviceCreate(new(principal, "Remote fixture", "file", [profile]));
             Assert.True(created.Ok, created.Problem?.Message);
             string identity = created.Written!.Id;
             if (policies is null)
