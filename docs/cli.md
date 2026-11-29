@@ -706,7 +706,13 @@ when it kept none before the upgrade.
 differ, a `mismatch:` line with the commands that settle it. Its `--json` adds `servingRelease`, `pin` (the manifest's pin as
 `estate upgrade` describes it), `pinnedRelease` (null for a source pin) and `mismatch` (null when they agree or no daemon
 serves). Human `vericairn status` ends, when a daemon served it, with `Serving runtime (this machine):` and any `Mismatch:`
-line. `status --json` includes machine-local exposure. A serving release mismatch goes to stderr.
+line. A serving release mismatch goes to stderr.
+
+From 0.9.5, `status` summarizes machine-local exposure for open reading intervals, grouped by worker
+installation, as well as recorded stops and recent local admission refusals. `status --run-history`
+includes closed intervals. Use `status --json` or `vericairn --json worker runs` for the complete
+exposure facts the runtime can report.
+[Exposure views and remedies](holds-reads-sends.md)
 
 From 0.9.5 (FIX-180), `runtime status` looks for the estate's endpoint in the selected Vericairn home.
 Its `home` line and the JSON field `vericairnHome` give the home of the serving daemon. When a daemon
