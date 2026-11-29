@@ -40,8 +40,9 @@ public sealed partial class GitCommandAdapter
                 GitWorkingTree tree = hardening.AcquireWorkingTree(root);
                 // An untracked file the copy withheld (too large, linked or special) cannot receive a content pin either.
                 if (tree.Withheld.Contains(path)) return null;
-                string file = GeneratedDocumentVerification.SafeFile(tree.TopLevel, path);
-                documents.Add(new(path, ContentHash.Sha256File(file)));
+                using FileStream? file = GeneratedDocumentVerification.TryOpenFile(tree.TopLevel, path);
+                if (file is null) return null;
+                documents.Add(new(path, ContentHash.Sha256Stream(file)));
             }
             if (Read("rev-parse", "--verify", "HEAD^{commit}")?.Trim() != head) return null;
             return new(baseCommit, head, documents);

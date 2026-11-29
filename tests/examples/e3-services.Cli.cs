@@ -10,6 +10,7 @@ using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Runtime.Workers;
 using ExampleCommand = Vericairn.Cli.Tests.ExampleJourneyRunner.ExampleCommand;
 
 namespace Vericairn.Cli.Tests;
@@ -37,7 +38,7 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
         {
             return new(0, JsonSerializer.Serialize(new
             {
-                command = ServicesSchedulerHarness.Setting(Path.Combine(command.Scratch, "scheduler-launch.jsonl")),
+                command = ServicesSchedulerHarness.Setting(command.Scratch),
                 expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(2)),
             }), "");
         }
@@ -60,7 +61,29 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
         providers.Register(new ReportedLauncher(providers.Launcher("codex")!));
         service.Providers = providers;
 
-        return CliHarness.RunWithApi(service, null, ["--estate", command.Estate, "--json", .. command.Arguments]);
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(service, null, ["--estate", command.Estate, "--json", .. command.Arguments]);
+        if (outcome.Code == 0 || string.IsNullOrWhiteSpace(outcome.Out)) return outcome;
+        try
+        {
+            string? run = JsonNode.Parse(outcome.Out)?["settled"]?["run"]?.GetValue<string>();
+            if (run is null) return outcome;
+            // The journey removes its scratch home after a failure. Report the fixture process's exit and stderr first.
+            var directory = new RunDirectory(service.Health().Estate, run);
+            int? exit = directory.Read()?.ExitCode;
+            string[] errors = File.Exists(directory.OutputLog)
+                ? File.ReadLines(directory.OutputLog)
+                    .Where(line => line.StartsWith("[stderr] ", StringComparison.Ordinal))
+                    .TakeLast(ServicesSchedulerHarness.ErrorLines)
+                    .Select(line => line[..Math.Min(ServicesSchedulerHarness.ErrorLineLimit, line.Length)])
+                    .ToArray()
+                : [];
+            return outcome with { Err = outcome.Err + $"Scheduler stand-in exit {exit?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}.\n"
+                + string.Join('\n', errors) };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return outcome;
+        }
     }
 
     private static CliHarness.Outcome CallMcp(EstateService service, string tool, string principal, string file)

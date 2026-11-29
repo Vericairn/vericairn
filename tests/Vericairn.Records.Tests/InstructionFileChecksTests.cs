@@ -408,7 +408,7 @@ public sealed class InstructionFileChecksTests
         }
         finally
         {
-            Directory.Delete(clone, recursive: true);
+            TestDirectoryCleanup.Delete(clone);
         }
     }
 

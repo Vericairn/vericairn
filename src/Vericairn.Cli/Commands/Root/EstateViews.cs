@@ -12,7 +12,10 @@ namespace Vericairn.Cli;
 
 internal sealed class EstateViews(CommandContext context)
 {
-    public int Status(string root, bool json, bool observe = false, string? by = null, CommunicationSelection? presentation = null)
+    public int Status(string root, bool json, bool observe = false, string? by = null, CommunicationSelection? presentation = null) =>
+        context.WithPinnedRoot(root, () => ReadStatus(root, json, observe, by, presentation));
+
+    private int ReadStatus(string root, bool json, bool observe, string? by, CommunicationSelection? presentation)
     {
         if (observe || by is not null)
         {

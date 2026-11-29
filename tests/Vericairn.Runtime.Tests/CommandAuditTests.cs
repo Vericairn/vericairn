@@ -441,7 +441,7 @@ public class CommandAuditTests
         }
         finally
         {
-            Directory.Delete(workspace, recursive: true);
+            TestDirectoryCleanup.Delete(workspace);
         }
     }
 

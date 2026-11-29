@@ -79,24 +79,24 @@ internal static class PolicySources
 
         void Read(string relative)
         {
-            string full = Path.Combine(model.Root, relative);
             try
             {
-                if (!Directory.Exists(full)) return;
-                if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) { complete = false; return; }
-                foreach (string path in Directory.EnumerateFileSystemEntries(full).Order(StringComparer.Ordinal))
+                EstateFiles.VisitFiles(model.Root, relative, (path, file) =>
                 {
-                    string name = relative + "/" + Path.GetFileName(path);
-                    FileAttributes attributes = File.GetAttributes(path);
-                    if ((attributes & FileAttributes.ReparsePoint) != 0) { complete = false; continue; }
-                    if ((attributes & FileAttributes.Directory) != 0) { Read(name); continue; }
-                    // Markdown, and the template content a flow-steps rule resolves a run's flow from (design/flow.md § 5).
-                    if (!name.EndsWith(".md", StringComparison.Ordinal) && !(name.StartsWith("docs/templates/", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal))) continue;
-                    byte[] bytes = File.ReadAllBytes(path);
-                    files.Add(new(name, ContentHash.Sha256(bytes), [.. bytes]));
-                }
+                    byte[] bytes = EstateFiles.ReadAllBytes(file);
+                    files.Add(new(path, ContentHash.Sha256(bytes), [.. bytes]));
+                }, static (path, _) => IsPolicySource(path), reportLink: _ =>
+                {
+                    // An incomplete repository cannot substantiate a policy's file inputs.
+                    complete = false;
+                    return true;
+                });
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { complete = false; }
+            catch (Exception error) when (error is IOException and not EstatePathRefusedException or UnauthorizedAccessException) { complete = false; }
         }
     }
+
+    // Markdown, and the template content a flow-steps rule resolves a run's flow from (design/flow.md § 5).
+    private static bool IsPolicySource(string path) => path.EndsWith(".md", StringComparison.Ordinal) ||
+        path.StartsWith("docs/templates/", StringComparison.Ordinal) && path.EndsWith(".json", StringComparison.Ordinal);
 }

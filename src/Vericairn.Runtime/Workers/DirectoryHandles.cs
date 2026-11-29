@@ -4,6 +4,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Vericairn.Records.Processes;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -24,12 +25,10 @@ internal static class DirectoryHandles
 
     internal static SafeFileHandle OpenUnix(string path, SafeFileHandle? parent = null, bool searchOnly = false)
     {
-        int noFollow = OperatingSystem.IsMacOS() ? 0x100 : 0x20000;
-        int directory = OperatingSystem.IsMacOS() ? 0x100000 : 0x10000;
-        int closeOnExec = OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000;
+        UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
         int access = searchOnly ? (OperatingSystem.IsMacOS() ? 0x40000000 : 0x200000) : 0; // O_SEARCH or O_PATH
         // An absolute path ignores the parent descriptor.
-        int descriptor = OpenAt(parent is null ? -1 : (int)parent.DangerousGetHandle(), path, access | noFollow | directory | closeOnExec, 0);
+        int descriptor = OpenAt(parent is null ? -1 : (int)parent.DangerousGetHandle(), path, access | flags.DirectoryNoFollow, 0);
         return descriptor >= 0 ? new SafeFileHandle(descriptor, ownsHandle: true) : throw Failure();
     }
 

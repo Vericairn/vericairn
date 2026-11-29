@@ -280,6 +280,84 @@ public sealed class EstateExportTests : IDisposable
         Assert.Single(Directory.EnumerateFileSystemEntries(destination));
     }
 
+    [Theory]
+    [InlineData(0xa000 << 16)] // Unix symlink type in the high word.
+    [InlineData((int)FileAttributes.ReparsePoint)] // Windows reparse point in the low word.
+    public void LinkedArchiveMemberIsRefusedWithoutPrintingItsTarget(int attributes)
+    {
+        const string path = "estate/linked";
+        const string outside = "fixture-outside-target";
+        string archive = WriteExport([("docs/first.md", "verified first"), (path, outside)]);
+        using (ZipArchive zip = ZipFile.Open(archive, ZipArchiveMode.Update))
+            zip.GetEntry(path)!.ExternalAttributes = attributes;
+
+        InvalidOperationException refusal = AssertRefused(archive, "export.entry-link", path);
+        Assert.DoesNotContain(outside, refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LinkedRestoreDestinationIsRefusedWithoutWritingOutside()
+    {
+        string archive = WriteExport([("estate/manifest.json", "{}")]);
+        string destination = Path.Combine(scratch, "restored");
+        string outside = Directory.CreateDirectory(Path.Combine(scratch, "fixture-outside-target")).FullName;
+        DirectoryLink(destination, outside);
+
+        IOException refusal = Assert.ThrowsAny<IOException>(() => EstateExport.Restore(archive, destination));
+        Assert.Contains("\"restored\"", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(outside, refusal.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
+    }
+
+    [Fact]
+    public void LinkedDirectoryInsertedDuringRestoreIsRefusedWithoutWritingOutside()
+    {
+        string archive = WriteExport([("estate/manifest.json", "{}")]);
+        byte[] bytes = File.ReadAllBytes(archive);
+        string destination = Path.Combine(scratch, "restored");
+        string outside = Directory.CreateDirectory(Path.Combine(scratch, "fixture-outside-target")).FullName;
+        string stagedLink = Path.Combine(scratch, "link");
+        DirectoryLink(stagedLink, outside);
+        bool linked = false;
+
+        IOException refusal = Assert.ThrowsAny<IOException>(() => EstateExport.Restore(archive, destination,
+            _ => new ZipArchive(new ObservedStream(bytes, () =>
+            {
+                if (!linked && Directory.Exists(destination))
+                {
+                    Directory.Move(stagedLink, Path.Combine(destination, "estate"));
+                    linked = true;
+                }
+            }), ZipArchiveMode.Read)));
+
+        Assert.True(linked);
+        Assert.Contains("\"estate\"", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(outside, refusal.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
+    }
+
+    [Theory]
+    [InlineData("objects")]
+    [InlineData("estate")]
+    public void LinkedEstateDirectoryRefusesExportBeforePublishingArchive(string name)
+    {
+        using var estate = new TestEstate();
+        using EstateSession session = EstateSession.Open(estate.Root);
+        string path = Path.Combine(estate.Root, name);
+        string outside = Path.Combine(scratch, "fixture-outside-target");
+        if (Directory.Exists(path)) Directory.Move(path, outside);
+        else Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "fixture-outside-member"), "outside bytes");
+        DirectoryLink(path, outside);
+        string archive = Path.Combine(scratch, "export.zip");
+
+        IOException refusal = Assert.ThrowsAny<IOException>(() => EstateExport.Write(session, archive));
+        Assert.Contains($"\"{name}\"", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(outside, refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-outside-member", refusal.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(archive));
+    }
+
     // FIX-135 (decision 01M7B8GEH9SAGM03HD6FKFV1DA): the owner's agent instruction files at the root travel with the export, each with
     // its bytes and mode, and the restore writes them back exactly.
     [Fact]
@@ -399,7 +477,7 @@ public sealed class EstateExportTests : IDisposable
         Assert.Contains("never creates a link", exception.Message, StringComparison.Ordinal);
     }
 
-    public void Dispose() => Directory.Delete(scratch, recursive: true);
+    public void Dispose() => TestDirectoryCleanup.Delete(scratch);
 
     private InvalidOperationException AssertRefused(string archive, string code, string? path = null)
     {
@@ -454,6 +532,28 @@ public sealed class EstateExportTests : IDisposable
         {
             return false;
         }
+    }
+
+    internal static void DirectoryLink(string name, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(name, target);
+            return;
+        }
+
+        TestPrerequisites.RequireExecutable("cmd.exe", "/d", "/c", "ver");
+        var start = new ProcessStartInfo("cmd.exe")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            Arguments = "/d /v:off /c mklink /J \"%VERICAIRN_TEST_JUNCTION%\" \"%VERICAIRN_TEST_TARGET%\"",
+        };
+        start.Environment["VERICAIRN_TEST_JUNCTION"] = name;
+        start.Environment["VERICAIRN_TEST_TARGET"] = target;
+        using Process process = Process.Start(start)!;
+        string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+        Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The junction fixture process did not exit.");
+        Assert.SkipWhen(process.ExitCode != 0, "This account or the test filesystem cannot create a directory junction. " + output.Trim());
     }
 
     private static Dictionary<string, JsonObject> Inventory(string archive)

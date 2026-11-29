@@ -412,7 +412,7 @@ public static partial class FlowDecisions
             return;
         }
 
-        if (FlowRuns.Resolve(context.Model, run).Flow is not FlowDefinition flow)
+        if (FlowRuns.Resolve(context.Model, run, context).Flow is not FlowDefinition flow)
         {
             return;
         }
@@ -548,7 +548,7 @@ public static partial class FlowDecisions
             return;
         }
 
-        if (FlowRuns.Resolve(context.Model, goal).Flow is not FlowDefinition flow || key is null || rule is null || Of(context.Record) is not Recorded decision)
+        if (FlowRuns.Resolve(context.Model, goal, context).Flow is not FlowDefinition flow || key is null || rule is null || Of(context.Record) is not Recorded decision)
         {
             if (!Routing.MayTakeStep(context.Model, goal, context.Record.By, context.Record.AtTime, context.Record))
             {

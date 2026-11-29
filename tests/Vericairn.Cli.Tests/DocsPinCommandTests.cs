@@ -11,7 +11,7 @@ using Vericairn.Records.Model;
 namespace Vericairn.Cli.Tests;
 
 [Collection("cli")]
-public sealed class DocsPinCommandTests
+public sealed partial class DocsPinCommandTests
 {
     [Fact]
     public void PinIsACommandClassWithRequiredAuthorAndSummary()
@@ -81,6 +81,37 @@ public sealed class DocsPinCommandTests
             }
         }
         finally { CliHarness.Delete(root); }
+    }
+
+    [Fact]
+    public void PinAcceptsACloneSelectedThroughADirectoryLink()
+    {
+        string scratch = CliHarness.TempDirectory("docs-pin-root");
+        string root = Path.Combine(scratch, "clone");
+        string selected = Path.Combine(scratch, "selected");
+        try
+        {
+            string by = Initialize(root);
+            string docs = Directory.CreateDirectory(Path.Combine(root, "docs")).FullName;
+            const string document = "docs/guide.md";
+            File.WriteAllText(Path.Combine(docs, "guide.md"), "# Guide\n");
+            EstateLinkJourneyTests.CreateDirectoryLink(selected, root);
+
+            CliHarness.Outcome pin = CliHarness.Ok("--estate", selected, "docs", "pin", document, "--by", by,
+                "--summary", "First revision.", "--json");
+            Assert.Equal(document, EstateModel.BodyString(EstateLoader.Load(root).ById[pin.Id], "path"));
+            Assert.Equal(Path.Combine(selected, "docs", "guide.md"), GeneratedDocumentVerification.SafeFile(selected, document));
+
+            string linkedDocs = Path.Combine(root, "linked");
+            EstateLinkJourneyTests.CreateDirectoryLink(linkedDocs, docs);
+            try { Assert.Throws<InvalidOperationException>(() => GeneratedDocumentVerification.SafeFile(selected, "linked/guide.md")); }
+            finally { Directory.Delete(linkedDocs); }
+        }
+        finally
+        {
+            if (Directory.Exists(selected)) Directory.Delete(selected);
+            CliHarness.Delete(scratch);
+        }
     }
 
     private static string Initialize(string root) => CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example",

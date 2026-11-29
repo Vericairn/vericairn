@@ -21,7 +21,7 @@ internal static partial class DocumentFrontUpdates
         try
         {
             byte[]? bytes = state.Repository is null
-                ? File.ReadAllBytes(GeneratedDocumentVerification.SafeFile(model.Root, state.Path))
+                ? GeneratedDocumentVerification.ReadFile(model.Root, state.Path)
                 : state.ComparisonCommit is { } commit
                     ? DocumentSources.Find(EstateModel.BodyString(state.Declaration, "source"))?.Read(model, state.Declaration, commit) : null;
             if (bytes is null || bytes.Length > 1048576) return (null, "The front document is unavailable or exceeds the patch size limit.");

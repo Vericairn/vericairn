@@ -64,8 +64,11 @@ public sealed partial class EstateService
         byte[] bytes;
         try
         {
-            string file = GeneratedDocumentVerification.SafeFile(session.Root, request.Path);
-            bytes = File.ReadAllBytes(file);
+            bytes = GeneratedDocumentVerification.ReadFile(session.Root, request.Path);
+        }
+        catch (EstatePathRefusedException exception)
+        {
+            return Refused(exception.Message);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {

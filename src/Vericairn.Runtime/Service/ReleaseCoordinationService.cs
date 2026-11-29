@@ -282,9 +282,13 @@ internal sealed partial class ReleaseCoordinationService(
         {
             try
             {
-                string file = GeneratedDocumentVerification.SafeFile(model.Root, document.Path);
-                if (!File.Exists(file)) changed.Add(document.Path + ": required generated regions are missing");
-                else changed.AddRange(DocumentChecks.Generated(model, document.Declaration, File.ReadAllText(file)).Select(p => document.Path + ": " + p));
+                using FileStream? file = GeneratedDocumentVerification.TryOpenFile(model.Root, document.Path, missingForDirectory: true);
+                if (file is null) changed.Add(document.Path + ": required generated regions are missing");
+                else
+                {
+                    using var reader = new StreamReader(file);
+                    changed.AddRange(DocumentChecks.Generated(model, document.Declaration, reader.ReadToEnd()).Select(p => document.Path + ": " + p));
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             { changed.Add(document.Path + ": required generated regions are unavailable"); }

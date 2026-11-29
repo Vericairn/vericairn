@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
@@ -294,7 +295,10 @@ public sealed class ExamplesJourneyTests
             {
                 ExampleJourneyRun report = ExampleJourneyRunner.Run(journey, variant, binary);
                 reports.Add(new { example = name, variant, report });
-                failed |= report.Result == "failed";
+                failed |= report.Result == "failed"
+                    || (name == "E3" && binary is null && report.Attempts.Any(attempt => attempt.Failure is null
+                        && (attempt.McpServer is not { Runtime: not null } mcp
+                            || mcp.Executable != Path.GetFileName(CliHarness.BuiltExecutable))));
             }
         }
         string reportJson = JsonSerializer.Serialize(reports, JsonSerializerOptions.Web);

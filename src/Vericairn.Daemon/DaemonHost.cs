@@ -26,6 +26,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
@@ -721,12 +722,15 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private WebApplication App => app ?? throw new InvalidOperationException("The daemon has not started.");
 
+    internal Task HandleRequestAsync(HttpContext context, RequestDelegate next) =>
+        HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time);
+
     /// <summary>
     /// Holds every HTTP refusal to one completion and bounded discard, including binding errors and size limits. Kestrel's own
     /// body limit poisons its reader on overflow, so enforce the same limit through a non-owning wrapper and keep its reader for
     /// cleanup. Authentication and JSON binding never receive bytes beyond the limit.
     /// </summary>
-    internal async Task HandleRequestAsync(HttpContext context, RequestDelegate next)
+    internal static async Task HandleRequestBoundaryAsync(HttpContext context, RequestDelegate next, bool networkMcp, TimeProvider time)
     {
         PipeReader body = context.Request.BodyReader;
         IHttpMaxRequestBodySizeFeature? size = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
@@ -746,7 +750,7 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             maximum = Math.Min(maximum ?? long.MaxValue, McpOAuth.BodyLimit);
         }
-        else if (Mcp.Serves(context))
+        else if (networkMcp)
         {
             maximum = Math.Min(maximum ?? long.MaxValue, McpEndpoint.BodyLimit);
         }
@@ -779,8 +783,12 @@ public sealed class DaemonHost : IAsyncDisposable
             }
             else
             {
-                await AuthenticateAsync(context, next).ConfigureAwait(false);
+                await next(context).ConfigureAwait(false);
             }
+        }
+        catch (EstatePathRefusedException exception) when (!context.Response.HasStarted)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, new Problem("refused", exception.Message, []), close: true).ConfigureAwait(false);
         }
         catch (Microsoft.AspNetCore.Http.BadHttpRequestException exception) when (!context.Response.HasStarted)
         {
@@ -789,7 +797,7 @@ public sealed class DaemonHost : IAsyncDisposable
 
         if (context.Response.StatusCode >= 400)
         {
-            await CompleteRefusalAsync(context, body, Time).ConfigureAwait(false);
+            await CompleteRefusalAsync(context, body, time).ConfigureAwait(false);
         }
     }
 

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -13,17 +14,25 @@ namespace Vericairn.Cli.Tests;
 internal static class ServicesSchedulerHarness
 {
     private const string Marker = "--example-services-appointment";
+    internal const string ReportName = "services-mcp.json";
+    internal const int ErrorLines = 8;
+    internal const int ErrorLineLimit = 1024;
 
-    internal static string Setting(string report) => JsonSerializer.Serialize(FakeHarness.Command("codex", report).Append(Marker));
+    internal static string Setting(string scratch)
+    {
+        List<string> command = FakeHarness.Command("codex", Path.Combine(scratch, "scheduler-launch.jsonl"));
+        command.AddRange([Marker, Path.Combine(scratch, ReportName)]);
+        return JsonSerializer.Serialize(command);
+    }
 
     internal static int? Run(string[] arguments)
     {
         int marker = Array.IndexOf(arguments, Marker);
-        if (marker < 0 || arguments.Skip(marker + 1).FirstOrDefault() != "exec") return null;
+        if (marker < 0 || arguments[marker..] is not [Marker, var report, "exec", ..]) return null;
 
         try
         {
-            DraftAppointment();
+            DraftAppointment(report);
             Console.WriteLine("""{"type":"thread.started","thread_id":"services-scheduler"}""");
             Console.WriteLine("""{"type":"turn.completed","usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":100}}""");
             return 0;
@@ -35,7 +44,7 @@ internal static class ServicesSchedulerHarness
         }
     }
 
-    private static void DraftAppointment()
+    private static void DraftAppointment(string report)
     {
         string run = WorkerVariable("VERICAIRN_RUN");
         JsonNode server = JsonNode.Parse(File.ReadAllText(WorkerVariable("VERICAIRN_MCP_CONFIG")))!["mcpServers"]!["vericairn"]!;
@@ -52,23 +61,31 @@ internal static class ServicesSchedulerHarness
             .Where(heading => heading.Groups["holder"].Value == scheduler).Select(heading => heading.Groups["id"].Value).LastOrDefault()
             ?? throw new InvalidDataException("The worker's brief contains no assignment held by this scheduler.");
 
-        ProcessStartInfo StartInfo(IEnumerable<string> args)
+        string executable = server["command"]!.GetValue<string>();
+        ProcessStartInfo StartInfo(IReadOnlyList<string> command)
         {
-            var start = new ProcessStartInfo(server["command"]!.GetValue<string>())
+            var start = new ProcessStartInfo(command[0])
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            foreach (string argument in args) start.ArgumentList.Add(argument);
+            foreach (string argument in command.Skip(1)) start.ArgumentList.Add(argument);
             foreach ((string name, JsonNode? value) in server["env"]!.AsObject()) start.Environment[name] = value!.GetValue<string>();
             return start;
         }
 
-        ProcessStartInfo mcpStart = StartInfo(serverArguments);
+        ProcessStartInfo mcpStart = StartInfo([executable, .. serverArguments]);
         mcpStart.RedirectStandardInput = true;
+        string trace = Path.ChangeExtension(report, ".host.log");
+        mcpStart.Environment["DOTNET_HOST_TRACE"] = "1";
+        mcpStart.Environment["DOTNET_HOST_TRACEFILE"] = trace;
+
+        string executableName = Path.GetFileName(executable);
+        WriteReport(null);
         using Process process = Process.Start(mcpStart) ?? throw new IOException("The worker's MCP server did not start.");
-        Task<string> serverError = process.StandardError.ReadToEndAsync();
+        Task<Queue<string>> serverError = ReadErrorTailAsync(process.StandardError);
+        bool completed = false;
         try
         {
             int id = 0;
@@ -77,7 +94,7 @@ internal static class ServicesSchedulerHarness
                 process.StandardInput.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = ++id, method, @params = parameters }));
                 process.StandardInput.Flush();
                 string reply = process.StandardOutput.ReadLineAsync().WaitAsync(TestTiming.HangTimeout).GetAwaiter().GetResult()
-                    ?? throw new IOException("The MCP server closed its output.");
+                    ?? throw new IOException($"The MCP server closed its output while answering {method}.");
                 return JsonNode.Parse(reply)?["result"] ?? throw new InvalidDataException(reply);
             }
 
@@ -106,7 +123,7 @@ internal static class ServicesSchedulerHarness
                 request = requestKey, service = "pool cleaning", site = "1 Sample Lane", start = "2026-12-08T09:00:00-06:00",
                 durationMinutes = 60, technician = "Sample Technician",
             }));
-            using Process put = Process.Start(StartInfo([.. serverArguments[..mcp], "--json", "objects", "put", path]))
+            using Process put = Process.Start(StartInfo([executable, .. serverArguments[..mcp], "--json", "objects", "put", path]))
                 ?? throw new IOException("The object-store command did not start.");
             Task<string> objectOutput = put.StandardOutput.ReadToEndAsync();
             Task<string> objectError = put.StandardError.ReadToEndAsync();
@@ -130,17 +147,51 @@ internal static class ServicesSchedulerHarness
                     nextStep = "The approver reviews the exact draft.",
                 },
             });
+            completed = true;
         }
         finally
         {
-            process.StandardInput.Close();
+            try { process.StandardInput.Close(); }
+            catch (IOException) { } // A server that already exited can leave a broken input pipe.
             if (!process.WaitForExit(TestTiming.HangTimeoutMilliseconds))
             {
                 process.Kill(entireProcessTree: true);
                 process.WaitForExit();
             }
+            WriteReport(ReadSelectedRuntime(trace));
+            File.Delete(trace);
+            Queue<string> errors = serverError.GetAwaiter().GetResult();
+            if (!completed || process.ExitCode != 0)
+                foreach (string line in errors) Console.Error.WriteLine(line);
         }
-        if (process.ExitCode != 0) throw new IOException(serverError.GetAwaiter().GetResult());
+        if (process.ExitCode != 0) throw new IOException($"The MCP server exited with code {process.ExitCode}.");
+
+        void WriteReport(string? runtime) =>
+            File.WriteAllText(report, JsonSerializer.Serialize(new ExampleMcpServer(executableName, runtime)));
+    }
+
+    private static async Task<Queue<string>> ReadErrorTailAsync(StreamReader reader)
+    {
+        var errors = new Queue<string>(ErrorLines);
+        while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+        {
+            if (errors.Count == ErrorLines) errors.Dequeue();
+            errors.Enqueue(line[..Math.Min(line.Length, ErrorLineLimit)]);
+        }
+        return errors;
+    }
+
+    private static string? ReadSelectedRuntime(string trace)
+    {
+        if (!File.Exists(trace)) return null;
+        // The host logs the selected CoreCLR just before loading it. Keep only the framework version.
+        foreach (string line in File.ReadLines(trace))
+        {
+            if (!line.StartsWith("CoreCLR path = ", StringComparison.Ordinal)) continue;
+            Match match = Regex.Match(line, """[/\\]Microsoft\.NETCore\.App[/\\](?<version>[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)[/\\]""");
+            if (match.Success) return ".NET " + match.Groups["version"].Value;
+        }
+        return null;
     }
 
     private static string WorkerVariable(string name) => Environment.GetEnvironmentVariable(name)

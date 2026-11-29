@@ -54,7 +54,8 @@ internal static partial class DutyRecords
                 case "retirement":
                     if (records.Count != 1 || records[0].Type != "retirement" || PolicyRecords.Identity(model, records[0]) != PolicyRecords.Text(clause, "retirement") || !ActionTime(records[0], "retiredAt", due)) return false;
                     string? path = EstateModel.BodyString(records[0], "path");
-                    if (path is null || !Patterns.RelativePath.IsMatch(path) || File.Exists(Path.Combine(model.Root, path.Replace('/', Path.DirectorySeparatorChar))) || Directory.Exists(Path.Combine(model.Root, path.Replace('/', Path.DirectorySeparatorChar)))) return false;
+                    if (path is null || !Patterns.RelativePath.IsMatch(path) || !EstateFiles.IsSafeRelativePath(path)
+                        || model.Root.Length == 0 || EstateFiles.EntryExists(model.Root, path)) return false;
                     break;
                 case "obligation":
                     if (records.Count != 1 || records[0].Type != "discharge" || records[0].AtTime < due || records[0].Subject?.Type != "decision" || IdentityOf(model, records[0].Subject!.Id) != PolicyRecords.Text(clause, "decision") || EstateModel.BodyString(records[0], "obligation") != PolicyRecords.Text(clause, "obligation")) return false;

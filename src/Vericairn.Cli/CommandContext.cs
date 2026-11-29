@@ -11,6 +11,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Sdk;
@@ -48,6 +49,10 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
         try { return invocation.Invoke(action); }
+        catch (IOException exception) when (exception is EstatePathRefusedException or RegularFileHandle.RootOpenException)
+        {
+            return Fail(exception.Message);
+        }
         finally { boundary = null; }
     }
 
@@ -213,6 +218,20 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     }
 
     /// <summary>A bare records directory without a manifest is still validated from its files; no live state is involved.</summary>
+    // Pin across startup, the operation and its reads of the response for check, status and export.
+    public int WithPinnedRoot(string root, Func<int> operation)
+    {
+        try
+        {
+            using IDisposable pin = EstateFiles.Pin(root);
+            return operation();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            return Fail(exception.Message);
+        }
+    }
+
     public int WithFiles(string root, Func<EstateModel, int> operation)
     {
         try
@@ -418,7 +437,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     public static string VersionText() =>
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
-    public static bool IsEstate(string root) => File.Exists(Path.Combine(root, EstateLayout.ManifestPath));
+    public static bool IsEstate(string root) => EstateFiles.Exists(root, EstateLayout.ManifestPath);
 
     public static string NotAnEstate(string root) => $"{Path.GetFullPath(root)} is not an estate root (no {EstateLayout.ManifestPath}).";
 

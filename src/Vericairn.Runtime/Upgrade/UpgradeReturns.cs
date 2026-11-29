@@ -85,8 +85,8 @@ public static class UpgradeReturns
             reasons.Add($"the estate moves from record format {plan.FromFormat} to {plan.ToFormat}, and {plan.FromPin} reads record formats up to {reads}");
 
         var added = new List<string>();
-        string manifestPath = Path.Combine(model.Root, EstateLayout.ManifestPath);
-        using (JsonDocument old = JsonDocument.Parse(File.Exists(manifestPath) ? File.ReadAllBytes(manifestPath) : "{}"u8.ToArray()))
+        using FileStream? manifest = EstateFiles.TryOpen(model.Root, EstateLayout.ManifestPath);
+        using (JsonDocument old = JsonDocument.Parse(manifest is not null ? EstateFiles.ReadAllBytes(manifest) : "{}"u8.ToArray()))
         using (JsonDocument next = JsonDocument.Parse(manifestAfter))
         {
             foreach ((string thing, _, _) in Introduced.Where(i => i.Thing.StartsWith("manifest:", StringComparison.Ordinal)))

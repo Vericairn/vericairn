@@ -39,7 +39,7 @@ public sealed partial class EstateService
         }
     }
 
-    private byte[] ReadCompanionManifest() => File.ReadAllBytes(GeneratedDocumentVerification.SafeFile(session.Root, EstateLayout.ManifestPath));
+    private byte[] ReadCompanionManifest() => EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath);
 
     /// <summary>Fresh comparison writes no repairs, pins, clearance, or recovery journal.</summary>
     public CompanionComparison CompanionCompare(CompanionCompareRequest request)

@@ -101,7 +101,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     internal static EstateService Open(string root, WorkerOptions? workerOptions, string? home, bool oneShot, JudgmentContext? judgments)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        if (!File.Exists(Path.Combine(root, EstateLayout.ManifestPath)))
+        if (!EstateFiles.Exists(root, EstateLayout.ManifestPath))
         {
             throw new InvalidOperationException($"{Path.GetFullPath(root)} is not an estate root (no {EstateLayout.ManifestPath}).");
         }
@@ -156,6 +156,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             using IDisposable stage = ClientOperationActivity.Stage("deriving status");
             EstateModel model = MeasureStatus("load-and-validate", session.Load, observe);
             PolicySections sections = SharedPolicySections(model, observe);
@@ -293,6 +294,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
+            EstateFiles.ValidateTree(session.Root);
             EstateModel model = session.Load();
             PolicySections sections = ReadPolicySections(model);
             var all = new FindingList();
@@ -523,10 +526,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         byte[] content;
         try
         {
-            string file = GeneratedDocumentVerification.SafeFile(session.Root, path);
-            if (!File.Exists(file)) return null;
-            content = File.ReadAllBytes(file);
+            using FileStream? file = GeneratedDocumentVerification.TryOpenFile(session.Root, path, missingForDirectory: true);
+            if (file is null) return null;
+            content = EstateFiles.ReadAllBytes(file);
             if (Text(body, "hashMode") == RevisionLines.HashMode) content = RevisionLines.AuthoredContent(content);
+        }
+        catch (EstatePathRefusedException error)
+        {
+            var refused = new FindingList();
+            refused.Error("document.pin-content", path, error.Message);
+            return refused;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -1278,13 +1287,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             IReadOnlyList<string> coveredPaths = LivingDocuments.CoveredTriggerPaths(declared);
             if (EstateModel.BodyString(declared, "repository") is null)
             {
-                string file = Path.Combine(session.Root, path.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(file))
-                {
+                if (EstateFiles.TryReadAllBytes(session.Root, path) is not byte[] held)
                     return Refuse($"{path} is not in the estate's working tree; a review reads the document it clears.");
-                }
 
-                bytes = File.ReadAllBytes(file);
+                bytes = held;
                 covered = coveredPaths.Count > 0 ? LivingDocuments.CoveredIdentity(session.Root, coveredPaths) : null;
             }
             else
@@ -1960,7 +1966,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
             }
 
-            if (plan.Migrations.Count == 0 && File.ReadAllBytes(manifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
+            if (plan.Migrations.Count == 0 && EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
             {
                 // Only an upgrade moves a manifest to a release, so a release pin that no migration record names was moved by a run
                 // that stopped before recording the move.
@@ -2129,7 +2135,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     foreach ((string relative, byte[] bytes) in context.Staged.OrderBy(s => s.Key, StringComparer.Ordinal))
                     {
                         string full = Path.Combine(session.Root, relative.Replace('/', Path.DirectorySeparatorChar));
-                        previousContents[relative] = File.Exists(full) ? File.ReadAllBytes(full) : null;
+                        previousContents[relative] = EstateFiles.TryReadAllBytes(session.Root, relative);
                         string? parent = Path.GetDirectoryName(full);
                         while (parent is not null && parent != session.Root && !Directory.Exists(parent))
                         {
@@ -2206,6 +2212,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is Problem denied)
             {
@@ -2898,7 +2905,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             if (SignatureChecks.FirstAuthority(session.Load(), root)?.Id != written.Id) return outcome;
             string path = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            byte[] bytes = File.ReadAllBytes(path);
+            byte[] bytes = EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath);
             byte[] named = EstateManifest.NamingFirstAuthority(bytes, written.Id);
             if (named.AsSpan().SequenceEqual(bytes)) return outcome;
             string temporary = path + ".naming";
@@ -3337,7 +3344,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         using IDisposable stage = ClientOperationActivity.Stage("running the repository checks (the working tree walk and the writing scan)");
         session.Judgments.CheckedRepository();
-        return EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
+        FindingList checks = EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
+        // Protected trees are a read boundary, including aliases with a different on-disk case.
+        if (checks.FirstOrDefault(f => f.Code == "layout.symlink" && EstateFiles.IsProtected(f.Location)) is { } linked)
+            throw new EstatePathRefusedException(linked.Location);
+        return checks;
     }
 
     /// <summary>
@@ -3488,6 +3499,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
                 : JudgePolicySources(records, proposed);
         }
+        catch (EstatePathRefusedException refusal)
+        {
+            return new Problem("refused", "Not written: " + refusal.Message, []);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {
             return new Problem("refused", "Not written: the proposed estate could not be validated. Restore readable estate content before retrying.", []);
@@ -3558,6 +3573,26 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         foreach (Finding finding in EstateChecks.Run(model).Where(f => f.Severity == Severity.Error && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
         {
             relevant.Add(finding);
+        }
+
+        // A new record must be checked against the flow that governs it. Retained records keep unavailability as warnings.
+        foreach (Finding finding in model.Findings.Where(f => f.Code is FlowDefinition.UnavailableWithLinksCode or StandingAgents.UnavailableRoleCode
+            && records.Any(r => f.Location == r.RelativePath)))
+        {
+            relevant.Add(finding with { Severity = Severity.Error });
+        }
+
+        // Admission must check defaults against their exact template even if it was available when the draft was authored.
+        foreach (Finding finding in model.Findings.Where(f => f.Code == TemplateDefaultsType.UnavailableTemplateCode
+            && records.Any(r => r.Envelope.Type == "template-defaults" && f.Location == r.RelativePath)))
+        {
+            relevant.Add(finding with
+            {
+                Severity = Severity.Error,
+                Message = finding.Message == TemplateDefaultsType.RetainedDefaultsUnavailableMessage
+                    ? "The exact template is unavailable, so these defaults cannot be written."
+                    : finding.Message,
+            });
         }
 
         foreach (Finding finding in model.Findings.Where(f => f.Code == "result.output-changed" && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
