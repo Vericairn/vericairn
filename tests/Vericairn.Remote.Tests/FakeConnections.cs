@@ -10,6 +10,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Remote;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 
@@ -23,6 +24,23 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 {
     private readonly EstateService service = EstateService.Open(root);
     private readonly DirectoryInfo phoneHome = Directory.CreateTempSubdirectory("vericairn-test-phone-");
+    private TimeProvider? signingClock;
+
+    /// <summary>Exercise the runtime's real preparation and submission paths under a controlled clock.</summary>
+    public TimeProvider? SigningClock
+    {
+        get => signingClock;
+        init
+        {
+            signingClock = value;
+            if (value is null) return;
+            service.PreparedClock = value;
+            service.WorkerOptions = service.WorkerOptions with { Clock = value };
+            service.Providers = new ProviderRegistry();
+            service.Providers.Register(new SigningSource());
+            Basis = null;
+        }
+    }
 
     /// <summary>The estate basis the runtime supplies to the phone; null leaves the in-process service to answer.</summary>
     public DecisionBasisResponse? Basis { get; set; } = new(true, new string('c', 40), new string('c', 40), []);
@@ -33,6 +51,79 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 
     public Exception? PairFailure { get; set; }
 
+    public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
+    public IEstateApi? NotificationClient { get; private set; }
+    public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
+    public LocalNetworkConnections? PhoneNotifications { get; set; }
+    public EventEnvelope? EventToRetrieve { get; set; }
+    public List<string> NotificationReads { get; } = [];
+
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
+        CancellationToken cancellationToken)
+    {
+        if (client is CountingApi counting) ObjectDisposedException.ThrowIf(counting.Disposals != 0, counting);
+        NotificationClient = client;
+        return (NotificationStream ?? throw new NotSupportedException())(connection, after, categories, cancellationToken);
+    }
+
+    public RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection) =>
+        NotificationPreferences.GetValueOrDefault(connection.Id, RemoteNotificationPreferences.Default);
+
+    public void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) =>
+        NotificationPreferences[connection.Id] = preferences;
+
+    private readonly Dictionary<string, string> notificationCheckpoints = [];
+    private (string Connection, RemoteNotificationTap Tap)? postedNotification;
+    private readonly Dictionary<string, IReadOnlyList<RemoteNotificationReceipt>> recentNotifications = [];
+
+    public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
+        PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
+
+    public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor)
+    {
+        PhoneNotifications?.SaveNotificationCheckpoint(connection, cursor);
+        notificationCheckpoints[connection.Id] = cursor;
+    }
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
+        PhoneNotifications?.LoadRecentPhoneNotifications(connection) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection, out bool reset)
+    {
+        reset = false;
+        return PhoneNotifications?.LoadRecentPhoneNotifications(connection, out reset) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
+    }
+
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent)
+    {
+        PhoneNotifications?.RememberPhoneNotification(connection, tap, recent);
+        postedNotification = (connection.Id, tap);
+        recentNotifications[connection.Id] = recent.ToArray();
+    }
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, out bool reset)
+    {
+        reset = false;
+        return PhoneNotifications?.LoadPhoneNotificationReplay(connection, checkpoint, out reset) ?? [];
+    }
+
+    public void RememberPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, RemoteNotificationReceipt receipt, bool first) =>
+        PhoneNotifications?.RememberPhoneNotificationReplay(connection, checkpoint, receipt, first);
+
+    public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
+        postedNotification == (connection.Id, tap);
+
+    public void SignOut()
+    {
+        Kept.Clear();
+        observations.Clear();
+        decisions.Clear();
+        NotificationPreferences.Clear();
+        notificationCheckpoints.Clear();
+        recentNotifications.Clear();
+        postedNotification = null;
+    }
+
     public Queue<(string State, string Message)> Checks { get; } = new();
     public string? ConnectionPath { get; set; }
     public CountingApi? ActiveClient { get; private set; }
@@ -42,6 +133,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     /// <summary>File-backed stand-in for an admitted presence key. Real phone attestation is tested by the daemon.</summary>
     public PresenceKeyStandIn PresenceKeys => presenceKeys ??= new(phoneHome.FullName, SecureEnclaveCustody.Kind);
     private PresenceKeyStandIn? presenceKeys;
+    public FileKeyStore RequestKeys => new(phoneHome.FullName);
 
     /// <summary>Pairs like a phone whose custody cannot require presence: only the request key is registered.</summary>
     public bool WithoutPresenceKey { get; set; }
@@ -53,7 +145,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Task<RuntimeConnection> PairAsync(string address, string code, string deviceName, CancellationToken cancellationToken)
     {
         if (PairFailure is not null) throw PairFailure;
-        var connection = new RuntimeConnection(Ulid.NewUlid().Value, address, Ulid.NewUlid().Value, "Test Estate", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", Ulid.NewUlid().Value,
+        DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
+        var connection = new RuntimeConnection(Ulid.NewUlid().Value, address, Ulid.NewUlid().Value, "Test Estate", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", Ulid.NewUlid(at).Value,
             "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", service.Session.Load().CurrentEstate!.Body.GetProperty("operator").GetString()!, "Test Operator", ["local-network"], "2026-11-01T12:00:00Z");
         if (EnableSignedWrites)
         {
@@ -62,10 +155,10 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             connection = connection with { DevicePublicKey = publicKey };
             var body = DeviceRecords.Body(connection.Principal, "Test phone", "other", "file-owner-only", publicKey, ["local-network"], 3);
             var signer = new StoreSigner(keys, connection.Device);
-            AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), Id: connection.Device, Format: 3), signer);
+            AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), At: at, Id: connection.Device, Format: 3), signer);
             RecordAuthor.Write(root, device);
             RecordAuthor.Write(root, RecordAuthor.Create(new("admission", connection.Principal,
-                JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Admit the test phone." }), device.Envelope.Reference, Format: 3), PairAdmissionSigner ?? signer));
+                JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Admit the test phone." }), device.Envelope.Reference, At: at, Format: 3), PairAdmissionSigner ?? signer));
             if (!WithoutPresenceKey) connection = WithPresenceDevice(connection);
         }
         Kept.Add(connection);
@@ -76,18 +169,25 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     // The second key is still held by the test client and admitted for the same person.
     private RuntimeConnection WithPresenceDevice(RuntimeConnection connection)
     {
-        string id = Ulid.NewUlid().Value;
+        DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
+        string id = Ulid.NewUlid(at).Value;
         string publicKey = RecordSigning.EncodePublicKey(PresenceKeys.Create(id));
         var body = DeviceRecords.Body(connection.Principal, "Test presence key", "macos", PresenceKeys.Kind, publicKey, ["local-network"], 3, "required");
-        AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), Id: id, Format: 3), new StoreSigner(PresenceKeys, id));
+        AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), At: at, Id: id, Format: 3), new StoreSigner(PresenceKeys, id));
         RecordAuthor.Write(root, device);
         RecordAuthor.Write(root, RecordAuthor.Create(new("admission", connection.Principal,
-            JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Test phone's presence key, admitted with it." }), device.Envelope.Reference, Format: 3),
+            JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Test phone's presence key, admitted with it." }), device.Envelope.Reference, At: at, Format: 3),
             new StoreSigner(new FileKeyStore(phoneHome.FullName), connection.Device)));
         return connection with { PresenceDevice = id, PresenceDevicePublicKey = publicKey };
     }
 
     public bool HasPresenceKey(RuntimeConnection connection) => connection.PresenceDevice is string device && PresenceKeys.Has(device);
+
+    public async Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review)
+    {
+        using EstateService.RequestDeviceScope device = service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network");
+        return await DeviceSignedRecords.WriteAsync(service, ask, RequestKeys, connection.Device, review).ConfigureAwait(false);
+    }
 
     public Task<RuntimeConnection> AddPresenceKeyAsync(RuntimeConnection connection, string code, string deviceName, CancellationToken cancellationToken)
     {
@@ -123,14 +223,17 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Problem? WriteProblem { get; set; }
     public bool RefusePrepared { get; set; }
     public Action? BeforeReview { get; set; }
+    public Action? BeforePresenceSignature { get; set; }
     public Action? AfterWrite { get; set; }
     public Action<string>? BeforeApiCall { get; set; }
     public Func<IEstateApi>? ConnectOverride { get; set; }
     public Func<CompanionRequest, bool>? CompanionRenditionUnavailable { get; set; }
     public Func<CompanionRequest, CompanionResponse, CompanionResponse>? TransformCompanionRendition { get; set; }
     public Func<Task>? WaitBeforeReview { get; set; }
+    public Func<Task>? WaitBeforeOperatorListReply { get; set; }
     public Func<RecordPrepared, RecordPrepared>? ChangePrepared { get; set; }
     public int PreparedCalls { get; private set; }
+    public int PresenceSignatures { get; private set; }
     public int SignedWrites { get; private set; }
     public RecordWritten? LastWritten { get; private set; }
     public IEstateApi Connect(RuntimeConnection connection)
@@ -146,7 +249,13 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         ((CountingApi)client).RenderCompanion = (request, token) => RenderCompanionAsync(connection, request, token);
         ((CountingApi)client).CompanionSources = (request, token) => ReadCompanionAsync(connection, api => api.CompanionSourcesAsync(request, token));
         ((CountingApi)client).LoseAcknowledgmentResponse = () => LoseAcknowledgmentResponse;
+        ((CountingApi)client).EventRead = () =>
+        {
+            NotificationReads.Add(connection.Id);
+            return EventToRetrieve;
+        };
         ((CountingApi)client).LoseRunStopResponse = () => LoseRunStopResponse;
+        ((CountingApi)client).WaitBeforeOperatorListReply = () => WaitBeforeOperatorListReply?.Invoke() ?? Task.CompletedTask;
         ((CountingApi)client).PrepareHandoff = (request, token) => PrepareHandoffAsync(connection, request, token);
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
         ((CountingApi)client).RecordRead = record =>
@@ -194,14 +303,17 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<CompanionRequest, CancellationToken, Task<CompanionResponse>> CompanionSources { get; set; } = null!;
         public Func<bool> LoseAcknowledgmentResponse { get; set; } = null!;
         public Func<bool> LoseRunStopResponse { get; set; } = null!;
+        public Func<Task> WaitBeforeOperatorListReply { get; set; } = null!;
         public Func<DesktopHandoffRequest, CancellationToken, Task<DesktopHandoffResponse>> PrepareHandoff { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
+        public Func<EventEnvelope?> EventRead { get; set; } = null!;
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             ObjectDisposedException.ThrowIf(Disposals != 0, this);
             Called();
             BeforeCall(targetMethod!.Name);
+            if (targetMethod!.Name == nameof(IEstateApi.EventGetAsync)) return Task.FromResult(EventRead());
             if (targetMethod.Name == nameof(IEstateApi.CompanionsAsync)) return Companions((CancellationToken)args![0]!);
             if (targetMethod.Name == nameof(IEstateApi.CompanionRenderAsync)) return RenderCompanion((CompanionRequest)args![0]!, (CancellationToken)args[1]!);
             if (targetMethod.Name == nameof(IEstateApi.CompanionSourcesAsync)) return CompanionSources((CompanionRequest)args![0]!, (CancellationToken)args[1]!);
@@ -216,6 +328,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
                 {
                     Task<AttentionAcknowledgeResponse> acknowledgment when LoseAcknowledgmentResponse() => LostResponse(acknowledgment),
                     Task<RunStopResponse> requested when LoseRunStopResponse() => LostResponse(requested),
+                    Task<OperatorActListResponse> act => WaitForListReplyAsync(act),
+                    Task<OperatorAnswerCandidatesResponse> answers => WaitForListReplyAsync(answers),
                     _ => result,
                 };
             }
@@ -235,6 +349,13 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         }
 
         private async Task<RecordResponse?> ReadRecord(Task<RecordResponse?> response) => RecordRead(await response.ConfigureAwait(false));
+        private async Task<T> WaitForListReplyAsync<T>(Task<T> response)
+        {
+            T result = await response.ConfigureAwait(false);
+            await WaitBeforeOperatorListReply().ConfigureAwait(false);
+            return result;
+        }
+
         private static async Task<T> LostResponse<T>(Task<T> response)
         {
             _ = await response.ConfigureAwait(false);
@@ -323,18 +444,22 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (!HasPresenceKey(connection)) return WriteOutcome.Fail(new("presence-required", "This phone holds no presence key for this connection.", []));
         PreparedCalls++;
         if (RefusePrepared) return WriteOutcome.Fail(new("refused", "The runtime refused preparation.", []));
+        if (SigningClock is not null)
+            return await WriteWithRuntimeAsync(connection, request, review, beforeSend).ConfigureAwait(false);
         string[]? subject = request.Subject?.Split(':', 3);
+        DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
         var draft = new RecordDraft(request.Type, request.By, request.Body, subject is null ? null : new(subject[0], subject[1], subject[2]),
-            At: DateTimeOffset.UtcNow, Id: Ulid.NewUlid().Value, Format: 3);
+            At: at, Id: Ulid.NewUlid(at).Value, Format: 3);
         AuthoredRecord unsigned = RecordAuthor.Create(draft);
         using JsonDocument json = JsonDocument.Parse(unsigned.Bytes);
         var prepared = new RecordPrepared(Ulid.NewUlid().Value, unsigned.Envelope.Id, unsigned.Envelope.At, unsigned.Envelope.ComputedHash,
-            RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(10)), json.RootElement.Clone());
+            RecordParser.FormatTimestamp(at.AddMinutes(10)), json.RootElement.Clone());
         if (WaitBeforeReview is not null) await WaitBeforeReview().ConfigureAwait(false);
         BeforeReview?.Invoke();
         if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
         if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
         RecordSignature signature;
+        BeforePresenceSignature?.Invoke();
         try { signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
         catch (InvalidOperationException exception) { return WriteOutcome.Fail(new("not-signed", $"The presence key did not sign: {exception.Message} Nothing was signed or sent.", [])); }
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
@@ -348,6 +473,30 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         return new(LastWritten, WriteProblem);
     }
 
+    private async Task<WriteOutcome> WriteWithRuntimeAsync(RuntimeConnection connection, NewRecordRequest request,
+        Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend)
+    {
+        RecordPrepareResponse preparation;
+        using (service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network"))
+            preparation = service.PrepareRecord(request);
+        if (preparation.Prepared is not { } prepared) return WriteOutcome.Fail(preparation.Problem!);
+        if (WaitBeforeReview is not null) await WaitBeforeReview().ConfigureAwait(false);
+        BeforeReview?.Invoke();
+        if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
+        if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
+        BeforePresenceSignature?.Invoke();
+        RecordSignature signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
+        PresenceSignatures++;
+        if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
+        SignedWrites++;
+        using (service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network"))
+        {
+            WriteOutcome outcome = service.NewSignedRecord(new(prepared.Plan, signature.Signature) { Device = connection.PresenceDevice });
+            LastWritten = outcome.Written;
+            return outcome;
+        }
+    }
+
     public void Dispose()
     {
         service.Dispose();
@@ -359,5 +508,15 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     {
         public string DeviceId => device;
         public RecordSignature Sign(ReadOnlySpan<byte> digest) => signature;
+    }
+
+    private sealed class SigningSource : ISourceAdapter
+    {
+        private static readonly string Head = new('c', 40);
+        public ProviderDescriptor Descriptor { get; } = new("remote-signing-test", ISourceAdapter.Contract, "implemented", ["inspect"], []);
+        public bool IsRepository(string path) => true;
+        public RepositoryObservation Inspect(string path) => new(Head, "main", null, Head, true, 0, 0, [], [], "2026-11-01T12:00:00Z");
+        public DesignChangeSet? InspectDesignChanges(string root, string baseCommit) =>
+            baseCommit == Head ? new(baseCommit, Head, []) : null;
     }
 }

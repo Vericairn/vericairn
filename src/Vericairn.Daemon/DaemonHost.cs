@@ -180,6 +180,8 @@ public sealed class DaemonHost : IAsyncDisposable
     /// <summary>The event streams and long polls held now, by device and in all.</summary>
     internal EventStreamSlots EventStreams { get; } = new();
 
+    internal RemoteNoticeRate RemoteNoticeRate { get; } = new();
+
     /// <summary>Signalled when the daemon stops: event streams end, so stopping never waits on a client.</summary>
     internal CancellationToken Stopping => schedule.Token;
 
@@ -878,7 +880,9 @@ public sealed class DaemonHost : IAsyncDisposable
                 }
             }
 
-            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);
+            bool retryClockProof = context.Items.ContainsKey(RequestAuthenticator.RetryClockProofItem)
+                && (!viaRelay || context.Response.Headers.ContainsKey(RuntimeIdentityScheme.RefusalProofHeader));
+            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: !retryClockProof).ConfigureAwait(false);
             return;
         }
 

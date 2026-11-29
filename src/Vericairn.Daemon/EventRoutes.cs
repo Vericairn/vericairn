@@ -58,7 +58,7 @@ internal static class EventRoutes
     /// </summary>
     internal static readonly TimeSpan McpTurn = TimeSpan.FromSeconds(5);
 
-    private static readonly string[] SingleParameters = ["principal", "after", "wait"];
+    private static readonly string[] SingleParameters = ["principal", "after", "wait", "delivery"];
 
     public static void Map(IEndpointRouteBuilder app, DaemonHost host)
     {
@@ -198,6 +198,18 @@ internal static class EventRoutes
         // A reconnecting event source sends the newest id it saw, which supersedes the cursor its first request named.
         string? after = context.Request.Headers.TryGetValue("Last-Event-ID", out StringValues last) && !StringValues.IsNullOrEmpty(last) ? last.ToString() : Single(query, "after");
         var filter = new EventFilter(Many(query, "kind"), Many(query, "type"), Many(query, "subject"), Many(query, "to"), Many(query, "category"));
+        string? delivery = Single(query, "delivery");
+        bool remote = delivery == "remote";
+        if (delivery is not null && (!remote || device?.LocalNetwork != true || !AcceptsStream(context.Request) ||
+            filter.Categories is not { Count: > 0 }))
+        {
+            return Refused(context, device, StatusCodes.Status400BadRequest,
+                new Problem("invalid", "Remote delivery requires a paired network stream and at least one notification category.", []));
+        }
+
+        if (remote)
+            filter = filter with { To = [device!.Principal] };
+
         using IDisposable? slot = host.EventStreams.TryAcquire(device?.Identity, device?.Principal ?? principal ?? EventStreamSlots.LocalSocket);
         if (slot is null)
         {
@@ -222,7 +234,7 @@ internal static class EventRoutes
         host.EventStreamOpened?.Invoke();
         if (AcceptsStream(context.Request))
         {
-            await StreamAsync(context, host, subscription, signed: device is not null).ConfigureAwait(false);
+            await StreamAsync(context, host, subscription, signed: device is not null, remote ? device : null, after).ConfigureAwait(false);
             return Results.Empty;
         }
 
@@ -269,23 +281,36 @@ internal static class EventRoutes
         }
     }
 
-    private static async Task StreamAsync(HttpContext context, DaemonHost host, EventSubscription subscription, bool signed)
+    private static async Task StreamAsync(HttpContext context, DaemonHost host, EventSubscription subscription, bool signed, AuthenticatedDevice? remote, string? after)
     {
         HttpResponse response = context.Response;
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = EventVocabulary.StreamMediaType + "; charset=utf-8";
         response.Headers.CacheControl = "no-cache, no-store";
+        if (remote is not null)
+        {
+            response.Headers["Vericairn-Event-Delivery"] = "remote";
+            response.Headers[EventVocabulary.RemotePathHeader] = remote.NetworkProfile;
+        }
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
         using var limit = signed ? new CancellationTokenSource(SignedStreamLimit, host.Time) : new CancellationTokenSource();
         using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, host.Stopping, limit.Token);
+        RemoteEventDelivery? delivery = remote is null ? null : new(host.RemoteNoticeRate, remote.Identity);
         try
         {
             // The opening message carries where the stream starts, so a client that sees no event before a drop still resumes there.
-            await WriteAsync(response, subscription.Reset ? Reset(subscription.Cursor) : "retry: 5000\nid: " + subscription.Cursor + "\n\n", end.Token).ConfigureAwait(false);
+            // A validated Remote resume keeps the receipt interval identified by the cursor it supplied.
+            string checkpoint = remote is not null && !subscription.Reset && after is not null ? after : subscription.Cursor;
+            await WriteAsync(response, subscription.Reset ? Reset(checkpoint) : "retry: 5000\nid: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
+            QuietHoursSetting? lastQuietHours = null;
+            bool? deliveryUnavailable = null;
+            // A resumed client can still show a summary from its previous stream.
+            bool backlogAnnounced = delivery is not null;
+            bool deliveredSinceCheckpoint = false;
             DateTimeOffset nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             while (!end.IsCancellationRequested)
             {
-                EventBatch batch = subscription.Read();
+                EventBatch batch = delivery is null ? subscription.Read() : subscription.ReadForRemoteDelivery();
                 if (batch.Closed)
                 {
                     // The journal closed without the daemon's stop being signalled: end rather than wait on a journal that never wakes.
@@ -300,31 +325,104 @@ internal static class EventRoutes
 
                 if (batch.Reset)
                 {
-                    await WriteAsync(response, Reset(subscription.Cursor), end.Token).ConfigureAwait(false);
+                    checkpoint = subscription.Cursor;
+                    if (remote is not null)
+                    {
+                        delivery = new(host.RemoteNoticeRate, remote.Identity);
+                    }
+                    backlogAnnounced = false;
+                    deliveredSinceCheckpoint = false;
+                    await WriteAsync(response, Reset(checkpoint), end.Token).ConfigureAwait(false);
                     continue;
                 }
 
-                if (batch.Events.Count > 0)
+                IReadOnlyList<EventEnvelope> events = batch.Events;
+                bool wasHolding = delivery?.Holding == true;
+                RemoteNotificationBacklog? backlog = null;
+                if (delivery is not null)
+                {
+                    CommunicationProfile profile = host.Service.RemoteCommunication(subscription.Principal);
+                    bool unavailable = profile.Unavailable is not null;
+                    if (unavailable != deliveryUnavailable)
+                    {
+                        deliveryUnavailable = unavailable;
+                        await WriteAsync(response, "id: " + checkpoint + "\nevent: remote-delivery\ndata: " +
+                            (unavailable ? "true" : "false") + "\n\n", end.Token).ConfigureAwait(false);
+                    }
+                    if (unavailable) profile = profile with { QuietHours = lastQuietHours };
+                    else lastQuietHours = profile.QuietHours;
+
+                    if (events.Count > 0 || wasHolding)
+                    {
+                        events = delivery.Advance(events, profile, host.Time.GetUtcNow(), envelope =>
+                            host.Service.RemoteNotificationReadable(envelope, subscription.Principal, remote!.Identity, remote.PublicKey,
+                                remote.NetworkProfile), batch.RemoteCatchUpCount);
+                        backlog = delivery.Summary;
+                    }
+                }
+
+                if (events.Count > 0)
                 {
                     var text = new StringBuilder();
-                    foreach (EventEnvelope envelope in batch.Events)
+                    foreach (EventEnvelope envelope in events)
                     {
-                        text.Append("id: ").Append(envelope.Cursor).Append("\nevent: ").Append(envelope.Kind).Append("\ndata: ")
-                            .Append(JsonSerializer.Serialize(envelope, ProtocolJson.Options)).Append("\n\n");
+                        // During Remote delivery a breakthrough may pass a held envelope. Seal the safe checkpoint until
+                        // the whole batch is written and all held events can be replayed from a later position.
+                        EventEnvelope delivered = delivery is null ? envelope : envelope with { Cursor = checkpoint };
+                        text.Append("id: ").Append(delivered.Cursor).Append("\nevent: ").Append(delivered.Kind).Append("\ndata: ")
+                            .Append(JsonSerializer.Serialize(delivered, ProtocolJson.Options)).Append("\n\n");
                     }
 
                     await WriteAsync(response, text.ToString(), end.Token).ConfigureAwait(false);
+                    if (delivery is not null)
+                    {
+                        deliveredSinceCheckpoint = true;
+                    }
+                }
+
+                // All initial pages share the receipt interval of the supplied checkpoint.
+                bool drained = delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen;
+                bool advance = false;
+                if (drained)
+                {
+                    bool scannedHistory = batch.Events.Take(batch.RemoteCatchUpCount).Any(envelope => envelope.Category is not null);
+                    advance = deliveredSinceCheckpoint || wasHolding || scannedHistory;
+                    if (advance) checkpoint = subscription.Cursor;
+                    deliveredSinceCheckpoint = false;
+                }
+
+                if (backlog is not null)
+                {
+                    await WriteAsync(response, Backlog(checkpoint, backlog), end.Token).ConfigureAwait(false);
+                    // Catch-up summaries describe notices released at the limit, so draining doesn't clear them.
+                    backlogAnnounced = (long)backlog.Ordinary + backlog.Breakthrough > (backlog.CatchUp?.Values.Sum() ?? 0);
+                }
+                else if (drained && backlogAnnounced)
+                {
+                    await WriteAsync(response, Backlog(checkpoint, new(0, 0)), end.Token).ConfigureAwait(false);
+                    backlogAnnounced = false;
+                }
+                else if (advance)
+                {
+                    await WriteAsync(response, "id: " + checkpoint + "\n\n", end.Token).ConfigureAwait(false);
                 }
 
                 TimeSpan untilKeepAlive = nextKeepAlive - DateTimeOffset.UtcNow;
+                TimeSpan pauseFor = untilKeepAlive;
+                if (delivery?.NextDelivery is DateTimeOffset due)
+                {
+                    TimeSpan untilDue = due - host.Time.GetUtcNow();
+                    if (untilDue <= TimeSpan.Zero) continue;
+                    if (untilDue < pauseFor) pauseFor = untilDue;
+                }
                 if (untilKeepAlive > TimeSpan.Zero)
                 {
                     using var pause = CancellationTokenSource.CreateLinkedTokenSource(end.Token);
                     Task arrived = subscription.WaitAsync(pause.Token);
-                    Task alive = Task.Delay(untilKeepAlive, pause.Token);
+                    Task alive = Task.Delay(pauseFor, pauseFor < untilKeepAlive ? host.Time : TimeProvider.System, pause.Token);
                     Task first = await Task.WhenAny(arrived, alive).ConfigureAwait(false);
                     await pause.CancelAsync().ConfigureAwait(false);
-                    if (first == arrived && arrived.IsCompletedSuccessfully)
+                    if (first == arrived && arrived.IsCompletedSuccessfully || pauseFor < untilKeepAlive)
                     {
                         continue;
                     }
@@ -341,8 +439,9 @@ internal static class EventRoutes
                     return;
                 }
 
-                // An id-only message dispatches no event; its cursor is sealed afresh, so it says nothing about what was withheld.
-                await WriteAsync(response, ": keep-alive\nid: " + subscription.Cursor + "\n\n", end.Token).ConfigureAwait(false);
+                // An idle cursor is sealed afresh, so it says nothing about what was withheld.
+                if (delivery is not null && !delivery.Holding && subscription.CaughtUpOnOpen) checkpoint = subscription.Cursor;
+                await WriteAsync(response, ": keep-alive\nid: " + (delivery is null ? subscription.Cursor : checkpoint) + "\n\n", end.Token).ConfigureAwait(false);
                 nextKeepAlive = DateTimeOffset.UtcNow + KeepAlive;
             }
         }
@@ -390,6 +489,9 @@ internal static class EventRoutes
 
     private static string Reset(string cursor) =>
         "retry: 5000\nid: " + cursor + "\nevent: reset\ndata: " + JsonSerializer.Serialize(new { reset = true, cursor }, ProtocolJson.Options) + "\n\n";
+
+    private static string Backlog(string cursor, RemoteNotificationBacklog backlog) =>
+        "id: " + cursor + "\nevent: remote-backlog\ndata: " + JsonSerializer.Serialize(backlog, ProtocolJson.Options) + "\n\n";
 
     private static async Task WriteAsync(HttpResponse response, string text, CancellationToken cancellationToken)
     {

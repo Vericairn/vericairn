@@ -1054,6 +1054,13 @@ public static class OpenApiDocument
         policyAttention["nullable"] = true;
         policyAttention["description"] = "Optional exact PolicyFindingDto, including its basis digest and time, with the time origin and OperatorDutyDto preparation and linked asks for this principal. The policy read carries the full basis inventory. Missing on older runtimes; no approval or completion is inferred from a notice.";
         attentionNotice["properties"]!["policy"] = policyAttention;
+        JsonObject askAttention = Object(("question", "string"), ("recommendation", "string"), ("queued", "integer"), ("subject", "string"));
+        askAttention["nullable"] = true;
+        askAttention["required"] = new JsonArray("question", "recommendation");
+        askAttention["description"] = "The exact delivered ask's question and recommendation. Absent on other notices and older runtimes.";
+        askAttention["properties"]!["queued"]!["description"] = "The number of additional asks waiting for the recipient. Omitted when none are queued.";
+        askAttention["properties"]!["subject"]!["description"] = "The subject as it is named for the recipient, when the ask has a subject.";
+        attentionNotice["properties"]!["ask"] = askAttention;
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,
@@ -1727,6 +1734,8 @@ public static class OpenApiDocument
             new JsonObject { ["name"] = "Last-Event-ID", ["in"] = "header", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "A reconnecting stream's newest id; it supersedes after." },
             new JsonObject { ["name"] = "principal", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = EventPrincipalDescription },
             new JsonObject { ["name"] = "wait", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = EventVocabulary.MaxWaitSeconds, ["default"] = EventVocabulary.DefaultWaitSeconds }, ["description"] = "A long poll's longest wait in seconds; it answers as soon as an event is delivered." });
+        parameters.Add(new JsonObject { ["name"] = "delivery", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("remote") }, ["description"] = "For a paired network notification stream with at least one category, apply Remote delivery to the signed device's principal. The response confirms it with Vericairn-Event-Delivery: remote. The optional " + EventVocabulary.RemotePathHeader + " response header reports the authenticated path, local-network or relay. Older runtimes omit this header." });
+
         foreach ((string name, string description, IReadOnlyList<string>? values) in new (string, string, IReadOnlyList<string>?)[]
         {
             ("kind", "Event kinds, repeated; due and presence are reserved for later releases.", EventVocabulary.Kinds),

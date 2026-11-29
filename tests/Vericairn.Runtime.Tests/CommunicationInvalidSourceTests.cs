@@ -25,6 +25,29 @@ public class CommunicationInvalidSourceTests
     }
 
     [Fact]
+    public void AnInvalidImportedSettingLeavesOtherPeoplesRemoteDeliveryPreferencesInForce()
+    {
+        using var estate = new TestEstate(3);
+        string operatorId = estate.OperatorId;
+        string other = estate.Add("principal", operatorId, """{"kind":"human","name":"Other person","roles":["contributor"]}""").Id;
+        var quiet = new QuietHoursSetting("UTC", [new(["mon"], "00:00", "01:00")], ["failed-check"]);
+        using EstateService service = EstateService.Open(estate.Root);
+        WriteOutcome written = service.CommunicationSet(new(operatorId, "person", new(Progress: "verbose") { QuietHours = quiet }, Recipient: operatorId));
+        Assert.True(written.Ok, written.Problem?.Message);
+        estate.Add("communication-setting", other, $$$$"""{"scope":"person","recipient":"{{{{other}}}}","values":{"quietHours":{"zone":"UTC","windows":"bad"}}}""");
+
+        Assert.NotNull(service.Communication(operatorId).Unavailable);
+        CommunicationProfile unaffected = service.RemoteCommunication(operatorId);
+        Assert.Null(unaffected.Unavailable);
+        Assert.Equal("verbose", unaffected.Fields["progress"].Value);
+        Assert.Equal("failed-check", Assert.Single(unaffected.QuietHours!.Breakthrough!));
+        CommunicationProfile fallback = service.RemoteCommunication(other);
+        Assert.Null(fallback.Unavailable);
+        Assert.Null(fallback.QuietHours);
+        Assert.Equal(CommunicationResolution.Defaults.Progress, fallback.Fields["progress"].Value);
+    }
+
+    [Fact]
     public void AnUnauthorizedImportedPreferenceIsNotUsedForPresentation()
     {
         using var estate = new TestEstate(2);

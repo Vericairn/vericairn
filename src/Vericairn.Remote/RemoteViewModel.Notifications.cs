@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Vericairn.Presentation;
+using Vericairn.Protocol;
+using Vericairn.Sdk;
+
+namespace Vericairn.Remote;
+
+public sealed partial class RemoteViewModel
+{
+    private const int NoticeLimit = 32;
+    private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
+    private readonly IRemoteNotificationPresenter? presenter;
+    private CancellationTokenSource? notificationWatch;
+    private Task? notificationTask;
+    private readonly Dictionary<IEstateApi, NotificationClientUse> notificationClients = new(ReferenceEqualityComparer.Instance);
+
+    private sealed class NotificationClientUse
+    {
+        internal int Watchers;
+        internal bool Replaced;
+    }
+    private RemoteNotificationPreferences notificationPreferences = RemoteNotificationPreferences.Default;
+    private IReadOnlyList<RemoteNotification> notifications = [];
+    private IReadOnlyList<RemoteNotificationCategory> notificationCategories = [];
+    private RemoteNotification? selectedNotification;
+    private string notificationPrivacy = "Off";
+    private string notificationMessage = string.Empty;
+    private string accessMessage = string.Empty;
+    private bool confirmSignOut;
+
+    /// <summary>The notification privacy choices for the selected account.</summary>
+    public static IReadOnlyList<string> NotificationPrivacyOptions => RemoteNotificationPreferences.PrivacyOptions;
+
+    /// <summary>The device's privacy setting being edited.</summary>
+    public string NotificationPrivacy { get => notificationPrivacy; set => Set(ref notificationPrivacy, value); }
+
+    /// <summary>The device's categories being edited.</summary>
+    public IReadOnlyList<RemoteNotificationCategory> NotificationCategories
+    {
+        get => notificationCategories;
+        private set => Set(ref notificationCategories, value);
+    }
+
+    /// <summary>The private notifications for the current account.</summary>
+    public IReadOnlyList<RemoteNotification> Notifications { get => notifications; private set => Set(ref notifications, value); }
+
+    /// <summary>A notice selected for retrieval or local dismissal.</summary>
+    public RemoteNotification? SelectedNotification
+    {
+        get => selectedNotification;
+        set { if (Set(ref selectedNotification, value)) NotifyNotificationCommands(); }
+    }
+
+    /// <summary>What notification delivery or retrieval observed.</summary>
+    public string NotificationMessage { get => notificationMessage; private set => Set(ref notificationMessage, value); }
+
+    /// <summary>Device recovery and the sign-out outcome.</summary>
+    public string AccessMessage
+    {
+        get => accessMessage;
+        private set
+        {
+            if (!Set(ref accessMessage, value)) return;
+            Raise(nameof(SignOutReviewed));
+            NotifyNotificationCommands();
+        }
+    }
+
+    /// <summary>Whether the user explicitly reviewed what leaves this phone on sign-out.</summary>
+    public bool ConfirmSignOut
+    {
+        get => confirmSignOut;
+        set { if (Set(ref confirmSignOut, value)) NotifyNotificationCommands(); }
+    }
+
+    /// <summary>Keeps the edited settings and replaces the account's former subscription.</summary>
+    public AsyncCommand SaveNotificationPreferencesCommand { get; private set; } = null!;
+
+    /// <summary>Retrieves the selected event through checked reads.</summary>
+    public AsyncCommand OpenNotificationCommand { get; private set; } = null!;
+
+    /// <summary>Dismisses the checked UI selection on this phone.</summary>
+    public AsyncCommand DismissNotificationCommand { get; private set; } = null!;
+
+    /// <summary>Forgets accounts, local keys and app data before another person uses this phone.</summary>
+    public AsyncCommand SignOutCommand { get; private set; } = null!;
+
+    /// <summary>Opens the sign-out review and counts locally retained original submissions.</summary>
+    public AsyncCommand ReviewSignOutCommand { get; private set; } = null!;
+
+    private void InitializeNotificationCommands()
+    {
+        SaveNotificationPreferencesCommand = Command(SaveNotificationPreferencesAsync, () => !Busy && Selected is not null);
+        OpenNotificationCommand = Command(OpenNotificationAsync, () => !Busy && SelectedNotification is not null);
+        DismissNotificationCommand = Command(() =>
+        {
+            Notifications = Notifications.Where(item => item != SelectedNotification).ToArray();
+            SelectedNotification = null;
+            return Task.CompletedTask;
+        }, () => !Busy && SelectedNotification is not null);
+        ReviewSignOutCommand = Command(() =>
+        {
+            ReviewSignOut();
+            return Task.CompletedTask;
+        }, () => !Busy);
+        SignOutCommand = Command(SignOutAsync, () => !Busy && SignOutReviewed && ConfirmSignOut);
+    }
+
+    private void NotifyNotificationCommands()
+    {
+        SaveNotificationPreferencesCommand.NotifyCanExecuteChanged();
+        OpenNotificationCommand.NotifyCanExecuteChanged();
+        DismissNotificationCommand.NotifyCanExecuteChanged();
+        ReviewSignOutCommand.NotifyCanExecuteChanged();
+        SignOutCommand.NotifyCanExecuteChanged();
+    }
+
+    private static string FormatNotificationBacklog(RemoteNotificationBacklog backlog)
+    {
+        var counts = EventVocabulary.Categories.Where(category => backlog.CatchUp?.GetValueOrDefault(category) > 0)
+            .Select(category => (Category: category.Replace('-', ' '), Count: backlog.CatchUp![category])).ToArray();
+        long waiting = (long)backlog.Ordinary + backlog.Breakthrough - counts.Sum(item => (long)item.Count);
+        string live = waiting switch
+        {
+            <= 0 => string.Empty,
+            1 => "1 more notification was held at the delivery limit.",
+            _ => $"{waiting} more notifications were held at the delivery limit.",
+        };
+        if (counts.Length == 0) return live;
+        string details = string.Join(", ", counts.Select(item => $"{item.Count} {item.Category}"));
+        return $"Catch-up summarized {details}. Open Attention for current state. {live}".TrimEnd();
+    }
+
+    private void ChangeNotificationAccount()
+    {
+        StopNotifications();
+        ClearNotifications();
+        NotificationMessage = string.Empty;
+        AccessMessage = string.Empty;
+        ConfirmSignOut = false;
+        notificationPreferences = RemoteNotificationPreferences.Default;
+        if (Selected is { } estate)
+        {
+            try { notificationPreferences = connections.LoadNotificationPreferences(estate.Connection); }
+            catch (Exception exception) when (StorageFailure(exception))
+            { NotificationMessage = "Notification preferences could not be read. Review and save them to start delivery."; }
+        }
+
+        NotificationPrivacy = notificationPreferences.Privacy;
+        NotificationCategories = EventVocabulary.Categories.Select(category =>
+            new RemoteNotificationCategory(category, notificationPreferences.Categories.Contains(category, StringComparer.Ordinal))).ToArray();
+        NotifyNotificationCommands();
+    }
+
+    private Task SaveNotificationPreferencesAsync()
+    {
+        RemoteEstate estate = Selected!;
+        var preferences = new RemoteNotificationPreferences(NotificationPrivacy,
+            NotificationCategories.Where(category => category.Selected).Select(category => category.Category).ToArray());
+        try { connections.SaveNotificationPreferences(estate.Connection, preferences); }
+        catch (Exception exception) when (StorageFailure(exception) || exception is ArgumentException)
+        {
+            NotificationMessage = "Could not save the settings. The previous subscription is unchanged.";
+            return Task.CompletedTask;
+        }
+
+        StopNotifications();
+        notificationPreferences = preferences;
+        ClearNotifications();
+        if (preferences.Privacy != "Off" && preferences.Categories.Count > 0) presenter?.RequestPermission();
+        StartNotifications(estate, estate.Observation?.Attention.EventsCursor);
+        return Task.CompletedTask;
+    }
+
+    private void StartNotifications(RemoteEstate estate, string? observedCursor)
+    {
+        if (notificationWatch is not null || !estate.Current || Selected != estate || Pairing || estate.Client is not { } api) return;
+        if (notificationPreferences.Privacy == "Off" || notificationPreferences.Categories.Count == 0)
+        {
+            NotificationMessage = "Notifications are off for this account.";
+            return;
+        }
+
+        string? savedCursor;
+        try { savedCursor = connections.LoadNotificationCheckpoint(estate.Connection); }
+        catch (Exception exception) when (StorageFailure(exception))
+        {
+            NotificationMessage = "Could not read the notification checkpoint. Refresh this estate to retry.";
+            return;
+        }
+
+        var watch = new CancellationTokenSource();
+        notificationWatch = watch;
+        if (!notificationClients.TryGetValue(api, out NotificationClientUse? use))
+            notificationClients.Add(api, use = new());
+        use.Watchers++;
+        notificationTask = FollowNotificationsAsync(estate, api, notificationPreferences, savedCursor ?? observedCursor, savedCursor, watch);
+    }
+
+    private void StopNotifications()
+    {
+        CancellationTokenSource? watch = notificationWatch;
+        notificationWatch = null;
+        watch?.Cancel();
+    }
+
+    private void DisposeReplacedClient(IEstateApi? api)
+    {
+        if (api is not IDisposable disposable) return;
+        // A successful refresh can swap the active API while a watch still owns its replay state and open stream.
+        // Let the watch finish before disposing the client it borrowed.
+        if (notificationClients.TryGetValue(api, out NotificationClientUse? use))
+            use.Replaced = true;
+        else
+            disposable.Dispose();
+    }
+
+    private void ReleaseNotificationClient(IEstateApi api)
+    {
+        NotificationClientUse use = notificationClients[api];
+        if (--use.Watchers != 0) return;
+        notificationClients.Remove(api);
+        if (use.Replaced) (api as IDisposable)?.Dispose();
+    }
+
+    private async Task FollowNotificationsAsync(RemoteEstate estate, IEstateApi api, RemoteNotificationPreferences preferences, string? cursor,
+        string? savedCursor, CancellationTokenSource watch)
+    {
+        // Let the caller install the task before a synchronously refused subscription completes.
+        await Task.Yield();
+        CancellationToken cancellationToken = watch.Token;
+        var seen = new Dictionary<(string Key, string Occurrence), DateTimeOffset>();
+        bool deliveryUnavailable = false;
+        bool historyReset = false;
+        string backlogMessage = string.Empty;
+        try
+        {
+            if (notificationWatch != watch || Selected != estate || cancellationToken.IsCancellationRequested) return;
+            List<RemoteNotificationReceipt> recent = connections.LoadRecentPhoneNotifications(estate.Connection, out historyReset).ToList();
+            string? replayCheckpoint = savedCursor;
+            var replay = new HashSet<(string Key, string Occurrence)>();
+            if (replayCheckpoint is not null)
+            {
+                IReadOnlyList<RemoteNotificationReceipt> restored = connections.LoadPhoneNotificationReplay(estate.Connection, replayCheckpoint, out bool repaired);
+                foreach (RemoteNotificationReceipt receipt in restored)
+                    replay.Add((receipt.Key, receipt.Occurrence));
+                historyReset |= repaired;
+            }
+            if (historyReset) NotificationMessage = ReplayHistoryResetMessage;
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                bool reset = false;
+                await foreach (EventStreamItem item in connections.WatchNotificationsAsync(api, estate.Connection, cursor, preferences.Categories, cancellationToken)
+                    .ConfigureAwait(true))
+                {
+                    if (notificationWatch != watch || Selected != estate || cancellationToken.IsCancellationRequested) return;
+                    if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
+                    if (item.NotificationBacklog is { } backlog)
+                    {
+                        backlogMessage = FormatNotificationBacklog(backlog);
+                    }
+
+                    ReportDelivery(deliveryUnavailable
+                        ? ("The runtime cannot judge notification delivery. Breakthrough notices can still arrive. " + backlogMessage).TrimEnd()
+                        : string.IsNullOrEmpty(backlogMessage) ? FollowingNotifications(item.NotificationPath) : backlogMessage);
+                    if (item.Reset)
+                    {
+                        ReportDelivery("Notification history could not be resumed. Reading current attention.");
+                        ClearNotifications();
+                        AttentionResponse attention = await api.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
+                        if (notificationWatch != watch || Selected != estate) return;
+                        if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
+                            throw new InvalidOperationException("No current notification cursor was returned.");
+                        cursor = savedCursor = attention.EventsCursor;
+                        connections.SaveNotificationCheckpoint(estate.Connection, cursor);
+                        seen.Clear();
+                        replay.Clear();
+                        replayCheckpoint = cursor;
+                        backlogMessage = string.Empty;
+                        reset = true;
+                        break;
+                    }
+
+                    if (replayCheckpoint != item.Cursor)
+                    {
+                        replay.Clear();
+                        replayCheckpoint = item.Cursor;
+                    }
+
+                    if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
+                        notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal))
+                        ShowNotification(notice.Key, notice.Occurrence ?? notice.At, category, notice.Occurrence is not null);
+
+                    if (savedCursor != item.Cursor)
+                    {
+                        // An id-only checkpoint closes the replay interval. Until then events can repeat on reconnect.
+                        if (item.Event is null) seen.Clear();
+                        connections.SaveNotificationCheckpoint(estate.Connection, item.Cursor);
+                        savedCursor = item.Cursor;
+                    }
+                }
+
+                if (!reset) break;
+            }
+
+            if (notificationWatch == watch)
+                ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
+
+            void ShowNotification(string key, string occurrence, string category, bool journalOccurrence)
+            {
+                DateTimeOffset now = clock.GetUtcNow();
+                if ((journalOccurrence && replay.Contains((key, occurrence))) ||
+                    (seen.TryGetValue((key, occurrence), out DateTimeOffset rememberedUntil) && rememberedUntil > now) ||
+                    recent.Any(receipt => receipt.Key == key && receipt.Occurrence == occurrence && receipt.ExpiresAt > now))
+                    return;
+
+                DateTimeOffset expiresAt = now + RemoteNotificationReceipt.Retention;
+                seen[(key, occurrence)] = expiresAt;
+                if (seen.Count > EventVocabulary.JournalCapacity)
+                {
+                    foreach (var expired in seen.Where(entry => entry.Value <= now).ToArray()) seen.Remove(expired.Key);
+                    if (seen.Count > EventVocabulary.JournalCapacity)
+                        throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                }
+
+                string text = preferences.Privacy == "Show category" ? "Vericairn attention: " + category.Replace('-', ' ') : "Vericairn has an update.";
+                Notifications = new[] { new RemoteNotification(key, text) { Occurrence = occurrence } }.Concat(Notifications).Take(NoticeLimit).ToArray();
+                if (presenter is null) return;
+                recent.RemoveAll(receipt => receipt.ExpiresAt <= now);
+                if (recent.Count == RemoteNotificationReceipt.Limit) recent.RemoveAt(0);
+                var receipt = new RemoteNotificationReceipt(key, occurrence, expiresAt);
+                recent.Add(receipt);
+                var tap = new RemoteNotificationTap(key, Guid.NewGuid().ToString("N"));
+                connections.RememberPhoneNotification(estate.Connection, tap, recent);
+                if (journalOccurrence && replayCheckpoint is not null)
+                {
+                    if (replay.Count == EventVocabulary.JournalCapacity)
+                        throw new InvalidDataException("The notification stream did not advance its checkpoint.");
+                    // The runtime can replay this occurrence while its checkpoint holds, even after the recent receipt ages out.
+                    connections.RememberPhoneNotificationReplay(estate.Connection, replayCheckpoint, receipt, replay.Count == 0);
+                    replay.Add((key, occurrence));
+                }
+                presenter.Show(tap);
+            }
+        }
+        catch (Exception exception)
+        {
+            if (notificationWatch == watch && !cancellationToken.IsCancellationRequested)
+            {
+                ClearNotifications();
+                ReportDelivery(exception is NotSupportedException
+                    ? "This runtime does not serve Remote notifications."
+                    : "Notification delivery is unavailable. Refresh to check current access.");
+            }
+        }
+        finally
+        {
+            if (notificationWatch == watch) notificationWatch = null;
+            watch.Dispose();
+            ReleaseNotificationClient(api);
+        }
+
+        void ReportDelivery(string message) => NotificationMessage = historyReset
+            ? ReplayHistoryResetMessage + " " + message : message;
+    }
+
+    private static string FollowingNotifications(string? path) => path switch
+    {
+        "local-network" => "Following notifications over the local network.",
+        "relay" => "Following notifications over the relay.",
+        _ => "Following notifications.",
+    };
+
+    private void SuspendNotifications()
+    {
+        StopNotifications();
+        ClearNotifications();
+        NotificationMessage = "Notifications pause until this account has a current connection.";
+    }
+
+    private void ClearNotifications()
+    {
+        presenter?.Clear();
+        Notifications = [];
+        SelectedNotification = null;
+    }
+
+    internal void OpenPhoneNotification(RemoteNotificationTap tap) => Command(() => OpenPhoneNotificationAsync(tap), () => !Busy).Execute(null);
+
+    internal Task OpenPhoneNotificationAsync(RemoteNotificationTap tap)
+    {
+        string key = tap.Key;
+        if (!Guid.TryParseExact(tap.Id, "N", out _) || key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) ||
+            !key.Skip(7).All(Uri.IsHexDigit))
+            return Task.CompletedTask;
+
+        RemoteEstate? recipient;
+        try { recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap)); }
+        catch (Exception exception) when (StorageFailure(exception))
+        {
+            NotificationMessage = "This phone could not check which account received the notice.";
+            return Task.CompletedTask;
+        }
+
+        if (recipient is null) return Task.CompletedTask;
+        Selected = recipient;
+        if (notificationPreferences.Privacy == "Off") return Task.CompletedTask;
+        Pairing = false;
+        SelectedNotification = Notifications.FirstOrDefault(notice => notice.Key == key);
+        return ReadNotificationAsync(key);
+    }
+
+    private Task OpenNotificationAsync() => SelectedNotification is { } notice && Notifications.Contains(notice)
+        ? ReadNotificationAsync(notice.Key)
+        : Task.CompletedTask;
+
+    private async Task ReadNotificationAsync(string key)
+    {
+        if (Selected is not { } estate) return;
+        Busy = true;
+        try
+        {
+            IEstateApi api = estate.Client ?? OpenClient(estate);
+            EventEnvelope? item = await api.EventGetAsync(key, estate.Connection.Principal).ConfigureAwait(true);
+            if (Selected != estate) return;
+            if (item is null || item.To != estate.Connection.Principal || item.Key != key ||
+                item.Category is not string category || !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal))
+            {
+                NotificationMessage = "This notice is no longer available. Refresh Attention for current state.";
+                return;
+            }
+
+            if (item.Subject.Hash is not null)
+            {
+                RecordResponse? record = await api.RecordAsync(item.Subject.Id).ConfigureAwait(true);
+                if (Selected != estate) return;
+                if (record is null || record.Hash != item.Subject.Hash || record.Type != item.Subject.Type || !record.Current)
+                {
+                    NotificationMessage = "This notice refers to an earlier or unavailable observation. Refresh Attention for current state.";
+                    return;
+                }
+            }
+
+            NotificationMessage = "Event retrieved under current access.";
+        }
+        catch (Exception exception) when (DecisionFailure(exception) || exception is NotSupportedException)
+        {
+            if (Selected == estate) NotificationMessage = "The notice could not be checked. Refresh this estate before relying on it.";
+            return;
+        }
+        finally { Busy = false; }
+
+        if (Selected == estate)
+        {
+            await RefreshAsync().ConfigureAwait(true);
+            if (Selected == estate && estate.Current) SelectedArea = 0;
+        }
+    }
+
+    private void ReviewSignOut()
+    {
+        int unresolved = 0;
+        bool incomplete = false;
+        foreach (RemoteEstate estate in Estates)
+        {
+            try { unresolved += connections.LoadDecisions(estate.Connection).Count(d => d.Attempted && d.State is not ("completed" or "rejected")); }
+            catch (Exception exception) when (StorageFailure(exception)) { incomplete = true; }
+        }
+
+        string state = Estates.Count == 0 ? "This phone has no readable pairing to check for outstanding submissions." :
+            incomplete ? "Some original submissions could not be read on this phone." :
+            $"This phone found {unresolved} decision submission(s) whose outcomes are unresolved while reading its paired accounts.";
+        AccessMessage = state + " Signing out clears all pairings, request and presence keys, cached views, drafts and notification data on this phone. Remote work continues, and outstanding requests and estate history remain available on the runtime. Device admissions remain until an administrator revokes them.";
+        ConfirmSignOut = false;
+    }
+
+    /// <summary>Whether the consequences of signing out have been reviewed on this account.</summary>
+    public bool SignOutReviewed => !string.IsNullOrEmpty(AccessMessage);
+
+    private async Task SignOutAsync()
+    {
+        Busy = true;
+        StopNotifications();
+        ClearNotifications();
+        try
+        {
+            if (notificationTask is not null) await notificationTask.ConfigureAwait(true);
+            connections.SignOut();
+            foreach (RemoteEstate estate in Estates) SetClient(estate, null);
+            Selected = null;
+            Estates.Clear();
+            AccessMessage = string.Empty;
+            ConfirmSignOut = false;
+            Code = Address = string.Empty;
+            DeviceName = "Remote";
+            PairingMessage = "Signed out of this phone. Pair with a new code to establish access. Remote work, outstanding requests and estate history remain on the runtime. Device admissions remain until an administrator revokes them.";
+            Pairing = true;
+        }
+        catch (Exception exception) when (DecisionFailure(exception))
+        {
+            AccessMessage = "Sign-out could not finish. Retry before sharing the phone. Any outstanding work or requests remain on the estate.";
+        }
+        finally { Busy = false; }
+    }
+}

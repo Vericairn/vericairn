@@ -10,7 +10,7 @@ namespace Vericairn.TestSupport;
 /// custody the real store states. It asks nobody for presence, so it proves the routing of signatures, never a prompt; a declined
 /// prompt is simulated by <see cref="Decline"/>, and every signature it makes is counted.
 /// </summary>
-public sealed class PresenceKeyStandIn(string home, string kind = DeviceKeyStores.IosSecureEnclaveKind) : IDeviceKeyStore
+public sealed class PresenceKeyStandIn(string home, string kind = DeviceKeyStores.IosSecureEnclaveKind) : IAppDeviceKeyStore
 {
     private readonly FileKeyStore inner = new(Path.Combine(home, "presence"));
     private int signatures;
@@ -43,6 +43,9 @@ public sealed class PresenceKeyStandIn(string home, string kind = DeviceKeyStore
 
     /// <inheritdoc />
     public void Remove(string deviceId) => inner.Remove(deviceId);
+
+    /// <inheritdoc />
+    public void RemoveAll() => inner.RemoveAll();
 
     /// <inheritdoc />
     public void Promote(string keyId, string deviceId) => inner.Promote(keyId, deviceId);

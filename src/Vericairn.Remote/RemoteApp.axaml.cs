@@ -15,8 +15,30 @@ public partial class RemoteApp : Application
     /// <summary>The phone's connections, which the platform head supplies before the application starts: its storage and key store.</summary>
     public static Func<IRemoteConnections>? Connections { get; set; }
 
+    /// <summary>The phone's native notification surface.</summary>
+    public static IRemoteNotificationPresenter? NotificationPresenter { get; set; }
+
+    private static volatile WeakReference<RemoteViewModel>? activeModel;
+    private static RemoteNotificationTap? pendingNotification;
+
+    /// <summary>Queues a native tap for a checked read by the account that received the alert.</summary>
+    public static void OpenNotification(RemoteNotificationTap tap)
+    {
+        Interlocked.Exchange(ref pendingNotification, tap);
+        if (activeModel is not null) Dispatcher.UIThread.Post(OpenPendingNotification);
+    }
+
+    private static void OpenPendingNotification()
+    {
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null || model.Busy) return;
+        if (Interlocked.Exchange(ref pendingNotification, null) is RemoteNotificationTap tap) model.OpenPhoneNotification(tap);
+    }
+
     /// <summary>The phone's text-size setting as a scale of the default, which the platform head reads before the application starts.</summary>
     public static double TextScale { get; set; } = 1;
+
+    /// <summary>The platform's native announcement when its Avalonia accessibility bridge does not announce live regions.</summary>
+    public static Action<string>? AnnounceSigningStatus { get; set; }
 
     /// <summary>Scales Remote's text sizes, kept within what its layouts were checked at (0.8 to 3 times the default).</summary>
     public static void ApplyTextScale(IResourceDictionary resources, double scale)
@@ -38,9 +60,29 @@ public partial class RemoteApp : Application
         {
             IRemoteConnections connections = (Connections ?? throw new InvalidOperationException("The platform head supplies the phone's connections."))();
             ApplyTextScale(Resources, TextScale);
-            var model = new RemoteViewModel(connections);
-            var view = new RemoteView { DataContext = model };
-            single.MainView = view;
+            var model = new RemoteViewModel(connections, presenter: NotificationPresenter);
+            activeModel = new(model);
+            single.MainView = new RemoteView { DataContext = model };
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
+                    Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy &&
+                    Volatile.Read(ref pendingNotification) is not null)
+                    Dispatcher.UIThread.Post(OpenPendingNotification);
+            };
+
+            // Returning after suspension refreshes access and reconnects a stopped watch.
+            if (TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+            {
+                activatable.Activated += (_, args) =>
+                {
+                    if (args.Kind == ActivationKind.Background)
+                        Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+                };
+            }
+
+            Dispatcher.UIThread.Post(OpenPendingNotification);
             // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
             if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
         }

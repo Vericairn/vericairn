@@ -16,6 +16,11 @@ public static class DeviceRecords
     /// <summary>The method recorded when a paired Android key proves per-use hardware authentication.</summary>
     public const string AndroidKeyAttestation = "android-key-attestation";
 
+    internal const string DevelopmentBuildField = "developmentBuild";
+
+    internal static bool IsDevelopmentBuild(JsonElement body) => body.ValueKind == JsonValueKind.Object
+        && body.TryGetProperty(DevelopmentBuildField, out JsonElement flag) && flag.ValueKind == JsonValueKind.True;
+
     /// <summary>
     /// How every pairing's admission note begins, from 0.9.0. Readers use it only to lower a device's reported presence to
     /// <c>declared</c>, never to raise it.

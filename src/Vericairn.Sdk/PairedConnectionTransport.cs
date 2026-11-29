@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using Vericairn.Protocol;
 
 namespace Vericairn.Sdk;
@@ -55,6 +56,7 @@ internal sealed class PairedConnectionTransport(RuntimeConnection connection, Ti
         }
 
         RelayRoute? candidate;
+        RuntimeConnectionException? clockDiagnostic = null;
         using (var limit = new CancellationTokenSource(directBudget, clock))
         using (var direct = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token))
         {
@@ -72,17 +74,32 @@ internal sealed class PairedConnectionTransport(RuntimeConnection connection, Ti
                 candidate = Route;
                 if (!Usable(candidate, clock.GetUtcNow().ToUnixTimeSeconds()))
                 {
-                    if (IsLocalNetworkProfileRefusal(exception) || exception is RuntimeConnectionException { ProofRateLimited: true }) throw;
+                    if (IsLocalNetworkProfileRefusal(exception)
+                        || exception is RuntimeConnectionException { ProofRateLimited: true } or RuntimeConnectionException { ClockDiagnostic: true }) throw;
 
                     Volatile.Write(ref path, ConnectionPaths.Relayed);
                     throw new IOException("The kept relay ticket is unavailable or expired. Connect directly to renew it.");
                 }
+
+                if (exception is RuntimeConnectionException { ClockDiagnostic: true } diagnostic)
+                    clockDiagnostic = diagnostic;
             }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         Volatile.Write(ref path, ConnectionPaths.Relayed);
-        return await connect(candidate, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await connect(candidate, cancellationToken).ConfigureAwait(false);
+        }
+        catch (RuntimeConnectionException exception) when (clockDiagnostic is not null && !cancellationToken.IsCancellationRequested
+            && exception.State == ConnectionStates.Unavailable)
+        {
+            // An unproven relay answer cannot supersede the diagnostic from the direct connection.
+            Volatile.Write(ref path, ConnectionPaths.Direct);
+            ExceptionDispatchInfo.Throw(clockDiagnostic);
+            throw;
+        }
     }
 
     private static bool IsLocalNetworkProfileRefusal(Exception exception) =>

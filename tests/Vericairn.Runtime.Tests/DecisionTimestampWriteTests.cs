@@ -2,8 +2,11 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 using static Vericairn.Records.Tests.DecisionTimestampHistoryTests;
@@ -46,6 +49,53 @@ public sealed class DecisionTimestampWriteTests
         Assert.True(result.Ok, result.Problem?.Message);
         Assert.Equal(RecordedAt, service.Session.Load().ById[result.Written!.Id].At);
         Assert.DoesNotContain(service.Validate().Findings, f => f.Code == "decision.record-time");
+    }
+
+    [Fact]
+    public void APreparedDecisionCannotBeWrittenAfterTheRuntimeClockMovesBehindItsRecordTime()
+    {
+        using var estate = new TestEstate(3);
+        string person = estate.OperatorId;
+        string device = Ulid.NewUlid(estate.Clock.AddSeconds(1)).Value;
+        var keys = new RecordingCustody(Path.Combine(estate.Root, "desktop-keys"));
+        string publicKey = RecordSigning.EncodePublicKey(keys.Create(device));
+        var signer = new StoreSigner(keys, device);
+        var deviceBody = DeviceRecords.Body(person, "Test desktop", "macos", keys.Kind, publicKey, ["local-network"], 3, "required");
+        RecordEnvelope identity = estate.Add("device", person, deviceBody.ToJsonString(), id: device, signer: signer);
+        RecordEnvelope admission = estate.Add("admission", person,
+            $$"""{"principal":"{{person}}","status":"admitted","note":"Admit the test device."}""", identity.Reference, signer: signer);
+        estate.NameFirstAuthority(admission.Id);
+        var clock = new WorkerClock(RecordTime);
+        using EstateService service = EstateService.Open(estate.Root);
+        service.PreparedClock = clock;
+
+        RecordPrepareResponse preparation;
+        using (service.ForDeviceRequest(device, publicKey, "local-network"))
+            preparation = service.PrepareRecord(new("decision", person, Body(person, RecordedAt)));
+        Assert.True(preparation.Ok, preparation.Problem?.Message);
+        RecordPrepared plan = Assert.IsType<RecordPrepared>(preparation.Prepared);
+        Assert.Equal(RecordedAt, plan.At);
+        string signature = signer.Sign(RecordSigning.Digest(plan.Hash)).Signature;
+        clock.Advance(TimeSpan.FromSeconds(-1));
+
+        WriteOutcome outcome;
+        using (service.ForDeviceRequest(device, publicKey, "local-network"))
+            outcome = service.NewSignedRecord(new(plan.Plan, signature));
+
+        Assert.False(outcome.Ok);
+        Assert.Null(outcome.Written);
+        Assert.Equal("refused", outcome.Problem?.Code);
+        Assert.Contains("clock", outcome.Problem?.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(service.Records("decision"));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        using (service.ForDeviceRequest(device, publicKey, "local-network"))
+            outcome = service.NewSignedRecord(new(plan.Plan, signature));
+
+        Assert.False(outcome.Ok);
+        Assert.Null(outcome.Written);
+        Assert.Contains("No prepared record waits under this plan", outcome.Problem?.Message, StringComparison.Ordinal);
+        Assert.Empty(service.Records("decision"));
     }
 
     [Fact]

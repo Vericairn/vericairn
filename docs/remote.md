@@ -151,6 +151,12 @@ documents changed since the head, the review says so and the answer is decided o
 runtime checks the stated basis again when it prepares the record and when it writes it, so an answer prepared before the
 head moved is refused rather than recorded on a stale basis. The answer pins the exact ask id, hash and answer time.
 
+From 0.9.5 (FIX-186), Remote uses the runtime's clock to date its decisions, answers, acceptances and acts. On a current
+connection, if the phone's clock differs from the runtime's by more than ten minutes, Remote shows the difference and stops
+before signing. Larger clock differences can also make the connection's TLS credential appear too early or expired. If the
+phone can identify a time mismatch, Remote shows an estimate from the available clock and credential information. A refusal
+without usable time information can still show the usual connection or pairing message.
+
 A result or candidate review includes its complete recorded fields, reviews of that exact subject, verification records
 and evidence summaries. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
 the same revision, and its self-attribution follows who authored the subject. An acceptance records your judgment. It does
@@ -189,13 +195,13 @@ stays unanswered. Every ask starts selected; clear any you do not answer this wa
 it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing.
 
 Before the first signature Remote reads the asks again, and the act refuses whole, signing and sending nothing, if any selected
-ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act, with `decidedAt`
-the act's time, signed by the phone's presence key, which asks for Face ID, Touch ID, a fingerprint or the device passcode at
-each signature, as every phone signature does: a phone keeps one presence check per decision. Each decision is prepared by the
-runtime, checked against the request and the ask as shown immediately before the presence key asks and again before its
-signature leaves, and written as its own record; the runtime checks the ask and recommendation again when it writes. A change
-during the act stops it before the next signature: the decisions already written stand as answers of the act, the message says
-how many of how many were written, and an ask once answered is never answered again, so nothing is answered twice. Each decision's
+ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act. Every decision
+in the act has the same `decidedAt`, taken from the runtime's clock. The phone's presence key asks for Face ID, Touch ID, a
+fingerprint or the device passcode at each signature, and a phone keeps one presence check per decision. Each decision is
+prepared by the runtime, checked against the request and the ask as shown immediately before the presence key asks and again
+before its signature leaves, and written as its own record. The runtime checks the ask and recommendation again when it
+writes, so nothing is answered twice. A change during the act stops it before the next signature. The decisions already
+written stand as answers of the act, and the message says how many of how many were written. Each decision's
 `act.count`, and its synthesis, say how many asks the act set out to answer, the ones you chose before its first signature; after a
 stop, fewer decisions name the act than its count, and those that do are the ones written. The act's
 outcome is shown until the app closes; unlike a single decision's draft it is not kept in app storage, and the asks the act
@@ -347,15 +353,35 @@ record for the same person describing custody and presence.
 | Where | Request key | Presence key |
 | --- | --- | --- |
 | iPhone or iPad | `ios-secure-enclave`, presence `none`. The key stays on its device and is available while it is unlocked. | `ios-secure-enclave`, presence `declared`. Remote configures Face ID, Touch ID or the device passcode for every signature. The runtime cannot verify those access controls. |
-| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. The hardware requires an authentication token for each signature. |
+| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. New enrollments require an approved Remote signer and an OS security patch no older than 12 months. An enrollment with the approved development signing key adds `developmentBuild: true`. The hardware requires an authentication token for each signature. |
 | Android 8 to 10 | As above. | None: per-use authentication with the device credential needs Android 11, so the phone signs no decision. |
 | iOS simulator | `file-owner-only`, presence `none`: the simulator has no Secure Enclave, so the key is an owner-only file in the app's storage. | None: an owner-only file cannot require presence, so a simulator build claims none and signs no decision. |
 
 The request key signs requests and connection certificates without prompting. Starting in 0.9.5 (REMOTE-12), the runtime
 verifies Android presence keys during pairing. It validates the certificate chain with Google's pinned attestation root keys
 and certificate status list. It matches the leaf public key and the exchange's fresh challenge, and checks for hardware-backed
-per-use authentication, a locked bootloader and verified boot. It checks the `com.vericairn.remote` package name, requires
-the package's signer digests and checks the OS version and patch dates reported by the platform.
+per-use authentication, a locked bootloader and verified boot. It checks the `com.vericairn.remote` package name and
+the OS version and patch metadata reported by the platform.
+
+From 0.9.5 (FIX-183), every signing certificate in the Android attestation for a new presence key must match one of
+two SHA-256 fingerprints shipped by the runtime.
+
+- Vericairn Remote release certificate, `sha256:e9c29327ae070e48dc78ff5708c8abf51745365cc462e676596c66f4f2a3af9a`
+- Approved Android debug certificate, `sha256:c945e31c969021d7843298af7db187719760a66704431ad387d0344b3a2c2155`
+
+A release changes the allowlist by updating these public certificate fingerprints in `AndroidAttestationApplication.cs`
+and shipping the updated runtime. Use an updated Remote client when enrolling an app signed with the development key so
+the client can sign the device record with `developmentBuild: true`. The signed admission evidence carries the same
+marker. Status, `vericairn devices list` and Remote identify the development signing key on new enrollments.
+
+At enrollment, the OS patch must be at least as recent as the UTC date 12 calendar months before the runtime's
+current date. The attestation reports a month (`YYYYMM`), so the runtime uses the first day of that month.
+`pairing.attestation-signer` identifies an unapproved certificate or a client signed with the development key that does
+not support the marker. `pairing.attestation-patch` reports an older OS patch and names the phone's patch month. Earlier
+verified enrollments keep their status under the existing evidence and revocation checks. The runtime can identify the
+development signing key on those enrollments from the certificate digests in the signed evidence, so the same displays
+can show the marker.
+
 A failed check refuses the pairing. The estate keeps the verification method on the device record and typed evidence,
 including the certificate chain, in the administrator's signed admission. The runtime rechecks that evidence and revocation
 status when it lists devices and before a different device signs a prepared record. If the runtime cannot obtain a fresh

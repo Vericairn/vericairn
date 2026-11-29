@@ -36,7 +36,7 @@ public sealed class RemoteDecisionJourneyTests
         Assert.Contains(journey.Order.ComputedHash, remote.DecisionMaterial, StringComparison.Ordinal);
         const string words = "  Keep the current scope.\nNo publication.  ";
         Ready(remote, words);
-        await remote.SubmitDecisionCommand.ExecuteAsync();
+        await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.Equal("completed", remote.Decision!.State);
         RecordEnvelope answer = Assert.Single(journey.Harness.Estate.Load().Current("decision"));
         Assert.Equal(ask.Id, Assert.Single(answer.Body.GetProperty("answers").EnumerateArray()).GetString());
@@ -48,22 +48,22 @@ public sealed class RemoteDecisionJourneyTests
         Assert.Equal(journey.Head, answer.Body.GetProperty("changeSet").GetProperty("baseCommit").GetString());
         Assert.Equal(journey.Head, answer.Body.GetProperty("changeSet").GetProperty("head").GetString());
         VerifyPhone(answer, remote.Selected.Connection);
-        await remote.SubmitDecisionCommand.ExecuteAsync();
+        await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
 
-        await remote.CloseDecisionCommand.ExecuteAsync();
-        await remote.RefreshCommand.ExecuteAsync();
+        await remote.CloseDecisionCommand.ExecuteWithinJourneyAsync();
+        await remote.RefreshCommand.ExecuteWithinJourneyAsync();
         await journey.Open(result);
         Assert.Contains(journey.Review.ComputedHash, remote.DecisionMaterial, StringComparison.Ordinal);
         Assert.Contains("The exact result was inspected.", remote.DecisionMaterial, StringComparison.Ordinal);
         Ready(remote, "I accept this exact result from its review and evidence summaries.");
-        await remote.SubmitDecisionCommand.ExecuteAsync();
+        await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.Equal("completed", remote.Decision!.State);
         RecordEnvelope accepted = Assert.Single(journey.Harness.Estate.Load().Current("acceptance"));
         Assert.Equal(result.Reference, accepted.Subject);
         Assert.Equal(journey.Review.Id, Assert.Single(accepted.Body.GetProperty("basis").EnumerateArray()).GetString());
         Assert.Equal(journey.Person, accepted.By);
         VerifyPhone(accepted, remote.Selected.Connection);
-        await remote.SubmitDecisionCommand.ExecuteAsync();
+        await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.Single(journey.Harness.Estate.Load().Current("decision"));
         Assert.Single(journey.Harness.Estate.Load().Current("acceptance"));
         LocalNetworkWrite[] writes = LocalNetworkLedger.Read(Path.GetDirectoryName(DaemonHost.EndpointFilePath(journey.Harness.Estate.Root))!)
@@ -84,7 +84,7 @@ public sealed class RemoteDecisionJourneyTests
         RecordEnvelope? changed = null;
         journey.Connections.BeforeReview = () => changed = journey.Harness.Estate.Add("ask", journey.Harness.Estate.BuilderId,
             journey.Ask.Body.GetRawText().Replace("\"open\"", "\"notified\"", StringComparison.Ordinal), journey.Ask.Subject, journey.Ask.Id);
-        await journey.Remote.SubmitDecisionCommand.ExecuteAsync();
+        await journey.Remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.NotNull(changed);
         Assert.Equal("draft", journey.Remote.Decision!.State);
         Assert.Equal(journey.Ask.ComputedHash, journey.Remote.Decision.Original.Subject.Hash);
@@ -101,19 +101,19 @@ public sealed class RemoteDecisionJourneyTests
         await using PhoneJourney journey = await PhoneJourney.StartAsync();
         await journey.Open(journey.Ask);
         journey.Connections.Offline = true;
-        await journey.Remote.RefreshCommand.ExecuteAsync();
+        await journey.Remote.RefreshCommand.ExecuteWithinJourneyAsync();
         journey.Remote.DecisionStatement = "Keep this as a draft until I review again.";
         journey.Remote.MaterialReviewed = true;
-        await journey.Remote.SubmitDecisionCommand.ExecuteAsync();
+        await journey.Remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.Equal(0, journey.Connections.SignedRequests);
         var restarted = new RemoteViewModel(journey.Connections);
         restarted.SelectedDraft = Assert.Single(restarted.DecisionDrafts);
-        await restarted.OpenDraftCommand.ExecuteAsync();
+        await restarted.OpenDraftCommand.ExecuteWithinJourneyAsync();
         Assert.Equal(journey.Remote.DecisionStatement, restarted.DecisionStatement);
         Assert.Equal(journey.Ask.ComputedHash, restarted.Decision!.Original.Subject.Hash);
-        await restarted.SubmitDecisionCommand.ExecuteAsync();
+        await restarted.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         journey.Connections.Offline = false;
-        await restarted.RefreshCommand.ExecuteAsync();
+        await restarted.RefreshCommand.ExecuteWithinJourneyAsync();
         Assert.Equal(ConnectionStates.Current, restarted.ConnectionState);
         Assert.False(restarted.MaterialReviewed);
         Assert.False(restarted.SubmitDecisionCommand.CanExecute(null));
@@ -129,7 +129,7 @@ public sealed class RemoteDecisionJourneyTests
         Ready(journey.Remote, "Accept when the evidence can be inspected.");
         Assert.Contains("desktop", journey.Remote.DecisionEligibility, StringComparison.Ordinal);
         Assert.False(journey.Remote.SubmitDecisionCommand.CanExecute(null));
-        await journey.Remote.SubmitDecisionCommand.ExecuteAsync();
+        await journey.Remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.Equal(0, journey.Connections.SignedRequests);
         Assert.Empty(journey.Harness.Estate.Load().Current("acceptance"));
     }
@@ -197,7 +197,7 @@ public sealed class RemoteDecisionJourneyTests
                 var presence = harness.AndroidPresence();
                 var connections = new JourneyConnections(new(harness.DeviceHome, harness.DeviceKeys, presence));
                 var remote = new RemoteViewModel(connections) { Address = harness.Address, Code = harness.Issue(person).Code };
-                await remote.PairCommand.ExecuteAsync();
+                await remote.PairCommand.ExecuteWithinJourneyAsync();
                 Assert.Equal(ConnectionStates.Current, remote.ConnectionState);
                 Assert.NotNull(remote.Selected!.Connection.PresenceDevice);
                 return new(harness, runtimeKeys, device, person, order, ask, result, review, connections, remote, presence, head);
@@ -213,7 +213,7 @@ public sealed class RemoteDecisionJourneyTests
         internal async Task Open(RecordEnvelope subject)
         {
             Remote.SelectedAttention = Remote.Attention.First(a => a.SubjectId == subject.Id);
-            await Remote.OpenAttentionCommand.ExecuteAsync();
+            await Remote.OpenAttentionCommand.ExecuteWithinJourneyAsync();
             Assert.NotNull(Remote.Decision);
         }
 
