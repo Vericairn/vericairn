@@ -24,7 +24,10 @@ public interface IRemoteConnections
     /// <summary>Checks a connection now: connecting, then current, partial, denied, cached or unavailable, as the SDK observes it.</summary>
     Task<ConnectionStatus> ProbeAsync(RuntimeConnection connection, CancellationToken cancellationToken);
 
-    /// <summary>A client of the connection's runtime over the local network, signed by this phone's device key.</summary>
+    /// <summary>
+    /// Each call creates a new client of the paired runtime over the local network or the relay, signed by this phone's device key.
+    /// Remote owns the returned client and disposes it if it implements <see cref="IDisposable"/>.
+    /// </summary>
     IEstateApi Connect(RuntimeConnection connection);
 
     /// <summary>Restores this connection's last observation from app storage; it always starts cached.</summary>
@@ -56,6 +59,23 @@ public interface IRemoteConnections
 
     /// <summary>Durably retains input or reserves a prepared identity before signing. An attempted identity cannot be replaced or cleared.</summary>
     void SaveDecision(RuntimeConnection connection, RemoteDecisionDraft draft) => throw new NotSupportedException("This connection cannot retain decision drafts and submission identities.");
+
+    /// <summary>Read the original interventions bound to this phone's exact connection.</summary>
+    IReadOnlyList<RemoteInterventionReceipt> LoadInterventions(RuntimeConnection connection) => [];
+
+    /// <summary>Keep an original intervention before sending, and its subsequent observations without replacing its identity.</summary>
+    void SaveIntervention(RuntimeConnection connection, RemoteInterventionReceipt receipt) =>
+        throw new NotSupportedException("This connection cannot retain original interventions.");
+
+    /// <summary>Read unresolved handoff preparations bound to the exact connection.</summary>
+    IReadOnlyList<DesktopHandoffRequest> LoadPendingHandoffs(RuntimeConnection connection) => [];
+
+    /// <summary>Keep the handoff's exact request and draft before sending.</summary>
+    void KeepPendingHandoff(RuntimeConnection connection, DesktopHandoffRequest request) =>
+        throw new NotSupportedException("This connection cannot retain original handoff preparations.");
+
+    /// <summary>Forget a preparation whose outcome was established.</summary>
+    void ForgetPendingHandoff(RuntimeConnection connection, string requestId) { }
 }
 
 /// <summary>

@@ -130,7 +130,8 @@ public sealed partial class EstateService
     private WriteOutcome SignedPolicyWrite(RecordDraft draft, EstateModel model)
     {
         draft = draft with { At = PolicyClock.GetUtcNow() };
-        string? refusal = ResolveSigner(model, draft, out IRecordSigner? signer);
+        string? refusal = ResolveSigner(model, draft, out IRecordSigner? signer, out Problem? presenceRequired);
+        if (presenceRequired is not null) return WriteOutcome.Fail(presenceRequired);
         if (refusal is not null || signer is null) return Refuse(refusal ?? "The acting principal needs an admitted device whose key this runtime holds.");
         return WriteLocked(draft, model, [signer]);
     }

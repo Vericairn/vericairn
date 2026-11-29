@@ -230,7 +230,13 @@ public sealed class RunExposureJourneyTests
 
             string macReview = mac.Write(run, Review(run, resource, range));
             string outsideReview = unlisted.Write(run, Review(run, resource, range));
-            string legacyReview = legacyPhone.Write(run, Review(run, resource, range));
+            NewRecordRequest legacyDraft = Review(run, resource, range);
+            WriteOutcome refused = legacyPhone.Submit(run, legacyDraft);
+            Assert.Null(refused.Written);
+            Assert.Equal("presence-required", refused.Problem?.Code);
+            // Existing records can still carry a legacy phone signature. It cannot cut the exposure.
+            string legacyReview = run.Estate.Add("review", legacyDraft.By, legacyDraft.Body.GetRawText(), resource.Reference,
+                signer: legacyPhone).Id;
             EstateModel model = run.Estate.Load();
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.Contains(origins.Of(model.ById[macReview]), origin => origin.Run?.Id == admitted.Run && origin.Reads);
@@ -984,14 +990,16 @@ public sealed class RunExposureJourneyTests
         public RecordSignature Sign(ReadOnlySpan<byte> digest) =>
             new(RecordSigning.Algorithm, DeviceId, Base64Url.EncodeToString(key.SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
 
-        internal string Write(RunEstate run, NewRecordRequest request)
+        internal string Write(RunEstate run, NewRecordRequest request) => RunEstate.Ok(Submit(run, request)).Id;
+
+        internal WriteOutcome Submit(RunEstate run, NewRecordRequest request)
         {
             using var scope = run.Service.ForDeviceRequest(DeviceId, publicKey);
             RecordPrepareResponse prepared = run.Service.PrepareRecord(request);
             Assert.True(prepared.Ok, prepared.Problem?.Message);
             RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
             string signature = Sign(RecordSigning.Digest(plan.Hash)).Signature;
-            return RunEstate.Ok(run.Service.NewSignedRecord(new SignedRecordRequest(plan.Plan, signature))).Id;
+            return run.Service.NewSignedRecord(new SignedRecordRequest(plan.Plan, signature));
         }
 
         public void Dispose() => key.Dispose();

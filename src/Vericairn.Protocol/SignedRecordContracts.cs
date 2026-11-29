@@ -33,6 +33,7 @@ public sealed record SignedRecordRequest(string Plan, string Signature)
     /// From 0.9.0 (REMOTE-11): the device whose key made the signature. The requesting device when omitted; otherwise another device of
     /// the same principal, admitted now, whose every signature needs its owner's presence, such as a phone's presence device. The record
     /// carries that device's signature; the request is still the requesting device's, which alone may send its plan.
+    /// If preparation named a signing device, it must be the device that made this signature.
     /// </summary>
     public string? Device { get; init; }
 }
