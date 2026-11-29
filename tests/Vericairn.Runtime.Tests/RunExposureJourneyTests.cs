@@ -470,6 +470,32 @@ public sealed class RunExposureJourneyTests
     }
 
     [Fact]
+    public void WindowsCustodyRefusalExplainsThePresenceRequirement()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string dispatcher = UnlistedDispatcher(run);
+        RemoveOperatorKey(run);
+        var previousInventory = MachineDeviceInventory.NativeSource.Value;
+        MachineDeviceInventory.NativeSource.Value = () => WindowsDeviceInventory.Inspect(["Fixture CNG"], _ => (true, []));
+        try
+        {
+            RunResponse started = run.Start("generic", "generic", run.Report("windows-reconciliation"), wallMinutes: 1, by: dispatcher);
+            Assert.True(started.Ok, started.Message);
+            Assert.Equal("observed-success", run.Settled(started.Run).Status);
+
+            RunReconcileResponse preview = run.Service.RunReconcile(new());
+            string pin = Assert.Single(preview.Runs).Settlement;
+            Problem refused = Assert.IsType<Problem>(run.Service.RunReconcile(new(preview.By, [pin])).Problem);
+            Assert.Equal("run.reconcile-device", refused.Code);
+            Assert.Equal("Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. "
+                + "The local command and SDK signing with a locally created presence device require a Mac with the Secure Enclave helper. "
+                + "On Linux and Windows, devices create cannot create a presence device. "
+                + "Batch and individual reconciliation there require REMOTE-13 to pair a verified Android phone. Nothing was written.", refused.Message);
+        }
+        finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
     public void BatchReconciliationChecksPresenceOnceAndRefusesAListedDevice()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
