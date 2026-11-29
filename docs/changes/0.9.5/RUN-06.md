@@ -27,7 +27,7 @@
 >
 > A paired CLI connection can preview with `vericairn run reconcile --settled --connection <id> --check`. A CLI connection's device has declared presence and cannot sign a reconciliation batch. On the runtime's machine, run `vericairn run reconcile --settled` with an admitted device that verifies presence, created there without pairing using `vericairn devices create` after the runs started and unlisted by every open unconfined run. For the SDK, authenticate as a paired request device for the same person and sign with that locally enrolled presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The operator's Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. Reading runs stay open until a batch is signed or the runs are reconciled individually.
 >
-> To reconcile a run individually, confirm the harness exited and revise the operation with an explanation in `reconciliation`. This revision also requires verified presence from a device unlisted by every open unconfined run. An eligible paired presence device can sign the revision through the device-signed API.
+> To reconcile a run individually, confirm that its harness ended and explain how you confirmed it in `reconciliation`. Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an admitted presence device created on the runtime's machine with `vericairn devices create` after the runs started. Every open unconfined run must leave that device unlisted.
 
 ### In "18. Routing, asks and the worker", where exposure receipt recovery is described
 

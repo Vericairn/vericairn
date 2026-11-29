@@ -1186,11 +1186,11 @@ presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. Th
 sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. Reading runs stay open
 until a batch is signed or the runs are reconciled individually.
 
-To reconcile a run outside the batch, confirm that its harness ended, then revise the operation from a verified
-presence device unlisted by every open unconfined run. Explain how you confirmed the end in `reconciliation`.
-Use `records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Keep the original subject and any facts already recorded. An eligible paired presence device can sign this revision
-through the SDK's `DeviceSignedRecords.WriteWithPresenceAsync`.
+To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
+Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
+paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an
+admitted presence device created on the runtime's machine with `vericairn devices create` after the runs started.
+Every open unconfined run must leave that device unlisted.
 
 The three-platform run for RUN-06 scope line 7 remains with the merge queue.
 

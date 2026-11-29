@@ -35,6 +35,23 @@ public sealed partial class ChangeFragmentTests
         Assert.Contains("`docs/changes/<version>/<KEY>.md`", guide, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("docs/software.md", "To reconcile a run outside the batch")]
+    [InlineData("docs/changes/0.9.5/RUN-06.md", "To reconcile a run individually")]
+    public void IndividualReconciliationGuidanceNamesThePairedRequestAndLocalPresenceDevice(string path, string start)
+    {
+        string file = Path.Combine(RepositoryRoot(), path);
+        if (path.StartsWith("docs/changes/", StringComparison.Ordinal) && !File.Exists(file)) return;
+        string text = File.ReadAllText(file).ReplaceLineEndings("\n");
+        string paragraph = Assert.Single(text.Split("\n\n"), part => part.Contains(start, StringComparison.Ordinal));
+
+        Assert.Contains("`DeviceSignedRecords.WriteWithPresenceAsync`", paragraph, StringComparison.Ordinal);
+        Assert.Contains("paired request device for the same person", paragraph, StringComparison.Ordinal);
+        Assert.Contains("after the runs started", paragraph, StringComparison.Ordinal);
+        Assert.DoesNotContain("records new operation", paragraph, StringComparison.Ordinal);
+        Assert.DoesNotContain("eligible paired presence device", paragraph, StringComparison.OrdinalIgnoreCase);
+    }
+
     // Two fixes can hand distinct valid fragments to the owner of the same compatibility notes.
     [Trait("Journey", "J121")]
     [Fact]
