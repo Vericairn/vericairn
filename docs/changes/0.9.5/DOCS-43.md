@@ -2,13 +2,13 @@
 
 ## docs/operator-guide.md
 
-### In "14. Agents through the MCP server", replacing the public-estate push sentence in the CODE-85 placement
+### In "28. Operator records and checked changes", after the paragraph beginning "`changes push`, `open`, `merge` and `observe` require repository-write authority"
 
-> The public-estate push check refuses ranges carrying outside-derived or unverified records.
-> Keep refused records out of the published range. General rendered cuts of individual records
-> are **planned in GOAL-15**.
+> From 0.9.5, the public-estate push check refuses ranges carrying outside-derived or unverified
+> records. Keep refused records out of the published range. General rendered cuts of individual
+> records are **planned in GOAL-15**.
 
-### In "18. Routing, asks and the worker", with the run admission and review procedures
+### In "18. Routing, asks and the worker", after the paragraph beginning "`goal step` takes the first eligible route that can act"
 
 > Before dispatch, use `vericairn goal step <goal> --by <principal> --check` with the intended route and repository options.
 > The check explains the facts behind the run card and gives the basis for a subsequent dispatch. Use
@@ -31,8 +31,9 @@
 > its base's ancestry. The runtime needs a verified-presence signature and local evidence of the exact
 > write outside any applicable reading interval. A synced review without that evidence cannot cut.
 >
-> **Reconcile reading intervals after exit.** A terminal settlement can leave an interval open. If a
-> harness is still running, use `vericairn worker stop <run> --by <principal>` and wait for settlement.
+> **Reconcile reading intervals after exit.** No shipped launcher can close a reading interval
+> automatically at settlement in 0.9.5. If a harness is still running, use
+> `vericairn worker stop <run> --by <principal>` and wait for settlement.
 > Use `vericairn worker settle <run> --by <principal>` if an observed exit still needs a settlement.
 > From the worker's runtime, use `vericairn run reconcile --settled --check` to see the eligible
 > terminal revisions, the author of each exit observation, recorded process liveness, and whether other
@@ -41,8 +42,9 @@
 > Signing the batch requires verified presence.
 >
 > Use the runtime's Mac with the Secure Enclave helper to sign the batch in 0.9.5. Create a device
-> there without pairing after the runs started and have it admitted. The signing device must be
-> unlisted by every open unconfined run.
+> there without pairing after the runs started and have it admitted. A `run.reconcile-device`
+> refusal means the signer does not qualify. Use the person's admitted device with verified
+> presence, unlisted by every open unconfined run.
 >
 > ```sh
 > vericairn devices create --principal <person> --name "Run reconciliation" --custody secure-enclave --presence
@@ -116,7 +118,7 @@
 
 ## docs/limitations-and-platforms.md
 
-### With launcher confinement and outward effects
+### In "Worker launchers, limits and custody", after the paragraph beginning "From 0.9.4 (RUN-04), retrieval is an interim admission"
 
 > All shipped launchers remain unconfined for admission in 0.9.5. Ordinary qualification can record
 > channel diagnostics, and requiring confinement refuses. OPS-25 covers live diagnostic observations.
@@ -127,8 +129,10 @@
 
 ## docs/api-compatibility-0.9.5.md
 
-### With additive record fields
+### After the title "API compatibility in 0.9.5", as a new section
 
+> ## Holds, reads and sends record additions (DOCS-43)
+>
 > Format 3 adds signed worker installation labels, run reconciliation, instruction reviews, read
 > observations, bound write evidence and typed flow inputs. An outward-effect intent can carry an
 > exposure stop and an exact operator request can name it. General stop producers and cutting reviews

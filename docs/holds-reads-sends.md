@@ -25,8 +25,9 @@ clone, other clones, private state and harness sign-ins. The worker counts outsi
 records on disk for that run. It also checks retained public-web originals and outside-derived progress claims
 within unconfined reach. A workspace in the estate repository counts its outside-derived records even with
 confined reads or brief MCP reach. A sparse checkout leaves Git objects in reach. The worker starts each
-launch from its branch's committed head in an isolated checkout and runs the configured setup again. Preserve earlier uncommitted work before restarting. Estate-source folder
-snapshots and separate operating-system identities for reading runs are **planned**.
+launch from its branch's committed head in an isolated checkout and runs the configured setup again. Preserve
+earlier uncommitted work before restarting. Estate-source folder snapshots and separate operating-system
+identities for reading runs are **planned**.
 
 An unconfined reading run stays open from intent until a person reconciles it, even after worker settlement.
 Its intent lists device identities from the machine's inventory, including people's keys and keys of other estates.
@@ -149,15 +150,17 @@ from configuration, goal and assignment. Combining `edit` with `retrieval` yield
 Create a dedicated agent device with `devices create --purpose run` using the embedded or local-socket profile,
 then admit it separately. The worker associates its owner-only MCP ticket with the run, principal and device.
 The local bridge authenticates with the `Vericairn-Run-Mcp` header. Its health response identifies the verified
-`boundRun`. Supplying only a run id leaves an ordinary session. The binding stops serving at exit or settlement. A bound server cannot subscribe to resources or use
-operator-only tools. Settlement and reconciliation remove the ticket after the terminal write. A same-user process with read access
-to the ticket can present it.
+`boundRun`. Supplying only a run id leaves an ordinary session. The binding stops serving at exit or settlement.
+A bound server cannot subscribe to resources or use operator-only tools. An invalid or ended binding gives
+`mcp.binding`. An operation outside the run's brief reach gives `mcp.record-reach`. Settlement and reconciliation
+remove the ticket after the terminal write. A same-user process with read access to the ticket can present it.
 
 The runtime attributes bound writes only when the named principal and signing device match. Terminal settlements,
 including cancellations, carry a capped exact write list and a count when observed. A damaged or unreadable
 write log reports `writtenObserved.complete: false`. Outside and private reads show up as `outside-read` and
-`private-read` signals. An estate-reach run without a binding uses ordinary agent signing, whose writes have unknown session
-exposure. Requiring a run device for estate reach and unattended device issuance and admission are **planned**.
+`private-read` signals. An estate-reach run without a binding uses ordinary agent signing, whose writes have
+unknown session exposure. Requiring a run device for estate reach and unattended device issuance and admission
+are **planned**.
 
 A triager assignment or a step pinning a conversation observation is narrowed to triage where the routing records
 identify it. Its built launch gate requires a public workspace, a bound run device, read-only tools and no
@@ -203,21 +206,21 @@ satisfy an earlier pin.
 
 A reviewed hand-off in 0.9.5 covers a repository range or passes a declared typed projection. Reviewed
 instruction files have their own exact-byte gate. For commit coverage, a cut is a passing review of the exact
-repository revision and canonical rendering, signed by a person with an admitted device that verifies presence. The runtime that uses the cut keeps a local write receipt
-for the exact signed record. Exact record references and local write order can show that the review fell outside
-a reading run's open interval. The receipt works with the embedded runtime and outlives the event journal.
+repository revision and canonical rendering, signed by a person with an admitted device that verifies presence.
+The runtime that uses the cut keeps a local write receipt for the exact signed record. Exact record references
+and local write order can show that the review fell outside a reading run's open interval. The receipt works with the embedded runtime and outlives the event journal.
 Imported reviews without local write evidence, agent reviews and reviews signed with unattended keys cannot cut.
 Changing the reviewed bytes or range requires a new review. A damaged receipt clock blocks all estate record
-writes. Stop writers and follow the [receipt-clock repair procedure](software.md#coding-agents-the-worker-and-its-launchers)
-before retrying. The refusal identifies the attempted record.
+writes. The refusal identifies the attempted record. Stop writers and follow the receipt-clock repair
+procedure before retrying. [Worker and launcher guide](software.md#coding-agents-the-worker-and-its-launchers)
 
 A reading interval closes automatically only when the pinned qualification verifies blocked machine key custody
 and the intent establishes that local signing is out of reach. Local signing is blocked when the qualification
 blocks sockets and the CLI, or the admission facts from that qualification show same-user file reach absent
 under the admitted tools. The runtime also needs the worker's local receipt of the observed exit for that intent.
 The terminal revision must use the same authentic supervising device signatures as the intent. Those devices
-must be unlisted and distinct from the run device. A terminal revision alone leaves an unconfined reading
-interval open.
+must be unlisted and distinct from the run device. No shipped launcher can satisfy these conditions in 0.9.5.
+Reconcile the reading interval after settlement.
 
 A legacy run recorded before 0.9.5 can lack an exposure record and a device inventory. While it is
 unreconciled, any signing device can fall within its possible read interval, so a later instruction review
@@ -241,14 +244,16 @@ vericairn run reconcile --settled --connection <connection-id> --check
 
 The first command previews locally. A paired CLI connection can preview remotely. The runtime checks that the
 recorded processes and process boundary are gone on the worker's machine and accepts an eligible settlement
-regardless of its author. It compares process identities and recorded start times. In older state without start times it uses the
-process ID and a launch-time window to check for reuse. A process that escaped tracking is outside the check,
+regardless of its author. It compares process identities and recorded start times. In older state without start
+times it uses the process ID and a launch-time window to check for reuse. A process that escaped tracking is outside the check,
 and a hostile same-user process can change the worker's `state.json`. A run without sufficient recorded
 liveness evidence stays open.
 
 In 0.9.5, sign on the runtime's Mac with the Secure Enclave helper. Create the person's presence-required
 device there without pairing, after the runs started, and have it admitted. Confirm that every open
-unconfined reading run leaves that device unlisted, then sign the batch over the local socket.
+unconfined reading run leaves that device unlisted, then sign the batch over the local socket. If signing
+returns `run.reconcile-device`, check that the person's signing device has verified presence, is admitted
+and is unlisted by every open unconfined run.
 
 ```sh
 vericairn devices create --principal <person-id> --name "Run reconciliation" --custody secure-enclave --presence
@@ -280,9 +285,9 @@ On Linux and Windows, `devices create` cannot create a verified-presence device.
 ### Establish one baseline
 
 A baseline accepts a repository's history through the exact head observed at registration or at the release upgrade
-that introduces exposure admission. Use the repository's current resource id and a clone registered on the runtime's machine. Adopted
-repository history reads until covered, just as other uncovered history does. A setup plan and an agent review
-supply no baseline.
+that introduces exposure admission. Use the repository's current resource id and a clone registered on the
+runtime's machine. Adopted repository history reads until covered, just as other uncovered history does.
+A setup plan and an agent review supply no baseline.
 
 ```sh
 vericairn --json sources render-review <resource-id> --head <head-commit>

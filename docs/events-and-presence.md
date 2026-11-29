@@ -334,7 +334,7 @@ reports an error; it names the finding, which `vericairn estate check` lists.
 
 A live session's own holds, reads and sends are unknown, so the session route never takes a step
 whose exposure reads. In 0.9.4 the check uses the authors and types of the step's reachable records.
-From 0.9.5, it also checks their recorded origins and any cutting review the runtime recognizes.
+From 0.9.5, the runtime bases the check on recorded origins and any cutting review it recognizes.
 An outside original, an outside-derived record or an unresolved input can hold that route. The
 candidate's reasons in `goal next` identify the records. Give the step to a person or use a launched run
 whose admission allows those inputs.

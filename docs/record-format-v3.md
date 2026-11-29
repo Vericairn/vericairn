@@ -681,7 +681,8 @@ A reading interval can close at worker settlement only with the local evidence o
 authentic terminal revision bearing the intent's supervising signatures. Listed devices and the run device
 cannot supply that settlement proof. The pinned confinement must verify blocked key custody and either
 blocked local sockets and CLI or absent same-user file reach attributed to that qualification.
-Revocation can reopen the interval from intent and restore the machine inventory.
+No shipped launcher can qualify for automatic closure in 0.9.5. Revocation can reopen the interval
+from intent and restore the machine inventory.
 
 For an unconfined reading interval, an admitted person's verified-presence device must be unlisted by
 every open unconfined reading run. Before preparing or signing a batch, the runtime checks that the

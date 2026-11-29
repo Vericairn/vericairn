@@ -602,7 +602,7 @@ roster names who fills the role, and its sponsor's activation grants its budget 
 | Role | Triggers | Outputs | The authority each effect needs |
 | --- | --- | --- | --- |
 | `vericairn.estate/duty-carrier` | `duty`, `request` | A result naming the duty occurrences it discharges, with their evidence; operator requests | The duty's own scope; a reserved action is never carried through a duty and becomes an operator request |
-| `vericairn.software/researcher` | `schedule`, `event` (such as a release published), `request` | Possibilities citing their sources, with a draft work order where work is proposed; asks | None to read the estate; public retrieval only where the brief permits it, with no credential, refused in a private estate; anything outward a publication request |
+| `vericairn.software/researcher` | `schedule`, `event` (such as a release published), `request` | Possibilities citing their sources, with a draft work order where work is proposed; asks | None to read the estate. Shipped launchers refuse retrieval in 0.9.5. Outward drafts require a publication request. |
 | `vericairn.software/bug-hunter` | `schedule`, `event` (such as a change integrated into main), `request` | Possibilities with their reproductions and a draft fix work order | Commits on the occurrence's own branch only; no push to a protected branch, pull request or merge |
 
 Each role's brief states its fingerprint rule, so a repeat of an open or declined finding has its fingerprint, and its caps: at
