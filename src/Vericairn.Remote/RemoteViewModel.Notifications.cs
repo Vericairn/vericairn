@@ -356,7 +356,7 @@ public sealed partial class RemoteViewModel
 
                     ReportDelivery(deliveryUnavailable
                         ? ("The runtime cannot judge notification delivery. Breakthrough notices can still arrive. " + backlogMessage).TrimEnd()
-                        : string.IsNullOrEmpty(backlogMessage) ? "Following local-network notifications." : backlogMessage);
+                        : string.IsNullOrEmpty(backlogMessage) ? FollowingNotifications(item.NotificationPath) : backlogMessage);
                     if (item.Reset)
                     {
                         ReportDelivery("Notification history could not be resumed. Reading current attention.");
@@ -711,6 +711,13 @@ public sealed partial class RemoteViewModel
             or HttpStatusCode.Forbidden or HttpStatusCode.NotFound } => false,
         HttpRequestException or IOException or ClientTimeoutException => true,
         _ => false,
+    };
+
+    private static string FollowingNotifications(string? path) => path switch
+    {
+        "local-network" => "Following notifications over the local network.",
+        "relay" => "Following notifications over the relay.",
+        _ => "Following notifications.",
     };
 
     private void SuspendNotifications()

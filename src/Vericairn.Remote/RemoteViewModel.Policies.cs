@@ -100,6 +100,7 @@ public sealed partial class RemoteViewModel
                 estate.Current = false;
                 if (Selected == estate)
                 {
+                    SuspendNotifications();
                     Show(estate);
                     ShowNode(estate, connection.State, connection.Message);
                     if (epoch == policyEpoch)
@@ -153,6 +154,7 @@ public sealed partial class RemoteViewModel
             estate.Current = false;
             if (Selected == estate)
             {
+                if (estate.Client is null) SuspendNotifications();
                 Show(estate);
                 if (epoch == policyEpoch)
                     PolicyMessage = "Current policy, authority or handoff material is unavailable. Retained context is cached. Nothing was approved, written or queued.";

@@ -325,7 +325,9 @@ public sealed class EventStreamTests
         string? cursor = phone.AttentionGet(paired.Principal).EventsCursor;
         Assert.NotNull(cursor);
         await using var follower = new EventFollower(token => phone.WatchRemoteNotificationsAsync(cursor, paired.Principal, ["failed-check"], token));
-        Assert.Null((await follower.NextAsync()).Event);
+        EventStreamItem opening = await follower.NextAsync();
+        Assert.Null(opening.Event);
+        Assert.Equal("local-network", opening.NotificationPath);
         string failedCheck = AttentionApiTests.SeedFailure(harness.Estate);
         EventEnvelope delivered = await follower.NextEventAsync();
         Assert.Equal((paired.Principal, "failed-check", failedCheck), (delivered.To, delivered.Category, delivered.Subject.Id));

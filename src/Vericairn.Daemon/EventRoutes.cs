@@ -287,7 +287,11 @@ internal static class EventRoutes
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = EventVocabulary.StreamMediaType + "; charset=utf-8";
         response.Headers.CacheControl = "no-cache, no-store";
-        if (remote is not null) response.Headers["Vericairn-Event-Delivery"] = "remote";
+        if (remote is not null)
+        {
+            response.Headers["Vericairn-Event-Delivery"] = "remote";
+            response.Headers[EventVocabulary.RemotePathHeader] = remote.NetworkProfile;
+        }
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
         using var limit = signed ? new CancellationTokenSource(SignedStreamLimit, host.Time) : new CancellationTokenSource();
         using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, host.Stopping, limit.Token);
