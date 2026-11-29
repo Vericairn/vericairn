@@ -16,7 +16,8 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     [Theory]
     [InlineData(ConnectionStates.Unavailable)]
     [InlineData(ConnectionStates.Denied)]
-    public async Task AnUnusablePolicyReadPausesNotificationsUntilARefreshSucceeds(string state)
+    [InlineData(ConnectionStates.Current)]
+    public async Task AnUnusablePolicyReadPausesNotificationsUntilARefreshSucceeds(string probeState)
     {
         using var policy = new PolicyFixture();
         var seed = new RemotePolicySeed(policy);
@@ -47,7 +48,10 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 Assert.Equal("before", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
                 model.SelectedNotification = Assert.Single(model.Notifications);
 
-                connections.Checks.Enqueue((state, "Current access is unavailable."));
+                if (probeState == ConnectionStates.Current)
+                    connections.ConnectOverride = () => throw new InvalidOperationException("The device key is missing.");
+                else
+                    connections.Checks.Enqueue((probeState, "Current access is unavailable."));
                 model.SelectedAttention = Assert.Single(model.Attention, item => item.Notice?.Policy?.Finding.Policy.Id == seed.Due.Id);
                 await model.OpenAttentionCommand.ExecuteAsync();
 
@@ -59,6 +63,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 Assert.Null(model.SelectedNotification);
                 Assert.Null(presenter.Latest);
 
+                connections.ConnectOverride = null;
                 await model.RefreshCommand.ExecuteAsync();
                 CancellationToken currentWatch = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
                 Assert.False(currentWatch.IsCancellationRequested);
