@@ -37,7 +37,7 @@ public class PresenceDeviceSigningTests
         {
             RecordPrepared plan = (await client.PrepareRecordAsync(Request(person, "PRESENCE-UNATTENDED"), token)).Prepared!;
             WriteOutcome unattended = await client.NewSignedRecordAsync(new SignedRecordRequest(plan.Plan, Sign(harness.DeviceKeys, laptop.Device, plan.Hash)) { Device = laptop.Device }, token);
-            Assert.Equal("refused", unattended.Problem?.Code);
+            Assert.Equal("presence-required", unattended.Problem?.Code);
             Assert.Contains("presence", unattended.Problem!.Message, StringComparison.Ordinal);
             WriteOutcome spent = await client.NewSignedRecordAsync(new SignedRecordRequest(plan.Plan, Sign(presence, phone.PresenceDevice!, plan.Hash)) { Device = phone.PresenceDevice }, token);
             Assert.Contains("No prepared record waits", spent.Problem!.Message, StringComparison.Ordinal);

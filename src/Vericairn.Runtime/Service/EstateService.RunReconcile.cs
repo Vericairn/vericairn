@@ -59,7 +59,7 @@ public sealed partial class EstateService
                     return reply with { Problem = new("refused", "Only the authenticated request device can prepare a reconciliation for its presence device.", []) };
                 string? identity = ReconciliationDevice(model, origins, by!, presenceDevice);
                 if (identity is null) return reply with { Problem = ReconciliationDeviceProblem() };
-                (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, requester.Device, draft, now, identity);
+                (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, requester.Device, draft, now, identity, batchReconciliation: true);
                 return reply with { Problem = problem, Prepared = prepared };
             }
 
@@ -131,10 +131,10 @@ public sealed partial class EstateService
 
     private string? ReconciliationDevice(EstateModel model, ExposureOrigins origins, string by, string id)
     {
-        if (Standing(model, id) is not { Admission: "admitted" } standing || standing.Principal != by
+        if (Standing(model, id) is not { } standing || !IsVerifiedPresenceSigner(model, standing.Identity, by)
             || origins.ListedByOpenUnconfinedRun(standing.Identity)) return null;
         RecordEnvelope device = model.Latest(model.ById[standing.Identity]);
-        return EstateModel.BodyString(device, "purpose") != "run" && ReportedPresence(model, device) == "required"
+        return EstateModel.BodyString(device, "purpose") != "run"
             && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(device, "custody") ?? "") ? standing.Identity : null;
     }
 

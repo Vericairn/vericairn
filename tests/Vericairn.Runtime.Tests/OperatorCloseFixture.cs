@@ -4,7 +4,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 
@@ -21,14 +24,27 @@ public sealed class OperatorCloseFixture : IDisposable
     public EstateService Api { get; }
     public string? Device { get; }
 
-    public OperatorCloseFixture(bool device = true)
+    public OperatorCloseFixture(bool device = true, bool verifiedPresence = false)
     {
         Api = EstateService.Open(Estate.Root);
         if (device)
         {
-            WriteOutcome created = Api.DeviceCreate(new(Estate.OperatorId, "Operator test device", "file"));
-            Assert.True(created.Ok, created.Problem?.Message);
-            Device = created.Written!.Id;
+            if (verifiedPresence)
+            {
+                // The fixture records desktop custody and uses a scratch file key for the helper stand-in.
+                var keys = new FileKeyStore(VericairnHome.Path());
+                Device = Ulid.NewUlid().Value;
+                string key = RecordSigning.EncodePublicKey(keys.Create(Device));
+                JsonObject body = DeviceRecords.Body(Estate.OperatorId, "Operator test presence device", "macos",
+                    SecureEnclaveCustody.Kind, key, ["embedded"], Estate.RecordFormat, "required");
+                Estate.Add("device", Estate.OperatorId, body.ToJsonString(), id: Device, signer: new StoreSigner(keys, Device));
+            }
+            else
+            {
+                WriteOutcome created = Api.DeviceCreate(new(Estate.OperatorId, "Operator test device", "file"));
+                Assert.True(created.Ok, created.Problem?.Message);
+                Device = created.Written!.Id;
+            }
             WriteOutcome admitted = Api.DeviceAdmit(new(Device, Estate.OperatorId, "Admit the test operator's device."));
             Assert.True(admitted.Ok, admitted.Problem?.Message);
         }

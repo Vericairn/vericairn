@@ -60,7 +60,10 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (Check(model) is Problem refused) return new(null, [], refused);
             if (selection.Length == 0) return new(null, []);
-            string? refusal = ResolveSigner(model, new RecordDraft("decision", request.By, default), out IRecordSigner? signer);
+            var judgment = new RecordDraft("decision", request.By, default);
+            string? refusal = ResolveSigner(model, judgment, out IRecordSigner? signer, out Problem? presenceRequired);
+            if (presenceRequired is not null)
+                return new(null, [], presenceRequired);
             if (refusal is not null || signer is null)
                 return AnswerRefused("The operator needs their own admitted signing device on this machine. No unsigned decision is allowed.");
 

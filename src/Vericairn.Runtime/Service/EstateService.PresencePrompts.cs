@@ -57,12 +57,11 @@ public sealed partial class EstateService
     }
 
     /// <summary>Whether the device this machine signs a principal's records with asks for its owner's presence at each signature.</summary>
-    private bool SignsWithPresence(EstateModel model, string by)
-    {
-        using JsonDocument probe = JsonDocument.Parse("{}");
-        var draft = new RecordDraft("operation", by, probe.RootElement);
-        return ResolveSigner(model, draft, out IRecordSigner? signer) is null && signer is not null && NeedsPresence(signer, draft, model);
-    }
+    private bool SignsWithPresence(EstateModel model, string by) =>
+        SignsWithPresence(model, new RecordDraft("operation", by, default));
+
+    private bool SignsWithPresence(EstateModel model, RecordDraft draft) =>
+        ResolveSigner(model, draft, out IRecordSigner? signer) is null && signer is not null && NeedsPresence(signer, draft, model);
 
     /// <summary>
     /// The signatures a single write asks presence for, in the order they are made: the record by each of its signers that needs it,

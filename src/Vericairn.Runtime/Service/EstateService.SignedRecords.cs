@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Concurrent;
-using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -51,7 +50,15 @@ public sealed partial class EstateService
 
             var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, now, Ulid.NewUlid(now).Value,
                 Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current));
-            (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device, draft, now);
+            DeviceStanding? signer = PreparedSigner(model, standing, request.SigningDevice);
+            if (signer is null) return new(false, Problem: ForeignPreparedSigner(request.SigningDevice!, device.Device));
+            if (standing.Identity != signer.Identity &&
+                (RecordPresenceRefusal(model, draft, signer.Identity) ?? VerifiedPresenceRefusal(model, signer.Identity, draft.By)) is { } presence)
+                return new(false, Problem: presence);
+            if (InterventionRefusal(model, draft) is { } intervention) return new(false, Problem: intervention);
+            string? signingDevice = string.IsNullOrEmpty(request.SigningDevice) ? null : signer.Identity;
+            (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device, draft, now, signingDevice,
+                allowLegacyAlternate: request.SigningDevice is null);
             return prepared is null ? new(false, Problem: problem) : new(true, prepared);
         }
     }
@@ -73,42 +80,75 @@ public sealed partial class EstateService
 
         lock (gate)
         {
-            EstateModel model = session.Load();
-            string signer = string.IsNullOrEmpty(request.Device) ? device.Device : request.Device;
-            string key = device.PublicKey;
-            if (!string.Equals(signer, device.Device, StringComparison.Ordinal))
-            {
-                // Another device signs only when it is its principal's, admitted now, and each of its signatures needs its owner's
-                // presence: a phone's presence key, never a second unattended key standing in for the requesting one.
-                if (Standing(model, device.Device) is not DeviceStanding requester || Standing(model, signer) is not DeviceStanding signing
-                    || signing.Admission != "admitted" || !string.Equals(signing.Principal, requester.Principal, StringComparison.Ordinal))
-                    return WriteOutcome.Fail(new Problem("denied", $"Device {signer} is not an admitted device of device {device.Device}'s principal, so it cannot sign this plan.", []));
-                if (ReportedPresence(model, model.Latest(model.ById[signing.Identity])) != "required")
-                    return Refuse($"Device {signer} has no verified per-signature presence requirement, so it cannot sign a plan another device prepared.");
-                // The record's signature names the device's identity, whichever of its record ids the request gave.
-                signer = signing.Identity;
-                key = signing.PublicKey;
-            }
-
-            if (string.IsNullOrEmpty(request.Signature) || !RecordSigning.Verify(key, RecordSigning.Digest(plan.Hash), request.Signature))
-                return Refuse($"The signature does not verify with device {signer}'s key over the prepared record; nothing was written.");
-
-            if (plan.ReconciliationDevice is string presenceDevice)
-            {
-                if (!string.Equals(signer, presenceDevice, StringComparison.Ordinal))
-                    return WriteOutcome.Fail(ReconciliationDeviceProblem());
-                return StoreReconciliationLocked(plan.Draft, new PresignedSigner(signer, plan.Hash, request.Signature));
-            }
-
-            // The basis a decision states is observed again: the repository may have moved while the person reviewed and signed.
-            if (DecisionBasisRefusal(plan.Draft) is string basis) return Refuse(basis + " Nothing was written.");
-
-            // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
-            return WriteLocked(plan.Draft, model, [new PresignedSigner(signer, plan.Hash, request.Signature)]);
+            // Hold the working-tree writer lock through the last live pin check, write and stop publication. Another runtime
+            // sharing this tree may have advanced the goal or run while this service waited to write.
+            return IsReviewedIntervention(plan.Draft)
+                ? UnderWriteLock(() => WritePreparedLocked(request, device, plan), WriteOutcome.Fail)
+                : WritePreparedLocked(request, device, plan);
         }
     }
 
+    private WriteOutcome WritePreparedLocked(SignedRecordRequest request, RequestDeviceScope device, PreparedRecord plan)
+    {
+        EstateModel model = session.Load();
+        if (RequestDeviceRefusal(model) is { } denied) return WriteOutcome.Fail(denied);
+        DeviceStanding requester = Standing(model, device.Device)!;
+        DeviceStanding? signer = PreparedSigner(model, requester, request.Device);
+        if (signer is null) return WriteOutcome.Fail(ForeignPreparedSigner(request.Device!, device.Device));
+        if (plan.BatchReconciliation && (plan.SigningDevice != signer.Identity || !IsVerifiedPresenceSigner(model, signer.Identity, plan.Draft.By)))
+            return WriteOutcome.Fail(ReconciliationDeviceProblem());
+
+        Problem? presence = RecordPresenceRefusal(model, plan.Draft, signer.Identity)
+            ?? (requester.Identity == signer.Identity ? null : VerifiedPresenceRefusal(model, signer.Identity, plan.Draft.By));
+        if (presence is not null)
+            return WriteOutcome.Fail(presence);
+        if (PlannedSignerRefusal(plan, signer.Identity) is { } mismatch)
+            return WriteOutcome.Fail(mismatch);
+
+        if (string.IsNullOrEmpty(request.Signature) || !RecordSigning.Verify(signer.PublicKey, RecordSigning.Digest(plan.Hash), request.Signature))
+            return Refuse($"The signature does not verify with device {signer.Identity}'s key over the prepared record; nothing was written.");
+
+        var signed = new PresignedSigner(signer.Identity, plan.Hash, request.Signature);
+        if (plan.BatchReconciliation) return StoreReconciliationLocked(plan.Draft, signed);
+
+        // The basis a decision states is observed again: the repository may have moved while the person reviewed and signed.
+        if (DecisionBasisRefusal(plan.Draft) is string basis) return Refuse(basis + " Nothing was written.");
+
+        if (InterventionRefusal(model, plan.Draft) is { } intervention)
+            return WriteOutcome.Fail(intervention);
+
+        // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
+        WriteOutcome written = WriteLocked(plan.Draft, model, [signed]);
+        if (!written.Ok || ReadStopRecord(plan.Draft) is not { } stop) return written;
+
+        // Publishing uses the same stop path, without waiting under this gate or asking a runtime-side signer to settle a run.
+        RunStopResponse published = runDispatch.RunStop(stop.Run, stop.Request, waitForObservation: false);
+        if (!published.Ok)
+            return written with { Problem = new("reconcile-required", "The signed request was recorded, but its stop could not be confirmed. " + published.Message, []) };
+        if (published.Stop?.Reason != stop.Request.Reason)
+            return written with { Problem = new("reconcile-required", "Another request already holds the run's stop. Inspect the run's current stop.", []) };
+        return written;
+    }
+
+    private static DeviceStanding? PreparedSigner(EstateModel model, DeviceStanding requester, string? named) =>
+        string.IsNullOrEmpty(named) ? requester
+            : Standing(model, named) is { Admission: "admitted" } signer && signer.Principal == requester.Principal ? signer : null;
+
+    private bool HasVerifiedAlternateSigner(EstateModel model, string requester, string principal) =>
+        GoalRules.IsPerson(model, principal) && model.Current("device")
+            .Where(device => EstateModel.BodyString(device, "principal") == principal)
+            .Select(device => model.Chain(device)[0])
+            .Any(identity => identity != requester && IsVerifiedPresenceSigner(model, identity, principal));
+
+    private static Problem ForeignPreparedSigner(string signer, string requester) =>
+        new("denied", $"Device {signer} is not an admitted device of device {requester}'s principal, so it cannot sign this plan.", []);
+
+    private static Problem? PlannedSignerRefusal(PreparedRecord plan, string signer) =>
+        plan.SigningDevice is string planned && planned != signer
+            ? new("denied", $"Device {signer} cannot sign a plan prepared for device {planned}. Prepare it again for the intended signer.", [])
+            : null;
+
     private static RecordPrepareResponse Unprepared(string code, string message) => new(false, Problem: new Problem(code, message, []));
 
-    private sealed record PreparedRecord(string Device, RecordDraft Draft, string Hash, DateTimeOffset ExpiresAt, string? ReconciliationDevice);
+    private sealed record PreparedRecord(string Device, RecordDraft Draft, string Hash, DateTimeOffset ExpiresAt, string? SigningDevice, bool BatchReconciliation);
 }
