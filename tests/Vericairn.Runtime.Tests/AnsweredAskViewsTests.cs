@@ -15,6 +15,50 @@ namespace Vericairn.Runtime.Tests;
 [Collection("home")]
 public sealed class AnsweredAskViewsTests
 {
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("withdrawn")]
+    public void AClosedAskStillChangesOnTheJournalWithoutRequestingADecision(string state)
+    {
+        using var fixture = new AnsweredAskFixture();
+        fixture.Service.EnableEvents(fixture.Estate.Root);
+        string principal = fixture.Estate.OperatorId;
+        var (subscription, problem) = fixture.Service.OpenEvents(null, new EventFilter(Kinds: ["ask"]), principal);
+        Assert.Null(problem);
+        Assert.NotNull(subscription);
+        using IDisposable listening = subscription.Listen();
+        var (decisions, filterProblem) = fixture.Service.OpenEvents(null,
+            new EventFilter(Kinds: ["ask"], Categories: ["decision-needed"]), principal);
+        Assert.Null(filterProblem);
+        Assert.NotNull(decisions);
+        using IDisposable listeningForDecisions = decisions.Listen();
+
+        JsonObject body = JsonNode.Parse(fixture.Notified.Body.GetRawText())!.AsObject();
+        RecordEnvelope waiting = fixture.Estate.Add("ask", fixture.Notified.By, body.ToJsonString(), supersedes: fixture.Notified.Id);
+        fixture.Service.DeriveEvents();
+        EventEnvelope held = Assert.Single(subscription.Read().Events);
+        Assert.Equal("decision-needed", held.Category);
+        Assert.Equal(held.Key, Assert.Single(decisions.Read().Events).Key);
+        Assert.True(fixture.Service.RemoteNotificationReadable(held, principal));
+
+        if (state == "answered")
+            fixture.Decide(true);
+        else
+        {
+            body["state"] = "withdrawn";
+            fixture.Estate.Add("ask", waiting.By, body.ToJsonString(), supersedes: waiting.Id);
+        }
+
+        Assert.Equal(state, Asks.State(fixture.Estate.Load(), fixture.Original).State);
+        fixture.Service.DeriveEvents();
+        Assert.Empty(decisions.Read().Events);
+        EventEnvelope change = Assert.Single(subscription.Read().Events);
+        Assert.Equal(("ask", "changed", principal), (change.Kind, change.Change, change.To));
+        Assert.Null(change.Category);
+        Assert.False(fixture.Service.RemoteNotificationReadable(held, principal));
+        Assert.NotNull(fixture.Service.EventGet(held.Key, principal));
+    }
+
     [Fact]
     public void CurrentDecisionAnswersReachEveryRuntimeAndMcpQueueWithoutAnAskRevision()
     {

@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Jason Furr
 
 using Android.App;
+using Android.Content;
+using Android.OS;
 using Android.Content.PM;
 using Android.Runtime;
 using Avalonia;
 using Avalonia.Android;
 
 [assembly: UsesPermission(Android.Manifest.Permission.Internet)]
+[assembly: UsesPermission(Android.Manifest.Permission.PostNotifications)]
 // The presence key's prompt: a strong biometric or the device credential before each signature.
 [assembly: UsesPermission(Android.Manifest.Permission.UseBiometric)]
 
@@ -30,6 +33,7 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
+        RemoteApp.NotificationPresenter = new AndroidNotifications();
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), new AndroidKeystoreDeviceKeyStore(), PresenceKeys());
         // The system font size setting, as a scale of the default.
         RemoteApp.TextScale = global::Android.App.Application.Context.Resources?.Configuration?.FontScale ?? 1;
@@ -52,4 +56,26 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public sealed class RemoteActivity : AvaloniaMainActivity
 {
+    /// <inheritdoc />
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+        AndroidNotifications.Activity = new(this);
+    }
+}
+
+/// <summary>The app's private destination for its immutable notification pending intent.</summary>
+[Activity(Exported = false, NoHistory = true, ExcludeFromRecents = true, Theme = "@android:style/Theme.NoDisplay")]
+public sealed class RemoteNotificationActivity : Activity
+{
+    /// <inheritdoc />
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+        AndroidNotifications.Open(Intent);
+        using var main = new Intent(this, typeof(RemoteActivity));
+        main.SetFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
+        StartActivity(main);
+        Finish();
+    }
 }

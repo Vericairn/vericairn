@@ -43,14 +43,25 @@ public sealed partial class VericairnClient
     /// included, whose cursor is where to resume. A device-signed stream ends after 60 minutes; <see cref="WatchEventsAsync"/> reconnects.
     /// An event is a hint and never authority: read its subject through the API before acting.
     /// </summary>
-    public async IAsyncEnumerable<EventStreamItem> StreamEventsAsync(string? after = null, EventFilter? filter = null, string? principal = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<EventStreamItem> StreamEventsAsync(string? after = null, EventFilter? filter = null, string? principal = null,
+        CancellationToken cancellationToken = default) => StreamEventsCoreAsync(after, filter, principal, remote: false, cancellationToken);
+
+    private async IAsyncEnumerable<EventStreamItem> StreamEventsCoreAsync(string? after, EventFilter? filter, string? principal, bool remote,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         // The cursor goes in the query, which the request signature covers; Last-Event-ID is for event sources that cannot sign.
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(EventsPath(after, filter, principal, null), UriKind.Relative));
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(EventsPath(after, filter, principal, null, remote), UriKind.Relative));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(EventVocabulary.StreamMediaType));
         using HttpResponseMessage response = await asyncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        if (remote && (!response.Headers.TryGetValues("Vericairn-Event-Delivery", out IEnumerable<string>? delivery) || !delivery.SequenceEqual(["remote"])))
+            throw new NotSupportedException("The runtime did not serve Remote notification delivery.");
+
+        string? notificationPath = null;
+        if (remote && response.Headers.TryGetValues(EventVocabulary.RemotePathHeader, out IEnumerable<string>? paths) &&
+            paths.Take(2).ToArray() is [string path] && (path is "local-network" or "relay"))
+            notificationPath = path;
+
         Stream body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using (body.ConfigureAwait(false))
         {
@@ -86,12 +97,12 @@ public sealed partial class VericairnClient
                     continue;
                 }
 
-                EventStreamItem? item = Dispatch(id, name, data);
+                EventStreamItem? item = Dispatch(id, name, data, remote);
                 name = null;
                 data.Clear();
                 if (item is not null)
                 {
-                    yield return item;
+                    yield return notificationPath is null ? item : item with { NotificationPath = notificationPath };
                 }
             }
         }
@@ -103,14 +114,30 @@ public sealed partial class VericairnClient
     /// device no longer admitted, a principal it may not read for, a malformed filter) ends the watch with its exception. Delivery is at
     /// least once: after a reconnection an event can come again.
     /// </summary>
-    public async IAsyncEnumerable<EventStreamItem> WatchEventsAsync(string? after = null, EventFilter? filter = null, string? principal = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<EventStreamItem> WatchEventsAsync(string? after = null, EventFilter? filter = null, string? principal = null,
+        CancellationToken cancellationToken = default) => WatchEventsCoreAsync(after, filter, principal, remote: false, cancellationToken);
+
+    /// <summary>
+    /// Follows runtime-selected Remote notifications on a paired client. The runtime applies the device principal's
+    /// delivery policy and sends only content-free event envelopes. A reset requires a fresh attention read.
+    /// </summary>
+    public IAsyncEnumerable<EventStreamItem> WatchRemoteNotificationsAsync(string? after, string principal, IReadOnlyList<string> categories,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal);
+        ArgumentNullException.ThrowIfNull(categories);
+        if (categories.Count == 0) throw new ArgumentException("Select at least one category.", nameof(categories));
+        return WatchEventsCoreAsync(after, new EventFilter(To: [principal], Categories: categories), principal, remote: true, cancellationToken);
+    }
+
+    private async IAsyncEnumerable<EventStreamItem> WatchEventsCoreAsync(string? after, EventFilter? filter, string? principal, bool remote,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         string? cursor = after;
         int failures = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
-            IAsyncEnumerator<EventStreamItem> stream = StreamEventsAsync(cursor, filter, principal, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            IAsyncEnumerator<EventStreamItem> stream = StreamEventsCoreAsync(cursor, filter, principal, remote, cancellationToken).GetAsyncEnumerator(cancellationToken);
             try
             {
                 while (true)
@@ -153,8 +180,23 @@ public sealed partial class VericairnClient
         _ => false,
     };
 
-    private static EventStreamItem? Dispatch(string? id, string? name, StringBuilder data)
+    private static EventStreamItem? Dispatch(string? id, string? name, StringBuilder data, bool remote)
     {
+        if (remote && name == "remote-delivery")
+        {
+            return id is not null && bool.TryParse(data.ToString().Trim(), out bool unavailable)
+                ? new EventStreamItem(id) { DeliveryUnavailable = unavailable }
+                : null;
+        }
+
+        if (remote && name == "remote-backlog")
+        {
+            RemoteNotificationBacklog? backlog = JsonSerializer.Deserialize<RemoteNotificationBacklog>(data.ToString(), ProtocolJson.Options);
+            return id is not null && backlog is { Ordinary: >= 0, Breakthrough: >= 0 }
+                ? new EventStreamItem(id) { NotificationBacklog = backlog }
+                : null;
+        }
+
         if (name == "reset")
         {
             return id is null ? null : new EventStreamItem(id, Reset: true);
@@ -169,7 +211,7 @@ public sealed partial class VericairnClient
         return envelope is null ? null : new EventStreamItem(envelope.Cursor, envelope);
     }
 
-    private static string EventsPath(string? after, EventFilter? filter, string? principal, int? wait)
+    private static string EventsPath(string? after, EventFilter? filter, string? principal, int? wait, bool remote = false)
     {
         var query = new List<string>();
         void Add(string name, string? value)
@@ -182,6 +224,7 @@ public sealed partial class VericairnClient
 
         Add("after", after);
         Add("principal", principal);
+        if (remote) Add("delivery", "remote");
         Add("wait", wait?.ToString(System.Globalization.CultureInfo.InvariantCulture));
         foreach ((string name, IReadOnlyList<string>? values) in new[] { ("kind", filter?.Kinds), ("type", filter?.Types), ("subject", filter?.Subjects), ("to", filter?.To), ("category", filter?.Categories) })
         {

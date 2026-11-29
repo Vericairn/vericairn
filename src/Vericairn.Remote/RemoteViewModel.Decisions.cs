@@ -459,18 +459,20 @@ public sealed partial class RemoteViewModel
         return observed;
     }
 
-    private static bool PreparedMatches(RecordPrepared prepared, NewRecordRequest request)
+    private static bool PreparedMatches(RecordPrepared prepared, NewRecordRequest request, bool allowFormat2 = false)
     {
         RemoteDecisionReader.Validate(new("", prepared.Id, request.Type, prepared.Hash, true, prepared.Record));
         JsonElement record = prepared.Record;
         string? subject = request.Subject;
         JsonElement pin = RemoteDecisionReader.Property(record, "subject");
+        string? hash = RemoteDecisionReader.Text(pin, "hash");
+        string? format = RemoteDecisionReader.Text(record, "format");
         return RemoteDecisionReader.Text(record, "by") == request.By && RemoteDecisionReader.Text(record, "type") == request.Type &&
-            RemoteDecisionReader.Text(record, "format") == RecordEnvelope.Format3 &&
+            (format == RecordEnvelope.Format3 || allowFormat2 && format == RecordEnvelope.Format2) &&
             RemoteDecisionReader.Text(record, "at") == prepared.At && RemoteDecisionReader.Text(record, "supersedes") == request.Supersedes &&
             CanonicalJson.Serialize(RemoteDecisionReader.Property(record, "body")) == CanonicalJson.Serialize(request.Body) &&
             (subject is null ? pin.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null :
-                subject == RemoteDecisionReader.Text(pin, "type") + ":" + RemoteDecisionReader.Text(pin, "id") + ":" + RemoteDecisionReader.Text(pin, "hash"));
+                subject == RemoteDecisionReader.Text(pin, "type") + ":" + RemoteDecisionReader.Text(pin, "id") + (hash is null ? "" : ":" + hash));
     }
 
     private static bool StorageFailure(Exception exception) => exception is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidOperationException;

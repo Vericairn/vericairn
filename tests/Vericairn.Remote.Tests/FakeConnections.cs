@@ -51,6 +51,79 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 
     public Exception? PairFailure { get; set; }
 
+    public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
+    public IEstateApi? NotificationClient { get; private set; }
+    public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
+    public LocalNetworkConnections? PhoneNotifications { get; set; }
+    public EventEnvelope? EventToRetrieve { get; set; }
+    public List<string> NotificationReads { get; } = [];
+
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
+        CancellationToken cancellationToken)
+    {
+        if (client is CountingApi counting) ObjectDisposedException.ThrowIf(counting.Disposals != 0, counting);
+        NotificationClient = client;
+        return (NotificationStream ?? throw new NotSupportedException())(connection, after, categories, cancellationToken);
+    }
+
+    public RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection) =>
+        NotificationPreferences.GetValueOrDefault(connection.Id, RemoteNotificationPreferences.Default);
+
+    public void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) =>
+        NotificationPreferences[connection.Id] = preferences;
+
+    private readonly Dictionary<string, string> notificationCheckpoints = [];
+    private (string Connection, RemoteNotificationTap Tap)? postedNotification;
+    private readonly Dictionary<string, IReadOnlyList<RemoteNotificationReceipt>> recentNotifications = [];
+
+    public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
+        PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
+
+    public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor)
+    {
+        PhoneNotifications?.SaveNotificationCheckpoint(connection, cursor);
+        notificationCheckpoints[connection.Id] = cursor;
+    }
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
+        PhoneNotifications?.LoadRecentPhoneNotifications(connection) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection, out bool reset)
+    {
+        reset = false;
+        return PhoneNotifications?.LoadRecentPhoneNotifications(connection, out reset) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
+    }
+
+    public void RememberPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap, IReadOnlyList<RemoteNotificationReceipt> recent)
+    {
+        PhoneNotifications?.RememberPhoneNotification(connection, tap, recent);
+        postedNotification = (connection.Id, tap);
+        recentNotifications[connection.Id] = recent.ToArray();
+    }
+
+    public IReadOnlyList<RemoteNotificationReceipt> LoadPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, out bool reset)
+    {
+        reset = false;
+        return PhoneNotifications?.LoadPhoneNotificationReplay(connection, checkpoint, out reset) ?? [];
+    }
+
+    public void RememberPhoneNotificationReplay(RuntimeConnection connection, string checkpoint, RemoteNotificationReceipt receipt, bool first) =>
+        PhoneNotifications?.RememberPhoneNotificationReplay(connection, checkpoint, receipt, first);
+
+    public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
+        postedNotification == (connection.Id, tap);
+
+    public void SignOut()
+    {
+        Kept.Clear();
+        observations.Clear();
+        decisions.Clear();
+        NotificationPreferences.Clear();
+        notificationCheckpoints.Clear();
+        recentNotifications.Clear();
+        postedNotification = null;
+    }
+
     public Queue<(string State, string Message)> Checks { get; } = new();
     public string? ConnectionPath { get; set; }
     public CountingApi? ActiveClient { get; private set; }
@@ -60,6 +133,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     /// <summary>File-backed stand-in for an admitted presence key. Real phone attestation is tested by the daemon.</summary>
     public PresenceKeyStandIn PresenceKeys => presenceKeys ??= new(phoneHome.FullName, SecureEnclaveCustody.Kind);
     private PresenceKeyStandIn? presenceKeys;
+    public FileKeyStore RequestKeys => new(phoneHome.FullName);
 
     /// <summary>Pairs like a phone whose custody cannot require presence: only the request key is registered.</summary>
     public bool WithoutPresenceKey { get; set; }
@@ -108,6 +182,12 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     }
 
     public bool HasPresenceKey(RuntimeConnection connection) => connection.PresenceDevice is string device && PresenceKeys.Has(device);
+
+    public async Task<WriteOutcome> WriteAccessAskAsync(RuntimeConnection connection, NewRecordRequest ask, Func<RecordPrepared, bool> review)
+    {
+        using EstateService.RequestDeviceScope device = service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network");
+        return await DeviceSignedRecords.WriteAsync(service, ask, RequestKeys, connection.Device, review).ConfigureAwait(false);
+    }
 
     public Task<RuntimeConnection> AddPresenceKeyAsync(RuntimeConnection connection, string code, string deviceName, CancellationToken cancellationToken)
     {
@@ -168,6 +248,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         ((CountingApi)client).RenderCompanion = (request, token) => RenderCompanionAsync(connection, request, token);
         ((CountingApi)client).CompanionSources = (request, token) => ReadCompanionAsync(connection, api => api.CompanionSourcesAsync(request, token));
         ((CountingApi)client).LoseAcknowledgmentResponse = () => LoseAcknowledgmentResponse;
+        ((CountingApi)client).EventRead = () =>
+        {
+            NotificationReads.Add(connection.Id);
+            return EventToRetrieve;
+        };
         ((CountingApi)client).LoseRunStopResponse = () => LoseRunStopResponse;
         ((CountingApi)client).PrepareHandoff = (request, token) => PrepareHandoffAsync(connection, request, token);
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
@@ -218,12 +303,14 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<bool> LoseRunStopResponse { get; set; } = null!;
         public Func<DesktopHandoffRequest, CancellationToken, Task<DesktopHandoffResponse>> PrepareHandoff { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
+        public Func<EventEnvelope?> EventRead { get; set; } = null!;
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             ObjectDisposedException.ThrowIf(Disposals != 0, this);
             Called();
             BeforeCall(targetMethod!.Name);
+            if (targetMethod!.Name == nameof(IEstateApi.EventGetAsync)) return Task.FromResult(EventRead());
             if (targetMethod.Name == nameof(IEstateApi.CompanionsAsync)) return Companions((CancellationToken)args![0]!);
             if (targetMethod.Name == nameof(IEstateApi.CompanionRenderAsync)) return RenderCompanion((CompanionRequest)args![0]!, (CancellationToken)args[1]!);
             if (targetMethod.Name == nameof(IEstateApi.CompanionSourcesAsync)) return CompanionSources((CompanionRequest)args![0]!, (CancellationToken)args[1]!);

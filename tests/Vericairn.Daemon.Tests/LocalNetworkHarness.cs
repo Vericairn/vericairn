@@ -167,11 +167,17 @@ internal sealed class ManualTime(DateTimeOffset start, bool running = false) : T
 {
     private readonly ClientClock timers = new(allowPeriodic: true);
 
+    public Action<TimeSpan>? TimerCreated { get; set; }
+
     public override DateTimeOffset GetUtcNow() => (running ? DateTimeOffset.UtcNow : start).AddTicks(timers.GetTimestamp());
     public override long TimestampFrequency => timers.TimestampFrequency;
     public override long GetTimestamp() => timers.GetTimestamp();
-    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
-        timers.CreateTimer(callback, state, dueTime, period);
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        ITimer timer = timers.CreateTimer(callback, state, dueTime, period);
+        TimerCreated?.Invoke(dueTime);
+        return timer;
+    }
 
     public void Advance(TimeSpan by)
     {

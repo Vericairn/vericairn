@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Runtime.InteropServices;
+using System.Text;
 using Foundation;
+using ObjCRuntime;
 using Security;
 using Vericairn.Records.Signing;
 
@@ -13,7 +16,7 @@ namespace Vericairn.Remote.iOS;
 /// store's keys sign without asking; the presence store's keys need the owner's presence (Face ID, Touch ID or the passcode) at every
 /// signature, enforced by the Secure Enclave's access control, and exist only while the device has a passcode.
 /// </summary>
-public sealed class SecureEnclaveDeviceKeyStore : IDeviceKeyStore
+public sealed class SecureEnclaveDeviceKeyStore : IAppDeviceKeyStore
 {
     private readonly string tagPrefix;
     private readonly bool presence;
@@ -87,6 +90,43 @@ public sealed class SecureEnclaveDeviceKeyStore : IDeviceKeyStore
         SecStatusCode status = SecKeyChain.Remove(query);
         if (status is not (SecStatusCode.Success or SecStatusCode.ItemNotFound)) throw new InvalidOperationException($"The key of device {deviceId} was not removed: {status}.");
     }
+
+    /// <inheritdoc />
+    public void RemoveAll()
+    {
+        // Ask for keychain metadata only. QueryAsRecord also requests key data, which Secure Enclave keys do not export.
+        using var record = new SecRecord(SecKind.Key) { KeyClass = SecKeyClass.Private };
+        using NSDictionary parameters = record.ToDictionary();
+        using var query = NSMutableDictionary.FromDictionary(parameters);
+        IntPtr security = Dlfcn.dlopen(Constants.SecurityLibrary, 0);
+        if (security == IntPtr.Zero) throw new InvalidOperationException("Could not open the Keychain to clear Remote's keys.");
+        try
+        {
+            using var enabled = NSNumber.FromBoolean(true);
+            query[SecurityConstant("kSecReturnAttributes")] = enabled;
+            query[SecurityConstant("kSecMatchLimit")] = SecurityConstant("kSecMatchLimitAll");
+            NSString applicationTagKey = SecurityConstant("kSecAttrApplicationTag");
+            SecStatusCode status = SecItemCopyMatching(query.Handle, out IntPtr result);
+            if (status == SecStatusCode.ItemNotFound) return;
+            if (status != SecStatusCode.Success) throw new InvalidOperationException($"The Keychain could not list Remote's keys: {status}.");
+            using NSArray items = Runtime.GetNSObject<NSArray>(result, owns: true)
+                ?? throw new InvalidOperationException("The Keychain did not return the requested key attributes.");
+            for (nuint index = 0; index < items.Count; index++)
+            {
+                if (items.GetItem<NSDictionary>(index)?[applicationTagKey] is not NSData tag) continue;
+                string applicationTag = Encoding.UTF8.GetString(tag.ToArray());
+                if (applicationTag.StartsWith(tagPrefix, StringComparison.Ordinal))
+                    Remove(applicationTag[tagPrefix.Length..]);
+            }
+        }
+        finally { _ = Dlfcn.dlclose(security); }
+
+        NSString SecurityConstant(string name) => Dlfcn.GetStringConstant(security, name)
+            ?? throw new InvalidOperationException($"Keychain metadata constant {name} was unavailable.");
+    }
+
+    [DllImport(Constants.SecurityLibrary)]
+    private static extern SecStatusCode SecItemCopyMatching(IntPtr query, out IntPtr result);
 
     /// <summary>Rotating a phone's key is not built yet: pair the phone again instead.</summary>
     public void Promote(string keyId, string deviceId) =>

@@ -34,8 +34,8 @@
     <StackPanel Grid.Row="0" Margin="12,8,12,4" Spacing="6">
       <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
       <Grid ColumnDefinitions="*,Auto,Auto" IsVisible="{Binding ShowHome}">
-        <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}"
-                  AutomationProperties.Name="Estate">
+        <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
+                  AutomationProperties.Name="Paired estate and account">
           <ComboBox.ItemTemplate>
             <DataTemplate x:DataType="vm:RemoteEstate">
               <StackPanel>
@@ -64,6 +64,64 @@
           </StackPanel>
         </ScrollViewer>
       </Expander>
+      <Expander Header="Preferences and access" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Notification preferences and phone access">
+        <ScrollViewer MaxHeight="260">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Local-network notifications for this account" />
+            <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}" SelectedItem="{Binding NotificationPrivacy}"
+                      AutomationProperties.Name="Notification privacy" />
+            <ItemsControl ItemsSource="{Binding NotificationCategories}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:RemoteNotificationCategory">
+                  <CheckBox Content="{Binding Category}" IsChecked="{Binding Selected}" AutomationProperties.Name="{Binding Category}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
+            <TextBlock Classes="heading" Text="Your devices" />
+            <TextBlock Text="{Binding AccessDeviceMessage}" />
+            <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"
+                     IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:RemoteAccessDevice">
+                  <StackPanel>
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                    <TextBlock Text="{Binding Standing}" />
+                    <TextBlock Classes="muted" Text="{Binding Id}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
+            <TextBox Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
+                     IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
+                     AutomationProperties.Name="Requested access change for the selected device" />
+            <Button Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
+                    AutomationProperties.Name="Send an access request to the estate administrator" />
+            <TextBlock Text="{Binding AccessRequestMessage}" />
+            <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+            <TextBlock Text="{Binding AccessMessage}" />
+            <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+            <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+          </StackPanel>
+        </ScrollViewer>
+      </Expander>
+      <Expander Header="Notifications" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Notifications for the selected account">
+        <StackPanel Spacing="6">
+          <TextBlock Text="{Binding NotificationMessage}" />
+          <ListBox MaxHeight="120" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:RemoteNotification">
+                <TextBlock Text="{Binding Text}" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <WrapPanel>
+            <Button Content="Open notice" AutomationProperties.Name="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
+            <Button Content="Dismiss on this phone" AutomationProperties.Name="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
+          </WrapPanel>
+        </StackPanel>
+      </Expander>
     </StackPanel>
 
     <ScrollViewer Grid.Row="1" IsVisible="{Binding Pairing}">
@@ -82,6 +140,14 @@
           <Button Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Back to the home" />
         </StackPanel>
         <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" />
+        <Expander Header="Shared phone" AutomationProperties.Name="Sign-out options for a shared phone">
+          <StackPanel Spacing="8">
+            <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+            <TextBlock Text="{Binding AccessMessage}" />
+            <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+            <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+          </StackPanel>
+        </Expander>
       </StackPanel>
     </ScrollViewer>
 
