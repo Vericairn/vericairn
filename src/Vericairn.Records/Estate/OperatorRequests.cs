@@ -63,6 +63,8 @@ public static class OperatorRequests
     {
         /// <summary>From 0.9.4 (OPS-22): the open optional requests, possible todos in original request order, which wait on nobody and hold nothing.</summary>
         public IReadOnlyList<RecordEnvelope> Optional { get; init; } = [];
+
+        internal IReadOnlyDictionary<string, string> WaitingReasons { get; init; } = new Dictionary<string, string>();
     }
 
     /// <summary>
@@ -106,12 +108,19 @@ public static class OperatorRequests
         var open = new List<RecordEnvelope>();
         var optional = new List<RecordEnvelope>();
         var held = new List<Held>();
+        var waitingReasons = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (RecordEnvelope request in InRequestOrder(model, model.Current("operator-request").Where(r => (to is null || EstateModel.BodyString(r, "to") == to) && !Closures(model, r).Any())))
         {
-            if (InstructionReviewUpgrade.Settled(model, request))
+            if (InstructionReviewUpgrade.IsRequest(request))
             {
-                held.Add(new Held(request, "settled", "Each instruction file in the upgrade inventory has a passing review at its exact hash. The operator closes the request."));
-                continue;
+                string? problem = InstructionReviewUpgrade.LocalClosureProblem(model, request);
+                if (problem is null)
+                {
+                    held.Add(new Held(request, "settled", "Each listed instruction file has a passing review at its exact hash. Close when the registered clones' committed HEADs have the same paths and bytes. For inventory changes, the migration author signs a revision with presence. Keep unchanged reviews and review the changed or new files."));
+                    continue;
+                }
+
+                if (problem == InstructionReviewUpgrade.WaitingForReceiptMessage) waitingReasons.Add(request.Id, problem);
             }
             if (FlowStops.StepOf(request) is not FlowStops.FlowStepReference step)
             {
@@ -150,7 +159,7 @@ public static class OperatorRequests
             }
         }
 
-        return new Waiting(open, held) { Optional = optional };
+        return new Waiting(open, held) { Optional = optional, WaitingReasons = waitingReasons };
     }
 
     /// <summary>
@@ -179,11 +188,11 @@ public static class OperatorRequests
         var derived = new JsonObject
         {
             ["format"] = "vericairn.operator-requests/1", ["perDelivery"] = PerDelivery, ["to"] = to, ["waiting"] = open.Count,
-            ["delivered"] = new JsonArray(open.Take(PerDelivery).Select(r => (JsonNode)Item(model, r)).ToArray()),
-            ["queued"] = new JsonArray(open.Skip(PerDelivery).Select(r => (JsonNode)new JsonObject
+            ["delivered"] = new JsonArray(open.Take(PerDelivery).Select(r => (JsonNode)WithWaitingReason(r, Item(model, r))).ToArray()),
+            ["queued"] = new JsonArray(open.Skip(PerDelivery).Select(r => (JsonNode)WithWaitingReason(r, new JsonObject
             {
                 ["id"] = model.Chain(r)[0], ["revision"] = r.Id, ["hash"] = r.ComputedHash,
-            }).ToArray()),
+            })).ToArray()),
         };
 
         // From 0.9.4 (OPS-22) the optional requests are possible todos in their own member, each with its guide; a queue without one keeps its
@@ -208,6 +217,16 @@ public static class OperatorRequests
         }
 
         return derived;
+
+        JsonObject WithWaitingReason(RecordEnvelope request, JsonObject item)
+        {
+            if (queue.WaitingReasons.TryGetValue(request.Id, out string? reason))
+            {
+                item["state"] = "waiting";
+                item["reason"] = reason;
+            }
+            return item;
+        }
     }
 
     /// <summary>The recommendation first, with every remaining identity visible behind the delivery.</summary>
@@ -221,6 +240,8 @@ public static class OperatorRequests
         var text = new StringBuilder("Operator requests: ").Append(open.Count.ToString(CultureInfo.InvariantCulture)).Append(" open\n");
         foreach (RecordEnvelope request in open.Take(PerDelivery))
         {
+            if (queue.WaitingReasons.TryGetValue(request.Id, out string? reason))
+                text.Append("  ").Append(reason).Append('\n');
             string? command = FlowStops.StepOf(request) is null ? null : FlowStops.CommandOf(request);
             if (command is not null)
             {
@@ -243,6 +264,9 @@ public static class OperatorRequests
         }
         if (open.Count > PerDelivery)
             text.Append("  Waiting in order: ").Append(string.Join(", ", open.Skip(PerDelivery).Select(r => r.Id))).Append("; each follows when an earlier request closes.\n");
+        foreach (RecordEnvelope request in open.Skip(PerDelivery))
+            if (queue.WaitingReasons.TryGetValue(request.Id, out string? reason))
+                text.Append("  operator-request ").Append(request.Id).Append(". ").Append(reason).Append('\n');
         foreach (Held request in queue.Withdrawn)
             text.Append("  Not delivered, ").Append(request.State).Append(": operator-request ").Append(request.Request.Id).Append(", ").Append(request.Reason)
                 .Append("; it stays open until its operator closes it with vericairn operator done or dismiss.\n");

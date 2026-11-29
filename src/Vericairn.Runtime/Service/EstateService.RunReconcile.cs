@@ -15,7 +15,13 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private static readonly string[] ReconciliationLimits = ["A process that escaped the worker's tracking was not observed."];
+    private static readonly string[] ReconciliationLimits =
+    [
+        "An unconfined agent runs as the same user and can alter the tracking record in the run's state.json.",
+        "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
+        "A state file from before RUN-06 has no start time, so only the process ID is matched. A launch-time window helps check for ID reuse.",
+        "A process that escaped the worker's tracking was not observed.",
+    ];
 
     /// <inheritdoc />
     public RunReconcileResponse RunReconcile(RunReconcileRequest request)
@@ -53,7 +59,7 @@ public sealed partial class EstateService
                     return reply with { Problem = new("refused", "Only the authenticated request device can prepare a reconciliation for its presence device.", []) };
                 string? identity = ReconciliationDevice(model, origins, by!, presenceDevice);
                 if (identity is null) return reply with { Problem = ReconciliationDeviceProblem() };
-                (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, requester.Device, draft, now, identity);
+                (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, requester.Device, draft, now, identity, batchReconciliation: true);
                 return reply with { Problem = problem, Prepared = prepared };
             }
 
@@ -125,15 +131,18 @@ public sealed partial class EstateService
 
     private string? ReconciliationDevice(EstateModel model, ExposureOrigins origins, string by, string id)
     {
-        if (Standing(model, id) is not { Admission: "admitted" } standing || standing.Principal != by
+        if (Standing(model, id) is not { } standing || !IsVerifiedPresenceSigner(model, standing.Identity, by)
             || origins.ListedByOpenUnconfinedRun(standing.Identity)) return null;
         RecordEnvelope device = model.Latest(model.ById[standing.Identity]);
-        return EstateModel.BodyString(device, "purpose") != "run" && ReportedPresence(model, device) == "required"
+        return EstateModel.BodyString(device, "purpose") != "run"
             && DeviceKeyStores.PresenceKinds.Contains(EstateModel.BodyString(device, "custody") ?? "") ? standing.Identity : null;
     }
 
     private static Problem ReconciliationDeviceProblem() => new("run.reconcile-device",
-        "Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. Nothing was written.", []);
+        "Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. "
+        + "The local command and SDK signing with a locally created presence device require a Mac with the Secure Enclave helper. "
+        + "On Linux and Windows, devices create cannot create a presence device. "
+        + "Batch and individual reconciliation there require REMOTE-13 to pair a verified Android phone. Nothing was written.", []);
 
     private StoreSigner? ReconciliationSigner(EstateModel model, RecordDraft draft, ExposureOrigins origins)
     {

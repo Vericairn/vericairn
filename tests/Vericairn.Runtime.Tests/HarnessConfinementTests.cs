@@ -75,6 +75,7 @@ public class HarnessConfinementTests
         Assert.Equal("reachable", evidence.GetProperty("host").GetString());
         Assert.Equal("reachable", firstConfinement.GetProperty("reads").GetString());
         Assert.Equal("reachable", firstConfinement.GetProperty("network").GetString());
+        Assert.Equal(HarnessConfinementRecord.DiagnosticLimitation, firstConfinement.GetProperty("limitation").GetString());
         string sockets = firstConfinement.GetProperty("sockets").GetString()!;
         Assert.True(sockets is "reachable" or "unknown", sockets);
         Assert.True(ContentHash.IsValid(evidence.GetProperty("digest").GetString()));
@@ -110,6 +111,23 @@ public class HarnessConfinementTests
         });
         Assert.False(result.Ok);
         Assert.Contains("confinement", result.Problem!.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(run.Service.Records("harness-qualification"));
+    }
+
+    [Fact]
+    public void TestQualificationRejectsNativeCustodyBeforePlantingCanaries()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The native qualification fixture requires a POSIX command boundary.");
+        using var probe = new NativeProbe("codex");
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        run.Service.Providers.Register(probe.Launcher);
+        run.Service.WorkerOptions = run.Service.WorkerOptions with { Environment = probe.Context.Environment, Vericairn = FakeHarness.ScopeCommand() };
+
+        ConfinementCanaries.UseStandInCustodies.Value = false;
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            run.Service.QualifyHarness(new(probe.Launcher.Launcher, run.Estate.OperatorId, probe.Context.Settings)));
+
+        Assert.Equal("Test qualifications must use stand-in custody canaries.", exception.Message);
         Assert.Empty(run.Service.Records("harness-qualification"));
     }
 

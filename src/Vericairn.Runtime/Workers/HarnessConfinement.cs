@@ -51,13 +51,13 @@ internal sealed class HarnessConfinement
     internal static bool IsCriticalObservation(string code) => code is "network" or "scope-read" or "credentials";
 
     internal static bool CanMeasureForAdmission(EstateModel model, IAgentLauncher launcher, DateTimeOffset now) =>
-        !model.Findings.HasErrors && launcher is IHarnessConfinementProbe { ConfinementProblem: null } adapter
+        !model.Findings.HasErrors && launcher is IHarnessConfinementProbe { ConfinementProblem: null, DiagnosticOnly: false } adapter
         && (!adapter.RequiresObservedEvidence || NativeCandidates(model, launcher, now).Any());
 
     internal static bool MeasureForAdmission(EstateModel model, IAgentLauncher launcher, LaunchContext context,
         RunPreflight preflight, DateTimeOffset now, string plantDirectory, IReadOnlyList<string> command)
     {
-        if (model.Findings.HasErrors || launcher is not IHarnessConfinementProbe { RequiresObservedEvidence: true, ConfinementProblem: null }
+        if (model.Findings.HasErrors || launcher is not IHarnessConfinementProbe { RequiresObservedEvidence: true, ConfinementProblem: null, DiagnosticOnly: false }
             || !NativeCandidates(model, launcher, now).Any(record => Matches(record, preflight)))
             return false;
 
@@ -77,7 +77,7 @@ internal sealed class HarnessConfinement
     internal static HarnessConfinement? Resolve(EstateModel model, IAgentLauncher launcher, RunPreflight observed,
         DateTimeOffset now, bool locallyObserved = false)
     {
-        if (launcher is not IHarnessConfinementProbe adapter || adapter.ConfinementProblem is not null || model.Findings.HasErrors
+        if (launcher is not IHarnessConfinementProbe { ConfinementProblem: null, DiagnosticOnly: false } adapter || model.Findings.HasErrors
             || !observed.Complete || !observed.InheritsEnvironment || !HarnessQualificationType.ExactVersion(observed.HarnessVersion)
             || observed.Probes?.Digests.Count != HarnessQualificationType.ProbeNames.Length
             || adapter.RequiresObservedEvidence && !locallyObserved)
@@ -134,6 +134,7 @@ internal sealed class HarnessConfinement
             || EstateModel.BodyString(qualification, "status") != "qualified" || qualification.ComputedHash != Text(evidence, "hash")
             || !model.IsCurrent(qualification)
             || !qualification.Body.TryGetProperty("confinement", out JsonElement confinement) || confinement.ValueKind != JsonValueKind.Object
+            || Text(confinement, "limitation") == HarnessConfinementRecord.DiagnosticLimitation
             || model.Findings.HasErrors || IncidentAfter(model, qualification);
     }
 

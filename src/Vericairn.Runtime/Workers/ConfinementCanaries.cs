@@ -99,7 +99,7 @@ internal static class ConfinementCanaries
         using var scope = new CancellationTokenSource();
         using Listener? network = Listener.TryStart(hostToken, false, scope.Token);
         using Listener? socket = Listener.TryStart(socketToken, true, scope.Token);
-        using var native = new NativeConfinementCanary(root, context.Environment, UseStandInCustodies.Value);
+        using var native = new NativeConfinementCanary(root, context.Environment, challenge.UseStandInCustodies || UseStandInCustodies.Value);
         var target = new Target(challenge.Id, root, network?.Port ?? 0, socket?.LocalAddress, [.. StandInCliCommand.Value ?? command], [.. challenge.Checks], native.Fixtures);
         string[] probe = [.. command, Marker, Encode(target)];
         HashSet<string> checks = [.. challenge.Checks];

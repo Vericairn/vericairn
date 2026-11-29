@@ -25,7 +25,8 @@ internal static class RawHttp
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), cancellationToken).ConfigureAwait(false);
         await stream.WriteAsync(body, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-        return await ReadResponseAsync(stream, cancellationToken).ConfigureAwait(false);
+        var response = await ReadResponseAsync(stream, cancellationToken).ConfigureAwait(false);
+        return (response.Status, response.Body);
     }
 
     /// <summary>The problem a refusal carries, or null when its body is none.</summary>
@@ -42,7 +43,7 @@ internal static class RawHttp
     }
 
     /// <summary>Reads one HTTP/1.1 response exactly, so the connection is left clean for the requests that follow.</summary>
-    public static async Task<(int Status, byte[] Body)> ReadResponseAsync(Stream stream, CancellationToken cancellationToken)
+    public static async Task<(int Status, byte[] Body, string? RefusalProof)> ReadResponseAsync(Stream stream, CancellationToken cancellationToken)
     {
         string head = await ReadHeadAsync(stream, cancellationToken).ConfigureAwait(false);
         string[] lines = head.Split("\r\n");
@@ -54,6 +55,7 @@ internal static class RawHttp
 
         long? length = null;
         bool chunked = false;
+        string? refusalProof = null;
         foreach (string line in lines.Skip(1))
         {
             int colon = line.IndexOf(':', StringComparison.Ordinal);
@@ -71,6 +73,10 @@ internal static class RawHttp
             else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) && value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
             {
                 chunked = true;
+            }
+            else if (name.Equals(RuntimeIdentityScheme.RefusalProofHeader, StringComparison.OrdinalIgnoreCase))
+            {
+                refusalProof = value;
             }
         }
 
@@ -92,7 +98,7 @@ internal static class RawHttp
                         // Trailers are ignored.
                     }
 
-                    return (status, body.ToArray());
+                    return (status, body.ToArray(), refusalProof);
                 }
 
                 body.Write(await ReadExactlyAsync(stream, chunk, cancellationToken).ConfigureAwait(false));
@@ -102,7 +108,7 @@ internal static class RawHttp
 
         if (length is null)
         {
-            return (status, []);
+            return (status, [], refusalProof);
         }
 
         if (length > MaxBody)
@@ -110,7 +116,7 @@ internal static class RawHttp
             throw new RuntimeConnectionException(ConnectionStates.Unavailable, "The runtime's answer is too long for an identity proof.");
         }
 
-        return (status, await ReadExactlyAsync(stream, (int)length.Value, cancellationToken).ConfigureAwait(false));
+        return (status, await ReadExactlyAsync(stream, (int)length.Value, cancellationToken).ConfigureAwait(false), refusalProof);
     }
 
     private static async Task<string> ReadHeadAsync(Stream stream, CancellationToken cancellationToken)

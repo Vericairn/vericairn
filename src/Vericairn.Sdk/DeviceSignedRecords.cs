@@ -91,7 +91,7 @@ public static class DeviceSignedRecords
     private static async Task<WriteOutcome> WriteCoreAsync(IEstateApi api, NewRecordRequest request, IDeviceKeyStore keys, string device, bool named,
         Func<RecordPrepared, bool>? review, Func<RecordPrepared, bool>? beforeSend, CancellationToken cancellationToken)
     {
-        RecordPrepareResponse prepared = await api.PrepareRecordAsync(request, cancellationToken).ConfigureAwait(false);
+        RecordPrepareResponse prepared = await api.PrepareRecordAsync(named ? request with { SigningDevice = device } : request, cancellationToken).ConfigureAwait(false);
         if (!prepared.Ok || prepared.Prepared is not RecordPrepared plan)
         {
             return WriteOutcome.Fail(prepared.Problem ?? new Problem("refused", "The runtime prepared no record.", []));

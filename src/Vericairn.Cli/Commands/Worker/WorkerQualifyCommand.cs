@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Cli;
 
@@ -14,7 +15,7 @@ internal sealed class WorkerQualifyCommand : Command
         var qualifyLauncher = new Option<string>("--launcher") { Description = "The native launcher: codex or claude-code.", Required = true };
         var qualifyBy = new Option<string>("--by") { Description = "A human operator or human explicitly granted the qualify scope; never an agent.", Required = true };
         var qualifySettings = new Option<string[]>("--setting") { Description = "Local launcher setting as name=value, including command=<executable or JSON array>; repeatable. Values are never recorded.", AllowMultipleArgumentsPerToken = false };
-        var requireConfinement = new Option<bool>("--confinement") { Description = "Refuse unless the installed harness's controlled probe observes blocked reads, writes, local sockets, CLI execution, loopback and every platform key custodian." };
+        var requireConfinement = new Option<bool>("--confinement") { Description = "Require confinement from the controlled probe. " + HarnessConfinementRecord.DiagnosticLimitation };
         Options.Add(qualifyLauncher);
         Options.Add(qualifyBy);
         Options.Add(qualifySettings);
