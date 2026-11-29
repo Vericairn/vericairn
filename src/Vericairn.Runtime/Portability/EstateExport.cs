@@ -146,20 +146,8 @@ public static class EstateExport
     }
 
     /// <summary>Verifies an export against its inventory without extracting anything. Returns the summary and the problems found.</summary>
-    public static (ExportSummary? Summary, FindingList Findings) Verify(string zipPath)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
-        var findings = new FindingList();
-        if (!File.Exists(zipPath))
-        {
-            findings.Error("export.missing", zipPath, "The export file does not exist.");
-            return (null, findings);
-        }
-
-        using ZipArchive zip = ZipFile.OpenRead(zipPath);
-        VerifiedExport verified = Verify(zip, zipPath);
-        return (verified.Summary, verified.Findings);
-    }
+    public static (ExportSummary? Summary, FindingList Findings) Verify(string zipPath) =>
+        ReadArchive(zipPath, ZipFile.OpenRead, destination: null);
 
     private static VerifiedExport Verify(ZipArchive zip, string zipPath)
     {
@@ -199,8 +187,12 @@ public static class EstateExport
             return verified;
         }
 
-        byte[] inventoryBytes = ReadEntry(inventoryEntry);
-        using JsonDocument summaryDocument = JsonDocument.Parse(ReadEntry(summaryEntry));
+        if (ReadMember(inventoryEntry) is not { } inventoryBytes || ReadMember(summaryEntry) is not { } summaryBytes)
+        {
+            return verified;
+        }
+
+        using JsonDocument summaryDocument = JsonDocument.Parse(summaryBytes);
         JsonElement summary = summaryDocument.RootElement;
         string inventoryHash = summary.GetProperty("inventoryHash").GetString() ?? string.Empty;
         if (ContentHash.Sha256(inventoryBytes) != inventoryHash)
@@ -249,7 +241,11 @@ public static class EstateExport
                 executable = value == ExecutableMode;
             }
 
-            byte[] bytes = ReadEntry(entry);
+            if (ReadMember(entry) is not { } bytes)
+            {
+                continue;
+            }
+
             if (bytes.LongLength != size || ContentHash.Sha256(bytes) != hash)
             {
                 findings.Error("export.entry-hash", path, "The entry's bytes do not match the inventory.");
@@ -277,6 +273,17 @@ public static class EstateExport
             summary.GetProperty("documents").GetInt32(),
             inventoryHash);
         return verified;
+
+        byte[]? ReadMember(ZipArchiveEntry entry)
+        {
+            byte[]? bytes = ReadEntry(entry);
+            if (bytes is null)
+            {
+                findings.Error("export.entry-data", entry.FullName, "The archive entry is damaged or has an invalid ZIP checksum.");
+            }
+
+            return bytes;
+        }
     }
 
     /// <summary>
@@ -304,6 +311,12 @@ public static class EstateExport
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        return ReadArchive(zipPath, openArchive, destination);
+    }
+
+    private static (ExportSummary? Summary, FindingList Findings) ReadArchive(string zipPath, Func<string, ZipArchive> openArchive, string? destination)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
         if (!File.Exists(zipPath))
         {
             var findings = new FindingList();
@@ -311,16 +324,24 @@ public static class EstateExport
             return (null, findings);
         }
 
-        // Keep this archive open through extraction. Never resolve a name again or reopen the source path.
-        using ZipArchive zip = openArchive(zipPath);
-        VerifiedExport verified = Verify(zip, zipPath);
-        if (verified.Summary is null || verified.Findings.HasErrors)
+        try
         {
+            // Keep this archive open through extraction. Never resolve a name again or reopen the source path.
+            using ZipArchive zip = openArchive(zipPath);
+            VerifiedExport verified = Verify(zip, zipPath);
+            if (destination is not null && verified.Summary is not null && !verified.Findings.HasErrors)
+            {
+                Extract(verified.Members, Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)));
+            }
+
             return (verified.Summary, verified.Findings);
         }
-
-        Extract(verified.Members, Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)));
-        return (verified.Summary, verified.Findings);
+        catch (InvalidDataException)
+        {
+            var findings = new FindingList();
+            findings.Error("export.format", zipPath, "The export is not a readable ZIP archive.");
+            return (null, findings);
+        }
     }
 
     private static void Extract(List<VerifiedMember> members, string destination)
@@ -347,9 +368,8 @@ public static class EstateExport
             foreach (VerifiedMember member in members)
             {
                 string relative = member.Entry.FullName;
-                byte[] bytes = ReadEntry(member.Entry);
                 // The open archive fixes its identity, but a writer holding that same file can still change its bytes.
-                if (bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
+                if (ReadEntry(member.Entry) is not { } bytes || bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
                 {
                     throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory.");
                 }
@@ -468,12 +488,20 @@ public static class EstateExport
         stream.Write(bytes);
     }
 
-    private static byte[] ReadEntry(ZipArchiveEntry entry)
+    private static byte[]? ReadEntry(ZipArchiveEntry entry)
     {
-        using Stream stream = entry.Open();
-        using var buffer = new MemoryStream();
-        stream.CopyTo(buffer);
-        return buffer.ToArray();
+        try
+        {
+            using Stream stream = entry.Open();
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            return buffer.ToArray();
+        }
+        catch (InvalidDataException)
+        {
+            // The entry can fail an integrity check while opening, decompressing or checking its CRC.
+            return null;
+        }
     }
 
     private static byte[] Canonical(JsonNode node)

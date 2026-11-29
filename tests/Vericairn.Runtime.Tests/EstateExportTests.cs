@@ -123,6 +123,31 @@ public sealed class EstateExportTests : IDisposable
         AssertRefused(archive, listed ? "export.entry-hash" : "export.entry-unlisted", "docs/last.md");
     }
 
+    [Theory]
+    [InlineData("docs/probe.md", "verified payload bytes", "export.entry-hash")]
+    [InlineData(EstateExport.InventoryEntry, "\"path\":\"docs/probe.md\"", "export.inventory")]
+    public void DamagedEntryIsReportedBeforeRestoringAnything(string path, string storedBytes, string hashFinding)
+    {
+        string archive = WriteExport([("docs/first.md", "verified first"), ("docs/probe.md", "verified payload bytes")]);
+        byte[] bytes = File.ReadAllBytes(archive);
+        int offset = bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(storedBytes));
+        Assert.True(offset >= 0);
+        // Change the stored data without updating the ZIP checksum or the inventory.
+        bytes[offset] ^= 1;
+        File.WriteAllBytes(archive, bytes);
+
+        AssertRefused(archive, Environment.Version.Major >= 11 ? "export.entry-data" : hashFinding, path);
+    }
+
+    [Fact]
+    public void InvalidZipIsReportedBeforeRestoringAnything()
+    {
+        string archive = Path.Combine(scratch, "unreadable.zip");
+        File.WriteAllText(archive, "Not a ZIP archive.");
+
+        AssertRefused(archive, "export.format", archive);
+    }
+
     [Fact]
     public void RestoreOpensTheArchiveOnceAndNeverWritesMembersFromAReplacement()
     {

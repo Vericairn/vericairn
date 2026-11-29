@@ -269,6 +269,46 @@ public class PortabilityJourneyTests
         }
     }
 
+    [Fact]
+    public void DamagedMemberIsReportedAsARejectedExportWithoutRestoringAnything()
+    {
+        string root = CliHarness.TempDirectory("damaged-export");
+        string scratch = CliHarness.TempDirectory("damaged-export-scratch");
+        try
+        {
+            const string path = "docs/probe.md";
+            ReadOnlySpan<byte> content = "Payload bytes for the damaged archive test."u8;
+            Init(root);
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            File.WriteAllBytes(Path.Combine(root, "docs", "probe.md"), content);
+            string archive = Path.Combine(scratch, "estate.zip");
+            CliHarness.Ok("--estate", root, "--json", "estate", "export", "--out", archive);
+            using (ZipArchive zip = ZipFile.Open(archive, ZipArchiveMode.Update))
+            {
+                zip.GetEntry(path)!.Delete();
+                using Stream member = zip.CreateEntry(path, CompressionLevel.NoCompression).Open();
+                member.Write(content);
+            }
+
+            byte[] bytes = File.ReadAllBytes(archive);
+            int offset = bytes.AsSpan().IndexOf(content);
+            Assert.True(offset >= 0);
+            bytes[offset] ^= 1;
+            File.WriteAllBytes(archive, bytes);
+
+            string destination = Path.Combine(scratch, "restored");
+            CliHarness.Outcome result = CliHarness.Run("--json", "estate", "restore", "--from", archive, "--to", destination);
+            Assert.NotEqual(0, result.Code);
+            Assert.Contains(path, result.Out, StringComparison.Ordinal);
+            Assert.Contains("Nothing restored: the export does not verify", result.Err, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(destination));
+        }
+        finally
+        {
+            CliHarness.Delete(root, scratch);
+        }
+    }
+
     private static string Init(string root) =>
         CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Portability.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
 
