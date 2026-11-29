@@ -102,8 +102,22 @@ public sealed partial class NetworkMcpTokenTests
             for (int index = 0; index < 4; ++index)
                 idle.Add(await ConnectIdleAsync(port));
 
-            using TcpClient excess = await ConnectIdleAsync(port);
-            await ClosedAsync(excess, TimeSpan.FromSeconds(3));
+            TcpClient? excess = null;
+            try
+            {
+                excess = await ConnectIdleAsync(port);
+            }
+            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+            {
+                // The listener can reset the excess socket before ConnectAsync completes.
+            }
+
+            using (excess)
+            {
+                if (excess is not null)
+                    await ClosedAsync(excess, TimeSpan.FromSeconds(3));
+            }
+
             await Task.WhenAll(idle.Select(connection => ClosedAsync(connection, TimeSpan.FromSeconds(7))));
 
             using HttpResponseMessage recovered = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
