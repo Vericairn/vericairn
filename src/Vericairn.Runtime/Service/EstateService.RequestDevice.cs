@@ -25,11 +25,21 @@ public sealed partial class EstateService
         ForDeviceRequest(device, publicKey, profile, signing, null);
 
     /// <summary>Also rechecks a token authorization under the estate's write gate.</summary>
-    public RequestDeviceScope ForDeviceRequest(string device, string publicKey, string? profile, DeviceSigning? signing, Func<bool>? tokenCurrent)
+    public RequestDeviceScope ForDeviceRequest(string device, string publicKey, string? profile, DeviceSigning? signing, Func<bool>? tokenCurrent) =>
+        ForDeviceRequest(device, publicKey, profile, signing, requireUnattendedSigner: false, tokenCurrent: tokenCurrent);
+
+    /// <summary>A direct write from the local network may not ask the person at the runtime's machine to sign.</summary>
+    internal RequestDeviceScope ForDeviceRequest(string device, string publicKey, string? profile, DeviceSigning? signing,
+        bool requireUnattendedSigner, Func<bool>? tokenCurrent = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(device);
         ArgumentException.ThrowIfNullOrWhiteSpace(publicKey);
-        var scope = new RequestDeviceScope(this, requestDevice.Value, device, publicKey, profile) { Signing = signing, TokenCurrent = tokenCurrent };
+        var scope = new RequestDeviceScope(this, requestDevice.Value, device, publicKey, profile)
+        {
+            Signing = signing,
+            RequireUnattendedSigner = requireUnattendedSigner,
+            TokenCurrent = tokenCurrent,
+        };
         requestDevice.Value = scope;
         return scope;
     }
@@ -93,6 +103,9 @@ public sealed partial class EstateService
 
         /// <summary>How the request's records are signed when only its device signs them; null for every other request.</summary>
         internal DeviceSigning? Signing { get; init; }
+
+        /// <summary>The local-network restriction on prompting persists in continuations even if the request has ended.</summary>
+        internal bool RequireUnattendedSigner { get; init; }
 
         internal Func<bool>? TokenCurrent { get; init; }
 

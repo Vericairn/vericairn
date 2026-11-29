@@ -13,6 +13,9 @@ public partial class RemoteView : UserControl
 {
     private RemoteViewModel? model;
     private string? reviewedSubject;
+
+    internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
+
     /// <summary>Creates the view.</summary>
     public RemoteView()
     {
@@ -25,8 +28,13 @@ public partial class RemoteView : UserControl
         };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => (DataContext as RemoteViewModel)?.RefreshFreshness();
-        AttachedToVisualTree += (_, _) => timer.Start();
-        DetachedFromVisualTree += (_, _) => timer.Stop();
+        TicketTimer.Tick += async (_, _) =>
+        {
+            if (model is { RelayRefreshDue: true } selected)
+                await selected.RefreshCommand.ExecuteAsync().ConfigureAwait(true);
+        };
+        AttachedToVisualTree += (_, _) => { timer.Start(); TicketTimer.Start(); };
+        DetachedFromVisualTree += (_, _) => { timer.Stop(); TicketTimer.Stop(); };
     }
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)

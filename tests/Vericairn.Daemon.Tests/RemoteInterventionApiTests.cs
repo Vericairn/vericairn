@@ -106,8 +106,9 @@ public sealed class RemoteInterventionApiTests
         Assert.Equal(changed.ComputedHash, Assert.Single((await phone.RunsAsync(token)).Runs).OperationHash);
 
         WriteOutcome correctPause = await phone.GoalPauseAsync(goal.Id, pause with { ExpectedActiveStatusHash = active.ComputedHash }, token);
-        _ = RemoteApiFixture.Ok(correctPause);
-        Assert.Null((await phone.GoalAsync(goal.Id, token))!.ActiveStatusHash);
+        Assert.Equal("presence-required", correctPause.Problem?.Code);
+        Assert.Null(correctPause.Written);
+        Assert.Equal(active.ComputedHash, (await phone.GoalAsync(goal.Id, token))!.ActiveStatusHash);
         RunStopResponse correctStop = await phone.RunStopAsync(run.Intent.Id, stop with { ExpectedOperationHash = changed.ComputedHash }, token);
         Assert.True(correctStop.Ok, correctStop.Message);
         Assert.Equal(0, new RunDirectory(f.Service.Session.Manifest.Estate, run.Intent.Id).ReadStop()?.GraceSeconds);

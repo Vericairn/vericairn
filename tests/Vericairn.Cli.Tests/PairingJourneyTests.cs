@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Vericairn.Daemon;
+using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
@@ -23,6 +28,23 @@ public class PairingJourneyTests
         string help = System.Text.RegularExpressions.Regex.Replace(CliHarness.Ok("connections", "add", "--help").Out, @"\s+", " ");
         Assert.Contains("four groups of four characters (16 in all)", help, StringComparison.Ordinal);
         Assert.DoesNotContain("five groups", help, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConnectionListJsonReportsPathWithoutTheRelayTicket()
+    {
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string device = Ulid.NewUlid().Value;
+        string spki = Base64Url.EncodeToString(key.ExportSubjectPublicKeyInfo());
+        RelayTicket ticket = RelayProtocol.Issue(key, RelayProtocol.RandomId(), device, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 1);
+        var observed = new ConnectionObservation(ConnectionStates.Unavailable, "now", "Runtime unavailable.") { Path = ConnectionPaths.Relayed };
+        var connection = new RuntimeConnection(device, "runtime.invalid:7443", "estate", null, spki, device, spki, "principal", null,
+            ["local-network", "relay"], "now", Observed: observed) { Relay = new RelayRoute("https://relay.invalid", ticket) };
+
+        JsonElement value = JsonSerializer.SerializeToElement(ConnectionOperations.ConnectionJson(new(connection, observed.State, observed.Message)), ProtocolJson.Options);
+        Assert.Equal(ConnectionPaths.Relayed, value.GetProperty("path").GetString());
+        Assert.Equal(ConnectionStates.Unavailable, value.GetProperty("state").GetString());
+        Assert.DoesNotContain(ticket.Signature, value.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -98,6 +120,8 @@ public class PairingJourneyTests
             Assert.Equal(["local-network"], row.GetProperty("profiles").EnumerateArray().Select(p => p.GetString()));
             Assert.Contains("profiles local-network", CliHarness.Ok("--estate", root, "devices", "list").Out, StringComparison.Ordinal);
             Assert.Equal("current", Listed(connection).GetProperty("state").GetString());
+            Assert.Equal("direct", Listed(connection).GetProperty("path").GetString());
+            Assert.Contains("current (direct)", CliHarness.Ok("connections", "list").Out, StringComparison.Ordinal);
             Assert.Equal(0, CliHarness.Run("--estate", root, "estate", "check").Code);
 
             // A rotation keeps the device working without pairing again.

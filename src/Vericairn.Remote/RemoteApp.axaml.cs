@@ -42,7 +42,8 @@ public partial class RemoteApp : Application
             IRemoteConnections connections = (Connections ?? throw new InvalidOperationException("The platform head supplies the phone's connections."))();
             ApplyTextScale(Resources, TextScale);
             var model = new RemoteViewModel(connections);
-            single.MainView = new RemoteView { DataContext = model };
+            var view = new RemoteView { DataContext = model };
+            single.MainView = view;
             // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
             if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
         }

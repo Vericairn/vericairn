@@ -872,6 +872,11 @@ public sealed class ComparisonDocument(string title, string leftTitle, string le
 /// <summary>The runtime workspace: the daemon's state and health, the install plan, and the consequential actions that follow the plan.</summary>
 public sealed class RuntimeDocument : Document
 {
+    private bool canManage = true;
+
+    /// <summary>Whether this client is on the runtime's machine.</summary>
+    public bool CanManage { get => canManage; set => Set(ref canManage, value); }
+
     private string label = string.Empty, where = string.Empty, health = "No daemon answers.", plan = string.Empty, output = string.Empty, acting = string.Empty;
     private bool planShown;
 

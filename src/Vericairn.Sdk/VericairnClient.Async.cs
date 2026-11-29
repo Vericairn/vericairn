@@ -81,7 +81,7 @@ public sealed partial class VericairnClient
         asyncHttp = http;
         http.Timeout = Timeout.InfiniteTimeSpan;
         Endpoint = new DaemonEndpoint("http", string.Empty, 0, string.Empty, string.Empty, ApiVersion.Current);
-        Transport = "http";
+        transport = "http";
     }
 
     // Legacy calls keep HttpClient's timeout and exact exceptions; async calls use per-operation deadlines.
