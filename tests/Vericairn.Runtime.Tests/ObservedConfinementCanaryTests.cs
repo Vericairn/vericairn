@@ -15,6 +15,29 @@ namespace Vericairn.Runtime.Tests;
 [Collection("home")]
 public sealed class ObservedConfinementCanaryTests
 {
+    [Fact]
+    public void StandInResolvesTargetsUnderAnAliasedTemporaryDirectory()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "The stand-in uses a macOS sandbox profile.");
+        string scratch = Directory.CreateTempSubdirectory("vc-limit-").FullName;
+        try
+        {
+            string physical = WorkspacePaths.Canonical(scratch);
+            string target = Directory.CreateDirectory(Path.Combine(physical, "actual", "target")).FullName;
+            string socket = Path.Combine(target, "socket");
+            File.WriteAllText(socket, "");
+            string alias = Path.Combine(scratch, "alias");
+            Directory.CreateSymbolicLink(alias, "actual");
+
+            Assert.Equal(target, Physical(Path.Combine(alias, "target")));
+            Assert.Equal(socket, Physical(Path.Combine(alias, "target", "socket")));
+        }
+        finally
+        {
+            WorkspaceCleanup.Delete(scratch);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -152,7 +175,8 @@ public sealed class ObservedConfinementCanaryTests
             string? Run(IReadOnlyList<string> command) => HarnessReach.Probe(["/usr/bin/sandbox-exec", "-p", profile!, .. command],
                 prepared.Workspace, prepared.Environment);
         }
-
-        private static string Physical(string path) => path.StartsWith("/var/", StringComparison.Ordinal) ? "/private" + path : path;
     }
+
+    // The sandbox profile matches physical paths, even when a temporary directory has an aliased ancestor.
+    private static string Physical(string path) => WorkspacePaths.Canonical(path);
 }
