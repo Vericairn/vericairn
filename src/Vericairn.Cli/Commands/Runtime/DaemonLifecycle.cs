@@ -344,6 +344,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 context.Output.WriteLine($"  mcp  {mcp} on {(endpoint.LocalNetwork is null ? "loopback" : "loopback and the local network")}, Streamable HTTP for agents' and services' devices, every request signed");
             }
 
+            if (endpoint.McpGateway is { } gateway)
+            {
+                context.Output.WriteLine($"  MCP gateway  {gateway}");
+            }
+
             if (endpoint.PublicMcp is { } token)
                 context.Output.WriteLine($"  public MCP  {token.Url}; certificate expires {token.CertificateExpiresAt}");
 

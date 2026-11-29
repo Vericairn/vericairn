@@ -21,6 +21,10 @@ internal sealed class RuntimeConfigureCommand : Command
         var bindOption = new Option<string?>("--public-bind") { Description = "The local IP address and matching port to bind for public MCP, including an address on a private overlay." };
         var certificateOption = new Option<string?>("--public-certificate") { Description = "The PEM certificate (or full chain) for the configured public MCP host." };
         var keyOption = new Option<string?>("--public-key") { Description = "The PEM private key file for the configured public MCP certificate." };
+        var gatewayOption = new Option<string?>("--mcp-gateway") { Description = "The relay MCP gateway's DNS suffix. Requires --relay. Use 'off' to remove the gateway and its public endpoint." };
+        var acmeOption = new Option<string?>("--mcp-gateway-acme") { Description = "Temporarily forward the gateway name to a TLS-ALPN-01 responder on 127.0.0.1 at this port. Use 'off' to restore public MCP." };
+        Options.Add(gatewayOption);
+        Options.Add(acmeOption);
         Options.Add(endpointOption);
         Options.Add(bindOption);
         Options.Add(certificateOption);
@@ -32,6 +36,7 @@ internal sealed class RuntimeConfigureCommand : Command
         Options.Add(relayOption);
         SetAction(parseResult => operations.RuntimeConfigure(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(localNetworkOption), parseResult.GetValue(allowPublicOption), parseResult.GetValue(context.JsonOption),
             parseResult.GetValue(mcpOption), parseResult.GetValue(originOption), parseResult.GetValue(relayOption), parseResult.GetValue(endpointOption),
-            parseResult.GetValue(bindOption), parseResult.GetValue(certificateOption), parseResult.GetValue(keyOption)));
+            parseResult.GetValue(bindOption), parseResult.GetValue(certificateOption), parseResult.GetValue(keyOption),
+            parseResult.GetValue(gatewayOption), parseResult.GetValue(acmeOption)));
     }
 }
