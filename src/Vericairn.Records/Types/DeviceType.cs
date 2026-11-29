@@ -120,7 +120,7 @@ public sealed class DeviceType : IRecordType
 
         if (developmentBuild == false || (developmentBuild == true && presenceVerification is null))
         {
-            body.Error("device.development-build", DeviceRecords.DevelopmentBuildField, "Use true to mark an attested Android presence key from a development build. Omit the field otherwise.");
+            body.Error("device.development-build", DeviceRecords.DevelopmentBuildField, "Use true to mark an attested Android presence key enrolled with the development signing key. Omit the field otherwise.");
         }
 
         if (purpose == "recovery" && !context.HasRole(principal, Roles.Operator))
@@ -171,7 +171,7 @@ public sealed class DeviceType : IRecordType
             bool expectedDevelopmentBuild = !keyChanged && DeviceRecords.IsDevelopmentBuild(previous!.Body);
             if ((developmentBuild == true) != expectedDevelopmentBuild)
             {
-                context.Error("device.development-build", "Keep the development build marker with the verified key and omit it on rotation.");
+                context.Error("device.development-build", "Keep the development signing key marker with the verified key and omit it on rotation.");
             }
 
             if (!keyChanged && (EstateModel.BodyString(previous!, "custody") != custody || (EstateModel.BodyString(previous!, "presence") ?? "none") != presence

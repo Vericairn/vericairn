@@ -78,7 +78,7 @@ public sealed class AdmissionType : IRecordType
                 body.Error("admission.attestation-device", AndroidAttestationEvidence.Field, "Android attestation belongs on an initial admission of the original Android presence device record.");
 
             if (device is { Type: "device" } && developmentBuild != DeviceRecords.IsDevelopmentBuild(device.Body))
-                attestation.RelationshipError("admission.attestation-development-build", DeviceRecords.DevelopmentBuildField, "The development build marker must match the attested device record.");
+                attestation.RelationshipError("admission.attestation-development-build", DeviceRecords.DevelopmentBuildField, "The development signing key marker must match the attested device record.");
         }
 
         if (status == "revoked" && context.Record.Supersedes is null)

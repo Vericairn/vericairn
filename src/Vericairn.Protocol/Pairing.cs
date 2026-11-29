@@ -51,7 +51,7 @@ public sealed record PairingHello(string Nonce, string Mac)
     /// <summary>Whether this client can pair presence keys under the runtime's attestation rules.</summary>
     public bool? PresenceAttestation { get; init; }
 
-    /// <summary>Whether this client can sign a device record marked as an Android development build.</summary>
+    /// <summary>Whether this client can sign a device record that marks Remote's use of the development signing key.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DevelopmentBuildRecords { get; init; }
 }

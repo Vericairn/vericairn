@@ -83,7 +83,7 @@ public sealed record AndroidAttestationEvidence(IReadOnlyList<string> Certificat
 
         bool? developmentBuild = body.Flag(DeviceRecords.DevelopmentBuildField, false);
         if (developmentBuild == false)
-            body.Error("admission.attestation-development-build", DeviceRecords.DevelopmentBuildField, "Mark a development build with true. Omit the field in other evidence.");
+            body.Error("admission.attestation-development-build", DeviceRecords.DevelopmentBuildField, "Use true when the attested app uses the development signing key. Omit the field in other evidence.");
 
         body.Number("osVersion", true, 1, 999_999);
         body.Number("osPatchLevel", true, 100_001, 999_912);

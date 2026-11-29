@@ -47,9 +47,10 @@ public sealed class PhoneCustodyTests : IDisposable
 
     [Theory]
     [InlineData(true, true)]
-    [InlineData(true, false)]
+    [InlineData(true, null)]
     [InlineData(false, true)]
-    public void AndroidDevelopmentBuildMarkerMatchesTheInitialAdmission(bool markDevice, bool markEvidence)
+    [InlineData(false, false)]
+    public void AndroidDevelopmentBuildMarkerMatchesTheInitialAdmission(bool markDevice, bool? markEvidence)
     {
         using var fixture = new HistoryFixture();
         TestEstate estate = fixture.Estate;
@@ -59,7 +60,7 @@ public sealed class PhoneCustodyTests : IDisposable
             "trusted-environment", "trusted-environment", 1, true, "verified", AndroidAttestationEvidence.RemotePackage, 1, [ContentHash.Sha256(standIn)],
             130000, 202610, null, null);
         JsonObject attestation = JsonNode.Parse(evidence.ToElement().GetRawText())!.AsObject();
-        if (markEvidence) attestation["developmentBuild"] = true;
+        if (markEvidence is bool marker) attestation["developmentBuild"] = marker;
         var body = new JsonObject
         {
             ["principal"] = estate.OperatorId,
@@ -70,10 +71,12 @@ public sealed class PhoneCustodyTests : IDisposable
         RecordEnvelope admission = estate.Add("admission", estate.OperatorId, body.ToJsonString(), device.Reference, signer: fixture.OperatorSigner);
 
         List<Finding> findings = estate.Load().Findings.ToList();
-        if (markDevice == markEvidence)
+        if (markEvidence is not false && markDevice == (markEvidence == true))
             Assert.DoesNotContain(findings, f => f.Severity == Severity.Error && f.Location.StartsWith(admission.ExpectedPath, StringComparison.Ordinal));
         else
-            Assert.Contains(findings, f => f.Code == "admission.attestation-development-build" && f.Location.StartsWith(admission.ExpectedPath, StringComparison.Ordinal));
+            Assert.Contains(findings, f => f.Code == "admission.attestation-development-build"
+                && f.Location.StartsWith(admission.ExpectedPath, StringComparison.Ordinal)
+                && f.Message.Contains("development signing key", StringComparison.Ordinal));
         Assert.DoesNotContain(findings, f => f.Severity == Severity.Error && f.Location.StartsWith(device.ExpectedPath, StringComparison.Ordinal));
     }
 
@@ -83,7 +86,9 @@ public sealed class PhoneCustodyTests : IDisposable
         using var estate = new TestEstate(recordFormat: 2);
         RecordEnvelope device = Device(estate, "android", DeviceKeyStores.AndroidKeystoreKind, "required", developmentBuild: true);
 
-        Assert.Contains(estate.Load().Findings, f => f.Code == "device.development-build" && f.Location.StartsWith(device.ExpectedPath, StringComparison.Ordinal));
+        Assert.Contains(estate.Load().Findings, f => f.Code == "device.development-build"
+            && f.Location.StartsWith(device.ExpectedPath, StringComparison.Ordinal)
+            && f.Message.Contains("development signing key", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -96,7 +101,9 @@ public sealed class PhoneCustodyTests : IDisposable
         body.Remove("developmentBuild");
         RecordEnvelope rename = estate.Add("device", estate.OperatorId, body.ToJsonString(), supersedes: device.Id, signer: new StoreSigner(new FileKeyStore(home), device.Id));
 
-        Assert.Contains(estate.Load().Findings, f => f.Code == "device.development-build" && f.Location.StartsWith(rename.ExpectedPath, StringComparison.Ordinal));
+        Assert.Contains(estate.Load().Findings, f => f.Code == "device.development-build"
+            && f.Location.StartsWith(rename.ExpectedPath, StringComparison.Ordinal)
+            && f.Message.Contains("development signing key", StringComparison.Ordinal));
     }
 
     [Fact]
