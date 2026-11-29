@@ -28,11 +28,15 @@ public static partial class EstateChecks
     /// Runs every check, excluding unexpected top-level entries observed by a source adapter to be ignored and untracked.
     /// Allowed estate paths are always checked, regardless of the supplied exclusions.
     /// </summary>
-    public static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel)
+    public static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel) => Run(model, ignoredTopLevel, null);
+
+    // Tests can change a selected file after classification and before VisitFiles opens it.
+    internal static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string>? beforeContentOpen)
     {
         ArgumentNullException.ThrowIfNull(model);
         var findings = new FindingList();
         string root = model.Root;
+        Func<string, long, bool> select = beforeContentOpen is null ? SelectContent : SelectContentWithHook;
         using IDisposable pin = EstateFiles.Pin(root);
         foreach (string name in EstateFiles.RootNames(root))
         {
@@ -45,7 +49,7 @@ public static partial class EstateChecks
             }
             catch (EstatePathRefusedException refused) when (refused.IsLink && ReportLink(refused)) { continue; }
 
-            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile, SelectContent, reportLink: ReportLink);
+            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile, select, reportLink: ReportLink);
         }
 
         InstructionFileChecks.CheckRepositories(model, findings);
@@ -74,6 +78,13 @@ public static partial class EstateChecks
             if (ContentHash.IsValid(ContentHash.Prefix + Path.GetFileName(relative))) return true;
             findings.Error("objects.name", relative, "Objects are named by their 64-hex-digit SHA-256.");
             return false;
+        }
+
+        bool SelectContentWithHook(string relative, long length)
+        {
+            if (!SelectContent(relative, length)) return false;
+            beforeContentOpen!(relative);
+            return true;
         }
 
         bool ExceedsSizeLimit(string relative, long length)
