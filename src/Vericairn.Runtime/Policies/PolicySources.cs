@@ -85,7 +85,7 @@ internal static class PolicySources
                 {
                     byte[] bytes = EstateFiles.ReadAllBytes(file);
                     files.Add(new(path, ContentHash.Sha256(bytes), [.. bytes]));
-                }, IsPolicySource, reportLink: _ =>
+                }, static (path, _) => IsPolicySource(path), reportLink: _ =>
                 {
                     // An incomplete repository cannot substantiate a policy's file inputs.
                     complete = false;

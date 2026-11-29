@@ -24,7 +24,8 @@ internal static partial class RegularFileHandle
         {
             using SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsReadAttributes, share: 7, out WindowsFileInfo info);
             RefuseWindowsReparsePoint(info, full);
-            return new Entry((info.Attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, info.Links);
+            long length = ((long)info.SizeHigh << 32) | info.SizeLow;
+            return new Entry((info.Attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, info.Links, length);
         }
 
         private SafeFileHandle OpenWindowsRelativeDirectory(string leaf, string full)

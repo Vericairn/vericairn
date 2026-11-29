@@ -45,7 +45,7 @@ public static partial class EstateChecks
             }
             catch (EstatePathRefusedException refused) when (refused.IsLink && ReportLink(refused)) { continue; }
 
-            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile, reportLink: ReportLink);
+            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile, SelectContent, reportLink: ReportLink);
         }
 
         InstructionFileChecks.CheckRepositories(model, findings);
@@ -60,36 +60,45 @@ public static partial class EstateChecks
             return true;
         }
 
-        void CheckFile(string relative, FileStream file)
+        bool SelectContent(string relative, long length)
         {
             if (Path.GetFileName(relative) == ".DS_Store")
             {
                 findings.Warning("layout.residue", relative, "Operating-system residue; delete it and keep it ignored.");
-                return;
+                return false;
             }
 
-            bool isObject = relative.StartsWith(EstateLayout.ObjectsDirectory + "/", StringComparison.Ordinal);
-            long limit = isObject ? EstateLayout.MaxObjectBytes : EstateLayout.MaxFileBytes;
-            if (file.Length > limit)
-            {
-                findings.Error("layout.size", relative, $"{file.Length:N0} bytes exceeds the {limit:N0}-byte limit; large artifacts go to releases and are referenced by hash.");
-                return;
-            }
+            // Layout checks also see runtime and other unexpected files whose contents the scan does not need.
+            if (ExceedsSizeLimit(relative, length)) return false;
+            if (!IsObject(relative)) return IsTextFile(relative) || EstateLayout.OwnerInstructionFiles.Contains(relative);
+            if (ContentHash.IsValid(ContentHash.Prefix + Path.GetFileName(relative))) return true;
+            findings.Error("objects.name", relative, "Objects are named by their 64-hex-digit SHA-256.");
+            return false;
+        }
 
-            if (isObject)
+        bool ExceedsSizeLimit(string relative, long length)
+        {
+            long limit = IsObject(relative) ? EstateLayout.MaxObjectBytes : EstateLayout.MaxFileBytes;
+            if (length <= limit) return false;
+            findings.Error("layout.size", relative, $"{length:N0} bytes exceeds the {limit:N0}-byte limit; large artifacts go to releases and are referenced by hash.");
+            return true;
+        }
+
+        void CheckFile(string relative, FileStream file)
+        {
+            // The file may have grown or been replaced after classification.
+            if (ExceedsSizeLimit(relative, file.Length)) return;
+            if (IsObject(relative))
             {
                 CheckObject(root, file, relative, findings);
                 return;
             }
 
-            bool instructions = EstateLayout.OwnerInstructionFiles.Contains(relative);
-            if (instructions || IsTextFile(relative))
-            {
-                byte[] bytes = EstateFiles.ReadAllBytes(file);
-                if (IsTextFile(relative)) ScanText(bytes, relative, findings, model);
-                // From 0.9.4 (FIX-139), scan the owner's root instruction files for hooks, approvals and secret-like values.
-                if (instructions) ScanInstructions(bytes, relative, findings, InstructionFileChecks.Scan);
-            }
+            byte[] bytes = EstateFiles.ReadAllBytes(file);
+            if (IsTextFile(relative)) ScanText(bytes, relative, findings, model);
+            // From 0.9.4 (FIX-139), scan the owner's root instruction files for hooks, approvals and secret-like values.
+            if (EstateLayout.OwnerInstructionFiles.Contains(relative))
+                ScanInstructions(bytes, relative, findings, InstructionFileChecks.Scan);
         }
     }
 
@@ -121,17 +130,12 @@ public static partial class EstateChecks
         return name is "bootstrap" or "LICENSE" or "README" || TextExtensions.Contains(Path.GetExtension(name)) || TextExtensions.Contains(name);
     }
 
+    private static bool IsObject(string relative) => relative.StartsWith(EstateLayout.ObjectsDirectory + "/", StringComparison.Ordinal);
+
     private static void CheckObject(string root, FileStream file, string relative, FindingList findings)
     {
-        string name = Path.GetFileName(relative);
-        if (!ContentHash.IsValid("sha256:" + name))
-        {
-            findings.Error("objects.name", relative, "Objects are named by their 64-hex-digit SHA-256.");
-            return;
-        }
-
         string actual = ContentHash.Prefix + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
-        if (actual != "sha256:" + name)
+        if (actual != ContentHash.Prefix + Path.GetFileName(relative))
         {
             findings.Error("objects.hash", relative, "The object's content does not match its name.");
             return;

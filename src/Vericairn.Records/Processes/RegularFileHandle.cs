@@ -89,7 +89,8 @@ internal static partial class RegularFileHandle
                 if (windowsRelativeEntries) return ClassifyWindowsRelative(leaf, full);
                 FileAttributes attributes = File.GetAttributes(full);
                 if ((attributes & FileAttributes.ReparsePoint) != 0) throw new LinkRefusedException(full);
-                return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1);
+                // This fallback is used for type checks outside the anchored estate walk.
+                return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1, Length: 0);
             }
 
             return ClassifyUnix(Descriptor, leaf, full);
@@ -180,7 +181,7 @@ internal static partial class RegularFileHandle
 
     private static bool MacIntel => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
-    internal readonly record struct Entry(int Mode, ulong Links)
+    internal readonly record struct Entry(int Mode, ulong Links, long Length)
     {
         internal int Type => Mode & FileTypeMask;
     }
@@ -200,14 +201,17 @@ internal static partial class RegularFileHandle
         internal string Path { get; } = path;
     }
 
-    // Native stat layout on supported 64-bit platforms. Only mode and link count are used.
+    // Native stat layout on supported 64-bit platforms.
     private static Entry Stat(byte[] stat)
     {
-        if (OperatingSystem.IsMacOS()) return new Entry(BitConverter.ToUInt16(stat, 4), BitConverter.ToUInt16(stat, 6));
+        if (OperatingSystem.IsMacOS())
+            return new Entry(BitConverter.ToUInt16(stat, 4), BitConverter.ToUInt16(stat, 6), BitConverter.ToInt64(stat, 96));
+
+        long length = BitConverter.ToInt64(stat, 48);
         return RuntimeInformation.ProcessArchitecture switch
         {
-            Architecture.Arm64 => new Entry(BitConverter.ToUInt16(stat, 16), BitConverter.ToUInt32(stat, 20)),
-            Architecture.X64 => new Entry(BitConverter.ToUInt16(stat, 24), BitConverter.ToUInt64(stat, 16)),
+            Architecture.Arm64 => new Entry(BitConverter.ToUInt16(stat, 16), BitConverter.ToUInt32(stat, 20), length),
+            Architecture.X64 => new Entry(BitConverter.ToUInt16(stat, 24), BitConverter.ToUInt64(stat, 16), length),
             _ => throw new IOException("this architecture cannot safely classify repository files."),
         };
     }

@@ -135,12 +135,12 @@ internal static partial class EstateFiles
         return result;
     }
 
-    internal static bool VisitFiles(string root, string path, Action<string, FileStream> read, Func<string, bool>? select = null,
+    internal static bool VisitFiles(string root, string path, Action<string, FileStream> read, Func<string, long, bool>? select = null,
         Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null)
     {
         return Walk(root, path, recursive: true, (relative, parent, entry) =>
         {
-            if (select is not null && !select(relative)) return;
+            if (select is not null && !select(relative, entry.Length)) return;
             using FileStream stream = parent.OpenSharedRead(Path.GetFileName(relative), entry, out _);
             read(relative, stream);
         }, skipEntry: skipEntry, reportLink: reportLink);
