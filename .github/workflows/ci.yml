@@ -427,7 +427,10 @@ jobs:
               exit 1
             fi
           }
-          run_tests Vericairn.Runtime.Tests Vericairn.Runtime.Tests.EstateExportTests
+          run_tests Vericairn.Runtime.Tests \
+            Vericairn.Runtime.Tests.EstateExportTests \
+            Vericairn.Runtime.Tests.SoftwareCompanionTests \
+            Vericairn.Runtime.Tests.SoftwareCompanionGitTests
           run_tests Vericairn.Records.Tests Vericairn.Records.Tests.RegularFileHandleTests Vericairn.Records.Tests.UnixFileOpenFlagsTests
           run_tests Vericairn.Cli.Tests Vericairn.Cli.Tests.PortabilityJourneyTests
 
