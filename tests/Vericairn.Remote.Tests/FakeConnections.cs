@@ -10,6 +10,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Remote;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 
@@ -23,6 +24,23 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 {
     private readonly EstateService service = EstateService.Open(root);
     private readonly DirectoryInfo phoneHome = Directory.CreateTempSubdirectory("vericairn-test-phone-");
+    private TimeProvider? signingClock;
+
+    /// <summary>Exercise the runtime's real preparation and submission paths under a controlled clock.</summary>
+    public TimeProvider? SigningClock
+    {
+        get => signingClock;
+        init
+        {
+            signingClock = value;
+            if (value is null) return;
+            service.PreparedClock = value;
+            service.WorkerOptions = service.WorkerOptions with { Clock = value };
+            service.Providers = new ProviderRegistry();
+            service.Providers.Register(new SigningSource());
+            Basis = null;
+        }
+    }
 
     /// <summary>The estate basis the runtime supplies to the phone; null leaves the in-process service to answer.</summary>
     public DecisionBasisResponse? Basis { get; set; } = new(true, new string('c', 40), new string('c', 40), []);
@@ -53,7 +71,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Task<RuntimeConnection> PairAsync(string address, string code, string deviceName, CancellationToken cancellationToken)
     {
         if (PairFailure is not null) throw PairFailure;
-        var connection = new RuntimeConnection(Ulid.NewUlid().Value, address, Ulid.NewUlid().Value, "Test Estate", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", Ulid.NewUlid().Value,
+        DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
+        var connection = new RuntimeConnection(Ulid.NewUlid().Value, address, Ulid.NewUlid().Value, "Test Estate", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", Ulid.NewUlid(at).Value,
             "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", service.Session.Load().CurrentEstate!.Body.GetProperty("operator").GetString()!, "Test Operator", ["local-network"], "2026-11-01T12:00:00Z");
         if (EnableSignedWrites)
         {
@@ -62,10 +81,10 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             connection = connection with { DevicePublicKey = publicKey };
             var body = DeviceRecords.Body(connection.Principal, "Test phone", "other", "file-owner-only", publicKey, ["local-network"], 3);
             var signer = new StoreSigner(keys, connection.Device);
-            AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), Id: connection.Device, Format: 3), signer);
+            AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), At: at, Id: connection.Device, Format: 3), signer);
             RecordAuthor.Write(root, device);
             RecordAuthor.Write(root, RecordAuthor.Create(new("admission", connection.Principal,
-                JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Admit the test phone." }), device.Envelope.Reference, Format: 3), PairAdmissionSigner ?? signer));
+                JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Admit the test phone." }), device.Envelope.Reference, At: at, Format: 3), PairAdmissionSigner ?? signer));
             if (!WithoutPresenceKey) connection = WithPresenceDevice(connection);
         }
         Kept.Add(connection);
@@ -76,13 +95,14 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     // The second key is still held by the test client and admitted for the same person.
     private RuntimeConnection WithPresenceDevice(RuntimeConnection connection)
     {
-        string id = Ulid.NewUlid().Value;
+        DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
+        string id = Ulid.NewUlid(at).Value;
         string publicKey = RecordSigning.EncodePublicKey(PresenceKeys.Create(id));
         var body = DeviceRecords.Body(connection.Principal, "Test presence key", "macos", PresenceKeys.Kind, publicKey, ["local-network"], 3, "required");
-        AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), Id: id, Format: 3), new StoreSigner(PresenceKeys, id));
+        AuthoredRecord device = RecordAuthor.Create(new("device", connection.Principal, JsonSerializer.SerializeToElement(body), At: at, Id: id, Format: 3), new StoreSigner(PresenceKeys, id));
         RecordAuthor.Write(root, device);
         RecordAuthor.Write(root, RecordAuthor.Create(new("admission", connection.Principal,
-            JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Test phone's presence key, admitted with it." }), device.Envelope.Reference, Format: 3),
+            JsonSerializer.SerializeToElement(new { principal = connection.Principal, status = "admitted", note = "Test phone's presence key, admitted with it." }), device.Envelope.Reference, At: at, Format: 3),
             new StoreSigner(new FileKeyStore(phoneHome.FullName), connection.Device)));
         return connection with { PresenceDevice = id, PresenceDevicePublicKey = publicKey };
     }
@@ -123,6 +143,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Problem? WriteProblem { get; set; }
     public bool RefusePrepared { get; set; }
     public Action? BeforeReview { get; set; }
+    public Action? BeforePresenceSignature { get; set; }
     public Action? AfterWrite { get; set; }
     public Action<string>? BeforeApiCall { get; set; }
     public Func<IEstateApi>? ConnectOverride { get; set; }
@@ -131,6 +152,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Func<Task>? WaitBeforeReview { get; set; }
     public Func<RecordPrepared, RecordPrepared>? ChangePrepared { get; set; }
     public int PreparedCalls { get; private set; }
+    public int PresenceSignatures { get; private set; }
     public int SignedWrites { get; private set; }
     public RecordWritten? LastWritten { get; private set; }
     public IEstateApi Connect(RuntimeConnection connection)
@@ -323,13 +345,16 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (!HasPresenceKey(connection)) return WriteOutcome.Fail(new("presence-required", "This phone holds no presence key for this connection.", []));
         PreparedCalls++;
         if (RefusePrepared) return WriteOutcome.Fail(new("refused", "The runtime refused preparation.", []));
+        if (SigningClock is not null)
+            return await WriteWithRuntimeAsync(connection, request, review, beforeSend).ConfigureAwait(false);
         string[]? subject = request.Subject?.Split(':', 3);
+        DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
         var draft = new RecordDraft(request.Type, request.By, request.Body, subject is null ? null : new(subject[0], subject[1], subject[2]),
-            At: DateTimeOffset.UtcNow, Id: Ulid.NewUlid().Value, Format: 3);
+            At: at, Id: Ulid.NewUlid(at).Value, Format: 3);
         AuthoredRecord unsigned = RecordAuthor.Create(draft);
         using JsonDocument json = JsonDocument.Parse(unsigned.Bytes);
         var prepared = new RecordPrepared(Ulid.NewUlid().Value, unsigned.Envelope.Id, unsigned.Envelope.At, unsigned.Envelope.ComputedHash,
-            RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(10)), json.RootElement.Clone());
+            RecordParser.FormatTimestamp(at.AddMinutes(10)), json.RootElement.Clone());
         if (WaitBeforeReview is not null) await WaitBeforeReview().ConfigureAwait(false);
         BeforeReview?.Invoke();
         if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
@@ -348,6 +373,30 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         return new(LastWritten, WriteProblem);
     }
 
+    private async Task<WriteOutcome> WriteWithRuntimeAsync(RuntimeConnection connection, NewRecordRequest request,
+        Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend)
+    {
+        RecordPrepareResponse preparation;
+        using (service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network"))
+            preparation = service.PrepareRecord(request);
+        if (preparation.Prepared is not { } prepared) return WriteOutcome.Fail(preparation.Problem!);
+        if (WaitBeforeReview is not null) await WaitBeforeReview().ConfigureAwait(false);
+        BeforeReview?.Invoke();
+        if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
+        if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
+        BeforePresenceSignature?.Invoke();
+        RecordSignature signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
+        PresenceSignatures++;
+        if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
+        SignedWrites++;
+        using (service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network"))
+        {
+            WriteOutcome outcome = service.NewSignedRecord(new(prepared.Plan, signature.Signature) { Device = connection.PresenceDevice });
+            LastWritten = outcome.Written;
+            return outcome;
+        }
+    }
+
     public void Dispose()
     {
         service.Dispose();
@@ -359,5 +408,15 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     {
         public string DeviceId => device;
         public RecordSignature Sign(ReadOnlySpan<byte> digest) => signature;
+    }
+
+    private sealed class SigningSource : ISourceAdapter
+    {
+        private static readonly string Head = new('c', 40);
+        public ProviderDescriptor Descriptor { get; } = new("remote-signing-test", ISourceAdapter.Contract, "implemented", ["inspect"], []);
+        public bool IsRepository(string path) => true;
+        public RepositoryObservation Inspect(string path) => new(Head, "main", null, Head, true, 0, 0, [], [], "2026-11-01T12:00:00Z");
+        public DesignChangeSet? InspectDesignChanges(string root, string baseCommit) =>
+            baseCommit == Head ? new(baseCommit, Head, []) : null;
     }
 }

@@ -64,6 +64,7 @@ public sealed partial class EstateService
     }
 
     internal Func<(string Subject, string SubjectId, string State, string Why, string Next)?>? McpPublicAttention { get; set; }
+    internal string? McpGatewayAttention { get; set; }
 
     // The stage a client operation stopped at its request limit names while attention is derived (FIX-152).
     private const string AttentionStage = "deriving the required attention";
@@ -157,6 +158,9 @@ public sealed partial class EstateService
                 "Inspect token devices with vericairn mcp clients.", "device", client.Device, sourceAt: client.At);
         if (model.HasRole(principal, Roles.Operator) && McpPublicAttention?.Invoke() is { } publicMcp)
             Add("incident", publicMcp.Subject, publicMcp.Why, publicMcp.State, publicMcp.Next, "runtime", publicMcp.SubjectId);
+        if (model.HasRole(principal, Roles.Operator) && McpGatewayAttention is { } gateway)
+            Add("incident", "Public MCP gateway", gateway, "unavailable",
+                "Configure the assigned gateway endpoint without a public bind address, then restart the runtime.", "runtime", "public-mcp-gateway");
         notices.AddRange(PolicyNotices(progress, principal));
         Dictionary<string, AttentionAcknowledgment> kept = ReadAcknowledgments(principal);
         // Several findings can concern the same kind and subject. Keep every reason in that notice.

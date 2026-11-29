@@ -9,12 +9,12 @@ using Microsoft.AspNetCore.Connections;
 namespace Vericairn.Daemon;
 
 /// <summary>A Kestrel listener backed only by admitted relay streams, with no socket another process can dial directly.</summary>
-internal sealed class RelayListener : IConnectionListenerFactory, IConnectionListenerFactorySelector, IConnectionListener
+internal sealed class RelayListener(string transportName = "relay") : IConnectionListenerFactory, IConnectionListenerFactorySelector, IConnectionListener
 {
     internal static readonly object TicketDevice = new();
     private readonly Channel<RelayConnection> connections = Channel.CreateBounded<RelayConnection>(DaemonHost.ConcurrentConnections);
 
-    public EndPoint EndPoint { get; } = new RelayEndPoint();
+    public EndPoint EndPoint { get; } = new RelayEndPoint(transportName);
 
     public bool CanBind(EndPoint endpoint) => ReferenceEquals(endpoint, EndPoint);
 
@@ -48,9 +48,14 @@ internal sealed class RelayListener : IConnectionListenerFactory, IConnectionLis
         }
     }
 
-    internal async Task ServeAsync(Stream stream, string device, CancellationToken cancellationToken)
+    internal async Task ServeAsync(Stream stream, string? device, CancellationToken cancellationToken, IPAddress? sourceAddress = null)
     {
         var connection = new RelayConnection(stream, device, cancellationToken);
+        if (sourceAddress is not null)
+        {
+            // Only the runtime's registered relay supplies this metadata, before any public TLS bytes are read.
+            connection.RemoteEndPoint = new IPEndPoint(sourceAddress, 0);
+        }
         using CancellationTokenRegistration stop = cancellationToken.Register(() => connection.Abort());
         if (!connections.Writer.TryWrite(connection))
         {
@@ -61,20 +66,23 @@ internal sealed class RelayListener : IConnectionListenerFactory, IConnectionLis
         await connection.Ended.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class RelayEndPoint : EndPoint
+    private sealed class RelayEndPoint(string name) : EndPoint
     {
-        public override string ToString() => "relay";
+        public override string ToString() => name;
     }
 
     private sealed class RelayConnection : DefaultConnectionContext
     {
         private readonly Stream stream;
 
-        internal RelayConnection(Stream stream, string device, CancellationToken stop)
+        internal RelayConnection(Stream stream, string? device, CancellationToken stop)
             : base(Guid.NewGuid().ToString("N"))
         {
             this.stream = stream;
-            Items[TicketDevice] = device;
+            if (device is not null)
+            {
+                Items[TicketDevice] = device;
+            }
             ConnectionClosed = stop;
             Transport = new ScreenedTransport(PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true)),
                 PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true)));

@@ -28,6 +28,7 @@ public sealed class RuntimeConnections
     private readonly string directory;
     private readonly IDeviceKeyStore? keys;
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal bool UseRuntimeTime { get; init; }
     internal Func<Uri, CancellationToken, Task<WebSocket>>? ConnectRelay { get; init; }
 
     /// <summary>The connections kept under a home (the Vericairn home by default), with device keys in a given store or in this machine's stores.</summary>
@@ -165,7 +166,7 @@ public sealed class RuntimeConnections
         var network = new PairedConnectionTransport(connection, Clock, timeout ?? DefaultTimeout,
             () => Ulid.IsValid(connection.Id) && ReadConnection(PathOf(connection.Id)) is { } kept
                 && kept.Id == connection.Id && SameBinding(kept, connection) ? kept.Relay : null);
-        return (VericairnClient.Paired(connection, signer, timeout, Clock, network, ConnectRelay), network);
+        return (VericairnClient.Paired(connection, signer, timeout, Clock, network, ConnectRelay, UseRuntimeTime), network);
     }
 
     private static bool SameBinding(RuntimeConnection current, RuntimeConnection other) =>

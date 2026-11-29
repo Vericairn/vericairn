@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
@@ -13,7 +14,8 @@ namespace Vericairn.Cli;
 internal sealed class RuntimeNetworkConfiguration(CommandContext context)
 {
     public int RuntimeConfigure(string root, string? localNetwork, bool allowPublic, bool json, string? mcp = null, string[]? origins = null, string? relay = null,
-        string? publicEndpoint = null, string? publicBind = null, string? certificate = null, string? key = null)
+        string? publicEndpoint = null, string? publicBind = null, string? certificate = null, string? key = null,
+        string? gateway = null, string? gatewayAcme = null)
     {
         try
         {
@@ -109,6 +111,53 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                 settings = settings with { Relay = url?.AbsoluteUri };
             }
 
+            if (gateway is not null)
+            {
+                if (gateway.Equals("off", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (settings.McpGatewayDomain is not null)
+                    {
+                        settings = settings with { McpGatewayDomain = null, McpGatewayAcmePort = null, PublicEndpoint = null };
+                    }
+                }
+                else
+                {
+                    if (!RelayProtocol.IsGatewayDomain(gateway))
+                    {
+                        return context.Fail("--mcp-gateway takes an ASCII DNS suffix, or 'off'.");
+                    }
+
+                    if (settings.McpGatewayDomain is null && settings.PublicEndpoint is not null && publicEndpoint is null)
+                    {
+                        return context.Fail("Give --public-endpoint off when moving a direct public endpoint to the gateway.");
+                    }
+
+                    settings = settings with { McpGatewayDomain = gateway.ToLowerInvariant() };
+                }
+            }
+
+            if (gatewayAcme is not null)
+            {
+                int? port = null;
+                if (!gatewayAcme.Equals("off", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!int.TryParse(gatewayAcme, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed)
+                        || parsed is < 1 or > 65535 || settings.McpGatewayDomain is null)
+                    {
+                        return context.Fail("--mcp-gateway-acme takes a loopback port from 1 to 65535 with a configured gateway, or 'off'.");
+                    }
+
+                    port = parsed;
+                }
+
+                settings = settings with { McpGatewayAcmePort = port };
+            }
+
+            if (settings.McpGatewayDomain is not null && (settings.Relay is null || publicBind is not null))
+            {
+                return context.Fail("The MCP gateway requires --relay and does not use --public-bind.");
+            }
+
             bool changePublic = publicEndpoint is not null || publicBind is not null || certificate is not null || key is not null;
             if (changePublic)
             {
@@ -126,7 +175,8 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                     if (string.IsNullOrWhiteSpace(authority) || string.IsNullOrWhiteSpace(certificate) || string.IsNullOrWhiteSpace(key))
                         return context.Fail("Configure public MCP with --public-endpoint <host:port>, --public-certificate <PEM file> and --public-key <PEM file>.");
 
-                    next = new McpPublicEndpoint(authority, Path.GetFullPath(certificate), Path.GetFullPath(key), publicBind ?? settings.PublicEndpoint?.Bind);
+                    string? bind = settings.McpGatewayDomain is null ? publicBind ?? settings.PublicEndpoint?.Bind : null;
+                    next = new McpPublicEndpoint(authority, Path.GetFullPath(certificate), Path.GetFullPath(key), bind);
                 }
 
                 settings = settings with { PublicEndpoint = next };
@@ -138,7 +188,8 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                 using var checkedCertificate = candidate.LoadCertificate(DateTimeOffset.UtcNow);
             }
 
-            bool changed = localNetwork is not null || serveMcp is not null || allowed is not null || relay is not null || changePublic;
+            bool changed = localNetwork is not null || serveMcp is not null || allowed is not null || relay is not null || changePublic
+                || gateway is not null || gatewayAcme is not null;
             if (changed)
             {
                 settings.Save(directory);
@@ -154,6 +205,8 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                     localNetwork = settings.LocalNetwork, allowPublic = settings.AllowPublic, mcp = settings.Mcp, allowedOrigins = settings.AllowedOrigins, relay = settings.Relay,
                     served = alive ? served : null, mcpServed = alive ? running!.Mcp is not null : (bool?)null, restart = alive && changed,
                     publicEndpoint = settings.PublicEndpoint?.Issuer, publicMcp = alive ? running!.PublicMcp : null,
+                    mcpGatewayDomain = settings.McpGatewayDomain, mcpGatewayAcmePort = settings.McpGatewayAcmePort,
+                    mcpGateway = alive ? running!.McpGateway : null,
                 }, ProtocolJson.Options));
                 return Clean;
             }
@@ -178,8 +231,25 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
                 ? "the relay profile is off"
                 : $"the runtime registers with {settings.Relay} from its next start");
 
+            if (settings.McpGatewayDomain is { } domain)
+            {
+                context.Output.WriteLine($"  the MCP gateway is configured under {domain}; MCP must be on");
+                if (settings.McpGatewayAcmePort is int acme)
+                {
+                    context.Output.WriteLine($"  the gateway forwards to the TLS-ALPN-01 responder at 127.0.0.1:{acme} in place of public MCP");
+                }
+
+                if (alive && running!.McpGateway is { } name)
+                {
+                    context.Output.WriteLine($"  the running daemon's MCP gateway name is {name}");
+                }
+            }
+
             if (settings.PublicEndpoint is { } configured)
-                context.Output.WriteLine($"  public MCP configured at {configured.Issuer}/mcp, bound to {configuredBind}; MCP must be on");
+            {
+                string transport = settings.McpGatewayDomain is null ? $"bound to {configuredBind}" : "through the relay gateway";
+                context.Output.WriteLine($"  public MCP configured at {configured.Issuer}/mcp, {transport}; MCP must be on");
+            }
             if (alive)
             {
                 context.Output.WriteLine(served is null ? $"  daemon {running!.ProcessId} serves no local-network profile now" : $"  daemon {running!.ProcessId} serves it now at {served}");

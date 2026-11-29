@@ -48,6 +48,7 @@ public sealed record DaemonOptions
     internal Func<Uri, CancellationToken, Task<WebSocket>>? ConnectRelay { get; init; }
 
     internal Uri? RelayUrl { get; init; }
+    internal string? McpGatewayDomain { get; init; }
 
     /// <summary>The clock that pairing codes and the certificate's schedule are judged by; the system's when null.</summary>
     public TimeProvider? Time { get; init; }
@@ -284,6 +285,8 @@ public sealed class DaemonHost : IAsyncDisposable
         IPEndPoint? localNetwork;
         RuntimeSettings settings;
         Uri? relayUrl;
+        string? gatewayDomain;
+        int? gatewayAcme;
         McpPublicEndpoint? publicMcp;
         try
         {
@@ -292,7 +295,15 @@ public sealed class DaemonHost : IAsyncDisposable
             relayUrl = options.RelayUrl ?? (settings.Relay is null ? null : new Uri(settings.Relay));
             bool paired = localNetwork is not null || relayUrl is not null;
             identity = paired ? RuntimeIdentity.LoadOrCreate(directory, options.IdentityStore, options.Log) : null;
-            publicMcp = (options.Mcp ?? settings.Mcp) ? options.PublicMcp ?? settings.PublicEndpoint : null;
+            bool mcpEnabled = options.Mcp ?? settings.Mcp;
+            gatewayDomain = mcpEnabled ? options.McpGatewayDomain ?? settings.McpGatewayDomain : null;
+            gatewayAcme = gatewayDomain is null ? null : settings.McpGatewayAcmePort;
+            if (gatewayDomain is not null && (relayUrl is null || !RelayProtocol.IsGatewayDomain(gatewayDomain)))
+            {
+                throw new InvalidOperationException("The MCP gateway requires a configured relay and a DNS domain.");
+            }
+
+            publicMcp = mcpEnabled && gatewayAcme is null ? options.PublicMcp ?? settings.PublicEndpoint : null;
             certificates = loopback || paired ? new RuntimeCertificates(directory) : null;
         }
         catch
@@ -309,10 +320,18 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
             service.EnableEvents(directory, host.Time, options.EventCapacity);
-            host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay);
+            host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay,
+                gatewayDomain, gatewayAcme);
+            if (publicMcp is not null && host.Relay is { GatewayName: { } gatewayName } gatewayRelay
+                && host.TryConfigurePublicMcp(publicMcp, gatewayName))
+            {
+                gatewayRelay.EnableGatewayMcp();
+            }
         }
         catch
         {
+            host.Relay?.Dispose();
+            host.DisposePublicMcpCertificate();
             certificates?.Dispose();
             service.Dispose();
             throw;
@@ -322,6 +341,10 @@ public sealed class DaemonHost : IAsyncDisposable
         if (host.Relay is { } relay)
         {
             builder.Services.AddSingleton<IConnectionListenerFactory>(relay.Listener);
+            if (relay.GatewayListener is { } gateway)
+            {
+                builder.Services.AddSingleton<IConnectionListenerFactory>(gateway);
+            }
         }
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -415,6 +438,11 @@ public sealed class DaemonHost : IAsyncDisposable
 
                 listen.Use(TlsEstablished);
             }
+
+            if (host.Relay?.GatewayListener is { } gateway)
+            {
+                kestrel.Listen(gateway.EndPoint, listen => host.ConfigurePublicMcpListener(listen, direct: false));
+            }
         });
         WebApplication app = builder.Build();
         host.app = app;
@@ -441,8 +469,10 @@ public sealed class DaemonHost : IAsyncDisposable
                 File.SetUnixFileMode(address, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
-            if (publicMcp is not null)
+            if (publicMcp is not null && host.Relay?.GatewayName is null)
+            {
                 await host.StartPublicMcpAsync(publicMcp, cancellationToken).ConfigureAwait(false);
+            }
 
             // Request times have whole-second precision. Keep the exact cutoff, and publish readiness only when a freshly
             // signed request can meet it, including after a restart in the same second as the previous instance's last request.
@@ -474,6 +504,7 @@ public sealed class DaemonHost : IAsyncDisposable
         host.Publish(new DaemonEndpoint(pipe ? "pipe" : "unix", address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
         {
             Mcp = host.Mcp.Enabled && (loopbackEndpoint is not null || localNetworkEndpoint is not null) ? McpEndpoint.Path : null,
+            McpGateway = host.Relay?.GatewayName,
             PublicMcp = host.OAuth is not null && host.publicMcpExpiresAt is DateTimeOffset expires
                 ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
             PublicMcpFailure = host.publicMcpFailure,
@@ -827,7 +858,9 @@ public sealed class DaemonHost : IAsyncDisposable
                 }
             }
 
-            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);
+            bool retryClockProof = context.Items.ContainsKey(RequestAuthenticator.RetryClockProofItem)
+                && (!viaRelay || context.Response.Headers.ContainsKey(RuntimeIdentityScheme.RefusalProofHeader));
+            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: !retryClockProof).ConfigureAwait(false);
             return;
         }
 
@@ -966,10 +999,12 @@ public sealed class DaemonHost : IAsyncDisposable
         }
     };
 
-    private ConnectionDelegate TrackPublic(ConnectionDelegate next) => async connection =>
+    private ConnectionDelegate TrackPublic(ConnectionDelegate next, bool direct) => async connection =>
     {
+        // RelayListener supplies the authenticated gateway stream's source address as the remote endpoint.
         var remote = connection.RemoteEndPoint as IPEndPoint;
-        IPAddress peer = McpPublicPeer.Of(options.McpPublicConnectionPeer?.Invoke(remote) ?? remote?.Address);
+        IPAddress? testPeer = direct ? options.McpPublicConnectionPeer?.Invoke(remote) : null;
+        IPAddress peer = McpPublicPeer.Of(testPeer ?? remote?.Address);
         if (!publicConnections.TryEnter(peer))
         {
             connection.Abort(new ConnectionAbortedException("The public MCP listener is at its connection limit."));
@@ -1008,7 +1043,7 @@ public sealed class DaemonHost : IAsyncDisposable
             json.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
         builder.WebHost.UseKestrelHttpsConfiguration();
-        // Kestrel applies this limit independently to each listener, so network connections never use the local listener's slots.
+        // The direct public listener runs in a separate Kestrel host with its own connection budget.
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxConcurrentConnections = ConcurrentConnections);
         return builder;
     }
@@ -1017,6 +1052,63 @@ public sealed class DaemonHost : IAsyncDisposable
     private const string RenewPublicMcp = "Install a current certificate and key at the configured paths." + RestartPublicMcp;
     private const string FixPublicMcpCertificate =
         "Supply a current, readable server certificate and key for the published host, or configure the matching host." + RestartPublicMcp;
+    private const string RenewGatewayCertificate = "Install a current certificate and key at the configured paths, then restart the runtime.";
+
+    private bool TryConfigurePublicMcp(McpPublicEndpoint endpoint, string? gatewayName = null)
+    {
+        try
+        {
+            if (gatewayName is not null && (endpoint.Bind is not null
+                || !new Uri(endpoint.Issuer).IdnHost.Equals(gatewayName, StringComparison.OrdinalIgnoreCase)))
+            {
+                string problem = $"The MCP gateway endpoint must use {gatewayName} and have no direct public bind address.";
+                Log(problem);
+                Service.McpGatewayAttention = problem;
+                return false;
+            }
+
+            publicMcpCertificate = endpoint.LoadCertificate(Time.GetUtcNow());
+            publicMcpChain = endpoint.LoadChain(publicMcpCertificate);
+            DateTimeOffset expires = publicMcpCertificate.NotAfter.ToUniversalTime();
+            publicMcpExpiresAt = expires;
+            OAuth = new McpOAuth(this, endpoint, directory, options.McpTokenStore, options.McpClientMetadata);
+            Service.McpPublicAttention = () => McpPublicEndpoint.ExpiryAttention(expires, Time.GetUtcNow()) is { } notice
+                ? ("Public MCP certificate", "public-mcp-certificate", notice.State, notice.Why,
+                    gatewayName is null ? RenewPublicMcp : RenewGatewayCertificate)
+                : null;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException or ArgumentException)
+        {
+            DisposePublicMcpCertificate();
+            string reason = "The public MCP listener could not load its configured certificate and key. " + exception.Message;
+            if (gatewayName is null)
+            {
+                ReportPublicMcpFailure(reason, FixPublicMcpCertificate, certificate: true);
+            }
+            else
+            {
+                Log(reason);
+                Service.McpPublicAttention = () => ("Public MCP certificate", "public-mcp-certificate", "unavailable", reason, RenewGatewayCertificate);
+            }
+            return false;
+        }
+    }
+
+    private void ConfigurePublicMcpListener(ListenOptions listen, bool direct)
+    {
+        listen.Protocols = HttpProtocols.Http1;
+        listen.Use(next => TrackPublic(next, direct));
+        listen.Use(CheckPublicCertificate);
+        listen.UseHttps(new HttpsConnectionAdapterOptions
+        {
+            ServerCertificate = publicMcpCertificate,
+            ServerCertificateChain = publicMcpChain,
+            SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
+            HandshakeTimeout = McpPublicConnections.HandshakeTimeout,
+        });
+        listen.Use(TlsEstablished);
+    }
 
     private async Task StartPublicMcpAsync(McpPublicEndpoint endpoint, CancellationToken cancellationToken)
     {
@@ -1032,24 +1124,7 @@ public sealed class DaemonHost : IAsyncDisposable
             return;
         }
 
-        try
-        {
-            publicMcpCertificate = endpoint.LoadCertificate(Time.GetUtcNow());
-            publicMcpChain = endpoint.LoadChain(publicMcpCertificate);
-            DateTimeOffset expires = publicMcpCertificate.NotAfter.ToUniversalTime();
-            publicMcpExpiresAt = expires;
-            OAuth = new McpOAuth(this, endpoint, directory, options.McpTokenStore, options.McpClientMetadata);
-            Service.McpPublicAttention = () => McpPublicEndpoint.ExpiryAttention(expires, Time.GetUtcNow()) is { } notice
-                ? ("Public MCP certificate", "public-mcp-certificate", notice.State, notice.Why, RenewPublicMcp)
-                : null;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException or ArgumentException)
-        {
-            DisposePublicMcpCertificate();
-            ReportPublicMcpFailure("The public MCP listener could not load its configured certificate and key. " + exception.Message,
-                FixPublicMcpCertificate, certificate: true);
-            return;
-        }
+        if (!TryConfigurePublicMcp(endpoint)) return;
 
         // Start in a separate Kestrel host after the required listeners have bound. A failed bind cannot stop them
         // or take their address, and the public host maps no local or signed API routes.
@@ -1059,20 +1134,7 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             // This host serves just the configured public endpoint, even if Kestrel has other application configuration.
             kestrel.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false);
-            kestrel.Listen(bind, listen =>
-            {
-                listen.Protocols = HttpProtocols.Http1;
-                listen.Use(TrackPublic);
-                listen.Use(CheckPublicCertificate);
-                listen.UseHttps(new HttpsConnectionAdapterOptions
-                {
-                    ServerCertificate = publicMcpCertificate,
-                    ServerCertificateChain = publicMcpChain,
-                    SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
-                    HandshakeTimeout = McpPublicConnections.HandshakeTimeout,
-                });
-                listen.Use(TlsEstablished);
-            });
+            kestrel.Listen(bind, listen => ConfigurePublicMcpListener(listen, direct: true));
         });
         WebApplication? publicApp = null;
         try

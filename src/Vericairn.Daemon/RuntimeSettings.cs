@@ -38,6 +38,12 @@ public sealed record RuntimeSettings(string? LocalNetwork = null, bool AllowPubl
     /// <summary>The separately configured TLS listener for OAuth and MCP. Off by default.</summary>
     public McpPublicEndpoint? PublicEndpoint { get; init; }
 
+    /// <summary>The gateway's DNS suffix, or null for direct public MCP.</summary>
+    public string? McpGatewayDomain { get; init; }
+
+    /// <summary>An owner-operated TLS-ALPN-01 responder on the IPv4 loopback interface.</summary>
+    public int? McpGatewayAcmePort { get; init; }
+
     private const string Format = "vericairn.runtime-settings/1";
 
     /// <summary>The settings kept in a directory; the defaults, with the local network off, when there are none.</summary>
@@ -61,6 +67,14 @@ public sealed record RuntimeSettings(string? LocalNetwork = null, bool AllowPubl
                 throw new InvalidOperationException("Relay must be an HTTPS origin without credentials, a path or a query.");
             }
 
+            string? gatewayDomain = node?["mcpGatewayDomain"]?.GetValue<string>();
+            int? gatewayAcme = node?["mcpGatewayAcmePort"]?.GetValue<int>();
+            if (gatewayDomain is not null && (relay is null || !Protocol.RelayProtocol.IsGatewayDomain(gatewayDomain))
+                || gatewayAcme is not null && (gatewayDomain is null || gatewayAcme is < 1 or > 65535))
+            {
+                throw new InvalidOperationException("The MCP gateway requires an HTTPS relay and a DNS domain. Its ACME responder must have a valid loopback port.");
+            }
+
             bool mcp = node?["mcp"]?.GetValue<bool>() ?? false;
             string[] origins = node?["allowedOrigins"] is JsonArray listed ? [.. listed.Select(o => o!.GetValue<string>())] : [];
             foreach (string origin in origins)
@@ -76,6 +90,7 @@ public sealed record RuntimeSettings(string? LocalNetwork = null, bool AllowPubl
             return new RuntimeSettings(string.IsNullOrWhiteSpace(address) ? null : address, allowPublic)
             {
                 Mcp = mcp, AllowedOrigins = origins, Relay = relay, PublicEndpoint = publicEndpoint,
+                McpGatewayDomain = gatewayDomain, McpGatewayAcmePort = gatewayAcme,
             };
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
@@ -97,6 +112,10 @@ public sealed record RuntimeSettings(string? LocalNetwork = null, bool AllowPubl
         };
         if (PublicEndpoint is not null)
             node["publicEndpoint"] = JsonSerializer.SerializeToNode(PublicEndpoint, Vericairn.Protocol.ProtocolJson.Options);
+        if (McpGatewayDomain is not null)
+            node["mcpGatewayDomain"] = McpGatewayDomain;
+        if (McpGatewayAcmePort is int gatewayAcme)
+            node["mcpGatewayAcmePort"] = gatewayAcme;
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
         if (!OperatingSystem.IsWindows())

@@ -39,7 +39,7 @@ internal static class DaemonRoutes
     private static IResult AuthorizeMcp(DaemonHost host, HttpContext context, McpAuthorizeRequest request)
     {
         if (!DaemonHost.OverLocalSocket(context.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items))
-            return Problem(StatusCodes.Status401Unauthorized, "denied", "MCP approval is issued only over the runtime's local socket.");
+            return Problem(StatusCodes.Status401Unauthorized, "denied", RequestScope.McpApprovalLocalOnly);
         if (host.Endpoint.PublicMcpFailure is { } failure)
             return Problem(StatusCodes.Status409Conflict, "refused", failure.Reason + " " + failure.Remedy);
         if (host.Endpoint.PublicMcp is null || host.OAuth is not { } authorization)
