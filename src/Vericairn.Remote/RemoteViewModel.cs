@@ -52,7 +52,11 @@ public sealed record ProductItem(string Name, string Id)
 }
 
 /// <summary>The runtime this phone reaches, as its connection and last check describe it.</summary>
-public sealed record NodeView(string Runtime, string Address, string Estate, string ActingAs, string Device, string Profiles, string PairedAt, string State, string Message, string LastCurrent);
+public sealed record NodeView(string Runtime, string Address, string Estate, string ActingAs, string Device, string Profiles, string PairedAt, string State, string Message, string LastCurrent)
+{
+    /// <summary>Whether the runtime recorded enrollment with the Android development signing key.</summary>
+    public bool PresenceDevelopmentBuild { get; init; }
+}
 
 /// <summary>
 /// Remote's shell: first use explains the companion role and pairs with an authorized estate; the home then shows the selected
@@ -194,7 +198,7 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>Whether there is a home to return to from the pairing form.</summary>
     public bool HasEstates => Estates.Count > 0;
 
-    /// <summary>Whether a check or a pairing is in flight.</summary>
+    /// <summary>Whether a command holding Remote's shared operation lock is in flight.</summary>
     public bool Busy
     {
         get => busy;
@@ -551,6 +555,8 @@ public sealed partial class RemoteViewModel : Observable
         string? assignmentId = SelectedAssignment?.Id;
         Attention = observation?.Attention.Items.Select(item => AttentionItem.From(item) with
         {
+            Subject = item.Ask?.Question ?? item.Subject,
+            Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
         Work = view?.WorkOrders.Where(w => w.Status is not ("accepted" or "retired")).ToList() ?? [];
@@ -592,6 +598,16 @@ public sealed partial class RemoteViewModel : Observable
         ShowWorkers();
         ShowHandoffs();
         NotifyInspectionCommands();
+    }
+
+    private static string DescribeAsk(AskAttentionPreview ask)
+    {
+        string text = "Recommendation: " + ask.Recommendation;
+        if (ask.Queued is int queued && queued > 0)
+            text += queued == 1 ? "\n1 more ask waits in the queue." : $"\n{queued} more asks wait in the queue.";
+        if (!string.IsNullOrWhiteSpace(ask.Subject))
+            text += "\nSubject: " + ask.Subject;
+        return text;
     }
 
     private void SetClient(RemoteEstate estate, IEstateApi? client)
@@ -656,8 +672,18 @@ public sealed partial class RemoteViewModel : Observable
         ConnectionMessage = message;
         Node = new NodeView(
             RuntimeIdentityScheme.Fingerprint(c.Identity), c.Address, c.EstateName ?? c.Estate, c.PrincipalName ?? c.Principal, c.Device, string.Join(", ", c.Profiles), c.PairedAt,
-            ConnectionWithPath, message, c.LastCurrent?.At ?? "never");
+            ConnectionWithPath, message, c.LastCurrent?.At ?? "never")
+        {
+            PresenceDevelopmentBuild = c.PresenceDevice is { } device
+                && (c.PresenceDevelopmentBuild == true || ObservedDevelopmentSigner(estate.Observation, device)),
+        };
     }
+
+    private static bool ObservedDevelopmentSigner(RemoteObservation? observation, string device) =>
+        observation?.Status.Json is { ValueKind: JsonValueKind.Object } status
+        && status.TryGetProperty("developmentBuildDevices", out JsonElement devices) && devices.ValueKind == JsonValueKind.Array
+        && devices.EnumerateArray().Any(row => row.ValueKind == JsonValueKind.Object
+            && row.TryGetProperty("id", out JsonElement id) && id.ValueKind == JsonValueKind.String && id.ValueEquals(device));
 
     private static async Task<IReadOnlyList<ProductItem>> ProductsAsync(IEstateApi api)
     {

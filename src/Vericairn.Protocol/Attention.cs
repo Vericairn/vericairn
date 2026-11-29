@@ -25,6 +25,10 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
     /// <summary>Exact live-clock window and delivery attempts, when this notice is a reminder.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WindowReminder? Reminder { get; init; }
+
+    /// <summary>A preview of the exact delivered ask. Absent on other notices and older runtimes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AskAttentionPreview? Ask { get; init; }
 }
 
 /// <summary>An exact condition with its basis digest, time and origin, plus operator preparation. The policy read carries the full basis inventory.</summary>
@@ -42,6 +46,18 @@ public sealed record PolicyAttention(PolicyFindingDto Finding, string Origin, IR
 /// <param name="Attempts">UTC times when the runtime attempted to append this notification to the event journal.</param>
 public sealed record WindowReminder(string Occurrence, string Kind, string Opening, string Closing, string Zone, string Due,
     string EventKey, bool Deliverable, IReadOnlyList<string> Attempts);
+
+/// <summary>The authored question and recommendation already available to the recipient of a delivered ask.</summary>
+public sealed record AskAttentionPreview(string Question, string Recommendation)
+{
+    /// <summary>The number of additional asks waiting for the recipient, omitted when none are queued.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Queued { get; init; }
+
+    /// <summary>The subject as it is named for the recipient, when the ask has a subject.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Subject { get; init; }
+}
 
 /// <summary>One principal's complete current attention, including acknowledged items.</summary>
 public sealed record AttentionResponse(string Principal, string AsOf, IReadOnlyList<AttentionNotice> Items)

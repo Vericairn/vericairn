@@ -33,6 +33,12 @@
   <Grid RowDefinitions="Auto,*">
     <StackPanel Grid.Row="0" Margin="12,8,12,4" Spacing="6">
       <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
+      <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding SigningInProgress}">
+        <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding SigningInProgress}"
+                     AutomationProperties.AccessibilityView="Raw" />
+        <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding SigningStatus}"
+                   AutomationProperties.LiveSetting="Polite" />
+      </Grid>
       <Grid ColumnDefinitions="*,Auto,Auto" IsVisible="{Binding ShowHome}">
         <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
                   AutomationProperties.Name="Paired estate and account">
@@ -247,18 +253,28 @@
 
     <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedArea}" x:Name="Home" IsVisible="{Binding ShowAreas}" TabStripPlacement="Bottom">
       <TabItem Header="Attention" AutomationProperties.Name="Attention">
-        <Grid RowDefinitions="*,Auto">
-          <ScrollViewer Grid.Row="0">
+        <Grid RowDefinitions="Auto,*">
+          <WrapPanel Grid.Row="0" Margin="12,4,12,8" Orientation="Horizontal">
+            <Button Content="Open subject" Command="{Binding OpenAttentionCommand}" AutomationProperties.Name="Open the selected attention subject" />
+            <Button Margin="8,0,0,0" Content="Acknowledge" Command="{Binding AcknowledgeCommand}" AutomationProperties.Name="Acknowledge the selected notice without changing work" />
+          </WrapPanel>
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="12" Spacing="6">
               <TextBlock Classes="muted" IsVisible="{Binding AttentionEmpty}" Text="Nothing needs attention in the last observation. The absence of notices never proves the absence of issues; refresh to check." />
-              <ListBox x:Name="AttentionList" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}" AutomationProperties.Name="Attention">
+              <ListBox x:Name="AttentionList" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:AttentionItem">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:AttentionItem">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" />
                         <TextBlock FontWeight="SemiBold" Text="{Binding Subject}" />
                         <TextBlock Text="{Binding Why}" />
+                        <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" />
                         <TextBlock Classes="muted" Text="{Binding State, StringFormat='State: {0}'}" />
                         <TextBlock Text="{Binding AttentionDescription}" />
                         <TextBlock Classes="muted" Text="{Binding NextAction, StringFormat='Next: {0}'}" />
@@ -268,6 +284,7 @@
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
+              <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.AttentionLater}" />
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStops}" Text="Stops of runs: what waits on a person" />
               <TextBlock Classes="muted" IsVisible="{Binding HasStops}" Text="{Binding StopsAsOf}" TextWrapping="Wrap" />
               <ListBox ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
@@ -395,13 +412,6 @@
               <TextBlock Text="{Binding DecisionMessage}" />
             </StackPanel>
           </ScrollViewer>
-          <StackPanel Grid.Row="1" Margin="12,4,12,8" Spacing="6">
-            <WrapPanel Orientation="Horizontal">
-              <Button Content="Open subject" Command="{Binding OpenAttentionCommand}" AutomationProperties.Name="Open the selected attention subject" />
-              <Button Margin="8,0,0,0" Content="Acknowledge" Command="{Binding AcknowledgeCommand}" AutomationProperties.Name="Acknowledge the selected notice without changing work" />
-            </WrapPanel>
-            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.AttentionLater}" />
-          </StackPanel>
         </Grid>
       </TabItem>
       <TabItem Header="Work" AutomationProperties.Name="Work">
@@ -568,6 +578,7 @@
             <TextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.Device, StringFormat='Device of this phone: {0}', FallbackValue=''}" />
+            <TextBlock x:Name="PresenceDevelopmentBuild" IsVisible="{Binding Node.PresenceDevelopmentBuild, FallbackValue=False}" Text="Presence key enrolled with the Android development signing key" />
             <TextBlock Text="{Binding Node.Profiles, StringFormat='Profiles: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.PairedAt, StringFormat='Paired: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.LastCurrent, StringFormat='Last current: {0}', FallbackValue=''}" />

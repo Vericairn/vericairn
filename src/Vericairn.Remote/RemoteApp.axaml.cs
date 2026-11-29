@@ -48,6 +48,9 @@ public partial class RemoteApp : Application
     /// <summary>The phone's text-size setting as a scale of the default, which the platform head reads before the application starts.</summary>
     public static double TextScale { get; set; } = 1;
 
+    /// <summary>The platform's native announcement when its Avalonia accessibility bridge does not announce live regions.</summary>
+    public static Action<string>? AnnounceSigningStatus { get; set; }
+
     /// <summary>Scales Remote's text sizes, kept within what its layouts were checked at (0.8 to 3 times the default).</summary>
     public static void ApplyTextScale(IResourceDictionary resources, double scale)
     {

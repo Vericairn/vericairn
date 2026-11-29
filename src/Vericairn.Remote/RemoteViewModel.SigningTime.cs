@@ -76,13 +76,13 @@ public sealed partial class RemoteViewModel
             return false;
         }
 
-        WriteOutcome outcome = await connections.WriteSignedAsync(estate.Connection, request, StillCurrent, prepared =>
+        WriteOutcome outcome = await WriteWithSigningStatusAsync(estate.Connection, request, StillCurrent, prepared =>
         {
             if (!StillCurrent(prepared)) return false;
             if (PreparedTimeIsCurrent(api, request.By, prepared)) return Selected == estate;
             timeProblem = RuntimeClockMovedDuringSigning;
             return false;
-        }).ConfigureAwait(false);
+        }).ConfigureAwait(true);
         return timeProblem is not null && outcome.Written is null
             ? outcome with { Problem = new("declined", timeProblem, []) }
             : outcome;

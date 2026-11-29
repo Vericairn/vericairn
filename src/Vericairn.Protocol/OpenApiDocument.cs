@@ -1061,6 +1061,13 @@ public static class OpenApiDocument
         reminder["nullable"] = true;
         reminder["properties"]!["attempts"]!["items"] = new JsonObject { ["type"] = "string" };
         attentionNotice["properties"]!["reminder"] = reminder;
+        JsonObject askAttention = Object(("question", "string"), ("recommendation", "string"), ("queued", "integer"), ("subject", "string"));
+        askAttention["nullable"] = true;
+        askAttention["required"] = new JsonArray("question", "recommendation");
+        askAttention["description"] = "The exact delivered ask's question and recommendation. Absent on other notices and older runtimes.";
+        askAttention["properties"]!["queued"]!["description"] = "The number of additional asks waiting for the recipient. Omitted when none are queued.";
+        askAttention["properties"]!["subject"]!["description"] = "The subject as it is named for the recipient, when the ask has a subject.";
+        attentionNotice["properties"]!["ask"] = askAttention;
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,

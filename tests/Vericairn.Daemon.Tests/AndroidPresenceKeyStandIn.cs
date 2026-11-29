@@ -6,7 +6,8 @@ using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Daemon.Tests;
 
-internal sealed class AndroidPresenceKeyStandIn(string home, SyntheticAndroidAttestation fixture) : IAttestedDeviceKeyStore
+internal sealed class AndroidPresenceKeyStandIn(string home, SyntheticAndroidAttestation fixture,
+    IReadOnlyList<byte[]>? signingDigests = null, int? osPatch = null) : IAttestedDeviceKeyStore
 {
     private readonly PresenceKeyStandIn keys = new(home, DeviceKeyStores.AndroidKeystoreKind);
     private readonly Dictionary<string, IReadOnlyList<string>> chains = new(StringComparer.Ordinal);
@@ -23,7 +24,7 @@ internal sealed class AndroidPresenceKeyStandIn(string home, SyntheticAndroidAtt
     public byte[] Create(string deviceId, byte[] challenge)
     {
         byte[] publicKey = keys.Create(deviceId);
-        chains.Add(deviceId, fixture.Issue(publicKey, challenge));
+        chains.Add(deviceId, fixture.Issue(publicKey, challenge, signingDigests: signingDigests, osPatch: osPatch));
         return publicKey;
     }
 

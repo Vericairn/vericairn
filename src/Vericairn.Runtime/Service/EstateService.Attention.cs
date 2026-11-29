@@ -90,11 +90,11 @@ public sealed partial class EstateService
         using JsonDocument status = JsonDocument.Parse(EstateStatus.RenderJson(model, checks));
         JsonElement document = status.RootElement;
 
-        void Add(string kind, string subject, string why, string state, string next, string type, string id, string? hash = null, string? sourceAt = null, AttentionReference? target = null, string? basis = null)
+        void Add(string kind, string subject, string why, string state, string next, string type, string id, string? hash = null, string? sourceAt = null, AttentionReference? target = null, string? basis = null, AskAttentionPreview? ask = null)
         {
             if (model.ById.TryGetValue(id, out RecordEnvelope? record)) { hash ??= record.ComputedHash; sourceAt ??= record.At; }
             string revision = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { kind, subject, why = basis ?? why, state, next, type, id, hash }, ProtocolJson.Options)));
-            notices.Add(new(kind, subject, why, state, sourceAt ?? at, next, type, id, revision) { Target = target });
+            notices.Add(new(kind, subject, why, state, sourceAt ?? at, next, type, id, revision) { Target = target, Ask = ask });
         }
 
         // Acceptance notices are directed to the operator. Shared checks remain visible to every estate reader.
@@ -145,8 +145,18 @@ public sealed partial class EstateService
             if (item is { Kind: "incident" or "information", RecordType: "operation", Record: { } operation } && AgentRuns.Find(model, operation) is { } run &&
                 ReadRuns().Runs.FirstOrDefault(r => r.Run == run.Id) is { } observation)
                 basis = JsonSerializer.Serialize(new { item.Text, observation.Signals, observation.Scope, observation.Stop }, ProtocolJson.Options);
+            AskAttentionPreview? ask = null;
+            if (item is { Kind: "required-decision", RecordType: "ask", Record: { } askId } &&
+                model.ById.TryGetValue(askId, out RecordEnvelope? delivered) &&
+                EstateModel.BodyString(delivered, "question") is string question &&
+                EstateModel.BodyString(delivered, "recommendation") is string recommendation)
+                ask = new(question, recommendation)
+                {
+                    Queued = item.QueuedAsks,
+                    Subject = delivered.Subject is { } subject ? SubjectKey(model, subject) : null,
+                };
             Add(item.Kind, item.Record ?? "Required attention", item.Text, item.State ?? "unknown", item.Command ?? "vericairn status",
-                item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis);
+                item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis, ask);
         }
 
         // Machine-local observations only: reading GitHub never happens under the gate, so attention never waits on the network.

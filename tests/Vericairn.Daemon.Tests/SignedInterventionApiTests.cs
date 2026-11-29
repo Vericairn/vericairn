@@ -200,10 +200,11 @@ public sealed class SignedInterventionApiTests
         f.SeedRun(goal);
         RemoteViewModel remote = await f.PairRemoteWithoutPresence(person);
         remote.SelectedAssignment = Assert.Single(remote.Assignments);
-        await remote.OpenAssignmentCommand.ExecuteAsync();
+        await remote.OpenAssignmentCommand.ExecuteWithinJourneyAsync();
         remote.InterventionTarget = Assert.Single(remote.InterventionTargets);
-        await remote.ReviewPauseCommand.ExecuteAsync();
-        if (remote.SubmitInterventionCommand.CanExecute(null)) await remote.SubmitInterventionCommand.ExecuteAsync();
+        await remote.ReviewPauseCommand.ExecuteWithinJourneyAsync();
+        if (remote.SubmitInterventionCommand.CanExecute(null))
+            await remote.SubmitInterventionCommand.ExecuteWithinJourneyAsync();
 
         Assert.Contains("presence", remote.InterventionMessage, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("inspect", remote.InterventionMessage, StringComparison.OrdinalIgnoreCase);
@@ -266,7 +267,7 @@ internal sealed partial class RemoteApiFixture
             Address = harness.Address,
             Code = harness.Issue(person).Code,
         };
-        await remote.PairCommand.ExecuteAsync();
+        await remote.PairCommand.ExecuteWithinJourneyAsync();
         Assert.Equal(ConnectionStates.Current, remote.ConnectionState);
         return remote;
     }
