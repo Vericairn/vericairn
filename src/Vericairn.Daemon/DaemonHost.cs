@@ -108,8 +108,8 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private static readonly object LoopbackMarker = new();
     private static readonly object LocalSocketMarker = new();
-    private static readonly object LocalNetworkMarker = new();
-    private static readonly object RelayMarker = new();
+    internal static readonly object LocalNetworkMarker = new();
+    internal static readonly object RelayMarker = new();
     private static readonly object PublicMcpMarker = new();
     private static readonly object CertificateMarker = new();
     private static readonly object TlsEstablishedMarker = new();
@@ -477,6 +477,7 @@ public sealed class DaemonHost : IAsyncDisposable
             PublicMcp = host.OAuth is not null && host.publicMcpExpiresAt is DateTimeOffset expires
                 ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
             PublicMcpFailure = host.publicMcpFailure,
+            VericairnHome = VericairnHome.Path(),
         });
         if (certificates is not null)
         {
@@ -659,6 +660,15 @@ public sealed class DaemonHost : IAsyncDisposable
             ? RuntimeCertificate.Fingerprint(certificate)
             : Certificates?.Fingerprint ?? string.Empty;
 
+    /// <summary>Proves a network connection's current runtime certificate to the client certificate that asked.</summary>
+    internal RuntimeIdentityProof? ProveIdentity(HttpContext context, string nonce)
+    {
+        string certificate = CertificateOf(context);
+        return Identity is { } identity && context.Connection.ClientCertificate is { } client && certificate == Certificates?.Fingerprint
+            ? identity.Prove(Service.Session.Manifest.Estate, certificate, RuntimeIdentityScheme.CertificateFingerprint(client.RawData), nonce)
+            : null;
+    }
+
     internal void Log(string message) => options.Log?.Invoke(message);
 
     /// <summary>Answers with a problem whose length is stated, so a client reading the raw exchange knows where it ends.</summary>
@@ -803,6 +813,18 @@ public sealed class DaemonHost : IAsyncDisposable
                 // stands, they end now, streams included. A device that stands keeps them, whoever named it, and its sessions are
                 // swept this way at most once in a few seconds.
                 Mcp.Sessions.Sweep(Service, named);
+            }
+
+            // The client can trust this refusal only after verifying that this TLS connection reached its pinned runtime.
+            if ((localNetwork || viaRelay) && RequestAuthenticator.Operation(context) == RequestAuthenticator.ProofRoute)
+            {
+                string? nonce = context.Request.Query["nonce"];
+                string? ticketDevice = viaRelay ? items![RelayListener.TicketDevice] as string : null;
+                if (PairingProtocol.IsNonce(nonce) && Authenticator.TakeIdentityProof(context, ticketDevice)
+                    && ProveIdentity(context, nonce!) is { } proof)
+                {
+                    context.Response.Headers[RuntimeIdentityScheme.RefusalProofHeader] = proof.Signature;
+                }
             }
 
             await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);

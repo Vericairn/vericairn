@@ -1032,6 +1032,10 @@ public static class OpenApiDocument
         progressClaim["properties"]!["statusText"] = ProgressSchemas.StatusText();
         JsonObject progressResponse = Object(("claim", "object"), ("written", "object"), ("problem", "object"), ("ok", "boolean"));
         progressResponse["properties"]!["claim"] = new JsonObject { ["$ref"] = "#/components/schemas/WorkProgressClaim" };
+        JsonObject companionPage = Object(("number", "integer"), ("total", "integer"), ("items", "array"));
+        companionPage["properties"]!["items"]!["items"] = SchemaReference("CompanionPageItem");
+        JsonObject companionResponse = Object(("version", "integer"), ("status", "string"), ("currentness", "string"), ("completeness", "string"), ("audience", "string"), ("snapshot", "string"), ("commit", "string"), ("generator", "object"), ("sources", "array"), ("inputDigest", "string"), ("contentHash", "string"), ("text", "string"), ("reason", "string"));
+        companionResponse["properties"]!["page"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("CompanionPage")) };
         JsonObject attentionRequest = Object(("by", "string"), ("kind", "string"), ("subjectType", "string"), ("subjectId", "string"), ("expected", "string"));
         attentionRequest["required"] = new JsonArray("by", "kind", "subjectType", "subjectId", "expected");
         JsonObject attentionResponse = Object(("principal", "string"), ("asOf", "string"), ("items", "array"));
@@ -1075,7 +1079,9 @@ public static class OpenApiDocument
             ["CompanionRequest"] = Object(("generator", "string"), ("selection", "string"), ("revision", "string"), ("snapshot", "string"), ("page", "integer"), ("field", "string"), ("index", "string"), ("audience", "string"), ("contract", "integer"), ("declaration", "string"), ("commit", "string")),
             ["CompanionCompareRequest"] = Object(("selection", "string"), ("commit", "string"), ("audience", "string")),
             ["CompanionsResponse"] = Object(("version", "integer"), ("status", "string"), ("snapshot", "string"), ("manifestSnapshot", "string"), ("coverage", "array"), ("generators", "array"), ("destinations", "array"), ("reason", "string")),
-            ["CompanionResponse"] = Object(("version", "integer"), ("status", "string"), ("currentness", "string"), ("completeness", "string"), ("audience", "string"), ("snapshot", "string"), ("commit", "string"), ("generator", "object"), ("sources", "array"), ("inputDigest", "string"), ("contentHash", "string"), ("text", "string"), ("reason", "string")),
+            ["CompanionResponse"] = companionResponse,
+            ["CompanionPage"] = companionPage,
+            ["CompanionPageItem"] = Object(("revision", "string"), ("hash", "string"), ("recordType", "string"), ("title", "string")),
             ["CompanionComparison"] = Object(("version", "integer"), ("status", "string"), ("currentness", "string"), ("snapshot", "string"), ("commit", "string"), ("differences", "array"), ("problems", "array")),
             ["CompanionSource"] = Object(("kind", "string"), ("identity", "string"), ("hash", "string"), ("path", "string"), ("repository", "string"), ("recordType", "string"), ("at", "string"), ("current", "boolean"), ("bytes", "integer")),
             ["PolicyChangeRequest"] = Object(("by", "string"), ("body", "object"), ("expected", "string")),
@@ -1109,7 +1115,7 @@ public static class OpenApiDocument
             ["RecordPrepareResponse"] = Object(("ok", "boolean"), ("prepared", "object"), ("problem", "object")),
             ["RecordPrepared"] = Object(("plan", "string"), ("id", "string"), ("at", "string"), ("hash", "string"), ("expiresAt", "string"), ("record", "object")),
             ["SignedRecordRequest"] = Object(("plan", "string"), ("signature", "string"), ("device", "string")),
-            ["NewRecordRequest"] = Object(("type", "string"), ("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("at", "string"), ("id", "string"), ("expected", "string")),
+            ["NewRecordRequest"] = Object(("type", "string"), ("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("at", "string"), ("id", "string"), ("expected", "string"), ("signingDevice", "string")),
             ["WorkNewRequest"] = workNewRequest,
             ["AssignRequest"] = Object(("workOrder", "string"), ("contributor", "string"), ("by", "string"), ("brief", "object"), ("note", "string"), ("prompt", "object"), ("repository", "string")),
             ["OverlapPreviewRequest"] = Object(("brief", "object"), ("repository", "string")),
@@ -1509,8 +1515,8 @@ public static class OpenApiDocument
         ("GET", "/v1/records/{id}") => "A record by id.",
         ("GET", "/v1/records") => "The current records of one type, oldest first.",
         ("POST", "/v1/records") => "Author a record; signed with the author's admitted device on the runtime's machine; rejected with findings when the estate would be invalid.",
-        ("POST", "/v1/records/prepare") => "Prepare a record the requesting device will sign with its own key: the runtime fixes its id, time and form for that device; writes nothing.",
-        ("POST", "/v1/records/signed") => "Write a prepared record with the requesting device's signature, or from 0.9.0 the signature of the device it names: another admitted device of its principal whose every signature needs its owner's presence. Verified against that device; nothing on the runtime's machine signs it.",
+        ("POST", "/v1/records/prepare") => "Prepare a record for the requesting device or an admitted presence device of the same principal named in signingDevice. The runtime fixes its id, time and form; writes nothing.",
+        ("POST", "/v1/records/signed") => "Write a prepared record with the requesting device's signature or that of an admitted presence device of the same principal named in device. When preparation named a signingDevice, the signature must be from that device. The runtime rechecks required presence before storing the record.",
         ("POST", "/v1/decisions/new") => "Record an operator answer with its words, answer time and exact changed design document pins.",
         ("GET", "/v1/decisions") => "Current decisions.",
         ("GET", "/v1/decisions/basis") => "The estate's current basis for an answer: the repository's head commit and the design documents changed since a base commit, or since the head. Reads the repository only; writes nothing.",

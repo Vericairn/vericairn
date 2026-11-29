@@ -44,6 +44,9 @@ public sealed record DaemonEndpoint(string Kind, string Address, int ProcessId, 
     /// <summary>Why the configured public token listener could not start, when startup failed.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PublicMcpFailure? PublicMcpFailure { get; init; }
+
+    /// <summary>The Vericairn home the local daemon opened. Endpoints from before 0.9.5 omit it.</summary>
+    public string? VericairnHome { get; init; }
 }
 
 /// <summary>The HTTPS MCP URL and its certificate's expiry.</summary>
