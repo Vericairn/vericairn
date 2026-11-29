@@ -502,7 +502,7 @@
             <TextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.Device, StringFormat='Device of this phone: {0}', FallbackValue=''}" />
-            <TextBlock x:Name="PresenceDevelopmentBuild" IsVisible="{Binding Node.PresenceDevelopmentBuild, FallbackValue=False}" Text="Presence key enrolled with an Android development build" />
+            <TextBlock x:Name="PresenceDevelopmentBuild" IsVisible="{Binding Node.PresenceDevelopmentBuild, FallbackValue=False}" Text="Presence key enrolled with the Android development signing key" />
             <TextBlock Text="{Binding Node.Profiles, StringFormat='Profiles: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.PairedAt, StringFormat='Paired: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.LastCurrent, StringFormat='Last current: {0}', FallbackValue=''}" />

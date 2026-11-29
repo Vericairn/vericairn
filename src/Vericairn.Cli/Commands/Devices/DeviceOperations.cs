@@ -37,9 +37,9 @@ internal sealed class DeviceOperations(CommandContext context)
                     _ => string.Empty,
                 };
                 string purpose = row.Purpose == "recovery" ? "  recovery" : string.Empty;
-                string developmentBuild = row.DevelopmentBuild == true ? "  development build" : string.Empty;
+                string developmentSigner = row.DevelopmentBuild == true ? "  development signing key" : string.Empty;
                 string profiles = row.Profiles is { Count: > 0 } ? "  profiles " + string.Join(", ", row.Profiles) : string.Empty;
-                context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}{developmentBuild}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");
+                context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}{developmentSigner}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");
             }
         }
 

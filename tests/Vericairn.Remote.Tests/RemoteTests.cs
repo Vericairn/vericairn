@@ -84,7 +84,7 @@ public sealed class RemoteConnectionStateTests(HeadlessFixture fixture) : IDispo
             {
                 TextBlock label = view.FindControl<TextBlock>("PresenceDevelopmentBuild")!;
                 Assert.Equal(developmentBuild == true, label.IsVisible);
-                Assert.Equal("Presence key enrolled with an Android development build", label.Text);
+                Assert.Equal("Presence key enrolled with the Android development signing key", label.Text);
                 return Task.FromResult(true);
             }
             finally { window.Close(); }

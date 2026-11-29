@@ -222,7 +222,7 @@ public sealed partial class DeviceSigningTests
         Assert.True(row.DevelopmentBuild);
         StatusResponse status = service.Status();
         Assert.False(status.Json.TryGetProperty("developmentBuildDevices", out _));
-        Assert.DoesNotContain("Android presence devices enrolled with development builds", status.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Android presence devices enrolled with the development signing key", status.Text, StringComparison.Ordinal);
     }
 
     private static RecordEnvelope AddSignedAndroidEnrollment(TestEstate estate, EstateService service, string digest, bool marked)

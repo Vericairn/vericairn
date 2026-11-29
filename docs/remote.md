@@ -347,7 +347,7 @@ record for the same person describing custody and presence.
 | Where | Request key | Presence key |
 | --- | --- | --- |
 | iPhone or iPad | `ios-secure-enclave`, presence `none`. The key stays on its device and is available while it is unlocked. | `ios-secure-enclave`, presence `declared`. Remote configures Face ID, Touch ID or the device passcode for every signature. The runtime cannot verify those access controls. |
-| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. New enrollments require an approved Remote signer and an OS security patch no older than 12 months. The development signer adds `developmentBuild: true`. The hardware requires an authentication token for each signature. |
+| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. New enrollments require an approved Remote signer and an OS security patch no older than 12 months. An enrollment with the approved development signing key adds `developmentBuild: true`. The hardware requires an authentication token for each signature. |
 | Android 8 to 10 | As above. | None: per-use authentication with the device credential needs Android 11, so the phone signs no decision. |
 | iOS simulator | `file-owner-only`, presence `none`: the simulator has no Secure Enclave, so the key is an owner-only file in the app's storage. | None: an owner-only file cannot require presence, so a simulator build claims none and signs no decision. |
 
@@ -364,15 +364,17 @@ two SHA-256 fingerprints shipped by the runtime.
 - Approved Android debug certificate, `sha256:c945e31c969021d7843298af7db187719760a66704431ad387d0344b3a2c2155`
 
 A release changes the allowlist by updating these public certificate fingerprints in `AndroidAttestationApplication.cs`
-and shipping the updated runtime. Use an updated Remote client for new development enrollments so it can sign the
-device record with `developmentBuild: true`. The same mark is in the admission evidence and is shown in status,
-`vericairn devices list` and Remote.
+and shipping the updated runtime. Use an updated Remote client when enrolling an app signed with the development key so
+the client can sign the device record with `developmentBuild: true`. The signed admission evidence carries the same
+marker. Status, `vericairn devices list` and Remote identify the development signing key on new enrollments.
 
 At enrollment, the OS patch must be at least as recent as the UTC date 12 calendar months before the runtime's
 current date. The attestation reports a month (`YYYYMM`), so the runtime uses the first day of that month.
-`pairing.attestation-signer` identifies an unapproved certificate, and `pairing.attestation-patch` reports an
-older OS patch and names the phone's patch month. Earlier verified enrollments keep their status under the existing
-evidence and revocation checks.
+`pairing.attestation-signer` identifies an unapproved certificate or a client signed with the development key that does
+not support the marker. `pairing.attestation-patch` reports an older OS patch and names the phone's patch month. Earlier
+verified enrollments keep their status under the existing evidence and revocation checks. The runtime can identify the
+development signing key on those enrollments from the certificate digests in the signed evidence, so the same displays
+can show the marker.
 
 A failed check refuses the pairing. The estate keeps the verification method on the device record and typed evidence,
 including the certificate chain, in the administrator's signed admission. The runtime rechecks that evidence and revocation
