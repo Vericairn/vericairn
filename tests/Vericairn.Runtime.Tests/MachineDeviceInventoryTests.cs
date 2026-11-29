@@ -24,7 +24,7 @@ public sealed class MachineDeviceInventoryTests
         try
         {
             RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
-                .Prepare(Request(run), null, out var admitted, out _);
+                .Prepare(Request(run), null, out var admitted, out _, out _);
 
             Assert.Null(admitted);
             Assert.Contains(unrecorded, refused?.Problem?.Message, StringComparison.Ordinal);
@@ -48,7 +48,7 @@ public sealed class MachineDeviceInventoryTests
         try
         {
             RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
-                .Prepare(Request(run), null, out var admitted, out _);
+                .Prepare(Request(run), null, out var admitted, out _, out _);
 
             Assert.Null(admitted);
             Assert.Contains(unrecorded, refused?.Problem?.Message, StringComparison.Ordinal);
@@ -191,12 +191,12 @@ public sealed class MachineDeviceInventoryTests
         var admission = RunAdmissionServiceTests.Admission(run, new object());
         try
         {
-            RunResponse? refused = admission.Prepare(Request(run), null, out var stopped, out _);
+            RunResponse? refused = admission.Prepare(Request(run), null, out var stopped, out _, out _);
             Assert.Null(stopped);
             Assert.Contains(foreign, refused?.Problem?.Message, StringComparison.Ordinal);
 
             MachineDeviceInventory.Remember(foreign, person: false, presence: false, kind);
-            Assert.Null(admission.Prepare(Request(run), null, out var admitted, out _));
+            Assert.Null(admission.Prepare(Request(run), null, out var admitted, out _, out _));
             JsonElement exposure = run.Estate.Load().ById[admitted!.Intent.Id].Body.GetProperty("execution").GetProperty("exposure");
             Assert.Contains(exposure.GetProperty("listedDevices").EnumerateArray(), item => item.GetString() == foreign);
             Assert.Contains(exposure.GetProperty("machineDevices").EnumerateArray(), item => item.GetString() == foreign);
@@ -215,7 +215,7 @@ public sealed class MachineDeviceInventoryTests
         try
         {
             RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
-                .Prepare(Request(run), null, out var admitted, out _);
+                .Prepare(Request(run), null, out var admitted, out _, out _);
             Assert.Null(admitted);
             Assert.Contains("could not inventory linux-secret-service", refused?.Problem?.Message, StringComparison.Ordinal);
         }
@@ -307,7 +307,7 @@ public sealed class MachineDeviceInventoryTests
         try
         {
             RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
-                .Prepare(Request(run), null, out var admitted, out _);
+                .Prepare(Request(run), null, out var admitted, out _, out _);
             Assert.Null(admitted);
             Assert.Contains("linux-secret-service", refused?.Problem?.Message, StringComparison.Ordinal);
             Assert.Contains("gdbus", refused?.Problem?.Message, StringComparison.Ordinal);
@@ -333,7 +333,7 @@ public sealed class MachineDeviceInventoryTests
             MachineDeviceInventory.Remember(software, person: false, presence: false, "windows-cng");
             MachineDeviceInventory.Remember(hardware, person: false, presence: false, "windows-cng");
             RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
-                .Prepare(Request(run), null, out var admitted, out _);
+                .Prepare(Request(run), null, out var admitted, out _, out _);
             Assert.Null(admitted);
             Assert.Contains("windows-cng provider 'Hardware'", refused?.Problem?.Message, StringComparison.Ordinal);
             Assert.Contains("Restore read access", refused?.Problem?.Message, StringComparison.Ordinal);

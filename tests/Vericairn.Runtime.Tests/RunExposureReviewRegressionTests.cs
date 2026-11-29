@@ -284,7 +284,7 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
         {
             var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
                 Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("foreign")) });
-            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out var admitted, out _);
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out var admitted, out _, out _);
             Assert.NotNull(refused);
             Assert.False(refused.Ok);
             Assert.Contains(foreign, refused.Message, StringComparison.Ordinal);

@@ -14,6 +14,9 @@ namespace Vericairn.Remote;
 
 public sealed partial class RemoteViewModel
 {
+    private const string RuntimeClockMovedDuringPreparation = "The runtime's clock moved behind its observed time while preparing the record. Nothing was signed or sent.";
+    private const string RuntimeClockMovedDuringSigning = "The runtime's clock moved behind the prepared record during signing. Nothing was submitted.";
+
     private RemoteDecisionDraft? decision;
     private RemoteDecisionDraft? selectedDraft;
     private IReadOnlyList<RemoteDecisionDraft> decisionDrafts = [];
@@ -316,12 +319,21 @@ public sealed partial class RemoteViewModel
         int epoch = decisionEpoch;
         RemoteDecisionDraft retained = original;
         RemoteDecisionReview? changed = null;
+        string? signingTimeProblem = null;
         try
         {
             RemoteDecisionReview fresh = await new RemoteDecisionReader(api).ReadAsync(original.Review.Subject.Id, estate.Connection.Principal, Now).ConfigureAwait(true);
             if (Selected != estate || epoch != decisionEpoch) return;
             if (!RemoteDecisionReader.Same(original.Review, fresh) || !fresh.Eligible) { changed = fresh; return; }
-            NewRecordRequest request = CreateDecisionRequest(original, RecordParser.FormatTimestamp(clock.GetUtcNow()));
+            (DateTimeOffset runtimeAt, string? timeProblem) = await ReadSigningTimeAsync(api, estate.Connection.Principal, SubjectTime(fresh.Subject)).ConfigureAwait(true);
+            if (Selected != estate || epoch != decisionEpoch) return;
+            if (timeProblem is not null)
+            {
+                retained = original with { State = "draft", Message = timeProblem, Request = null, Problem = null };
+                KeepDecision(estate, retained);
+                return;
+            }
+            NewRecordRequest request = CreateDecisionRequest(original, RecordParser.FormatTimestamp(runtimeAt));
             retained = original with { Request = request };
             if (!KeepDecision(estate, retained)) return;
 
@@ -332,7 +344,13 @@ public sealed partial class RemoteViewModel
             bool StillCurrent(RecordPrepared prepared)
             {
                 if (epoch != Volatile.Read(ref decisionEpoch)) return false;
-                if (!PreparedMatches(prepared, request)) throw new InvalidDataException("The prepared record differs from the reviewed request.");
+                if (!PreparedMatches(prepared, request))
+                    throw new InvalidDataException("The prepared record differs from the reviewed request.");
+                if (!PreparedAtOrAfter(prepared, runtimeAt))
+                {
+                    signingTimeProblem = RuntimeClockMovedDuringPreparation;
+                    return false;
+                }
                 RemoteDecisionReview checkedAgain = new RemoteDecisionReader(api).ReadAsync(original.Review.Subject.Id, estate.Connection.Principal, Now).GetAwaiter().GetResult();
                 if (!RemoteDecisionReader.Same(original.Review, checkedAgain) || !checkedAgain.Eligible)
                 { changed = checkedAgain; return false; }
@@ -341,6 +359,12 @@ public sealed partial class RemoteViewModel
             WriteOutcome outcome = await Task.Run(async () => await connections.WriteSignedAsync(estate.Connection, request, StillCurrent, prepared =>
             {
                 if (!StillCurrent(prepared)) return false;
+                if (!PreparedTimeIsCurrent(api, estate.Connection.Principal, prepared))
+                {
+                    signingTimeProblem = RuntimeClockMovedDuringSigning;
+                    return false;
+                }
+                if (epoch != Volatile.Read(ref decisionEpoch)) return false;
                 RemoteDecisionDraft pending = retained with { Prepared = prepared, State = "uncertain", Message = "Submission may be in flight. Reconcile the original record; never send it again." };
                 connections.SaveDecision(estate.Connection, pending);
                 retained = pending;
@@ -353,6 +377,8 @@ public sealed partial class RemoteViewModel
                 retained = retained with { Receipt = receipt, Problem = outcome.Problem, State = outcome.Problem is null ? "accepted for processing" : "uncertain",
                     Message = outcome.Problem is null ? "The runtime returned a write receipt. Read the exact record to observe completion; no downstream effect is implied."
                         : "The runtime returned a write receipt with a recovery problem: " + outcome.Problem.Message + " Reconcile the original; never resubmit." };
+            else if (signingTimeProblem is not null)
+                retained = retained with { State = "draft", Message = signingTimeProblem };
             else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" } unsigned)
                 retained = retained with { State = "draft", Message = "Nothing was signed or sent: " + unsigned.Message + " Your words remain a draft; review them again before signing." };
             else if (changed is null && outcome.Problem is { } refusal)

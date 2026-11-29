@@ -81,9 +81,9 @@ public sealed partial class EstateService
 
         lock (gate)
         {
-            // Hold the working-tree writer lock through the last live pin check, write and stop publication. Another runtime
-            // sharing this tree may have advanced the goal or run while this service waited to write.
-            return IsReviewedIntervention(plan.Draft)
+            // Hold the working-tree writer lock through the last clock and live pin checks, the write and any stop publication.
+            // Another runtime sharing this tree may have advanced the goal or run while this service waited to write.
+            return plan.BatchReconciliation || IsReviewedIntervention(plan.Draft)
                 ? UnderWriteLock(() => WritePreparedLocked(request, device, plan), WriteOutcome.Fail)
                 : WritePreparedLocked(request, device, plan);
         }
@@ -110,13 +110,18 @@ public sealed partial class EstateService
             return Refuse($"The signature does not verify with device {signer.Identity}'s key over the prepared record; nothing was written.");
 
         var signed = new PresignedSigner(signer.Identity, plan.Hash, request.Signature);
-        if (plan.BatchReconciliation) return StoreReconciliationLocked(plan.Draft, signed);
 
         // The basis a decision states is observed again: the repository may have moved while the person reviewed and signed.
         if (DecisionBasisRefusal(plan.Draft) is string basis) return Refuse(basis + " Nothing was written.");
 
         if (InterventionRefusal(model, plan.Draft) is { } intervention)
             return WriteOutcome.Fail(intervention);
+
+        // The signature fixes the record's time. A runtime clock correction can make that time future-dated while the device signs.
+        if (plan.Draft.At is { } at && at.ToUnixTimeSeconds() > PreparedClock.GetUtcNow().ToUnixTimeSeconds())
+            return Refuse("The runtime's clock moved behind the prepared record's time. Prepare the record again with the runtime's current time.");
+
+        if (plan.BatchReconciliation) return StoreReconciliationUnderLock(plan.Draft, signed);
 
         // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
         WriteOutcome written = WriteLocked(plan.Draft, model, [signed]);

@@ -41,6 +41,9 @@ public sealed record DaemonEndpoint(string Kind, string Address, int ProcessId, 
 
     /// <summary>The Vericairn home the local daemon opened. Endpoints from before 0.9.5 omit it.</summary>
     public string? VericairnHome { get; init; }
+
+    /// <summary>The gateway server name derived for this runtime, including while obtaining a certificate.</summary>
+    public string? McpGateway { get; init; }
 }
 
 

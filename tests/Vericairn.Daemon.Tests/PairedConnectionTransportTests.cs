@@ -116,6 +116,36 @@ public sealed class PairedConnectionTransportTests
             route is null ? ValueTask.FromException<Stream>(limited) : ValueTask.FromResult(Stream.Null);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedRelayFallbackKeepsTheDirectClockDiagnostic(bool expired)
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        RuntimeConnection connection = Paired(clock.GetUtcNow());
+        var transport = new PairedConnectionTransport(connection, clock, TimeSpan.FromSeconds(5));
+        var diagnostic = new RuntimeConnectionException(ConnectionStates.Unavailable, "The phone's clock may be wrong.")
+        {
+            ClockDiagnostic = true,
+        };
+        if (expired) clock.Advance(TimeSpan.FromHours(24));
+        var routes = new List<RelayRoute?>();
+
+        RuntimeConnectionException unavailable = await Assert.ThrowsAsync<RuntimeConnectionException>(async () =>
+            await transport.ConnectAsync(Dial, TestContext.Current.CancellationToken));
+
+        Assert.Same(diagnostic, unavailable);
+        Assert.Equal(expired ? [null] : new[] { null, connection.Relay }, routes);
+        Assert.Equal(ConnectionPaths.Direct, transport.Path);
+
+        ValueTask<Stream> Dial(RelayRoute? route, CancellationToken _)
+        {
+            routes.Add(route);
+            return ValueTask.FromException<Stream>(route is null ? diagnostic
+                : new RuntimeConnectionException(ConnectionStates.Unavailable, LocalNetworkTransport.RelayedUnavailable));
+        }
+    }
+
     [Fact]
     public async Task RenewalIsDueBeforeExpiryAndAcceptsOnlyAValidRouteForThePairedDevice()
     {

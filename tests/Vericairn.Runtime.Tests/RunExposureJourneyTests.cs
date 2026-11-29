@@ -690,8 +690,10 @@ public sealed class RunExposureJourneyTests
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
     }
 
-    [Fact]
-    public void APreparedReconciliationIsWrittenOnlyWithTheVerifiedPresenceDevice()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APreparedReconciliationIsWrittenOnlyWithTheVerifiedPresenceDevice(bool clockMovesBack)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string dispatcher = UnlistedDispatcher(run);
@@ -704,6 +706,8 @@ public sealed class RunExposureJourneyTests
         Assert.True(response.Ok, response.Message);
         Assert.Equal("observed-success", run.Settled(response.Run).Status);
         run.Service.KeyStores = [];
+        var clock = new WorkerClock(DateTimeOffset.UtcNow.AddMinutes(1));
+        run.Service.PreparedClock = clock;
         int signatures = presence.Reasons.Count;
         using (run.Service.ForDeviceRequest(run.OperatorDevice, requestKey))
         {
@@ -721,10 +725,30 @@ public sealed class RunExposureJourneyTests
             Assert.Equal(item.Settlement, Assert.Single(plan.Record.GetProperty("body").GetProperty("facts")
                 .GetProperty("settlements").EnumerateArray()).GetString());
 
-            RecordSignature signature = new StoreSigner(presence, presenceDevice).Sign(RecordSigning.Digest(plan.Hash));
-            RecordWritten written = RunEstate.Ok(run.Service.NewSignedRecord(new(plan.Plan, signature.Signature) { Device = presenceDevice }));
+            var signer = new StoreSigner(presence, presenceDevice);
+            RecordSignature signature = signer.Sign(RecordSigning.Digest(plan.Hash));
+            var signed = new SignedRecordRequest(plan.Plan, signature.Signature) { Device = presenceDevice };
+            if (clockMovesBack)
+            {
+                clock.Advance(TimeSpan.FromSeconds(-1));
+                WriteOutcome tooEarly = run.Service.NewSignedRecord(signed);
+                Assert.False(tooEarly.Ok);
+                Assert.Contains("clock", tooEarly.Problem?.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(plan.Id, run.Service.Session.Load().ById.Keys);
+                Assert.Equal(item.Settlement, Assert.Single(run.Service.RunReconcile(new()).Runs).Settlement);
+
+                clock.Advance(TimeSpan.FromSeconds(1));
+                WriteOutcome spent = run.Service.NewSignedRecord(signed);
+                Assert.Contains("No prepared record waits under this plan", spent.Problem?.Message, StringComparison.Ordinal);
+
+                plan = Assert.IsType<RecordPrepared>(run.Service.RunReconcile(request).Prepared);
+                signature = signer.Sign(RecordSigning.Digest(plan.Hash));
+                signed = new SignedRecordRequest(plan.Plan, signature.Signature) { Device = presenceDevice };
+            }
+
+            RecordWritten written = RunEstate.Ok(run.Service.NewSignedRecord(signed));
             Assert.Equal((plan.Id, plan.Hash), (written.Id, written.Hash));
-            Assert.Equal(signatures + 1, presence.Reasons.Count);
+            Assert.Equal(signatures + (clockMovesBack ? 2 : 1), presence.Reasons.Count);
         }
         Assert.Empty(run.Service.RunReconcile(new()).Runs);
         Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(run.Service.Session.Load()).IsOpenReadingRun(response.Run));

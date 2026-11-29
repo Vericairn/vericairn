@@ -75,7 +75,7 @@ public sealed class InstructionAdmissionGuardTests
         Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
         try
         {
-            RunResponse? response = admission.Prepare(request, null, out var admitted, out var assignment);
+            RunResponse? response = admission.Prepare(request, null, out var admitted, out var assignment, out _);
             Assert.True(prepared);
             Assert.Null(admitted);
             Assert.Null(assignment);
@@ -319,7 +319,7 @@ public sealed class InstructionAdmissionGuardTests
         var admission = RunAdmissionServiceTests.Admission(run, new object());
         var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
             Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("instructions")) });
-        RunResponse? response = admission.Prepare(request, null, out var admitted, out _);
+        RunResponse? response = admission.Prepare(request, null, out var admitted, out _, out _);
 
         Assert.True(admitted is null, "An unreviewed path was admitted.");
         return Assert.IsType<RunResponse>(response);

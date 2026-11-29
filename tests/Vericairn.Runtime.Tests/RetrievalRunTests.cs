@@ -33,11 +33,11 @@ public class RetrievalRunTests
         RunSources.Start(directory);
         DateTimeOffset retrievedAt = new(2026, 11, 27, 0, 0, 0, TimeSpan.Zero);
         const string page = "synthetic retrieved page";
-        Assert.True(RunSources.Invoked(directory, new("1", "WebFetch", RunEstate.Json("""{"url":"https://example.org/guide"}""")), retrievedAt));
+        Assert.True(RunSources.Invoked(directory, new("1", "WebFetch", RunEstate.Json("""{"url":"https://example.org/guide"}""")), "1", retrievedAt, static value => value));
         Assert.True(RunSources.Retrieved(directory, new("1", page), retrievedAt));
-        Assert.True(RunSources.Invoked(directory, new("2", "WebSearch", RunEstate.Json("""{"query":"widget calibration reference"}""")), retrievedAt));
+        Assert.True(RunSources.Invoked(directory, new("2", "WebSearch", RunEstate.Json("""{"query":"widget calibration reference"}""")), "2", retrievedAt, static value => value));
         Assert.True(RunSources.Retrieved(directory, new("2", "Result one\nResult two"), retrievedAt));
-        Assert.True(RunSources.Invoked(directory, new("3", "WebFetch", RunEstate.Json("""{"url":"https://example.org/unanswered"}""")), retrievedAt));
+        Assert.True(RunSources.Invoked(directory, new("3", "WebFetch", RunEstate.Json("""{"url":"https://example.org/unanswered"}""")), "3", retrievedAt, static value => value));
 
         JsonElement observed = JsonSerializer.SerializeToElement(RunSources.Read(directory));
         Assert.True(observed.GetProperty("complete").GetBoolean());
@@ -69,6 +69,48 @@ public class RetrievalRunTests
             string kept = Path.Combine(directory.SourcesDirectory, hash["sha256:".Length..] + ".txt");
             Assert.Equal(bytes, File.ReadAllBytes(kept));
         }
+    }
+
+    [Theory]
+    [InlineData("secret-text", "Widget guide <secret>", "Retrieved widget page <secret>")]
+    [InlineData("provision-fragment", "<secret>", "<secret>")]
+    public async Task SecretBearingSourceEventsRetainTheRedactedQueryAndResult(string scenario, string query, string result)
+    {
+        string? setupToken = scenario == "provision-fragment" ? FakeHarness.NewClaudeSetupToken() : null;
+        using var probe = new NativeProbe("claude", setupToken);
+        using var fixture = new RunEstate(recordFormat: 3);
+        probe.Behavior("retrieval", scenario);
+        LaunchContext prepared = probe.Prepare();
+        string run = Ulid.NewUlid().Value;
+        var directory = new RunDirectory(fixture.Service.Session.Manifest.Estate, run);
+        directory.Create();
+        RunSources.Start(directory);
+        // Exercise retention with a stand-in stream. The admission tests below refuse retrieval on today's launchers.
+        JsonElement execution = RunEstate.Json("""
+            {"retrieval":"public","environment":{"inventory":[{"id":"WebSearch","kind":"tool","destinations":["public-web"]}]}}
+            """);
+        using var abandon = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        abandon.CancelAfter(TestTiming.HangTimeout);
+        RunSupervisor supervisor = RunSupervisor.Start(run, probe.Launcher.Command(prepared), prepared.Workspace, prepared.Environment,
+            probe.Launcher, directory, fixture.Service.WorkerOptions with { SetupToken = prepared.SetupToken }, 60, null, execution: execution);
+        RunOutcome? outcome = supervisor.Supervise(abandon.Token);
+        await supervisor.WhenNativeResourcesClosed.WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
+        Assert.Equal(0, outcome?.ExitCode);
+        Assert.Null(outcome?.Stop);
+
+        JsonElement observed = JsonSerializer.SerializeToElement(RunSources.Read(directory));
+        Assert.True(observed.GetProperty("complete").GetBoolean());
+        JsonElement source = Assert.Single(observed.GetProperty("sources").EnumerateArray());
+        Assert.Equal("WebSearch", source.GetProperty("tool").GetString());
+        Assert.True(source.GetProperty("retained").GetBoolean());
+
+        string sources = File.ReadAllText(directory.SourcesFile);
+        Assert.DoesNotMatch(SecretShapes.Secret(), sources);
+        if (setupToken is not null)
+            Assert.False(sources.Contains(setupToken[60..80], StringComparison.Ordinal));
+        string path = Assert.Single(Directory.EnumerateFiles(directory.SourcesDirectory));
+        Assert.True(File.ReadAllText(path) == result, "The retained result was not redacted.");
+        Assert.True(source.GetProperty("query").GetString() == query, "The retained query was not redacted.");
     }
 
     // The worker reports the private inputs that contribute to its refusal.

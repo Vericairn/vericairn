@@ -253,6 +253,8 @@ internal static class RemoteInspectionSeed
 {
     internal static async Task<RemoteViewModel> Pair(FakeConnections connections, TimeProvider clock)
     {
+        if (connections.SigningClock is null)
+            connections.Service.WorkerOptions = connections.Service.WorkerOptions with { Clock = clock };
         var model = new RemoteViewModel(connections, clock) { Address = "192.168.1.20:7443", Code = "ABCD-EFGH" };
         await model.PairCommand.ExecuteAsync();
         Assert.Equal(ConnectionStates.Current, model.ConnectionState);

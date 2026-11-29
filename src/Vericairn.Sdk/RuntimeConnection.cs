@@ -195,4 +195,7 @@ public sealed class RuntimeConnectionException : Exception
     internal bool LocalNetworkProfileRefused { get; init; }
 
     internal bool ProofRateLimited { get; init; }
+
+    // A local clock diagnostic can be shown even when there is no authenticated refusal.
+    internal bool ClockDiagnostic { get; init; }
 }

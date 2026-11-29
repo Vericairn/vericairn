@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 
@@ -99,7 +100,7 @@ public sealed class RunSupervisor
         this.workspace = workspace;
         this.permitted = permitted;
         this.environment = environment;
-        watch = new RunWatch(watchSettings, tokenCap, historyRate, execution);
+        watch = new RunWatch(watchSettings, tokenCap, historyRate, execution, ContainsProvision);
         retrievalTools = RunSources.Tools(execution);
         this.signalAttention = signalAttention;
         state.Liveness = new RunLiveness((int)stallLimit.TotalSeconds, RecordParser.FormatTimestamp(launchedAt));
@@ -203,7 +204,7 @@ public sealed class RunSupervisor
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
         {
             process.Detach();
-            throw new RunLaunchException(launchedAt, exception);
+            throw new RunLaunchException(launchedAt, exception, process.WhenClosed);
         }
     }
 
@@ -213,6 +214,7 @@ public sealed class RunSupervisor
     /// </summary>
     public RunOutcome? Supervise(CancellationToken abandon)
     {
+        using var outputGuard = ClaudeOutputSecrets.Protect(options.SetupToken);
         try
         {
             return Observe(abandon);
@@ -500,11 +502,20 @@ public sealed class RunSupervisor
 
     private void Pump(StreamReader reader, bool errors)
     {
+        using var outputGuard = ClaudeOutputSecrets.Protect(options.SetupToken);
+        var redactor = launcher.Launcher == "claude-code" ? new SecretShapes.OutputRedactor(containsProvision: ContainsProvision) : null;
         try
         {
             while (reader.ReadLine() is string line)
             {
-                Log(errors ? "[stderr] " + line : line);
+                if (redactor is null)
+                {
+                    LogLine(RedactHarnessText(line));
+                }
+                else
+                {
+                    foreach ((string safe, _) in redactor.Push(line)) LogLine(safe);
+                }
                 if (errors)
                 {
                     continue;
@@ -526,9 +537,12 @@ public sealed class RunSupervisor
                 HarnessSignal? signal = null;
                 try
                 {
+                    // Inspect the original structure and command semantics. Only sanitized text leaves observation.
                     signal = launcher.Read(line);
+                    bool? redacted = null;
                     foreach (HarnessAction action in launcher.ReadActions(line))
                     {
+                        bool redactFingerprint = redacted ??= RedactHarnessText(line) != line;
                         lock (gate)
                         {
                             if (CommandAudit.TryFingerprint(action) is string fingerprint)
@@ -552,12 +566,12 @@ public sealed class RunSupervisor
                             foreach (RunSignal observation in CommandAudit.Inspect(action, workspace, permitted, environment, options.BeforeCredentialCheck))
                             {
                                 if (retrieving && observation.Code == "network" && observation.Severity == "warning") continue;
-                                AddSignal(observation);
+                                AddSignal(redactFingerprint ? observation with { Fingerprint = null } : observation);
                             }
 
                             foreach (RunSignal observation in watch.Action(action))
                             {
-                                AddSignal(observation);
+                                AddSignal(redactFingerprint ? observation with { Fingerprint = null } : observation);
                             }
 
                             if (retrieving)
@@ -568,11 +582,11 @@ public sealed class RunSupervisor
                                     AddSignal(new RunSignal("network", "critical", RecordParser.FormatTimestamp(now), "A web tool was asked for an address that is not public (this machine, a private, link-local or local-only host, user information, or a scheme other than http or https); the address stays in the run's custody."));
                                 }
 
-                                string source = (++sourceInvocations).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                string source = (++sourceInvocations).ToString(CultureInfo.InvariantCulture);
                                 // The harness can reuse its id; log each invocation, but do not attribute an ambiguous result.
                                 bool unique = sourceResults.TryAdd(action.Id, source);
                                 if (!unique) sourceResults[action.Id] = null;
-                                if (!RunSources.Invoked(directory, action with { Id = source }, now) || !unique) SourcesIncomplete();
+                                if (!RunSources.Invoked(directory, action, source, now, RedactHarnessText) || !unique) SourcesIncomplete();
                             }
                         }
                     }
@@ -584,7 +598,8 @@ public sealed class RunSupervisor
                             if (sourceResults.GetValueOrDefault(result.Id) is string source)
                             {
                                 sourceResults[result.Id] = null;
-                                if (!RunSources.Retrieved(directory, result with { Id = source }, options.Clock.GetUtcNow())) SourcesIncomplete();
+                                var retained = result with { Id = source, Content = RedactHarnessText(result.Content) };
+                                if (!RunSources.Retrieved(directory, retained, options.Clock.GetUtcNow())) SourcesIncomplete();
                             }
                         }
                     }
@@ -685,7 +700,21 @@ public sealed class RunSupervisor
         {
             // Output closure proves no exit; the whole launch boundary must be observed exited.
         }
+        finally
+        {
+            if (redactor is not null)
+                foreach ((string safe, _) in redactor.Complete()) LogLine(safe);
+        }
+
+        void LogLine(string safe) => Log(errors ? "[stderr] " + safe : safe);
     }
+
+    private bool ContainsProvision(string text) => options.SetupToken?.ContainsFragment(text) == true
+        || ClaudeOutputSecrets.ContainsActiveFragment(text, except: options.SetupToken);
+
+    private string RedactHarnessText(string text) => launcher.Launcher == "claude-code"
+        ? SecretShapes.RedactOutput(text, containsProvision: ContainsProvision)
+        : ContainsProvision(text) ? "<secret>" : text;
 
     // A source the worker could not retain or log leaves the run's sources incomplete, which settlement records.
     private void SourcesIncomplete()

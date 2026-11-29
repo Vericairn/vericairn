@@ -30,6 +30,8 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
     /// <summary>The profile a loopback device must be permitted for network MCP, rechecked under the write lock as the local network's is.</summary>
     internal const string LoopbackProfile = "loopback";
 
+    internal const string McpApprovalLocalOnly = "MCP approval is issued only over the runtime's local socket.";
+
     /// <inheritdoc />
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
@@ -576,7 +578,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             ? "Prepare reconciliation for your verified presence device, or sign through the runtime's local socket."
             : Optional(((RunReconcileRequest)r).By, d),
         [typeof(PairingIssueRequest)] = (_, r, d) => Acting(((PairingIssueRequest)r).By, d),
-        [typeof(McpAuthorizeRequest)] = (_, r, d) => Acting(((McpAuthorizeRequest)r).By, d),
+        [typeof(McpAuthorizeRequest)] = (_, r, d) => Acting(((McpAuthorizeRequest)r).By, d) ?? McpApprovalLocalOnly,
 
         // No principal acts in these: the rotation's authority is the operation's, and the pairing exchange is the code's.
         [typeof(CertificateRotateRequest)] = (_, _, _) => null,

@@ -55,7 +55,7 @@ public sealed class RunExposureAdmissionTests
         var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
             Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("exposed")) });
 
-        RunResponse? refused = admission.Prepare(request, null, out var admitted, out var assigned);
+        RunResponse? refused = admission.Prepare(request, null, out var admitted, out var assigned, out _);
 
         Assert.Equal(code, refused?.Problem?.Code);
         Assert.Null(admitted);
@@ -83,7 +83,7 @@ public sealed class RunExposureAdmissionTests
         var request = new RunStartRequest(run.Assignment, launcherId, run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
             Settings: new Dictionary<string, string> { ["command"] = FakeHarness.Setting(launcherId == "codex" ? "codex" : "claude", run.Report("restricted")) });
 
-        RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out _, out _);
+        RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out _, out _, out _);
 
         Assert.Equal("operation.exposure-unknown", refused?.Problem?.Code);
         Assert.Contains("confinement qualification", refused!.Message, StringComparison.Ordinal);
@@ -101,7 +101,7 @@ public sealed class RunExposureAdmissionTests
         var request = new RunStartRequest(run.Assignment, "generic", run.Estate.BuilderId, run.Estate.OperatorId, run.Resource,
             Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", run.Report("custody")) });
 
-        RunResponse? refused = admission.Prepare(request, null, out _, out _);
+        RunResponse? refused = admission.Prepare(request, null, out _, out _, out _);
 
         Assert.Contains(device, refused?.Problem?.Message, StringComparison.Ordinal);
         Assert.Empty(run.Service.Runs().Runs);
@@ -122,7 +122,7 @@ public sealed class RunExposureAdmissionTests
 
         try
         {
-            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out var admitted, out _);
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object()).Prepare(request, null, out var admitted, out _, out _);
 
             if (belongsToPerson)
             {
