@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia.Automation;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Records.Model;
@@ -14,6 +16,96 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
     private const string Preparing = "Preparing…";
     private const string Waiting = "Waiting for your presence…";
     private const string Submitting = "Submitting…";
+
+    [Fact]
+    public async Task TheViewShowsSigningProgressUntilTheResult()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            AsyncCommand command = await PrepareAsync(model, ask, "decision");
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var presence = new SigningGate(TestContext.Current.CancellationToken);
+            connections.BeforePresenceSignature = presence.Pause;
+            try
+            {
+                Grid? row = view.FindControl<Grid>("SigningProgress");
+                Assert.NotNull(row);
+                ProgressBar indicator = Assert.Single(row.Children.OfType<ProgressBar>());
+                TextBlock status = Assert.Single(row.Children.OfType<TextBlock>());
+                Assert.False(row.IsEffectivelyVisible);
+
+                Task signing = command.ExecuteAsync();
+                try
+                {
+                    await presence.WaitAsync();
+                    Assert.True(row.IsEffectivelyVisible);
+                    Assert.True(indicator.IsEffectivelyVisible);
+                    Assert.True(indicator.IsIndeterminate);
+                    Assert.True(status.IsEffectivelyVisible);
+                    Assert.Equal(Waiting, status.Text);
+                }
+                finally
+                {
+                    presence.Release();
+                    await signing;
+                }
+
+                Assert.False(row.IsEffectivelyVisible);
+                Assert.Empty(status.Text!);
+            }
+            finally { window.Close(); }
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task TheViewMarksTheSigningStatusAsAPoliteLiveRegion()
+    {
+        await fixture.UiAsync(() =>
+        {
+            var view = new RemoteView();
+            Grid? row = view.FindControl<Grid>("SigningProgress");
+            Assert.NotNull(row);
+            TextBlock status = Assert.Single(row.Children.OfType<TextBlock>());
+            Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(status));
+            return Task.FromResult(true);
+        });
+    }
+
+    [Fact]
+    public async Task TheViewCallsTheVoiceOverBridgeForEachSigningPhase()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            AsyncCommand command = await PrepareAsync(model, ask, "decision");
+            (Window window, _) = RemoteFixtures.Show(model);
+            var announcements = new List<string>();
+            Action<string>? previous = RemoteApp.AnnounceSigningStatus;
+            // The iOS head installs its UIKit announcement in this callback. Stand in for it on the headless platform.
+            RemoteApp.AnnounceSigningStatus = announcements.Add;
+            try
+            {
+                await command.ExecuteAsync();
+                Assert.Equal([Preparing, Waiting, Submitting], announcements);
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = previous;
+                window.Close();
+            }
+            return true;
+        });
+    }
 
     [Theory]
     [InlineData("decision")]
