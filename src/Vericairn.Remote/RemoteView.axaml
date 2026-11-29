@@ -199,12 +199,7 @@
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:AttentionItem">
-                    <Setter Property="AutomationProperties.Name">
-                      <MultiBinding StringFormat="{}{0} {1}">
-                        <Binding Path="Subject" />
-                        <Binding Path="Why" />
-                      </MultiBinding>
-                    </Setter>
+                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
                   </Style>
                 </ListBox.Styles>
                 <ListBox.ItemTemplate>

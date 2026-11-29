@@ -33,9 +33,9 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
                 window.UpdateLayout();
                 var list = view.FindControl<ListBox>("AttentionList")!;
                 var row = Assert.IsType<ListBoxItem>(list.ContainerFromItem(card));
-                string?[] leadingText = row.GetVisualDescendants().OfType<TextBlock>().Take(2).Select(text => text.Text).ToArray();
-                Assert.Equal(new[] { card.Subject, card.Why }, leadingText);
-                Assert.Equal($"{card.Subject} {card.Why}", AutomationProperties.GetName(row));
+                string?[] cardText = row.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+                Assert.Equal(new[] { card.Subject, card.Why }, cardText.Take(2));
+                Assert.Equal(string.Join('\n', cardText), AutomationProperties.GetName(row));
             }
             finally
             {
