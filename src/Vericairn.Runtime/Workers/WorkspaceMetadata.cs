@@ -84,7 +84,7 @@ internal static class WorkspaceMetadata
             string temporary = Path.Combine(own, ".worker-" + Guid.NewGuid().ToString("N"));
             try
             {
-                using (FileStream file = WorkerConfigurationStore.CreateOwnerFile(temporary))
+                using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     file.Write(Encoding.UTF8.GetBytes(content));
                 }

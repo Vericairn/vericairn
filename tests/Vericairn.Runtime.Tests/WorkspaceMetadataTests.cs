@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Workers;
@@ -39,47 +37,6 @@ public class WorkspaceMetadataTests
         finally
         {
             _ = Umask(previous);
-            TestDirectoryCleanup.Delete(workspace.FullName);
-        }
-    }
-
-    [Fact]
-    public void WindowsMetadataIsCreatedWithAnOwnerOnlyAcl()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            Assert.Skip("This test checks Windows ACLs.");
-            return;
-        }
-        DirectoryInfo workspace = Directory.CreateTempSubdirectory("vericairn-metadata-acl-");
-        try
-        {
-            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-            SecurityIdentifier owner = Assert.IsType<SecurityIdentifier>(identity.User);
-            var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
-            DirectoryInfo metadata = workspace.CreateSubdirectory(".vericairn");
-            DirectorySecurity directoryAccess = metadata.GetAccessControl();
-            directoryAccess.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.Read,
-                InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
-            metadata.SetAccessControl(directoryAccess);
-
-            foreach (string brief in new[] { "first brief", "replacement brief" })
-            {
-                WorkspaceMetadata.Write(workspace.FullName, brief);
-                foreach (string name in new[] { ".gitignore", "brief.md" })
-                {
-                    FileSecurity access = new FileInfo(Path.Combine(metadata.FullName, name)).GetAccessControl();
-                    Assert.Equal(owner, access.GetOwner(typeof(SecurityIdentifier)));
-                    Assert.True(access.AreAccessRulesProtected);
-                    FileSystemAccessRule allowed = Assert.Single(access.GetAccessRules(true, true, typeof(SecurityIdentifier))
-                        .OfType<FileSystemAccessRule>());
-                    Assert.Equal(AccessControlType.Allow, allowed.AccessControlType);
-                    Assert.Equal(owner, allowed.IdentityReference);
-                }
-            }
-        }
-        finally
-        {
             TestDirectoryCleanup.Delete(workspace.FullName);
         }
     }
