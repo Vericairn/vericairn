@@ -301,11 +301,11 @@ who decides for the goal activates and funds it. The operator, a human sponsor o
 a principal holding `local-engineering` can dispatch an eligible step. Community
 dispatches one step per call; unattended multi-step scheduling is not built.
 
-Keep the operator's and sponsor's signing keys inaccessible to the worker account,
-or use custody that enforces their presence. The practice file keys above do not
-satisfy that separation. The worker refuses accessible keys that sign without
-presence unless the person responsible records an explicit, expiring custody
-exception. Do not infer an exception from this walkthrough. Spending limits are
+Keep every person's signing key inaccessible to the worker account or use
+custody that requires the owner's presence. The practice file keys above are
+usable without presence. The worker refuses launch if it can use any person's
+unattended key or cannot establish safe custody. A custody exception leaves
+the launch guard in force. Spending limits are
 soft, and unknown usage is charged at the run's cap. Agent claims and the worker's
 observed liveness, usage and settlement are different evidence.
 
