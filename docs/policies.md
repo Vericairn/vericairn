@@ -146,7 +146,10 @@ The record schemas and authority rules are described in [record format 3](record
 
 ## Run exposure (0.9.5)
 
-The [holds, reads and sends admission rule](holds-reads-sends.md) is built into the runtime. Execution policies may narrow a run's `toolSet` and `recordReach`. Policy exceptions and grants cannot waive the built-in gate. General outward-effect stops are planned.
+The runtime enforces holds, reads and sends at run admission. Execution policies can restrict a run's
+`toolSet` and `recordReach` further. The runtime intersects the restrictions from all applicable
+policies. The built-in gate applies under all policy exceptions and grants. General outward-effect
+stops are planned under GOAL-15. [Admission rule](holds-reads-sends.md)
 
 ## Blocked terms (0.9.0)
 
