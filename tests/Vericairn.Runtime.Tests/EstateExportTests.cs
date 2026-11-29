@@ -195,11 +195,28 @@ public sealed class EstateExportTests : IDisposable
     [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":9223372036854775808}]""")]
     [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":5,"mode":33261}]""")]
     [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":5,"mode":null}]""")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":-1}]""")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"not-a-digest","bytes":5}]""")]
     public void MalformedMetadataRestoresNothing(string member, string replacement)
     {
+        replacement = replacement.Replace("\"hash\":\"hash\"", $"\"hash\":\"{ContentHash.Sha256("bytes"u8)}\"", StringComparison.Ordinal);
         string archive = WriteExport([("docs/probe.md", "bytes")], metadataOverride: (member, replacement));
 
         AssertRefused(archive, "export.format", member);
+    }
+
+    [Theory]
+    [InlineData("id", "\"\"")]
+    [InlineData("records", "-1")]
+    [InlineData("createdAt", "\"next week\"")]
+    [InlineData("profile", "\"unknown\"")]
+    [InlineData("inventoryHash", "\"not-a-digest\"")]
+    public void InvalidSummaryValueRestoresNothing(string field, string value)
+    {
+        string archive = WriteExport([("docs/probe.md", "bytes")]);
+        RewriteSummary(archive, summary => summary[field] = JsonNode.Parse(value));
+
+        AssertRefused(archive, "export.format", EstateExport.SummaryEntry);
     }
 
     [Theory]
@@ -227,6 +244,8 @@ public sealed class EstateExportTests : IDisposable
         string destination = Path.Combine(scratch, "restored");
         byte[] original = File.ReadAllBytes(archive);
         byte[] bytes = (byte[])original.Clone();
+        (string recordPath, JsonObject record) = Inventory(archive).First(item => item.Key.StartsWith("records/", StringComparison.Ordinal));
+        string expectedRecordHash = record["hash"]!.GetValue<string>();
         var random = new Random(188);
         int restored = 0, rejected = 0;
         for (int attempt = 0; attempt < 3200; attempt++)
@@ -248,7 +267,7 @@ public sealed class EstateExportTests : IDisposable
 
             Assert.NotNull(summary);
             Assert.Equal(summary, result);
-            Assert.Equal("verified bytes", File.ReadAllText(Path.Combine(destination, "docs", "probe.md")));
+            Assert.Equal(expectedRecordHash, ContentHash.Sha256(File.ReadAllBytes(Path.Combine(destination, recordPath))));
             Directory.Delete(destination, recursive: true);
             restored++;
         }
@@ -670,12 +689,35 @@ public sealed class EstateExportTests : IDisposable
 
     private string WriteRealExport()
     {
-        using var estate = new TestEstate();
-        estate.WriteFile("docs/probe.md", "verified bytes");
-        using EstateSession session = EstateSession.Open(estate.Root);
+        string? repository = AppContext.BaseDirectory;
+        while (repository is not null && !File.Exists(Path.Combine(repository, "Vericairn.slnx")))
+        {
+            repository = Path.GetDirectoryName(repository);
+        }
+
+        Assert.NotNull(repository);
+        string fixture = Path.Combine(repository, "tests", "fixtures", "format-1-estate");
+        using EstateSession session = EstateSession.Open(fixture, readOnly: true);
         string archive = Path.Combine(scratch, "estate-export.zip");
         EstateExport.Write(session, archive);
+        RewriteSummary(archive, summary =>
+        {
+            // Freeze the only two values generated per export so the same seed visits the same archive bytes.
+            summary["createdAt"] = "2026-01-01T00:00:00Z";
+            summary["id"] = session.Manifest.Estate;
+        });
         return archive;
+    }
+
+    private static void RewriteSummary(string archive, Action<JsonObject> change)
+    {
+        using ZipArchive zip = ZipFile.Open(archive, ZipArchiveMode.Update);
+        using Stream stream = zip.GetEntry(EstateExport.SummaryEntry)!.Open();
+        JsonObject summary = JsonNode.Parse(stream)!.AsObject();
+        change(summary);
+        stream.SetLength(0);
+        stream.Position = 0;
+        stream.Write(Encoding.UTF8.GetBytes(summary.ToJsonString()));
     }
 
     private static bool MakeFifo(string path)

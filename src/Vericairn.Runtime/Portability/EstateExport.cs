@@ -309,15 +309,22 @@ public static class EstateExport
         if (summary.TryGetProperty("vericairn", out JsonElement version)) _ = MetadataString(version);
         if (summary.TryGetProperty("carries", out JsonElement carries)) _ = MetadataString(carries);
 
+        string createdAt = MetadataString(summary.GetProperty("createdAt"));
+        string profile = MetadataString(summary.GetProperty("profile"));
+        if (!RecordParser.IsTimestamp(createdAt) || profile is not ("repository-synced" or "local-only"))
+        {
+            throw new FormatException();
+        }
+
         return new ExportSummary(
-            MetadataString(summary.GetProperty("id")),
-            MetadataString(summary.GetProperty("estate")),
-            MetadataString(summary.GetProperty("createdAt")),
-            MetadataString(summary.GetProperty("profile")),
-            summary.GetProperty("records").GetInt32(),
-            summary.GetProperty("objects").GetInt32(),
-            summary.GetProperty("documents").GetInt32(),
-            MetadataString(summary.GetProperty("inventoryHash")));
+            MetadataText(summary.GetProperty("id")),
+            MetadataText(summary.GetProperty("estate")),
+            createdAt,
+            profile,
+            MetadataCount(summary.GetProperty("records")),
+            MetadataCount(summary.GetProperty("objects")),
+            MetadataCount(summary.GetProperty("documents")),
+            MetadataHash(summary.GetProperty("inventoryHash")));
     }
 
     private static ParsedInventory ParseInventory(byte[] bytes, string expectedHash)
@@ -326,10 +333,12 @@ public static class EstateExport
         var members = new List<InventoryMember>();
         foreach (JsonElement item in document.RootElement.EnumerateArray())
         {
+            long size = item.GetProperty("bytes").GetInt64();
+            if (size < 0) throw new FormatException();
             members.Add(new InventoryMember(
-                MetadataString(item.GetProperty("path")),
-                item.GetProperty("bytes").GetInt64(),
-                MetadataString(item.GetProperty("hash")),
+                MetadataText(item.GetProperty("path")),
+                size,
+                MetadataHash(item.GetProperty("hash")),
                 item.TryGetProperty("mode", out JsonElement mode) ? MetadataString(mode) : null));
         }
 
@@ -337,6 +346,24 @@ public static class EstateExport
     }
 
     private static string MetadataString(JsonElement value) => value.GetString() ?? throw new FormatException();
+
+    private static string MetadataText(JsonElement value)
+    {
+        string text = MetadataString(value);
+        return string.IsNullOrWhiteSpace(text) ? throw new FormatException() : text;
+    }
+
+    private static string MetadataHash(JsonElement value)
+    {
+        string hash = MetadataString(value);
+        return ContentHash.IsValid(hash) ? hash : throw new FormatException();
+    }
+
+    private static int MetadataCount(JsonElement value)
+    {
+        int count = value.GetInt32();
+        return count < 0 ? throw new FormatException() : count;
+    }
 
     /// <summary>
     /// Restores a verified export into an empty directory as a repository-synced estate (its records as files),
