@@ -124,10 +124,6 @@ public sealed class EstateRootPinningTests
             Switched = true;
         }
 
-        public void Dispose()
-        {
-            if (Directory.Exists(alias)) Directory.Delete(alias);
-            Directory.Delete(scratch, recursive: true);
-        }
+        public void Dispose() => TestDirectoryCleanup.Delete(scratch);
     }
 }

@@ -181,6 +181,6 @@ public sealed class CatalogWorkspaceTests
             Path.Combine(Root, "catalog"), Path.Combine(Root, "contracts"), issues);
         public Dictionary<string, byte[]> Inputs() => Directory.GetFiles(Root, "*", SearchOption.AllDirectories)
             .ToDictionary(p => Path.GetRelativePath(Root, p), File.ReadAllBytes, StringComparer.Ordinal);
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose() => TestDirectoryCleanup.Delete(Root);
     }
 }

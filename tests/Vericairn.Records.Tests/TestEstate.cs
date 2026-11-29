@@ -104,13 +104,16 @@ public sealed class TestEstate : IDisposable
         {
             // Git's object files are read-only on Windows, which Directory.Delete refuses. Clear that first, without
             // following links and without skipping hidden entries, since Git for Windows hides .git.
-            var walk = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-            foreach (string file in Directory.EnumerateFiles(Root, "*", walk))
+            if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0)
             {
-                FileAttributes attributes = File.GetAttributes(file);
-                if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                var walk = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (string file in Directory.EnumerateFiles(Root, "*", walk))
+                {
+                    FileAttributes attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
             }
-            Directory.Delete(Root, recursive: true);
+            TestDirectoryCleanup.Delete(Root);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

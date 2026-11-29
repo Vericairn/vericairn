@@ -24,7 +24,7 @@ public class WorkspaceMetadataTests
         }
         finally
         {
-            scratch.Delete(recursive: true);
+            TestDirectoryCleanup.Delete(scratch.FullName);
         }
     }
 
@@ -78,7 +78,7 @@ public class WorkspaceMetadataTests
         }
         finally
         {
-            Directory.Delete(scratch, recursive: true);
+            TestDirectoryCleanup.Delete(scratch);
         }
     }
 

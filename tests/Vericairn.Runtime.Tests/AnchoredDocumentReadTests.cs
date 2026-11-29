@@ -258,10 +258,6 @@ public sealed class AnchoredDocumentReadTests
             Link(() => Directory.CreateSymbolicLink(Root, target));
         }
 
-        public void Dispose()
-        {
-            if (new DirectoryInfo(Root).LinkTarget is not null) Directory.Delete(Root);
-            Directory.Delete(scratch, recursive: true);
-        }
+        public void Dispose() => TestDirectoryCleanup.Delete(scratch);
     }
 }

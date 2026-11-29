@@ -477,7 +477,7 @@ public sealed class EstateExportTests : IDisposable
         Assert.Contains("never creates a link", exception.Message, StringComparison.Ordinal);
     }
 
-    public void Dispose() => Directory.Delete(scratch, recursive: true);
+    public void Dispose() => TestDirectoryCleanup.Delete(scratch);
 
     private InvalidOperationException AssertRefused(string archive, string code, string? path = null)
     {
