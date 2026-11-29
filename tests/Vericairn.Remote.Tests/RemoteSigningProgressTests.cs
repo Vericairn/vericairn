@@ -184,6 +184,63 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SigningProgressClearsAfterADeclineWithTheDispatcherHeld(bool declineAtPresencePrompt)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            AsyncCommand command = await PrepareAsync(model, ask, "decision");
+            var phases = ObserveSigning(model);
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            var review = new SigningGate(cancellation);
+            connections.BeforeReview = review.Pause;
+            connections.PresenceKeys.Decline = declineAtPresencePrompt;
+            if (!declineAtPresencePrompt)
+                connections.BeforePresenceSignature = () => estate.Add("ask", estate.BuilderId,
+                    ask.Body.GetRawText().Replace("\"open\"", "\"notified\"", StringComparison.Ordinal), ask.Subject, ask.Id);
+            int signatures = connections.PresenceKeys.Signatures;
+
+            var dispatcherContext = Assert.IsType<AvaloniaSynchronizationContext>(SynchronizationContext.Current);
+            var context = new SigningContinuationContext(dispatcherContext);
+            SynchronizationContext.SetSynchronizationContext(context);
+            Task signing;
+            try { signing = command.ExecuteAsync(); }
+            finally { SynchronizationContext.SetSynchronizationContext(dispatcherContext); }
+
+            try
+            {
+                await review.WaitAsync();
+                // Keep the UI thread occupied until both the phase and the completion are queued.
+                context.WatchForPost();
+                review.Release();
+                Assert.True(context.WaitForPost(cancellation), "Timed out waiting for the declined signing continuation.");
+                Assert.Equal(Preparing, model.SigningStatus);
+                Assert.True(model.Busy);
+            }
+            finally
+            {
+                review.Release();
+                await signing.WaitAsync(TestTiming.HangTimeout, cancellation);
+            }
+
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(model.Busy);
+            Assert.Empty(model.SigningStatus);
+            AssertPhases(model, phases, Preparing, Waiting, "");
+            Assert.Equal("draft", model.Decision!.State);
+            Assert.Equal(signatures + (declineAtPresencePrompt ? 0 : 1), connections.PresenceKeys.Signatures);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Theory]
     [InlineData("presence canceled", "Nothing was signed or sent:")]
     [InlineData("refused", "Rejected: The runtime refused preparation.")]
     [InlineData("error", "Uncertain: the original submission has no confirmed outcome.")]
@@ -414,6 +471,31 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
         Assert.All(phases.Where(phase => phase.Text.Length > 0), phase => Assert.True(phase.Busy));
         Assert.Empty(model.SigningStatus);
         Assert.False(model.Busy);
+    }
+
+    private sealed class SigningContinuationContext(AvaloniaSynchronizationContext dispatcherContext) : SynchronizationContext
+    {
+        private readonly TaskCompletionSource posted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool watching;
+
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            bool signal = Volatile.Read(ref watching);
+            dispatcherContext.Post(Resume, state);
+            if (signal) posted.TrySetResult();
+
+            void Resume(object? argument)
+            {
+                SynchronizationContext? previous = Current;
+                SetSynchronizationContext(this);
+                try { callback(argument); }
+                finally { SetSynchronizationContext(previous); }
+            }
+        }
+
+        public void WatchForPost() => Volatile.Write(ref watching, true);
+
+        public bool WaitForPost(CancellationToken cancellation) => posted.Task.Wait(TestTiming.HangTimeout, cancellation);
     }
 
     private sealed class SigningGate(CancellationToken cancellation)
