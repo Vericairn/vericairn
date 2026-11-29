@@ -68,6 +68,8 @@ internal static class DaemonTestHome
         return DaemonHost.StartAsync(root, endpoint, loopback, options, cancellationToken);
     }
 
+    internal static IDisposable UseEnvironmentHome() => new HomeScope(string.Empty);
+
     private sealed class HomeScope : IDisposable
     {
         private readonly string? previous = RequestHome.Value;

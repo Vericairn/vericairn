@@ -143,7 +143,7 @@ public sealed class PresenceSessionTests
     [InlineData("file custody")]
     public void EveryOtherSettingBuildPlatformAndProfileKeepsOneCheckPerSignature(string condition)
     {
-        using var f = new OperatorCloseFixture();
+        using var f = new OperatorCloseFixture(verifiedPresence: condition is "charter" or "device request");
         f.Add("STEP-1");
         f.Add("STEP-2");
         if (condition == "charter")
@@ -332,7 +332,7 @@ public sealed class PresenceSessionTests
     [InlineData("local socket and a paired device", 0)]
     public void SessionsOpenOnlyOnTheEmbeddedAndLocalSocketProfilesEachNamedPositively(string profile, int opened)
     {
-        using var f = new OperatorCloseFixture();
+        using var f = new OperatorCloseFixture(verifiedPresence: profile.EndsWith("device", StringComparison.Ordinal));
         f.Add("STEP-1");
         f.Add("STEP-2");
         Sessions sessions = Sessions.For(f, embedded: profile == "embedded");

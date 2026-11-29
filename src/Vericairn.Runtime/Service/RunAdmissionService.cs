@@ -106,6 +106,7 @@ internal sealed partial class RunAdmissionService(
 
         RunPlan plan;
         bool deferredConfinement = false;
+        IReadOnlyList<RepositoryConfigurationReview> configurationReviews;
         lock (gate)
         {
             if (checkBasis?.Invoke() is Problem changed)
@@ -136,6 +137,7 @@ internal sealed partial class RunAdmissionService(
             }
 
             plan = planned;
+            configurationReviews = ConfigurationReviews(model, plan.Resource);
             RunExposure exposure = Exposure(model, plan, launcher, request.Base, custody: custody?.Value);
             if (!prepareOnly && exposure.WorkspaceContractProblem is Problem missingInventory)
                 return ExposureResponse(pending, missingInventory);
@@ -155,27 +157,6 @@ internal sealed partial class RunAdmissionService(
         if (limits.Tokens is <= 0 || limits.Currency is <= 0)
         {
             return RunProblem(pending, "not-started", "refused", "The remaining allowance cannot cover one unit plus in-flight headroom. Nothing was recorded.");
-        }
-
-        // Even feature probes need a launcher that can account for what it loads; unsupported implementations execute nothing. A
-        // preparation alone starts no harness, so it runs none of them.
-        Dictionary<string, string> environment = WorkerEnvironment.Build(WorkerOptions.Environment ?? WorkerEnvironment.Current(), launcher.EnvironmentNames);
-        if (!prepareOnly)
-        {
-            string? unverified;
-            try
-            {
-                unverified = launcher.Verify(settings, environment);
-            }
-            catch (ProviderRefusedException exception)
-            {
-                unverified = exception.Message;
-            }
-
-            if (unverified is not null)
-            {
-                return RunProblem(pending, "not-started", "refused", $"The {launcher.Launcher} launcher cannot run here: {unverified} Nothing was recorded.");
-            }
         }
 
         // Prepare: the workspace on its work branch, never the shared clone, with the brief exported into it.
@@ -200,6 +181,27 @@ internal sealed partial class RunAdmissionService(
                 && plan.RepositoryIds.Contains(repository) && r.Target("branch") == plan.Branch))
             {
                 return RunProblem(pending, "not-started", "refused", "This branch already has a run in flight. Nothing was recorded.");
+            }
+        }
+
+        // Even feature probes need a launcher that can account for what it loads; unsupported implementations execute nothing. A
+        // preparation alone starts no harness, so it runs none of them.
+        Dictionary<string, string> environment = WorkerEnvironment.Build(WorkerOptions.Environment ?? WorkerEnvironment.Current(), launcher.EnvironmentNames);
+        if (!prepareOnly)
+        {
+            string? unverified;
+            try
+            {
+                unverified = launcher.Verify(settings, environment);
+            }
+            catch (ProviderRefusedException exception)
+            {
+                unverified = exception.Message;
+            }
+
+            if (unverified is not null)
+            {
+                return RunProblem(pending, "not-started", "refused", $"The {launcher.Launcher} launcher cannot run here: {unverified} Nothing was recorded.");
             }
         }
 
@@ -230,7 +232,6 @@ internal sealed partial class RunAdmissionService(
             configuredRoot = new WorkerConfigurationStore().ReadWorkspaceRoot();
             string root = configuredRoot ?? Path.Combine(VericairnHome.Path(), "estates", plan.Estate, "workspaces");
             string path = configuredRoot is null ? Path.Combine(root, Slug(plan.Branch)) : Path.Combine(root, plan.Estate, Slug(plan.Branch));
-            IReadOnlyList<RepositoryConfigurationReview> configurationReviews = ConfigurationReviews(session.Load(), plan.Resource);
             workspace = prepareOnly ? workspaces.Prepare(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews)
                 : workspaces.PrepareClean(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews);
             brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
@@ -265,6 +266,11 @@ internal sealed partial class RunAdmissionService(
 
                 if (PreparedInstructions(workspaces, workspace, admittedExposure) is string afterSetup)
                     return Refused(ExposureResponse(pending, PreparedInstructionRefusal(admittedExposure, afterSetup)));
+                // Recheck the source configuration with the reviews judged in the plan, keeping the isolated checkout intact.
+                WorkspaceHistory rechecked = workspaces.CheckHistory(plan.ClonePath, plan.Branch, request.Base, path, root, configurationReviews);
+                if (rechecked.CheckoutProblem is string checkoutProblem) throw new ProviderRefusedException(checkoutProblem);
+                if (rechecked.Head != workspace.Commit)
+                    throw new ProviderRefusedException("The branch changed while its setup command ran.");
                 WorkspacePreparation.CheckScope(workspaces, workspace, workspace.Commit, baseline, permitted, "after its setup command");
                 brief = WorkspaceMetadata.Write(workspace.Path, plan.Brief);
 
@@ -338,15 +344,17 @@ internal sealed partial class RunAdmissionService(
             }
             environment = new Dictionary<string, string>(launch.Environment, WorkerEnvironment.Names);
             preflight = launcher.Probe(launch);
+            EstateModel preflightModel;
             lock (gate)
             {
-                if (HarnessAdmission.Admit(session.Load(), launcher.Launcher, preflight) is JsonObject admission)
+                preflightModel = session.Load();
+                if (HarnessAdmission.Admit(preflightModel, launcher.Launcher, preflight) is JsonObject admission)
                 {
                     plan.Selection["harnessAdmission"] = admission;
                     environmentPolicy ??= new("qualified-" + launcher.Launcher, preflight.Components);
                 }
             }
-            locallyObservedConfinement = HarnessConfinement.MeasureForAdmission(session.Load(), launcher, launch, preflight,
+            locallyObservedConfinement = HarnessConfinement.MeasureForAdmission(preflightModel, launcher, launch, preflight,
                 WorkerOptions.Clock.GetUtcNow(), directory.Path, WorkerOptions.VericairnCommand());
             admittedBinding = preflight.LocalBindingHash;
             RunSelection.ResolveRevision(plan.Selection, preflight.ModelRevision);
@@ -375,10 +383,24 @@ internal sealed partial class RunAdmissionService(
             if (WorkspaceRootProblem(configuredRoot) is string rootProblem)
                 return Refused(RunProblem(pending, "not-started", "refused", rootProblem + " Nothing was recorded."));
             EstateModel model = recordAccess.LoadWith(carried);
+            // From 0.9.5 (FIX-184): the workspace was accepted under the configuration reviews judged with the plan. A review withdrawn
+            // or superseded since then refuses the run here, under the gate where its intent is written.
+            List<RepositoryConfigurationReview> currentReviews = ConfigurationReviews(model, plan.Resource);
+            if (configurationReviews.Any(review => !currentReviews.Contains(review)))
+            {
+                return Refused(RunProblem(pending, "not-started", "refused", "A repository configuration review changed while the workspace was prepared. Start the run again, so the workspace is judged under the current reviews. Nothing was recorded."));
+            }
+
             RecordEnvelope? goal = AgentRuns.GoalAt(model, plan.Goal);
             if (AssignmentRefusal(model, plan.Assignment, plan.Key) is string assignmentRefusal)
             {
                 return Refused(RunProblem(pending, "not-started", "refused", assignmentRefusal + " Nothing was recorded."));
+            }
+
+            if (WorkView.OrderOfAssignment(model, plan.Assignment) is RecordEnvelope order
+                && AssignmentPathRefusal(model, model.Latest(order), plan.Assignment) is string pathRefusal)
+            {
+                return Refused(RunProblem(pending, "not-started", "refused", pathRefusal + " Nothing was recorded."));
             }
 
             var intentView = RepositoryView.For(model, Providers, session.Manifest.Estate);
@@ -732,6 +754,38 @@ internal sealed partial class RunAdmissionService(
             : null;
     }
 
+    // A standing occurrence names its occurrence key; other flow assignments name the step directly. Both run only within the
+    // current declarations for the step they carry, including when started directly by assignment.
+    private static string? AssignmentPathRefusal(EstateModel model, RecordEnvelope order, RecordEnvelope assignment)
+    {
+        RecordEnvelope? goal;
+        FlowStep? step;
+        if (StandingAgents.KeyOf(assignment) is not null)
+        {
+            goal = StandingAgents.StandingOf(model, order);
+            if (goal is null || StandingAgents.Resolve(model, goal).Flow is not FlowDefinition flow || StandingAgents.WorkStep(flow) is not FlowStep work)
+            {
+                return $"{FlowPermissions.Code}: assignment {assignment.Id}'s current standing flow must resolve to its work step before it can run.";
+            }
+
+            step = work;
+        }
+        else if (FlowRuns.StepOf(assignment) is FlowRuns.StepRef named && FlowRuns.RunOf(model, order) is RecordEnvelope run
+            && FlowRuns.Resolve(model, run).Flow?.Step(named.Key) is FlowStep declared)
+        {
+            goal = run;
+            step = declared;
+        }
+        else
+        {
+            return null;
+        }
+
+        return FlowPermissions.Carried(FlowPermissions.For(model, goal, order, step), assignment) is null
+            ? $"{FlowPermissions.Code}: {FlowPermissions.HeldMessage(assignment, step.Key)}"
+            : null;
+    }
+
     /// <summary>The overlaps of a run's assignment with the active assignments, each a sentence (from 0.9.4, CODE-73); null when none.</summary>
     private static List<string>? Overlaps(EstateModel model, RecordEnvelope assignment, RepositoryView view)
     {
@@ -780,13 +834,9 @@ internal sealed partial class RunAdmissionService(
             return (null, assignmentRefusal, null);
         }
 
-        // From 0.9.5 (FIX-166): a run's flow step runs only within the step's current path declarations, as goal step checks, however
-        // the run is started. A standing agent's step is not judged here (design/standing-agents.md keeps its brief).
-        if (FlowRuns.StepOf(assignment) is FlowRuns.StepRef pathStep && FlowRuns.RunOf(model, order) is RecordEnvelope pathRun
-            && !StandingAgents.IsStanding(pathRun) && FlowRuns.Resolve(model, pathRun).Flow?.Step(pathStep.Key) is FlowStep declared
-            && FlowPermissions.Carried(FlowPermissions.For(model, pathRun, order, declared), assignment) is null)
+        if (AssignmentPathRefusal(model, order, assignment) is string pathRefusal)
         {
-            return (null, $"{FlowPermissions.Code}: assignment {assignment.Id} of flow step {pathStep} needs a brief with permitted paths within the step's current path declarations; take the step again with 'vericairn goal step'.", null);
+            return (null, pathRefusal, null);
         }
 
         if (!Strings(assignment.Body.GetProperty("brief"), "permittedChanges").Any(entry => PermittedPaths.Pattern(entry) is not null))
@@ -813,7 +863,10 @@ internal sealed partial class RunAdmissionService(
         }
 
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-        if (!model.Current("device").Any(d => EstateModel.BodyString(d, "principal") == request.Agent && SignatureChecks.IsAdmitted(model, d) && stores.Any(s => s.Has(model.Chain(d)[0]))))
+        // A token device's held key is reserved for its authorized MCP client.
+        if (!model.Current("device").Any(d => EstateModel.BodyString(d, "principal") == request.Agent &&
+            !Strings(d.Body, "profiles").Contains("token", StringComparer.Ordinal) && SignatureChecks.IsAdmitted(model, d) &&
+            stores.Any(s => s.Has(model.Chain(d)[0]))))
         {
             return (null, $"Agent {PrincipalName(model, request.Agent)} ({request.Agent}) has no admitted device whose key this machine holds, so its MCP server would list only the read-only tools and it could record no attempt and no result. Create its device here and have it admitted first.", null);
         }
