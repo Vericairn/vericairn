@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Vericairn.Protocol;
@@ -95,38 +96,19 @@ public sealed partial class NetworkMcpTokenTests
     {
         await using PublicHarness fixture = await PublicHarness.StartAsync();
         int port = new Uri(fixture.Issuer).Port;
-        var idle = new List<TcpClient>();
-        try
-        {
-            // No client sends a TLS ClientHello. They still count before authentication.
-            for (int index = 0; index < 4; ++index)
-                idle.Add(await ConnectIdleAsync(port));
+        TimeSpan closeWindow = TimeSpan.FromSeconds(7);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        long started = Stopwatch.GetTimestamp();
+        deadline.CancelAfter(closeWindow);
 
-            TcpClient? excess = null;
-            try
-            {
-                excess = await ConnectIdleAsync(port);
-            }
-            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
-            {
-                // The listener can reset the excess socket before ConnectAsync completes.
-            }
+        // No client sends a TLS ClientHello. The listener can refuse any of the five connections.
+        TimeSpan[] closedAt = await Task.WhenAll(Enumerable.Range(0, 5)
+            .Select(_ => ObserveIdleCloseAsync(port, started, deadline.Token)));
+        Assert.Single(closedAt, elapsed => elapsed <= TimeSpan.FromSeconds(3));
+        Assert.All(closedAt, elapsed => Assert.InRange(elapsed, TimeSpan.Zero, closeWindow));
 
-            using (excess)
-            {
-                if (excess is not null)
-                    await ClosedAsync(excess, TimeSpan.FromSeconds(3));
-            }
-
-            await Task.WhenAll(idle.Select(connection => ClosedAsync(connection, TimeSpan.FromSeconds(7))));
-
-            using HttpResponseMessage recovered = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
-            Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
-        }
-        finally
-        {
-            foreach (TcpClient connection in idle) connection.Dispose();
-        }
+        using HttpResponseMessage recovered = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
+        Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
     }
 
     [Fact]
@@ -150,34 +132,25 @@ public sealed partial class NetworkMcpTokenTests
         Assert.Equal(HttpStatusCode.Unauthorized, mcp.StatusCode);
     }
 
-    private static async Task<TcpClient> ConnectIdleAsync(int port)
+    private static async Task<TimeSpan> ObserveIdleCloseAsync(int port, long started, CancellationToken cancellationToken)
     {
-        var connection = new TcpClient(AddressFamily.InterNetwork);
+        using var connection = new TcpClient(AddressFamily.InterNetwork);
         try
         {
-            await connection.ConnectAsync(IPAddress.Loopback, port, Stop);
-            return connection;
-        }
-        catch
-        {
-            connection.Dispose();
-            throw;
-        }
-    }
-
-    private static async Task ClosedAsync(TcpClient connection, TimeSpan within)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Stop);
-        deadline.CancelAfter(within);
-        try
-        {
+            await connection.ConnectAsync(IPAddress.Loopback, port, cancellationToken);
             byte[] bytes = new byte[1];
-            Assert.Equal(0, await connection.GetStream().ReadAsync(bytes, deadline.Token));
+            Assert.Equal(0, await connection.GetStream().ReadAsync(bytes, cancellationToken));
+        }
+        catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            // The listener can reset the socket before ConnectAsync completes.
         }
         catch (IOException exception) when (exception.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
         {
             // Refusing excess connections may reset the transport instead of reporting EOF.
         }
+
+        return Stopwatch.GetElapsedTime(started);
     }
 
     private sealed class FixedPublicClock : TimeProvider
