@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
@@ -23,7 +25,7 @@ public sealed class RegularFileHandleTests
             string path = Path.Combine(root.CreateSubdirectory("objects").FullName, name);
             File.WriteAllBytes(path, contents);
 
-            using FileStream file = Assert.IsType<FileStream>(EstateFiles.TryOpen(root.FullName, "objects/" + name));
+            using FileStream file = Assert.IsAssignableFrom<FileStream>(EstateFiles.TryOpen(root.FullName, "objects/" + name));
             AssertBlockingFileStatus(file.SafeFileHandle, path, UnixFileOpenFlags.ReadOnly);
             Assert.Equal(digest, SHA256.HashData(file));
             file.Position = 0;
@@ -94,6 +96,83 @@ public sealed class RegularFileHandleTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EstateReadReleasesItsLockWhileAChildStillHasTheDescriptor(bool disposeAsync)
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
+        {
+            Assert.Skip("This test exercises Unix flock ownership across process starts.");
+            return;
+        }
+
+        DirectoryInfo root = Directory.CreateTempSubdirectory("vericairn-estate-fork-");
+        try
+        {
+            string entry = Path.Combine(root.CreateSubdirectory("estate").FullName, "entry");
+            File.WriteAllText(entry, "estate lock test\n");
+            using FileStream file = Assert.IsAssignableFrom<FileStream>(EstateFiles.TryOpen(root.FullName, "estate/entry"));
+
+            // Extend the fork-to-exec window by keeping a duplicate past exec. The child's signal confirms it
+            // still holds the same open file description when the estate stream closes, without a timing race.
+            // The estate descriptor itself remains close-on-exec.
+            int descriptor = DuplicateDescriptor(file.SafeFileHandle);
+            Assert.True(descriptor >= 0, "Could not duplicate the estate file descriptor.");
+            using var inherited = new SafeFileHandle(descriptor, ownsHandle: true);
+            var start = new ProcessStartInfo("/bin/sh")
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                ArgumentList =
+                {
+                    "-c",
+                    """
+                    IFS= read -r marker < "/dev/fd/$1" || exit 1
+                    printf '%s\n' "$marker"
+                    IFS= read -r done || :
+                    """,
+                    "estate-lock-test",
+                    descriptor.ToString(CultureInfo.InvariantCulture),
+                },
+            };
+            using Process child = await Task.Factory.StartNew(() => Process.Start(start)
+                ?? throw new InvalidOperationException("Could not start the lock test child."),
+                TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            try
+            {
+                inherited.Dispose();
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                handshake.CancelAfter(TestTiming.HangTimeout);
+                Assert.Equal("estate lock test", await child.StandardOutput.ReadLineAsync(handshake.Token));
+                Assert.Throws<IOException>(() =>
+                {
+                    using var held = new FileStream(entry, FileMode.Open, FileAccess.Read, FileShare.None);
+                });
+                if (disposeAsync) await file.DisposeAsync();
+                else file.Dispose();
+
+                using var exclusive = new FileStream(entry, FileMode.Open, FileAccess.Read, FileShare.None);
+                Assert.False(child.HasExited);
+            }
+            finally
+            {
+                child.StandardInput.Close();
+                if (!child.WaitForExit(TestTiming.HangTimeout))
+                {
+                    child.Kill();
+                    child.WaitForExit(TestTiming.HangTimeout);
+                    Assert.Fail("The lock test child did not exit after its input closed.");
+                }
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void NativeOpenRefusesASymlinkSubstitutedAfterClassification()
     {
@@ -138,25 +217,50 @@ public sealed class RegularFileHandleTests
             using var expected = new SafeFileHandle(OpenUnixFile(path, access | flags.NoFollow | flags.CloseOnExec | flags.NoControllingTerminal), ownsHandle: true);
             Assert.False(expected.IsInvalid);
             // EstateFiles takes a shared lock, which macOS also reports in F_GETFL.
-            if (access == UnixFileOpenFlags.ReadOnly)
+            bool sharedRead = access == UnixFileOpenFlags.ReadOnly;
+            if (sharedRead)
             {
                 const int sharedNonBlocking = 1 | 4; // LOCK_SH | LOCK_NB
-                Assert.Equal(0, LockFile(expected, sharedNonBlocking));
+                Assert.Equal(0, LockFileRetryingInterrupts(expected, sharedNonBlocking));
             }
-            const int getFileStatus = 3; // F_GETFL
-            int expectedStatus = GetFileStatusFlags(expected, getFileStatus);
-            Assert.True(expectedStatus >= 0);
-            Assert.Equal(expectedStatus, GetFileStatusFlags(file, getFileStatus));
+            try
+            {
+                const int getFileStatus = 3; // F_GETFL
+                int expectedStatus = GetFileStatusFlags(expected, getFileStatus);
+                Assert.True(expectedStatus >= 0);
+                Assert.Equal(expectedStatus, GetFileStatusFlags(file, getFileStatus));
+            }
+            finally
+            {
+                if (sharedRead)
+                {
+                    // Release before close in case a concurrent child inherited the open file description.
+                    const int unlock = 8; // LOCK_UN
+                    Assert.Equal(0, LockFileRetryingInterrupts(expected, unlock));
+                }
+            }
         }
         Assert.False(file.IsAsync);
     }
 
+    private static int LockFileRetryingInterrupts(SafeFileHandle file, int operation)
+    {
+        const int interrupted = 4; // EINTR
+        int result;
+        do { result = LockFile(file, operation); }
+        while (result != 0 && Marshal.GetLastPInvokeError() == interrupted);
+        return result;
+    }
+
 #pragma warning disable SYSLIB1054 // The project does not use unsafe code.
+    [DllImport("libc", EntryPoint = "dup")]
+    private static extern int DuplicateDescriptor(SafeFileHandle file);
+
 #pragma warning disable CA2101 // Explicit UTF-8 Unix path.
     [DllImport("libc", EntryPoint = "open")]
     private static extern int OpenUnixFile([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
 #pragma warning restore CA2101
-    [DllImport("libc", EntryPoint = "flock")]
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
     private static extern int LockFile(SafeFileHandle file, int operation);
     [DllImport("libc", EntryPoint = "fcntl")]
     private static extern int GetFileStatusFlags(SafeFileHandle file, int command);

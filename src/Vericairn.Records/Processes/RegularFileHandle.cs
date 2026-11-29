@@ -118,14 +118,18 @@ internal static partial class RegularFileHandle
         internal FileStream OpenSharedRead(string leaf, Entry before, out int mode)
         {
             SafeFileHandle file = OpenFile(leaf, before, out mode, singleLink: false);
+            UnixReadLock? share = null;
             try
             {
                 // Windows enforces sharing at open. On Unix match FileStream's advisory lock on this descriptor.
-                if (!OperatingSystem.IsWindows()) ShareUnixRead(file);
-                return new FileStream(file, FileAccess.Read);
+                if (OperatingSystem.IsWindows()) return new FileStream(file, FileAccess.Read);
+                share = new UnixReadLock(file);
+                share.Acquire();
+                return new UnixSharedReadStream(file, share);
             }
             catch
             {
+                share?.Dispose();
                 file.Dispose();
                 throw;
             }
@@ -142,7 +146,7 @@ internal static partial class RegularFileHandle
             }
 
             // Open "." relative to the pinned directory for enumeration. fdopendir takes ownership of this second descriptor.
-            int descriptor = openat(Descriptor, ".", UnixOpenFlags(directory: true));
+            int descriptor = UnixFileOpen.OpenAt(Descriptor, ".", UnixOpenFlags(directory: true));
             if (descriptor < 0) throw NativeFailure("the directory could not be opened for enumeration.");
             nint directory = MacIntel ? FdOpenDirMac(descriptor) : fdopendir(descriptor);
             if (directory == 0)
@@ -252,7 +256,7 @@ internal static partial class RegularFileHandle
 
     private static SafeFileHandle OpenUnix(int parent, string name, bool directory, string full)
     {
-        int descriptor = openat(parent, name, UnixOpenFlags(directory));
+        int descriptor = UnixFileOpen.OpenAt(parent, name, UnixOpenFlags(directory));
         if (descriptor >= 0) return new SafeFileHandle(descriptor, ownsHandle: true);
         int error = Marshal.GetLastPInvokeError();
         int linkLoop = OperatingSystem.IsMacOS() ? 62 : 40; // ELOOP
@@ -285,15 +289,57 @@ internal static partial class RegularFileHandle
         if (result < 0) throw NativeFailure("the opened file could not be set to blocking mode.");
     }
 
-    private static void ShareUnixRead(SafeFileHandle file)
+    private sealed class UnixSharedReadStream(SafeFileHandle file, UnixReadLock share) : FileStream(file, FileAccess.Read)
     {
-        const int sharedNonBlocking = 1 | 4; // LOCK_SH | LOCK_NB
-        int wouldBlock = OperatingSystem.IsMacOS() ? 35 : 11; // EWOULDBLOCK
-        while (flock(file, sharedNonBlocking) != 0)
+        protected override void Dispose(bool disposing)
         {
-            int error = Marshal.GetLastPInvokeError();
-            if (error == wouldBlock) throw NativeFailure("the estate file is held exclusively.");
-            if (error != Interrupted) return; // Like FileStream, allow reads on filesystems without flock support.
+            if (disposing) share.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class UnixReadLock(SafeFileHandle file) : SafeHandleMinusOneIsInvalid(ownsHandle: true)
+    {
+        internal void Acquire()
+        {
+            const int sharedNonBlocking = 1 | 4; // LOCK_SH | LOCK_NB
+            int wouldBlock = OperatingSystem.IsMacOS() ? 35 : 11; // EWOULDBLOCK
+            bool held = false;
+            try
+            {
+                // Keep the descriptor valid even if the stream is finalized or fails during construction.
+                file.DangerousAddRef(ref held);
+                int descriptor = file.DangerousGetHandle().ToInt32();
+                while (flock(descriptor, sharedNonBlocking) != 0)
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error == wouldBlock) throw NativeFailure("the estate file is held exclusively.");
+                    if (error != Interrupted) return; // Like FileStream, allow reads on filesystems without flock support.
+                }
+                SetHandle(descriptor);
+                held = false; // ReleaseHandle now owns the reference.
+            }
+            finally
+            {
+                if (held) file.DangerousRelease();
+            }
+        }
+
+        protected override bool ReleaseHandle()
+        {
+            const int unlock = 8; // LOCK_UN
+            try
+            {
+                // A forked child can hold the same open file description until exec closes its copy.
+                int result;
+                do { result = flock(handle.ToInt32(), unlock); }
+                while (result != 0 && Marshal.GetLastPInvokeError() == Interrupted);
+                return result == 0;
+            }
+            finally
+            {
+                file.DangerousRelease();
+            }
         }
     }
 
@@ -351,9 +397,8 @@ internal static partial class RegularFileHandle
 
 #pragma warning disable SYSLIB1054 // The project does not use unsafe code.
 #pragma warning disable CA2101 // Explicit UTF-8 Unix paths and Unicode Windows paths.
-    [DllImport("libc", SetLastError = true)] private static extern int openat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int descriptor);
-    [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle file, int operation);
+    [DllImport("libc", SetLastError = true)] private static extern int flock(int descriptor, int operation);
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
     private static extern int GetUnixStatusFlags(SafeFileHandle file, int command);
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
