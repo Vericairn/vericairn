@@ -34,7 +34,9 @@ public class HarnessConfinementTests
     [InlineData("raw", "body.unknown-key", 3)]
     [InlineData("platform", "body.enum", 3)]
     [InlineData("tampered", "harness-qualification.confinement-digest", 3)]
+    [InlineData("different-launcher", "harness-qualification.confinement-digest", 3)]
     [InlineData("different-version", "harness-qualification.confinement-digest", 3)]
+    [InlineData("different-probe", "harness-qualification.confinement-digest", 3)]
     [InlineData("older-format", "body.format", 2)]
     public void TheQualificationRequiresBoundDigestedEvidenceAndEveryChannel(string defect, string expected, long format)
     {
@@ -51,7 +53,9 @@ public class HarnessConfinementTests
             case "raw": confinement["report"] = "raw output"; break;
             case "platform": confinement["platform"] = "unknown"; break;
             case "tampered": confinement["reads"] = "unknown"; break;
+            case "different-launcher": body["launcher"] = "claude-code"; break;
             case "different-version": body["version"] = "0.162.0"; break;
+            case "different-probe": body["probes"]!.AsObject()["mcp"] = ContentHash.Sha256("changed MCP probe"u8); break;
         }
         RecordEnvelope record = estate.Add("harness-qualification", estate.OperatorId, body.ToJsonString());
         Assert.Contains(estate.Load().Findings, f => f.Code == expected && f.Location.StartsWith(record.ExpectedPath, StringComparison.Ordinal)
