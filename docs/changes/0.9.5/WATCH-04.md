@@ -76,10 +76,12 @@
 > genuine miss keeps the window occurrence and uses a fresh event key. A confirmed miss keeps its
 > key through later clock corrections. When the runtime can judge which missed windows can return,
 > a checked Attention response includes `retainedMissedReminderKeys`. The list can include a key
-> while its notice is absent, such as during a goal pause. A client uses the list to retire stored
-> claims and keeps those claims if the field is absent. After a reset, read Attention again and
-> continue from its cursor. Acknowledgement compares the exact current notice and changes only
-> that principal's presentation state.
+> while its notice is absent, such as during a goal pause. An empty list means the runtime retains
+> no missed-alert keys for that principal. The field is absent when there is no event cursor or a
+> retained missed alert has a subject or source that the principal cannot read. A client uses the
+> list to retire stored claims and keeps those claims if the field is absent. After a reset, read
+> Attention again and continue from its cursor. Acknowledgement compares the exact current notice
+> and changes only that principal's presentation state.
 
 ## docs/api-compatibility-0.9.5.md
 

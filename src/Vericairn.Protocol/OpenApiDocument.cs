@@ -1043,6 +1043,14 @@ public static class OpenApiDocument
         JsonObject attentionResponse = Object(("principal", "string"), ("asOf", "string"), ("items", "array"));
         attentionResponse["properties"]!["items"]!["items"] = SchemaReference("AttentionNotice");
         attentionResponse["properties"]!["eventsCursor"] = new JsonObject { ["type"] = "string", ["nullable"] = true, ["description"] = "The event journal's position as of this read, sealed for the reader (0.9.2); absent when the runtime keeps no journal." };
+        attentionResponse["properties"]!["retainedMissedReminderKeys"] = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = new JsonObject { ["type"] = "string" },
+            ["description"] = "Event keys for missed-window alerts the runtime still retains for this principal, including alerts temporarily absent from items, such as during a goal pause. "
+                + "An empty list means no missed-alert keys are retained for the principal. The field is omitted if there is no event cursor or any retained missed alert has a subject or source the principal cannot read. "
+                + "Clients can use the list to prune local missed-alert claims and keep those claims when the field is omitted.",
+        };
         JsonObject acknowledgment = Object(("item", "object"), ("problem", "object"), ("ok", "boolean"));
         acknowledgment["properties"]!["item"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("AttentionNotice")) };
         acknowledgment["properties"]!["problem"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("Problem")) };
