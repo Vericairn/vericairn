@@ -71,6 +71,54 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ARelayedWatchKeepsItsClientUntilItEndsAfterRefreshReplacesIt()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { ConnectionPath = ConnectionPaths.Relayed };
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["incident"]));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        var subscribed = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            subscribed.TrySetResult(token);
+            return arrivals.Reader.ReadAllAsync(token);
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections);
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.NotificationMessage) &&
+                    model.NotificationMessage.StartsWith("Notification delivery ended", StringComparison.Ordinal))
+                    ended.TrySetResult();
+            };
+            await model.RefreshCommand.ExecuteAsync();
+            CancellationToken watch = await subscribed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            FakeConnections.CountingApi original = connections.ActiveClient!;
+            Assert.Same(original, connections.NotificationClient);
+            Assert.Contains("current · relayed", model.StatusLine, StringComparison.Ordinal);
+
+            await model.RefreshCommand.ExecuteAsync();
+            Assert.NotSame(original, model.Selected!.Client);
+            Assert.False(watch.IsCancellationRequested);
+            Assert.Equal(0, original.Disposals);
+
+            EventEnvelope notice = new(EventVocabulary.Format, "notice", "held", "attention", "raised",
+                "2026-11-23T00:00:00Z", new("subject", "incident"), [], account.Principal, "incident");
+            await arrivals.Writer.WriteAsync(new("held", notice));
+            arrivals.Writer.Complete();
+            await ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("notice", Assert.Single(model.Notifications).Key);
+            Assert.Equal(1, original.Disposals);
+            Assert.Equal(0, connections.ActiveClient!.Disposals);
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task DeliverySummaryShowsTheWaitingCountWithoutPostingASystemAlert()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

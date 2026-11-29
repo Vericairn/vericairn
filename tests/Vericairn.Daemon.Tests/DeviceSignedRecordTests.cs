@@ -3,7 +3,9 @@
 
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
 using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
@@ -44,6 +46,25 @@ public class DeviceSignedRecordTests
             TestContext.Current.CancellationToken);
         Assert.Equal("declined", declined.Problem?.Code);
         Assert.DoesNotContain(await client.RecordsAsync("work-order", TestContext.Current.CancellationToken), r => r.Envelope.GetProperty("body").GetProperty("key").GetString() == "PHONE-DECLINED");
+    }
+
+    [Fact]
+    public async Task AnAgentsPairedDeviceSignsItsOwnOrdinaryWorkAcceptance()
+    {
+        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
+        (RecordEnvelope order, RecordEnvelope review) = AcceptanceBasisOutcomeTests.OrdinaryWorkWithReview(harness.Estate, "pass");
+        RuntimeConnection device = harness.Pair(harness.Estate.BuilderId);
+        using VericairnClient client = harness.Connections.Connect(device);
+        using JsonDocument body = JsonDocument.Parse(AcceptanceBasisOutcomeTests.Body(review.Id, self: true));
+        var request = new NewRecordRequest("acceptance", harness.Estate.BuilderId, body.RootElement, $"work-order:{order.Id}:{order.ComputedHash}");
+
+        WriteOutcome written = await DeviceSignedRecords.WriteAsync(client, request, harness.DeviceKeys, device.Device,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(written.Ok, written.Problem?.Message);
+        RecordEnvelope acceptance = Assert.Single(harness.Estate.Load().OfType("acceptance"));
+        Assert.Equal(written.Written!.Id, acceptance.Id);
+        Assert.Equal(device.Device, Assert.Single(acceptance.Signatures).Device);
     }
 
     [Fact]

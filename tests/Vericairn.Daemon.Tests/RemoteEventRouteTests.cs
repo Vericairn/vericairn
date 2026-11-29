@@ -26,10 +26,12 @@ public sealed class RemoteEventRouteTests
 
     public RemoteEventRouteTests() => DaemonTestHome.Ensure();
 
-    [Fact]
-    public async Task RemoteDeliveryBindsToTheAuthenticatedRecipientEvenWhenTheQuerySaysOtherwise()
+    [Theory]
+    [InlineData("local-network")]
+    [InlineData("relay")]
+    public async Task RemoteDeliveryBindsToTheAuthenticatedRecipientEvenWhenTheQuerySaysOtherwise(string networkProfile)
     {
-        await using var fixture = new DeliveryRoute();
+        await using var fixture = new DeliveryRoute(networkProfile: networkProfile);
         await using var follower = new EventFollower(token => fixture.FollowAsync(["decision-needed"], token, to: fixture.Estate.BuilderId, kind: "ask"));
         Assert.Null((await follower.NextAsync()).Event);
 
@@ -702,14 +704,14 @@ public sealed class RemoteEventRouteTests
         private readonly RouteEndpoint endpoint;
         private readonly AuthenticatedDevice device;
 
-        public DeliveryRoute(bool person = true)
+        public DeliveryRoute(bool person = true, string networkProfile = "local-network")
         {
             Estate = new TestEstate(3);
             Service = EstateService.Open(Estate.Root);
             Time = new ManualTime(new DateTimeOffset(2026, 10, 13, 12, 0, 55, TimeSpan.Zero));
-            DeviceStanding authority = Admit(Estate.OperatorId);
-            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId);
-            device = new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
+            DeviceStanding authority = Admit(Estate.OperatorId, networkProfile);
+            DeviceStanding standing = person ? authority : Admit(Estate.BuilderId, networkProfile);
+            device = new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true) { NetworkProfile = networkProfile };
 
             Service.EnableEvents(Estate.Root, Time);
             var host = (DaemonHost)Activator.CreateInstance(typeof(DaemonHost), BindingFlags.Instance | BindingFlags.NonPublic, binder: null,
@@ -729,9 +731,9 @@ public sealed class RemoteEventRouteTests
             return new(standing.Identity, standing.Principal, standing.PublicKey, LocalNetwork: true);
         }
 
-        private DeviceStanding Admit(string principal)
+        private DeviceStanding Admit(string principal, string profile = "local-network")
         {
-            WriteOutcome created = Service.DeviceCreate(new(principal, "Remote fixture", "file", ["local-network"]));
+            WriteOutcome created = Service.DeviceCreate(new(principal, "Remote fixture", "file", [profile]));
             Assert.True(created.Ok, created.Problem?.Message);
             WriteOutcome admitted = Service.DeviceAdmit(new(created.Written!.Id, Estate.OperatorId, "Fixture admission."));
             Assert.True(admitted.Ok, admitted.Problem?.Message);

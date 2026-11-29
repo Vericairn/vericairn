@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -42,6 +43,10 @@ public sealed record DaemonOptions
     /// <summary>Where the runtime identity's key is made and held; the strongest custody this machine offers when null.</summary>
     public IDeviceKeyStore? IdentityStore { get; init; }
 
+    internal Func<Uri, CancellationToken, Task<WebSocket>>? ConnectRelay { get; init; }
+
+    internal Uri? RelayUrl { get; init; }
+
     /// <summary>The clock that pairing codes and the certificate's schedule are judged by; the system's when null.</summary>
     public TimeProvider? Time { get; init; }
 
@@ -63,6 +68,14 @@ public sealed record DaemonOptions
 
     /// <summary>From 0.9.2 (MCP-03): the origins a request to /mcp may name; when null, the runtime settings say, and none by default.</summary>
     public IReadOnlyList<string>? McpAllowedOrigins { get; init; }
+
+    /// <summary>The separate OAuth listener, overriding its persisted settings when specified.</summary>
+    public McpPublicEndpoint? PublicMcp { get; init; }
+
+    /// <summary>The token device store override. With no override, the runtime selects the strongest unattended custody.</summary>
+    internal IDeviceKeyStore? McpTokenStore { get; init; }
+
+    internal Func<string, CancellationToken, Task<McpClientMetadata?>>? McpClientMetadata { get; init; }
 
     /// <summary>How often the event journal derives what time changed while a reader listens (0.9.2); tests shorten it.</summary>
     internal TimeSpan EventTick { get; init; } = TimeSpan.FromSeconds(10);
@@ -90,7 +103,9 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private static readonly object LoopbackMarker = new();
     private static readonly object LocalSocketMarker = new();
-    private static readonly object LocalNetworkMarker = new();
+    internal static readonly object LocalNetworkMarker = new();
+    internal static readonly object RelayMarker = new();
+    private static readonly object PublicMcpMarker = new();
     private static readonly object CertificateMarker = new();
     private static readonly object TlsEstablishedMarker = new();
     private static readonly TimeSpan ScheduleCheck = TimeSpan.FromHours(1);
@@ -109,8 +124,13 @@ public sealed class DaemonHost : IAsyncDisposable
     private Task? leasing;
     private Task? sweeping;
     private Task? stopping;
+    private Task? registration;
     private ListenOptions? loopbackListener;
     private ListenOptions? localNetworkListener;
+    private X509Certificate2? publicMcpCertificate;
+    private X509Certificate2Collection? publicMcpChain;
+    private DateTimeOffset? publicMcpExpiresAt;
+    private readonly McpPublicConnections publicConnections = new();
 
     private DaemonHost(EstateService service, string endpointFile, string directory, DaemonOptions options, RuntimeCertificates? certificates, RuntimeIdentity? identity)
     {
@@ -141,12 +161,16 @@ public sealed class DaemonHost : IAsyncDisposable
 
     internal PairingRegistry Pairings { get; }
 
+    internal RuntimeRelay? Relay { get; private set; }
+
     internal RequestAuthenticator Authenticator { get; }
 
     internal TimeProvider Time { get; }
 
     /// <summary>Network MCP at /mcp (MCP-03): served when the operator turned it on, on the loopback and local-network listeners.</summary>
     internal McpEndpoint Mcp { get; private set; } = null!;
+
+    internal McpOAuth? OAuth { get; private set; }
 
     /// <summary>The services of the running application, for the routes network MCP runs in this process.</summary>
     internal IServiceProvider Services => App.Services;
@@ -254,12 +278,17 @@ public sealed class DaemonHost : IAsyncDisposable
         RuntimeIdentity? identity = null;
         IPEndPoint? localNetwork;
         RuntimeSettings settings;
+        Uri? relayUrl;
+        McpPublicEndpoint? publicMcp;
         try
         {
             settings = RuntimeSettings.Load(directory);
             localNetwork = options.LocalNetwork ?? settings.LocalNetworkEndPoint();
-            identity = localNetwork is null ? null : RuntimeIdentity.LoadOrCreate(directory, options.IdentityStore, options.Log);
-            certificates = loopback || localNetwork is not null ? new RuntimeCertificates(directory) : null;
+            relayUrl = options.RelayUrl ?? (settings.Relay is null ? null : new Uri(settings.Relay));
+            bool paired = localNetwork is not null || relayUrl is not null;
+            identity = paired ? RuntimeIdentity.LoadOrCreate(directory, options.IdentityStore, options.Log) : null;
+            publicMcp = (options.Mcp ?? settings.Mcp) ? options.PublicMcp ?? settings.PublicEndpoint : null;
+            certificates = loopback || paired ? new RuntimeCertificates(directory) : null;
         }
         catch
         {
@@ -268,15 +297,20 @@ public sealed class DaemonHost : IAsyncDisposable
             throw;
         }
 
+        service.DesktopHandoffNode = identity?.Fingerprint;
         var host = new DaemonHost(service, file, directory, options, certificates, identity);
         host.Mcp = new McpEndpoint(host, options.Mcp ?? settings.Mcp, options.McpAllowedOrigins ?? settings.AllowedOrigins);
+        IPEndPoint? publicBind = publicMcp is null ? null : host.ConfigurePublicMcp(publicMcp);
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
             service.EnableEvents(directory, host.Time, options.EventCapacity);
+            host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay);
         }
         catch
         {
+            DisposeChain(host.publicMcpChain);
+            host.publicMcpCertificate?.Dispose();
             certificates?.Dispose();
             service.Dispose();
             throw;
@@ -297,6 +331,10 @@ public sealed class DaemonHost : IAsyncDisposable
             json.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
         builder.WebHost.UseKestrelHttpsConfiguration();
+        if (host.Relay is { } relay)
+        {
+            builder.Services.AddSingleton<IConnectionListenerFactory>(relay.Listener);
+        }
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.Limits.MaxConcurrentConnections = ConcurrentConnections;
@@ -331,36 +369,79 @@ public sealed class DaemonHost : IAsyncDisposable
 
             if (localNetwork is not null)
             {
-                // Mutual TLS: the runtime presents its certificate, and a client may present one; the request pipeline then requires
-                // a certificate its device's key issued for everything but the pairing exchange. Sessions are never resumed, so each
-                // connection shows its certificates afresh.
                 kestrel.Listen(localNetwork, listen =>
                 {
                     host.localNetworkListener = listen;
-                    listen.Protocols = HttpProtocols.Http1;
-                    listen.Use(host.Track(LocalNetworkMarker));
+                    ConfigurePaired(listen, LocalNetworkMarker);
+                });
+            }
 
-                    // A client certificate is read for what its device's key signed, never by building its chain: nothing it names, no
-                    // issuer, OCSP or CRL address, is fetched, so no client, paired or not, makes the runtime reach anywhere. A platform's
-                    // TLS may evaluate a client certificate before any policy applies (macOS's asks its trust service, which fetches), so
-                    // the listener speaks TLS 1.2 only, where the certificate travels in the clear, and the screen refuses one that names
-                    // an address before the platform's TLS reads it. The chain policy stays as well.
-                    listen.Use(host.Screen);
+            if (host.Relay is { } registration)
+            {
+                kestrel.Listen(registration.Listener.EndPoint, listen => ConfigurePaired(listen, RelayMarker));
+            }
+
+            void ConfigurePaired(ListenOptions listen, object marker)
+            {
+                listen.Protocols = HttpProtocols.Http1;
+                listen.Use(host.Track(marker));
+
+                // A client certificate is read for what its device's key signed, never by building its chain: nothing it names, no
+                // issuer, OCSP or CRL address, is fetched, so no client, paired or not, makes the runtime reach anywhere. A platform's
+                // TLS may evaluate a client certificate before any policy applies (macOS's asks its trust service, which fetches), so
+                // the listener speaks TLS 1.2 only, where the certificate travels in the clear, and the screen refuses one that names
+                // an address before the platform's TLS reads it. The chain policy stays as well.
+                listen.Use(host.Screen);
+                listen.UseHttps(new HttpsConnectionAdapterOptions
+                {
+                    ServerCertificateSelector = host.SelectCertificate,
+                    SslProtocols = TlsScreenStream.Protocols,
+                    ClientCertificateMode = marker == RelayMarker ? ClientCertificateMode.RequireCertificate : ClientCertificateMode.AllowCertificate,
+                    ClientCertificateValidation = (_, _, _) => true,
+                    CheckCertificateRevocation = false,
+                    OnAuthenticate = (connection, tls) =>
+                    {
+                        // A renegotiation would carry a new certificate inside the encrypted channel, out of the screen's sight.
+                        tls.AllowRenegotiation = false;
+                        tls.AllowTlsResume = false;
+                        tls.CipherSuitesPolicy = TlsScreenStream.CipherSuites;
+                        tls.CertificateChainPolicy = new X509ChainPolicy { DisableCertificateDownloads = true, RevocationMode = X509RevocationMode.NoCheck };
+                    },
+                });
+                if (marker == RelayMarker)
+                {
+                    // Kestrel owns the handshake's validation callback, so a relayed connection's certificate is judged as soon as the
+                    // handshake completes and before anything is read from it: only the certificate the ticketed device's key signed.
+                    listen.Use(next => async connection =>
+                    {
+                        X509Certificate2? peer = connection.Features.Get<ITlsConnectionFeature>()?.ClientCertificate;
+                        if (peer is null || !connection.Items.TryGetValue(RelayListener.TicketDevice, out object? named) || named is not string device
+                            || !host.Relay!.PermitsCertificate(device, peer))
+                        {
+                            connection.Abort(new ConnectionAbortedException("The relayed device did not present its paired certificate."));
+                            return;
+                        }
+
+                        await next(connection).ConfigureAwait(false);
+                    });
+                }
+
+                listen.Use(TlsEstablished);
+            }
+
+            if (publicBind is not null)
+            {
+                kestrel.Listen(publicBind, listen =>
+                {
+                    listen.Protocols = HttpProtocols.Http1;
+                    listen.Use(host.TrackPublic);
+                    listen.Use(host.CheckPublicCertificate);
                     listen.UseHttps(new HttpsConnectionAdapterOptions
                     {
-                        ServerCertificateSelector = host.SelectCertificate,
-                        SslProtocols = TlsScreenStream.Protocols,
-                        ClientCertificateMode = ClientCertificateMode.AllowCertificate,
-                        ClientCertificateValidation = (_, _, _) => true,
-                        CheckCertificateRevocation = false,
-                        OnAuthenticate = (_, tls) =>
-                        {
-                            // A renegotiation would carry a new certificate inside the encrypted channel, out of the screen's sight.
-                            tls.AllowRenegotiation = false;
-                            tls.AllowTlsResume = false;
-                            tls.CipherSuitesPolicy = TlsScreenStream.CipherSuites;
-                            tls.CertificateChainPolicy = new X509ChainPolicy { DisableCertificateDownloads = true, RevocationMode = X509RevocationMode.NoCheck };
-                        },
+                        ServerCertificate = host.publicMcpCertificate,
+                        ServerCertificateChain = host.publicMcpChain,
+                        SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
+                        HandshakeTimeout = McpPublicConnections.HandshakeTimeout,
                     });
                     listen.Use(TlsEstablished);
                 });
@@ -371,6 +452,7 @@ public sealed class DaemonHost : IAsyncDisposable
         app.Use(host.HandleRequestAsync);
         // Network MCP (MCP-03) is served once its request is authenticated; it runs each tool's operation through the routes below.
         app.Use(host.Mcp.InvokeAsync);
+        app.Use(host.ServeRelayTicketAsync);
         // Every route is reached through one group, whose filter holds a device-signed request to its device's principal once bound.
         RouteGroupBuilder routes = app.MapGroup(string.Empty);
         routes.AddEndpointFilter(new RequestScope(service, new LocalNetworkLedger(directory), host.Log, () => host.BeforeDeviceWrite?.Invoke()));
@@ -395,9 +477,12 @@ public sealed class DaemonHost : IAsyncDisposable
         catch
         {
             await app.DisposeAsync().ConfigureAwait(false);
+            DisposeChain(host.publicMcpChain);
+            host.publicMcpCertificate?.Dispose();
             certificates?.Dispose();
             service.Dispose();
             host.schedule.Dispose();
+            host.Relay?.Dispose();
             throw;
         }
 
@@ -415,10 +500,18 @@ public sealed class DaemonHost : IAsyncDisposable
         host.Publish(new DaemonEndpoint(pipe ? "pipe" : "unix", address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
         {
             Mcp = host.Mcp.Enabled && (loopbackEndpoint is not null || localNetworkEndpoint is not null) ? McpEndpoint.Path : null,
+            PublicMcp = host.OAuth is not null && host.publicMcpExpiresAt is DateTimeOffset expires
+                ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
+            VericairnHome = VericairnHome.Path(),
         });
         if (certificates is not null)
         {
             host.scheduled = Task.Run(() => host.RunScheduleAsync(host.schedule.Token), CancellationToken.None);
+        }
+
+        if (host.Relay is { } configuredRelay)
+        {
+            host.registration = configuredRelay.RunAsync(host.schedule.Token);
         }
 
         host.deriving = Task.Run(() => service.RunEventDerivationAsync(options.EventTick, host.Log, host.schedule.Token), CancellationToken.None);
@@ -493,7 +586,15 @@ public sealed class DaemonHost : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         await App.DisposeAsync().ConfigureAwait(false);
         Certificates?.Dispose();
+        DisposeChain(publicMcpChain);
+        publicMcpCertificate?.Dispose();
         schedule.Dispose();
+    }
+
+    private static void DisposeChain(X509Certificate2Collection? chain)
+    {
+        if (chain is null) return;
+        foreach (X509Certificate2 certificate in chain) certificate.Dispose();
     }
 
     internal CertificateRotated RotateCertificate(bool compromised, string? reason, bool identity, string? keep)
@@ -545,18 +646,49 @@ public sealed class DaemonHost : IAsyncDisposable
         }
     }
 
+    internal static bool OnPublicMcp(HttpContext context) => context.Features.Get<IConnectionItemsFeature>()?.Items.ContainsKey(PublicMcpMarker) == true;
+
     /// <summary>Whether a request came over the local-network profile.</summary>
     internal static bool OnLocalNetwork(HttpContext context) => context.Features.Get<IConnectionItemsFeature>()?.Items.ContainsKey(LocalNetworkMarker) == true;
 
+    internal static bool OnRelay(HttpContext context) => context.Features.Get<IConnectionItemsFeature>()?.Items.ContainsKey(RelayMarker) == true;
+
+    private async Task ServeRelayTicketAsync(HttpContext context, RequestDelegate next)
+    {
+        if (!HttpMethods.IsGet(context.Request.Method) || context.Request.Path != RelayProtocol.TicketPath)
+        {
+            await next(context).ConfigureAwait(false);
+            return;
+        }
+
+        if (context.Items[RequestAuthenticator.DeviceItem] is not AuthenticatedDevice device || Relay?.Issue(device.Identity) is not RelayRoute route)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status404NotFound, new Problem("unavailable", "No relay ticket is available for this connection.", []), close: true).ConfigureAwait(false);
+            return;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        await context.Response.WriteAsJsonAsync(route, ProtocolJson.Options, context.RequestAborted).ConfigureAwait(false);
+    }
+
     /// <summary>Whether a request came over a profile whose requests are device-signed: loopback or the local network, never the local socket.</summary>
     internal static bool OnSignedProfile(HttpContext context) =>
-        context.Features.Get<IConnectionItemsFeature>()?.Items is { } items && (items.ContainsKey(LoopbackMarker) || items.ContainsKey(LocalNetworkMarker));
+        context.Features.Get<IConnectionItemsFeature>()?.Items is { } items && (items.ContainsKey(LoopbackMarker) || items.ContainsKey(LocalNetworkMarker) || items.ContainsKey(RelayMarker));
 
     /// <summary>The fingerprint of the certificate the runtime presented on a request's connection; the current one for a connection without TLS.</summary>
     internal string CertificateOf(HttpContext context) =>
         context.Features.Get<IConnectionItemsFeature>()?.Items.TryGetValue(CertificateMarker, out object? presented) == true && presented is X509Certificate2 certificate
             ? RuntimeCertificate.Fingerprint(certificate)
             : Certificates?.Fingerprint ?? string.Empty;
+
+    /// <summary>Proves a network connection's current runtime certificate to the client certificate that asked.</summary>
+    internal RuntimeIdentityProof? ProveIdentity(HttpContext context, string nonce)
+    {
+        string certificate = CertificateOf(context);
+        return Identity is { } identity && context.Connection.ClientCertificate is { } client && certificate == Certificates?.Fingerprint
+            ? identity.Prove(Service.Session.Manifest.Estate, certificate, RuntimeIdentityScheme.CertificateFingerprint(client.RawData), nonce)
+            : null;
+    }
 
     internal void Log(string message) => options.Log?.Invoke(message);
 
@@ -592,13 +724,17 @@ public sealed class DaemonHost : IAsyncDisposable
             maximum = Math.Min(maximum ?? long.MaxValue, RequestAuthenticator.PairingBodyLimit);
         }
         else if (context.Connection.LocalIpAddress is not null
-            || context.Features.Get<IConnectionItemsFeature>()?.Items is { } items && (items.ContainsKey(LoopbackMarker) || items.ContainsKey(LocalNetworkMarker)))
+            || context.Features.Get<IConnectionItemsFeature>()?.Items is { } items && (items.ContainsKey(LoopbackMarker) || items.ContainsKey(LocalNetworkMarker) || items.ContainsKey(RelayMarker)))
         {
             maximum = Math.Min(maximum ?? long.MaxValue, RequestAuthenticator.SignedBodyLimit);
         }
 
         // A network MCP message is smaller still (MCP-03): one JSON-RPC message, refused beyond its limit before authentication.
-        if (Mcp.Serves(context))
+        if (OnPublicMcp(context) && !context.Request.Path.Equals(McpEndpoint.Path, StringComparison.Ordinal))
+        {
+            maximum = Math.Min(maximum ?? long.MaxValue, McpOAuth.BodyLimit);
+        }
+        else if (Mcp.Serves(context))
         {
             maximum = Math.Min(maximum ?? long.MaxValue, McpEndpoint.BodyLimit);
         }
@@ -624,7 +760,8 @@ public sealed class DaemonHost : IAsyncDisposable
         });
         try
         {
-            if (context.Request.ContentLength is long length && maximum is long bound && length > bound)
+            if (context.Request.ContentLength is long length && maximum is long bound && length > bound
+                && (!OnPublicMcp(context) || McpOAuth.ServesPath(context.Request.Path.Value)))
             {
                 await WriteProblemAsync(context, StatusCodes.Status413PayloadTooLarge, new Problem("refused", $"The request body exceeds its limit of {bound} bytes.", []), close: true).ConfigureAwait(false);
             }
@@ -647,6 +784,25 @@ public sealed class DaemonHost : IAsyncDisposable
     /// <summary>Authenticates every request by the profile it came over: device-signed on loopback; on the local network a paired device by its certificate and its signature; the local socket by operating-system identity.</summary>
     private async Task AuthenticateAsync(HttpContext context, RequestDelegate next)
     {
+        if (OnPublicMcp(context))
+        {
+            if (!PublicMcpCertificateCurrent)
+            {
+                await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable,
+                    new Problem("unavailable", "The public MCP certificate has expired.", []), close: true).ConfigureAwait(false);
+            }
+            else if (OAuth is not null)
+            {
+                await OAuth.InvokeAsync(context, request => Mcp.InvokeAsync(request, _ => Task.CompletedTask)).ConfigureAwait(false);
+            }
+            else
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+            }
+
+            return;
+        }
+
         // Network MCP's Host and Origin are judged before anything is authenticated, so a rebinding page runs nothing (MCP-03).
         if (Mcp.Screen(context) is (int status, Problem screened))
         {
@@ -656,10 +812,19 @@ public sealed class DaemonHost : IAsyncDisposable
 
         IDictionary<object, object?>? items = context.Features.Get<IConnectionItemsFeature>()?.Items;
         bool localNetwork = items?.ContainsKey(LocalNetworkMarker) == true;
-        Problem? denied = localNetwork
-            ? await Authenticator.VerifyLocalNetworkAsync(context).ConfigureAwait(false)
-            : items?.ContainsKey(LoopbackMarker) == true || context.Connection.LocalIpAddress is not null
-                ? await Authenticator.VerifyAsync(context).ConfigureAwait(false)
+        bool localSocket = OverLocalSocket(items);
+        // These explicit Workbench observations require the opening person's device, even on the same-user socket.
+        bool signedHandoff = localSocket && RequestAuthenticator.Operation(context) is
+            "POST /v1/handoff/desktop/open" or "POST /v1/handoff/desktop/remove";
+        bool viaRelay = items?.ContainsKey(RelayMarker) == true;
+        Problem? denied = viaRelay
+            ? await Authenticator.VerifyLocalNetworkAsync(context, RequestAuthenticator.RelayProfile, items![RelayListener.TicketDevice] as string).ConfigureAwait(false)
+            : localNetwork
+                ? await Authenticator.VerifyLocalNetworkAsync(context).ConfigureAwait(false)
+            : signedHandoff || items?.ContainsKey(LoopbackMarker) == true || context.Connection.LocalIpAddress is not null
+                ? await Authenticator.VerifyAsync(context, signedHandoff
+                    ? "Use your admitted Workbench device on this desktop to open or remove this handoff."
+                    : null).ConfigureAwait(false)
                 : null;
         if (denied is not null)
         {
@@ -671,13 +836,25 @@ public sealed class DaemonHost : IAsyncDisposable
                 Mcp.Sessions.Sweep(Service, named);
             }
 
+            // The client can trust this refusal only after verifying that this TLS connection reached its pinned runtime.
+            if ((localNetwork || viaRelay) && RequestAuthenticator.Operation(context) == RequestAuthenticator.ProofRoute)
+            {
+                string? nonce = context.Request.Query["nonce"];
+                string? ticketDevice = viaRelay ? items![RelayListener.TicketDevice] as string : null;
+                if (PairingProtocol.IsNonce(nonce) && Authenticator.TakeIdentityProof(context, ticketDevice)
+                    && ProveIdentity(context, nonce!) is { } proof)
+                {
+                    context.Response.Headers[RuntimeIdentityScheme.RefusalProofHeader] = proof.Signature;
+                }
+            }
+
             await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, denied, close: true).ConfigureAwait(false);
             return;
         }
 
         // From 0.9.4 (ID-16) a request over the local socket or named pipe, and only one, is named the local-socket profile, on which a
         // presence session may open; the profile is named positively, from the listener that accepted the connection.
-        if (OverLocalSocket(items))
+        if (localSocket)
         {
             using IDisposable profile = Service.ForLocalSocketRequest();
             await next(context).ConfigureAwait(false);
@@ -688,8 +865,11 @@ public sealed class DaemonHost : IAsyncDisposable
     }
 
     /// <summary>Whether a connection was accepted by the daemon's local socket or named pipe listener, and by no other.</summary>
+    internal static bool IsLocalSocketRequest(HttpContext context) => OverLocalSocket(context.Features.Get<IConnectionItemsFeature>()?.Items);
+
+    /// <summary>Whether the listener marked this connection as the local socket or named pipe.</summary>
     internal static bool OverLocalSocket(IDictionary<object, object?>? items) =>
-        items?.ContainsKey(LocalSocketMarker) == true && !items.ContainsKey(LoopbackMarker) && !items.ContainsKey(LocalNetworkMarker);
+        items?.ContainsKey(LocalSocketMarker) == true && !items.ContainsKey(LoopbackMarker) && !items.ContainsKey(LocalNetworkMarker) && !items.ContainsKey(RelayMarker) && !items.ContainsKey(PublicMcpMarker);
 
     // The local socket's and named pipe's listener names each connection it accepts.
     private static ConnectionDelegate MarkLocalSocket(ConnectionDelegate next) => connection =>
@@ -807,6 +987,96 @@ public sealed class DaemonHost : IAsyncDisposable
         }
     };
 
+    private ConnectionDelegate TrackPublic(ConnectionDelegate next) => async connection =>
+    {
+        IPAddress peer = McpPublicPeer.Of((connection.RemoteEndPoint as IPEndPoint)?.Address);
+        if (!publicConnections.TryEnter(peer))
+        {
+            connection.Abort(new ConnectionAbortedException("The public MCP listener is at its connection limit."));
+            return;
+        }
+
+        try
+        {
+            connection.Items[PublicMcpMarker] = true;
+            await next(connection).ConfigureAwait(false);
+        }
+        finally
+        {
+            publicConnections.Leave(peer);
+        }
+    };
+
+    private IPEndPoint? ConfigurePublicMcp(McpPublicEndpoint endpoint)
+    {
+        try
+        {
+            IPEndPoint bind = endpoint.BindAddress();
+            publicMcpCertificate = endpoint.LoadCertificate(Time.GetUtcNow());
+            publicMcpChain = endpoint.LoadChain(publicMcpCertificate);
+            DateTimeOffset expires = publicMcpCertificate.NotAfter.ToUniversalTime();
+            publicMcpExpiresAt = expires;
+            Service.McpCertificateAttention = () => McpPublicEndpoint.ExpiryAttention(expires, Time.GetUtcNow());
+            OAuth = new McpOAuth(this, endpoint, directory, options.McpTokenStore, options.McpClientMetadata);
+            return bind;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException or ArgumentException)
+        {
+            DisposeChain(publicMcpChain);
+            publicMcpChain = null;
+            publicMcpCertificate?.Dispose();
+            publicMcpCertificate = null;
+            publicMcpExpiresAt = null;
+            string reason = "The public MCP listener could not load its configured certificate and key. " + exception.Message;
+            Log(reason);
+            Service.McpCertificateAttention = () => ("unavailable", reason);
+            return null;
+        }
+    }
+
+    internal bool PublicMcpCertificateCurrent => publicMcpExpiresAt > Time.GetUtcNow();
+
+    private ConnectionDelegate CheckPublicCertificate(ConnectionDelegate next) => async connection =>
+    {
+        if (publicMcpExpiresAt is not DateTimeOffset expires || expires <= Time.GetUtcNow())
+        {
+            connection.Abort(new ConnectionAbortedException("The public MCP certificate has expired."));
+            return;
+        }
+
+        // A certificate may outlive the timer's maximum delay. A public connection checks again each day until expiry.
+        using var closing = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed);
+        Task expiry = ClosePublicConnectionAtExpiryAsync(connection, expires, closing.Token);
+        try
+        {
+            await next(connection).ConfigureAwait(false);
+        }
+        finally
+        {
+            await closing.CancelAsync().ConfigureAwait(false);
+            await expiry.ConfigureAwait(false);
+        }
+    };
+
+    private async Task ClosePublicConnectionAtExpiryAsync(ConnectionContext connection, DateTimeOffset expires, CancellationToken stop)
+    {
+        try
+        {
+            TimeSpan remaining = expires - Time.GetUtcNow();
+            while (remaining > TimeSpan.Zero)
+            {
+                await Task.Delay(remaining < TimeSpan.FromDays(1) ? remaining : TimeSpan.FromDays(1), Time, stop).ConfigureAwait(false);
+                remaining = expires - Time.GetUtcNow();
+            }
+            stop.ThrowIfCancellationRequested();
+            connection.Abort(new ConnectionAbortedException("The public MCP certificate has expired."));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // The connection closed before the certificate expired.
+        }
+    }
+
     /// <summary>Runs only after HTTPS has authenticated the connection, before the HTTP pipeline.</summary>
     private static ConnectionDelegate TlsEstablished(ConnectionDelegate next) => connection =>
     {
@@ -911,6 +1181,10 @@ public sealed class DaemonHost : IAsyncDisposable
         try
         {
             Mcp.Stop();
+            if (registration is not null)
+            {
+                await registration.ConfigureAwait(false);
+            }
             await App.StopAsync().ConfigureAwait(false);
             if (sweeping is not null)
             {
@@ -965,6 +1239,7 @@ public sealed class DaemonHost : IAsyncDisposable
                 File.Delete(Endpoint.Address);
             }
 
+            Relay?.Dispose();
             Service.Dispose();
         }
     }

@@ -49,7 +49,10 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (Check(model) is Problem refused) return new([], refused);
             if (selection.Length == 0) return new([]);
-            string? refusal = ResolveSigner(model, new RecordDraft("acceptance", request.By, default), out IRecordSigner? signer);
+            var judgment = new RecordDraft("acceptance", request.By, default);
+            string? refusal = ResolveSigner(model, judgment, out IRecordSigner? signer, out Problem? presenceRequired);
+            if (presenceRequired is not null)
+                return new([], presenceRequired);
             if (refusal is not null || signer is null)
                 return new([], new("refused", "The operator needs their own admitted signing device on this machine. No unsigned acceptance is allowed.", []));
 
@@ -79,8 +82,8 @@ public sealed partial class EstateService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 RecordDraft draft = SessionDraft(planned);
-                (AuthoredRecord? record, refusal) = AuthorLocked(draft, model, [signer]);
-                if (record is null) return new([], new("refused", refusal!, []));
+                (AuthoredRecord? record, Problem? authoringRefusal) = AuthorLocked(draft, model, [signer]);
+                if (record is null) return new([], authoringRefusal);
                 records.Add(record);
             }
 

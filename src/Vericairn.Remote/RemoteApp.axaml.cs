@@ -80,7 +80,8 @@ public partial class RemoteApp : Application
             }
 
             Dispatcher.UIThread.Post(OpenPendingNotification);
-            Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+            // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
+            if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
         }
 
         base.OnFrameworkInitializationCompleted();

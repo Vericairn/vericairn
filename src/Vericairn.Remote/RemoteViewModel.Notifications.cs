@@ -14,6 +14,13 @@ public sealed partial class RemoteViewModel
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
+    private readonly Dictionary<IEstateApi, NotificationClientUse> notificationClients = new(ReferenceEqualityComparer.Instance);
+
+    private sealed class NotificationClientUse
+    {
+        internal int Watchers;
+        internal bool Replaced;
+    }
     private RemoteNotificationPreferences notificationPreferences = RemoteNotificationPreferences.Default;
     private IReadOnlyList<RemoteNotification> notifications = [];
     private IReadOnlyList<RemoteNotificationCategory> notificationCategories = [];
@@ -169,7 +176,7 @@ public sealed partial class RemoteViewModel
 
     private void StartNotifications(RemoteEstate estate, string? observedCursor)
     {
-        if (notificationWatch is not null || !estate.Current || Selected != estate || Pairing) return;
+        if (notificationWatch is not null || !estate.Current || Selected != estate || Pairing || estate.Client is not { } api) return;
         if (notificationPreferences.Privacy == "Off" || notificationPreferences.Categories.Count == 0)
         {
             NotificationMessage = "Notifications are off for this account.";
@@ -186,7 +193,10 @@ public sealed partial class RemoteViewModel
 
         var watch = new CancellationTokenSource();
         notificationWatch = watch;
-        notificationTask = FollowNotificationsAsync(estate, notificationPreferences, savedCursor ?? observedCursor, savedCursor, watch);
+        if (!notificationClients.TryGetValue(api, out NotificationClientUse? use))
+            notificationClients.Add(api, use = new());
+        use.Watchers++;
+        notificationTask = FollowNotificationsAsync(estate, api, notificationPreferences, savedCursor ?? observedCursor, savedCursor, watch);
     }
 
     private void StopNotifications()
@@ -196,7 +206,26 @@ public sealed partial class RemoteViewModel
         watch?.Cancel();
     }
 
-    private async Task FollowNotificationsAsync(RemoteEstate estate, RemoteNotificationPreferences preferences, string? cursor,
+    private void DisposeReplacedClient(IEstateApi? api)
+    {
+        if (api is not IDisposable disposable) return;
+        // A successful refresh can swap the active API while a watch still owns its replay state and open stream.
+        // Let the watch finish before disposing the client it borrowed.
+        if (notificationClients.TryGetValue(api, out NotificationClientUse? use))
+            use.Replaced = true;
+        else
+            disposable.Dispose();
+    }
+
+    private void ReleaseNotificationClient(IEstateApi api)
+    {
+        NotificationClientUse use = notificationClients[api];
+        if (--use.Watchers != 0) return;
+        notificationClients.Remove(api);
+        if (use.Replaced) (api as IDisposable)?.Dispose();
+    }
+
+    private async Task FollowNotificationsAsync(RemoteEstate estate, IEstateApi api, RemoteNotificationPreferences preferences, string? cursor,
         string? savedCursor, CancellationTokenSource watch)
     {
         // Let the caller install the task before a synchronously refused subscription completes.
@@ -223,7 +252,7 @@ public sealed partial class RemoteViewModel
             while (!cancellationToken.IsCancellationRequested)
             {
                 bool reset = false;
-                await foreach (EventStreamItem item in connections.WatchNotificationsAsync(estate.Connection, cursor, preferences.Categories, cancellationToken)
+                await foreach (EventStreamItem item in connections.WatchNotificationsAsync(api, estate.Connection, cursor, preferences.Categories, cancellationToken)
                     .ConfigureAwait(true))
                 {
                     if (notificationWatch != watch || Selected != estate || cancellationToken.IsCancellationRequested) return;
@@ -240,7 +269,7 @@ public sealed partial class RemoteViewModel
                     {
                         ReportDelivery("Notification history could not be resumed. Reading current attention.");
                         ClearNotifications();
-                        AttentionResponse attention = await estate.Client!.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
+                        AttentionResponse attention = await api.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
                         if (notificationWatch != watch || Selected != estate) return;
                         if (attention.Principal != estate.Connection.Principal || string.IsNullOrEmpty(attention.EventsCursor))
                             throw new InvalidOperationException("No current notification cursor was returned.");
@@ -330,6 +359,7 @@ public sealed partial class RemoteViewModel
         {
             if (notificationWatch == watch) notificationWatch = null;
             watch.Dispose();
+            ReleaseNotificationClient(api);
         }
 
         void ReportDelivery(string message) => NotificationMessage = historyReset
@@ -385,8 +415,8 @@ public sealed partial class RemoteViewModel
         Busy = true;
         try
         {
-            estate.Client ??= connections.Connect(estate.Connection);
-            EventEnvelope? item = await estate.Client.EventGetAsync(key, estate.Connection.Principal).ConfigureAwait(true);
+            IEstateApi api = estate.Client ?? OpenClient(estate);
+            EventEnvelope? item = await api.EventGetAsync(key, estate.Connection.Principal).ConfigureAwait(true);
             if (Selected != estate) return;
             if (item is null || item.To != estate.Connection.Principal || item.Key != key ||
                 item.Category is not string category || !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal))
@@ -397,7 +427,7 @@ public sealed partial class RemoteViewModel
 
             if (item.Subject.Hash is not null)
             {
-                RecordResponse? record = await estate.Client.RecordAsync(item.Subject.Id).ConfigureAwait(true);
+                RecordResponse? record = await api.RecordAsync(item.Subject.Id).ConfigureAwait(true);
                 if (Selected != estate) return;
                 if (record is null || record.Hash != item.Subject.Hash || record.Type != item.Subject.Type || !record.Current)
                 {
@@ -451,7 +481,7 @@ public sealed partial class RemoteViewModel
         {
             if (notificationTask is not null) await notificationTask.ConfigureAwait(true);
             connections.SignOut();
-            foreach (RemoteEstate estate in Estates) (estate.Client as IDisposable)?.Dispose();
+            foreach (RemoteEstate estate in Estates) SetClient(estate, null);
             Selected = null;
             Estates.Clear();
             AccessMessage = string.Empty;

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
@@ -13,16 +12,11 @@ namespace Vericairn.Remote;
 public sealed partial class LocalNetworkConnections
 {
     /// <inheritdoc />
-    public async IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(RuntimeConnection connection, string? after,
-        IReadOnlyList<string> categories, [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        using VericairnClient client = store.Connect(connection);
-        await foreach (EventStreamItem item in client.WatchRemoteNotificationsAsync(after, connection.Principal, categories, cancellationToken)
-            .ConfigureAwait(false))
-        {
-            yield return item;
-        }
-    }
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after,
+        IReadOnlyList<string> categories, CancellationToken cancellationToken) =>
+        client is VericairnClient paired
+            ? paired.WatchRemoteNotificationsAsync(after, connection.Principal, categories, cancellationToken)
+            : throw new NotSupportedException("This connection cannot follow notifications.");
 
     /// <inheritdoc />
     public RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection)

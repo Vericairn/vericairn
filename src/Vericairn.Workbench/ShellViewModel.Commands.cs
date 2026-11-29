@@ -78,6 +78,12 @@ public sealed partial class ShellViewModel
             {
                 ClientFailure failure = ClientFailure.FromException(exception) ?? new("unavailable", "The runtime did not answer: " + exception.Message, false, 1);
                 LastFailure = failure;
+                if (failure.Code == ConnectionStates.Unavailable && connection is PairedEstateConnection paired)
+                {
+                    paired.Unavailable();
+                    Raise(nameof(RuntimeMode));
+                    Raise(nameof(RuntimeLabel));
+                }
                 RequestState = failure.Code;
                 Status = failure.Message;
                 Freshness = "cached";
@@ -109,12 +115,18 @@ public sealed partial class ShellViewModel
     {
         await DescribeActingAsync(token).ConfigureAwait(true);
         await RefreshCommunicationAsync(token).ConfigureAwait(true);
+        foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
+            await page.ReadRemoteHandoffsAsync(token).ConfigureAwait(true);
     });
 
     private Task<bool> RefreshCommunicationCommandAsync() => RunCommandAsync("Read communication settings", token => RefreshCommunicationAsync(token));
 
     /// <summary>Open Estate through a cancellable application command.</summary>
     public Task OpenEstateAsync(string root, CancellationToken cancellationToken = default) => RunCommandAsync("Open Estate", token => OpenEstateCoreAsync(root, token), cancellationToken);
+
+    /// <summary>Open a connection already paired on this machine.</summary>
+    public Task OpenPairedEstateAsync(string id, CancellationToken cancellationToken = default) =>
+        RunCommandAsync("Open paired estate", token => OpenPairedEstateCoreAsync(id, token), cancellationToken);
 
     /// <summary>Refresh through a cancellable application command.</summary>
     public Task RefreshAsync() => RefreshAsync(CancellationToken.None);
@@ -419,6 +431,18 @@ public sealed partial class ShellViewModel
     /// <summary>Prepares a hand-over while retaining the previous package until a complete response arrives.</summary>
     public Task PrepareHandoffAsync(HandoffDocument? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Prepare hand-over", token => page!.PrepareAsync(token), false, cancellationToken: cancellationToken);
+
+    /// <summary>Refreshes handoffs prepared for the acting person in Remote.</summary>
+    public Task ReadRemoteHandoffsAsync(HandoffDocument? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Refresh handoffs from Remote", token => page!.ReadRemoteHandoffsAsync(token), false, cancellationToken: cancellationToken);
+
+    /// <summary>Opens the selected Remote handoff at its retained context.</summary>
+    public Task OpenRemoteHandoffAsync(HandoffDocument? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Open handoff from Remote", token => page!.OpenRemoteHandoffAsync(token), false, cancellationToken: cancellationToken, submission: true);
+
+    /// <summary>Removes the selected Remote handoff from this runtime.</summary>
+    public Task RemoveRemoteHandoffAsync(HandoffDocument? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Remove handoff from Remote", token => page!.RemoveRemoteHandoffAsync(token), false, cancellationToken: cancellationToken, submission: true);
 
     /// <summary>Compares the retained package without replacing its original basis.</summary>
     public Task CompareHandoffAsync(HandoffDocument? page, CancellationToken cancellationToken = default) =>
