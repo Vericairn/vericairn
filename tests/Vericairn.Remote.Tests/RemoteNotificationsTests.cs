@@ -13,6 +13,69 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
 {
+    [Theory]
+    [InlineData(ConnectionStates.Unavailable)]
+    [InlineData(ConnectionStates.Denied)]
+    public async Task AnUnusablePolicyReadPausesNotificationsUntilARefreshSucceeds(string state)
+    {
+        using var policy = new PolicyFixture();
+        var seed = new RemotePolicySeed(policy);
+        using var connections = new FakeConnections(policy.Estate.Root);
+        RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(account, new("Private", ["incident"]));
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        var subscriptions = Channel.CreateUnbounded<CancellationToken>();
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            subscriptions.Writer.TryWrite(token);
+            return arrivals.Reader.ReadAllAsync(token);
+        };
+        var presenter = new TestPresenter();
+        var notice = new EventEnvelope(EventVocabulary.Format, "before", "first", "attention", "raised",
+            "2026-11-23T00:00:00Z", new("subject", "incident"), [], account.Principal, "incident");
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, new InspectionClock(), presenter);
+            try
+            {
+                await model.RefreshCommand.ExecuteAsync();
+                CancellationToken oldWatch = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
+                FakeConnections.CountingApi oldClient = connections.ActiveClient!;
+                await arrivals.Writer.WriteAsync(new("first", notice));
+                Assert.Equal("before", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
+                model.SelectedNotification = Assert.Single(model.Notifications);
+
+                connections.Checks.Enqueue((state, "Current access is unavailable."));
+                model.SelectedAttention = Assert.Single(model.Attention, item => item.Notice?.Policy?.Finding.Policy.Id == seed.Due.Id);
+                await model.OpenAttentionCommand.ExecuteAsync();
+
+                Assert.True(oldWatch.IsCancellationRequested);
+                Assert.Null(model.Selected!.Client);
+                Assert.False(model.Selected.Current);
+                Assert.Equal("Notifications pause until this account has a current connection.", model.NotificationMessage);
+                Assert.Empty(model.Notifications);
+                Assert.Null(model.SelectedNotification);
+                Assert.Null(presenter.Latest);
+
+                await model.RefreshCommand.ExecuteAsync();
+                CancellationToken currentWatch = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
+                Assert.False(currentWatch.IsCancellationRequested);
+                Assert.True(model.Selected.Current);
+                Assert.NotSame(oldClient, connections.NotificationClient);
+                Assert.Same(model.Selected.Client, connections.NotificationClient);
+                Assert.Equal(1, oldClient.Disposals);
+                Assert.Equal(0, connections.ActiveClient!.Disposals);
+                await arrivals.Writer.WriteAsync(new("second", notice with { Key = "after", Cursor = "second" }));
+                Assert.Equal("after", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
+                Assert.Equal("after", Assert.Single(model.Notifications).Key);
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
     [Fact]
     public async Task CheckedNotificationsArePrivateAndAccountSwitchClearsViewsAndCancelsTheOldSubscription()
     {

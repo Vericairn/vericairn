@@ -8,6 +8,8 @@
 >
 > **Preferences and access** lists the selected person’s devices and their admission standing. Select a device and describe the change to record an ask for the estate administrator. An administrator applies access changes on the runtime.
 >
+> If a policy read finds the runtime unavailable or the device denied, the Notifications panel shows that delivery is paused and clears its notices. A successful refresh resumes delivery for the account.
+>
 > Select a paired estate and account in the Remote header and refresh it before relying on its views. For a shared phone, review **Sign out of this phone** before handing it over. This clears the phone’s connections, notification preferences and alerts, local cache, drafts and all request and presence keys in Remote’s key store, including keys from previous pairings. Device admissions, outstanding requests and history remain on the estate. Remote work continues. For a lost or retired phone, an administrator revokes both its request and presence devices. Pair a replacement with a new code.
 
 ## docs/limitations-and-platforms.md
