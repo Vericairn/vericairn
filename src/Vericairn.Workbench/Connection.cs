@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net.Http;
+using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
 
@@ -106,4 +107,87 @@ public sealed class DaemonConnection : IEstateConnection
 
     /// <inheritdoc />
     public void Dispose() => client?.Dispose();
+}
+
+/// <summary>A Workbench session using a connection already paired on this machine.</summary>
+internal sealed class PairedEstateConnection : IEstateConnection
+{
+    private readonly Func<RuntimeConnection, CancellationToken, Task<ConnectionStatus>> probe;
+    private readonly Func<RuntimeConnection, IEstateApi> connect;
+    private IEstateApi? client;
+    private string state = ConnectionStates.Connecting;
+    private string? checkedPath;
+
+    internal event EventHandler? PathChanged;
+
+    internal PairedEstateConnection(RuntimeConnection connection, RuntimeConnections connections)
+        : this(connection, (target, token) => connections.ProbeAsync(target, cancellationToken: token), target => connections.Connect(target))
+    {
+    }
+
+    internal PairedEstateConnection(RuntimeConnection connection, Func<RuntimeConnection, CancellationToken, Task<ConnectionStatus>> probe,
+        Func<RuntimeConnection, IEstateApi> connect)
+    {
+        Connection = connection;
+        checkedPath = connection.Observed?.Path;
+        this.probe = probe;
+        this.connect = connect;
+    }
+
+    internal RuntimeConnection Connection { get; private set; }
+
+    internal string Label
+    {
+        get
+        {
+            string label = StateLanguage.Label("connection", state);
+            return ((client as IPairedConnectionPath)?.ConnectionPath ?? checkedPath) is string path ? $"{label} · {path}" : label;
+        }
+    }
+
+    public string Root => Connection.EstateName ?? Connection.Estate;
+    public IEstateApi? Api => client;
+    public string Mode => client is null ? "unavailable" : "daemon";
+    public string Where { get; private set; } = string.Empty;
+
+    public void Refresh() => RefreshAsync().GetAwaiter().GetResult();
+
+    public async Task RefreshAsync(CancellationToken cancellationToken = default)
+    {
+        Dispose();
+        try
+        {
+            ConnectionStatus status = await probe(Connection, cancellationToken).ConfigureAwait(false);
+            Connection = status.Connection;
+            state = status.State;
+            checkedPath = status.Path;
+            Where = status.Message;
+            if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
+            {
+                client = connect(Connection);
+                if (client is IPairedConnectionPath path) path.ConnectionPathChanged += OnClientPathChanged;
+            }
+        }
+        catch
+        {
+            state = ConnectionStates.Unavailable;
+            throw;
+        }
+    }
+
+    internal void Unavailable()
+    {
+        state = ConnectionStates.Unavailable;
+        checkedPath = (client as IPairedConnectionPath)?.ConnectionPath ?? checkedPath;
+        Dispose();
+    }
+
+    private void OnClientPathChanged(object? sender, EventArgs args) => PathChanged?.Invoke(this, args);
+
+    public void Dispose()
+    {
+        if (client is IPairedConnectionPath path) path.ConnectionPathChanged -= OnClientPathChanged;
+        (client as IDisposable)?.Dispose();
+        client = null;
+    }
 }

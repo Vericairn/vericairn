@@ -31,10 +31,10 @@ public sealed class SignedInterventionApiTests
         GoalResponse active = (await phone.GoalAsync(goal.Id, token))!;
         string pin = Assert.IsType<string>(active.ActiveStatusHash);
 
-        ClientRefusedException refused = await Assert.ThrowsAsync<ClientRefusedException>(() =>
-            phone.GoalPauseAsync(goal.Id, new(person) { ExpectedActiveStatusHash = pin }, token));
-        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
-        Assert.Contains("presence on the runtime's machine", refused.Message, StringComparison.Ordinal);
+        WriteOutcome refused = await phone.GoalPauseAsync(goal.Id, new(person) { ExpectedActiveStatusHash = pin }, token);
+        Assert.Null(refused.Written);
+        Assert.Equal("presence-required", refused.Problem?.Code);
+        Assert.Contains("over the local network", refused.Problem!.Message, StringComparison.Ordinal);
         Assert.Equal("active", (await phone.GoalAsync(goal.Id, token))!.Json.GetProperty("status").GetString());
 
         WriteOutcome outcome = await DeviceSignedRecords.WriteWithPresenceAsync(phone,
@@ -129,10 +129,10 @@ public sealed class SignedInterventionApiTests
         WriteOutcome refused = await DeviceSignedRecords.WriteAsync(phone, request, key, device,
             plan => { prepared = plan; return true; }, token);
 
-        Assert.NotNull(prepared);
+        Assert.Null(prepared);
         Assert.Null(refused.Written);
-        Assert.Equal("refused", refused.Problem?.Code);
-        Assert.Contains("admitted presence device", refused.Problem?.Message, StringComparison.Ordinal);
+        Assert.Equal("presence-required", refused.Problem?.Code);
+        Assert.Contains(device, refused.Problem?.Message, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType(request.Type));
         Assert.Null(directory.ReadStop());
     }
@@ -165,6 +165,7 @@ public sealed class SignedInterventionApiTests
         CancellationToken token = TestContext.Current.CancellationToken;
         var (request, directory) = ReviewedCancel(f, person);
 
+        request = request with { SigningDevice = device };
         RecordPrepared first = Assert.IsType<RecordPrepared>((await phone.PrepareRecordAsync(request, token)).Prepared);
         RecordPrepared second = Assert.IsType<RecordPrepared>((await phone.PrepareRecordAsync(request, token)).Prepared);
         Assert.NotEqual(first.Id, second.Id);

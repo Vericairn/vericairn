@@ -35,6 +35,8 @@ internal sealed class RuntimeRelay : IDisposable
     private readonly int? gatewayAcmePort;
     private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
     private const int GatewayStreamLimit = McpPublicConnections.TotalLimit;
+    private const int TicketIssueLimit = 3;
+    private const int TicketIssueWindowSeconds = 60 * 60;
 
     internal RuntimeRelay(string directory, Uri url, EstateService service, TimeProvider clock, Action<string> log, Func<Uri, CancellationToken, Task<WebSocket>>? connect,
         string? gatewayDomain = null, int? gatewayAcmePort = null)
@@ -131,10 +133,22 @@ internal sealed class RuntimeRelay : IDisposable
 
             Prune(now);
             Issuance? previous = state.Devices.GetValueOrDefault(device);
+            long windowStarted = previous?.IssueWindowStarted ?? now;
+            int issuedInWindow = previous?.IssuedInWindow ?? 0;
+            if (issuedInWindow == 0 || windowStarted > now || now - windowStarted >= TicketIssueWindowSeconds)
+            {
+                windowStarted = now;
+                issuedInWindow = 0;
+            }
+
+            if (issuedInWindow >= TicketIssueLimit)
+            {
+                return null;
+            }
 
             long counter = checked(++state.Counter);
             RelayTicket ticket = RelayProtocol.Issue(key, state.Address, device, now, counter);
-            state.Devices[device] = new Issuance(counter, ticket.Expires, standing.PublicKey, previous?.RevokedThrough ?? 0);
+            state.Devices[device] = new Issuance(counter, ticket.Expires, standing.PublicKey, previous?.RevokedThrough ?? 0, windowStarted, issuedInWindow + 1);
             try
             {
                 Save();
@@ -516,7 +530,7 @@ internal sealed class RuntimeRelay : IDisposable
         key.Dispose();
     }
 
-    private sealed record Issuance(long Counter, long Expires, string PublicKey, long RevokedThrough)
+    private sealed record Issuance(long Counter, long Expires, string PublicKey, long RevokedThrough, long IssueWindowStarted = 0, int IssuedInWindow = 0)
     {
         internal bool Revoked => Counter <= RevokedThrough;
     }
