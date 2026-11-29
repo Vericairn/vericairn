@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Updates;
 using Vericairn.Runtime.Providers;
@@ -13,7 +14,9 @@ using Vericairn.Runtime.Tests;
 namespace Vericairn.Cli.Tests;
 
 internal sealed record ExampleJourneyRun(string Result, IReadOnlyList<ExampleJourneyAttempt> Attempts);
-internal sealed record ExampleJourneyAttempt(string Variant, IReadOnlyList<ExampleJourneyStep> Steps, string? Failure);
+internal sealed record ExampleJourneyAttempt(string Variant, IReadOnlyList<ExampleJourneyStep> Steps, string? Failure,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExampleMcpServer? McpServer);
+internal sealed record ExampleMcpServer(string Executable, string? Runtime);
 internal sealed record ExampleJourneyStep(string Step, string Role, string Driver, string Timing, IReadOnlyList<string> StandIns, int? ExitCode = null);
 
 // A product-owned test adapter can seed fixture state or drive a surface such as MCP. The public example repositories supply no code.
@@ -101,7 +104,7 @@ internal static class ExampleJourneyRunner
                     var reportStep = new ExampleJourneyStep(step.Id, step.Role, stepDriver,
                         instant ? "instant" : step.Clock is null ? "ordinary" : "injected clock", standIns);
                     steps.Add(reportStep);
-                    var invocation = new ExampleCommand(command, estate, scratch, home, clock, registry, binary, captures, variant, step.Text, attempt > 0);
+                    var invocation = new ExampleCommand(command, estate, scratch, home, clock, registry, binary, captures, variant, step.Text);
                     CliHarness.Outcome InvokeChecked(ExampleCommand next)
                     {
                         if (next.Executable is not null)
@@ -130,12 +133,12 @@ internal static class ExampleJourneyRunner
                 }
                 onCompleted?.Invoke(captures);
                 retain = retainedRoot is not null;
-                attempts.Add(new(variant, steps, null));
+                attempts.Add(new(variant, steps, null, ReadMcpServer(scratch)));
                 return new(attempts.Count == 1 ? "passed" : "intermittent", attempts);
             }
             catch (Exception failure) when (failure is IOException or InvalidDataException or JsonException or TimeoutException or System.ComponentModel.Win32Exception)
             {
-                attempts.Add(new(variant, steps, failure.Message));
+                attempts.Add(new(variant, steps, failure.Message, ReadMcpServer(scratch)));
             }
             finally
             {
@@ -144,6 +147,12 @@ internal static class ExampleJourneyRunner
             }
         }
         return new("failed", attempts);
+    }
+
+    private static ExampleMcpServer? ReadMcpServer(string scratch)
+    {
+        string report = Path.Combine(scratch, ServicesSchedulerHarness.ReportName);
+        return File.Exists(report) ? JsonSerializer.Deserialize<ExampleMcpServer>(File.ReadAllText(report)) : null;
     }
 
     private static void WriteFixtures(string scratch, Dictionary<string, JsonNode?> files, IReadOnlyDictionary<string, string> captures)
@@ -216,5 +225,5 @@ internal static class ExampleJourneyRunner
     }
 
     internal sealed record ExampleCommand(string[] Arguments, string Estate, string Scratch, string Home, ClientClock Clock,
-        ProviderRegistry Providers, string? Executable, IReadOnlyDictionary<string, string> Captures, string Variant, bool Text, bool IsRetry);
+        ProviderRegistry Providers, string? Executable, IReadOnlyDictionary<string, string> Captures, string Variant, bool Text);
 }

@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.ComponentModel;
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
-using Vericairn.Records.Tests;
-using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
@@ -93,39 +89,6 @@ public sealed class ExamplesJourneyTests
         Assert.Equal("failed", run.Result);
         Assert.Equal(2, run.Attempts.Count);
         Assert.All(run.Attempts, attempt => Assert.Contains("planted refusal", attempt.Failure, StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void ServicesFixtureReportsTheExceptionBehindAValidationRefusal()
-    {
-        const string fixtureDetail = "Fixture detail omitted from diagnostics.";
-        using var estate = new TestEstate();
-        string home = CliHarness.TempDirectory("e3-runtime-diagnostic");
-        try
-        {
-            using EstateService service = EstateService.Open(estate.Root, workerOptions: null, home);
-            using var diagnostic = new StringWriter(CultureInfo.InvariantCulture);
-            service.BeforeValidatingRecords = _ => throw new IOException(fixtureDetail, new Win32Exception(5, fixtureDetail));
-            const string order = """{"key":"W-1","kind":"ordinary","title":"Task","intent":"Work.","scope":["work"],"exitQuestion":"Done?","inputs":[],"deliverables":["work"]}""";
-
-            ServicesSchedulerHarness.ObserveRuntimeValidation(() =>
-            {
-                WriteOutcome outcome = service.NewRecord(new NewRecordRequest("work-order", estate.OperatorId, JsonSerializer.Deserialize<JsonElement>(order)));
-                Assert.Equal("refused", outcome.Problem?.Code);
-                Assert.Contains("the proposed estate could not be validated", outcome.Problem!.Message, StringComparison.Ordinal);
-                Assert.Empty(outcome.Problem.Findings);
-                return 0;
-            }, diagnostic);
-
-            string output = diagnostic.ToString();
-            Assert.Contains("E3 runtime validation exception: IOException", output, StringComparison.Ordinal);
-            Assert.Contains("JudgeProposedLocked", output, StringComparison.Ordinal);
-            Assert.Contains("inner Win32Exception", output, StringComparison.Ordinal);
-            Assert.Contains("native error 5", output, StringComparison.Ordinal);
-            Assert.DoesNotContain(fixtureDetail, output, StringComparison.Ordinal);
-            Assert.DoesNotContain(estate.Root, output, StringComparison.Ordinal);
-        }
-        finally { CliHarness.Delete(home); }
     }
 
     [Fact]
@@ -332,7 +295,10 @@ public sealed class ExamplesJourneyTests
             {
                 ExampleJourneyRun report = ExampleJourneyRunner.Run(journey, variant, binary);
                 reports.Add(new { example = name, variant, report });
-                failed |= report.Result == "failed";
+                failed |= report.Result == "failed"
+                    || (name == "E3" && binary is null && report.Attempts.Any(attempt => attempt.Failure is null
+                        && (attempt.McpServer is not { Runtime: not null } mcp
+                            || mcp.Executable != Path.GetFileName(CliHarness.BuiltExecutable))));
             }
         }
         string reportJson = JsonSerializer.Serialize(reports, JsonSerializerOptions.Web);

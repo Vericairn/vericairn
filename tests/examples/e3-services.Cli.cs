@@ -38,7 +38,7 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
         {
             return new(0, JsonSerializer.Serialize(new
             {
-                command = ServicesSchedulerHarness.Setting(Path.Combine(command.Scratch, "scheduler-launch.jsonl"), command.IsRetry),
+                command = ServicesSchedulerHarness.Setting(command.Scratch),
                 expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(2)),
             }), "");
         }
@@ -73,9 +73,8 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
             string[] errors = File.Exists(directory.OutputLog)
                 ? File.ReadLines(directory.OutputLog)
                     .Where(line => line.StartsWith("[stderr] ", StringComparison.Ordinal))
-                    .TakeLast(8)
-                    .Select(line => line[..Math.Min(line.StartsWith("[stderr] " + ServicesSchedulerHarness.ValidationDiagnostic, StringComparison.Ordinal)
-                        ? ServicesSchedulerHarness.ValidationDiagnosticLimit : 1024, line.Length)])
+                    .TakeLast(ServicesSchedulerHarness.ErrorLines)
+                    .Select(line => line[..Math.Min(ServicesSchedulerHarness.ErrorLineLimit, line.Length)])
                     .ToArray()
                 : [];
             return outcome with { Err = outcome.Err + $"Scheduler stand-in exit {exit?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}.\n"
