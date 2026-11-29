@@ -845,17 +845,46 @@ public sealed class WindowReminderTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReadingAWithdrawalDoesNotObserveTheMissedReminder(bool subscriptionRead)
+    [InlineData("local-network")]
+    [InlineData("relay")]
+    public void ReadingAttentionFromAPairedDeviceClearsTheSilentDeliveryObserver(string profile)
+    {
+        using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
+        string principal = fixture.Estate.OperatorId;
+        var clock = new ReminderClock(Utc("15:59:59"));
+        using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
+        WriteOutcome created = service.DeviceCreate(new(principal, "Reminder fixture", "file", [profile]));
+        Assert.True(created.Ok, created.Problem?.Message);
+        string device = created.Written!.Id;
+        fixture.Policies.Add("admission", new JsonObject { ["principal"] = principal, ["status"] = "admitted", ["note"] = "Fixture admission." },
+            subject: fixture.Estate.Load().ById[device].Reference);
+        DeviceStanding standing = Assert.IsType<DeviceStanding>(service.Standing(device));
+        Assert.NotNull(service.AttentionGet(principal).EventsCursor);
+
+        clock.Now = Utc("17:00:00");
+        service.DeriveEvents();
+        clock.Now = Utc("17:06:00");
+        Assert.Contains(service.AttentionGet(principal).Items, item => item is { SubjectType: "observer", State: "silent" });
+
+        using (service.ForDeviceRequest(standing.Identity, standing.PublicKey, profile))
+            Assert.Single(service.AttentionGet(principal).Items, item => item.Reminder is { Kind: "reminder-missed", Deliverable: true });
+
+        service.DeriveEvents();
+        Assert.DoesNotContain(service.AttentionGet(principal).Items, item => item is { SubjectType: "observer", State: "silent" });
+    }
+
+    [Theory]
+    [InlineData(false, "local-network")]
+    [InlineData(true, "local-network")]
+    [InlineData(false, "relay")]
+    [InlineData(true, "relay")]
+    public void ReadingAWithdrawalDoesNotObserveTheMissedReminder(bool subscriptionRead, string profile)
     {
         using var fixture = new FlowFixture(FlowTimingRoutingTests.Song(When("17:00")));
         string principal = fixture.Estate.OperatorId;
         var clock = new ReminderClock(Utc("16:30:00"));
         using EstateService service = Open(fixture, Path.Join(fixture.Estate.Root, "test-journal"), clock);
         string before = service.AttentionGet(principal).EventsCursor!;
-        const string profile = "local-network";
-
         // The withdrawal retires its event key, so the next derivation would discard an erroneous read mark.
         FieldInfo field = typeof(EstateService).GetField("remindersReadOverNetwork", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var pending = Assert.IsAssignableFrom<IReadOnlyDictionary<string, byte>>(field.GetValue(service));
