@@ -184,6 +184,22 @@ public sealed class ClaudeOutputRedactorTests
     }
 
     [Theory]
+    [InlineData("aws-credentials")]
+    [InlineData("private-key")]
+    public void EscapesAfterCredentialLabelsDoNotCountAsWindowsPathSeparators(string kind)
+    {
+        string credentials = kind == "aws-credentials"
+            ? "AKIA" + $"0123456789ABCDEF {RandomNumberGenerator.GetHexString(40)}"
+            : "-----BEGIN " + $"PRIVATE KEY----- {RandomNumberGenerator.GetHexString(64)} -----END PRIVATE KEY-----";
+        string input = $@"error: key:\n{credentials}";
+
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == "<secret>");
+        Assert.Equal(1, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual(["<secret>"]));
+    }
+
+    [Theory]
+    [InlineData(@"Y:\notes", @"\")]
     [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp", @"\")]
     [InlineData(@"\\buildhost\share\Temp", @"\")]
     [InlineData(@"\\?\C:\builds\x64\Release", @"\")]
