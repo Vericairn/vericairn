@@ -180,6 +180,32 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task SubmittingIsSkippedWhenThePostSignatureRecheckDeclines()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            AsyncCommand command = await PrepareAsync(model, ask, "decision");
+            int signatures = connections.PresenceKeys.Signatures;
+            var phases = ObserveSigning(model);
+            connections.BeforePresenceSignature = () => estate.Add("ask", estate.BuilderId,
+                ask.Body.GetRawText().Replace("\"open\"", "\"notified\"", StringComparison.Ordinal), ask.Subject, ask.Id);
+
+            await command.ExecuteAsync();
+
+            Assert.Equal(signatures + 1, connections.PresenceKeys.Signatures);
+            Assert.Equal(0, connections.SignedWrites);
+            Assert.Equal("draft", model.Decision!.State);
+            AssertPhases(model, phases, Preparing, Waiting, "");
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task EveryPreparedSigningCommandStaysDisabledUntilThePendingResult()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

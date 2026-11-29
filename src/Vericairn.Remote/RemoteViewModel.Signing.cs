@@ -53,8 +53,9 @@ public sealed partial class RemoteViewModel
             return true;
         }, prepared =>
         {
+            if (!beforeSend(prepared)) return false;
             Dispatcher.UIThread.Invoke(() => SigningStatus = "Submitting…");
-            return beforeSend(prepared);
+            return true;
         }));
     }
 }
