@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Processes;
 
@@ -8,6 +11,36 @@ namespace Vericairn.Records.Tests;
 
 public sealed class RegularFileHandleTests
 {
+    [Fact]
+    public void EstateReadCanRewindAfterHashingAnObject()
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("vericairn-estate-rewind-");
+        try
+        {
+            byte[] contents = [1, 2, 3];
+            byte[] digest = SHA256.HashData(contents);
+            string name = Convert.ToHexStringLower(digest);
+            File.WriteAllBytes(Path.Combine(root.CreateSubdirectory("objects").FullName, name), contents);
+
+            using FileStream file = Assert.IsType<FileStream>(EstateFiles.TryOpen(root.FullName, "objects/" + name));
+            Assert.Equal(digest, SHA256.HashData(file));
+            file.Position = 0;
+            Assert.Equal(contents, EstateFiles.ReadAllBytes(file));
+
+            if (!OperatingSystem.IsWindows())
+            {
+                // .NET 10 ignores O_NONBLOCK on a raw handle. Check the native flag as well as the rewind.
+                int flags = GetFileStatusFlags(file.SafeFileHandle, 3); // F_GETFL
+                Assert.True(flags >= 0);
+                Assert.Equal(0, flags & UnixFileOpenFlags.Current.NonBlock);
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void EstateReadRespectsAnExclusiveFileOpen()
     {
@@ -73,4 +106,9 @@ public sealed class RegularFileHandleTests
             root.Delete(recursive: true);
         }
     }
+
+#pragma warning disable SYSLIB1054 // The project does not use unsafe code.
+    [DllImport("libc", EntryPoint = "fcntl")]
+    private static extern int GetFileStatusFlags(SafeFileHandle file, int command);
+#pragma warning restore SYSLIB1054
 }

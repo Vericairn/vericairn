@@ -13,6 +13,7 @@ internal static partial class RegularFileHandle
     internal const int RegularMode = 0x8000;
     private const int SymbolicLinkMode = 0xa000;
     private const int FileTypeMask = 0xf000;
+    private const int Interrupted = 4; // EINTR
 
     internal static bool SafeName(string name) => name.Length > 0 && name is not ("." or "..")
         && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
@@ -232,6 +233,9 @@ internal static partial class RegularFileHandle
             if (result != 0) throw NativeFailure("the opened file could not be classified.");
             Entry current = Stat(stat);
             RequireRegular(current, singleLink);
+            // O_NONBLOCK keeps openat from waiting on a substituted FIFO. Once fstat proves this
+            // descriptor is regular, clear the flag so .NET 11 uses offset-based reads on it.
+            ClearUnixNonBlocking(file);
             mode = current.Mode;
             return file;
         }
@@ -255,16 +259,37 @@ internal static partial class RegularFileHandle
         throw OpenFailure(error, full, directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.");
     }
 
+    private static void ClearUnixNonBlocking(SafeFileHandle file)
+    {
+        const int getFileStatus = 3; // F_GETFL
+        const int setFileStatus = 4; // F_SETFL
+        int flags;
+        do { flags = GetUnixStatusFlags(file, getFileStatus); }
+        while (flags < 0 && Marshal.GetLastPInvokeError() == Interrupted);
+        if (flags < 0) throw NativeFailure("the opened file's status flags could not be read.");
+
+        int blocking = flags & ~UnixFileOpenFlags.Current.NonBlock;
+        if (blocking == flags) return;
+        bool macArm64 = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+        int result;
+        do
+        {
+            result = macArm64 ? SetUnixStatusFlagsMacArm64(file, setFileStatus, 0, 0, 0, 0, 0, 0, blocking)
+                : SetUnixStatusFlags(file, setFileStatus, blocking);
+        }
+        while (result < 0 && Marshal.GetLastPInvokeError() == Interrupted);
+        if (result < 0) throw NativeFailure("the opened file could not be set to blocking mode.");
+    }
+
     private static void ShareUnixRead(SafeFileHandle file)
     {
         const int sharedNonBlocking = 1 | 4; // LOCK_SH | LOCK_NB
-        const int interrupted = 4; // EINTR
         int wouldBlock = OperatingSystem.IsMacOS() ? 35 : 11; // EWOULDBLOCK
         while (flock(file, sharedNonBlocking) != 0)
         {
             int error = Marshal.GetLastPInvokeError();
             if (error == wouldBlock) throw NativeFailure("the estate file is held exclusively.");
-            if (error != interrupted) return; // Like FileStream, allow reads on filesystems without flock support.
+            if (error != Interrupted) return; // Like FileStream, allow reads on filesystems without flock support.
         }
     }
 
@@ -325,6 +350,14 @@ internal static partial class RegularFileHandle
     [DllImport("libc", SetLastError = true)] private static extern int openat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int descriptor);
     [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle file, int operation);
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int GetUnixStatusFlags(SafeFileHandle file, int command);
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int SetUnixStatusFlags(SafeFileHandle file, int command, int flags);
+    // Darwin ARM64 passes fcntl's variadic flags in the first stack slot after the eight argument registers.
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int SetUnixStatusFlagsMacArm64(SafeFileHandle file, int command,
+        long unusedX2, long unusedX3, long unusedX4, long unusedX5, long unusedX6, long unusedX7, long flags);
     [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)] private static extern int FstatMac(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", SetLastError = true)] private static extern int fstatat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
