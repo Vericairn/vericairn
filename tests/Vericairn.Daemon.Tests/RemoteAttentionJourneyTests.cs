@@ -33,13 +33,13 @@ public sealed class RemoteAttentionJourneyTests
             RuntimeConnection other = harness.Pair(harness.Estate.BuilderId, "Other principal");
             var connections = new LocalNetworkConnections(harness.DeviceHome, harness.DeviceKeys);
             var remote = new RemoteViewModel(connections) { Address = harness.Address, Code = harness.Issue(person).Code };
-            await remote.PairCommand.ExecuteAsync();
+            await remote.PairCommand.ExecuteWithinJourneyAsync();
             Assert.Equal(ConnectionStates.Current, remote.ConnectionState);
             remote.SelectedAttention = Assert.Single(remote.Attention, a => a.Notice?.SubjectId == source);
             using VericairnClient samePerson = harness.Connections.Connect(second);
             using VericairnClient otherPerson = harness.Connections.Connect(other);
             int before = harness.Estate.Load().Records.Count;
-            await remote.AcknowledgeCommand.ExecuteAsync();
+            await remote.AcknowledgeCommand.ExecuteWithinJourneyAsync();
             Assert.Equal("acknowledged", Assert.Single(remote.Attention, a => a.Notice?.SubjectId == source).AttentionState);
             AttentionNotice shared = Assert.Single((await samePerson.AttentionGetAsync(cancellationToken: TestContext.Current.CancellationToken)).Items, a => a.SubjectId == source);
             Assert.Equal("acknowledged", shared.AttentionState);

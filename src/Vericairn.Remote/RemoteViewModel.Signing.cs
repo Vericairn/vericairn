@@ -41,21 +41,22 @@ public sealed partial class RemoteViewModel
         }
     }, canExecute);
 
-    private Task<WriteOutcome> WriteWithSigningStatusAsync(RuntimeConnection connection, NewRecordRequest request,
+    private async Task<WriteOutcome> WriteWithSigningStatusAsync(RuntimeConnection connection, NewRecordRequest request,
         Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend)
     {
         SigningStatus = PreparingSignature;
-        // The signing callbacks run off the UI thread. Publish the phase before opening the native prompt or proceeding to submission.
-        return Task.Run(() => connections.WriteSignedAsync(connection, request, prepared =>
+        // Queue progress ahead of UI continuations so signing can proceed even when the dispatcher is idle.
+        // Yield on completion as well so a fast write cannot clear the status before its queued phases run.
+        return await Task.Run(() => connections.WriteSignedAsync(connection, request, prepared =>
         {
             if (!review(prepared)) return false;
-            Dispatcher.UIThread.Invoke(() => SigningStatus = "Waiting for your presence…");
+            Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send);
             return true;
         }, prepared =>
         {
             if (!beforeSend(prepared)) return false;
-            Dispatcher.UIThread.Invoke(() => SigningStatus = "Submitting…");
+            Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send);
             return true;
-        }));
+        })).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
     }
 }

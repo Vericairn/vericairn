@@ -143,6 +143,46 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
         });
     }
 
+    [Fact]
+    public async Task TheSignedWriteFinishesWhileTheDispatcherIsPaused()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            AsyncCommand command = await PrepareAsync(model, ask, "decision");
+            var phases = ObserveSigning(model);
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            var review = new SigningGate(cancellation);
+            using var written = new ManualResetEventSlim();
+            connections.BeforeReview = review.Pause;
+            connections.AfterWrite = written.Set;
+
+            Task signing = command.ExecuteAsync();
+            bool finishedWithoutDispatch;
+            try
+            {
+                await review.WaitAsync();
+                // Resume the worker while keeping the dispatcher from processing its phase updates.
+                review.Release();
+                finishedWithoutDispatch = written.Wait(TestTiming.HangTimeout, cancellation);
+            }
+            finally
+            {
+                review.Release();
+                await signing.WaitAsync(TestTiming.HangTimeout, cancellation);
+            }
+
+            Assert.True(finishedWithoutDispatch, "Timed out waiting for the signed write while the UI dispatcher was paused.");
+            Assert.Equal("completed", model.Decision!.State);
+            AssertPhases(model, phases, Preparing, Waiting, Submitting, "");
+            return true;
+        });
+    }
+
     [Theory]
     [InlineData("presence canceled", "Nothing was signed or sent:")]
     [InlineData("refused", "Rejected: The runtime refused preparation.")]
