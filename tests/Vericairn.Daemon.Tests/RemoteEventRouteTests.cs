@@ -805,9 +805,10 @@ public sealed class RemoteEventRouteTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OnlyTheRaisedMissOnTheMappedRouteClearsTheSilentDeliveryObserver(bool raised)
+    [InlineData(true, "local-network")]
+    [InlineData(false, "local-network")]
+    [InlineData(true, "relay")]
+    public async Task OnlyTheRaisedMissOnTheMappedRouteClearsTheSilentDeliveryObserver(bool raised, string networkProfile)
     {
         JsonObject flow = FlowFixture.Song();
         flow["steps"]![0]!["when"] = new JsonObject
@@ -817,7 +818,8 @@ public sealed class RemoteEventRouteTests
             ["remindBefore"] = new JsonArray(),
         };
         using var run = new FlowFixture(flow);
-        await using var fixture = new DeliveryRoute(policies: run.Policies, now: new DateTimeOffset(2026, 10, 16, 15, 59, 59, TimeSpan.Zero));
+        await using var fixture = new DeliveryRoute(policies: run.Policies, now: new DateTimeOffset(2026, 10, 16, 15, 59, 59, TimeSpan.Zero),
+            networkProfile: networkProfile);
         string principal = run.Estate.OperatorId;
         string before = fixture.Service.AttentionGet(principal).EventsCursor!;
         fixture.Time.Advance(TimeSpan.FromHours(1).Add(TimeSpan.FromSeconds(1)));
