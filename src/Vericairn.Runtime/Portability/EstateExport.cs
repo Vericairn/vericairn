@@ -243,9 +243,14 @@ public static class EstateExport
             verified.Members.Add(new VerifiedMember(entry, item.Size, item.Hash, item.Mode == ExecutableMode));
         }
 
-        foreach (ZipArchiveEntry entry in members.Values.Where(e => e.FullName != InventoryEntry && e.FullName != SummaryEntry && !e.FullName.EndsWith('/')))
+        foreach (ZipArchiveEntry entry in members.Values)
         {
-            if (!listed.Contains(entry.FullName))
+            if (entry.FullName is InventoryEntry or SummaryEntry) continue;
+            if (entry.FullName.EndsWith('/'))
+            {
+                _ = ReadMember(entry);
+            }
+            else if (!listed.Contains(entry.FullName))
             {
                 findings.Error("export.entry-unlisted", entry.FullName, "Present in the export but not in the inventory.");
             }
@@ -256,14 +261,8 @@ public static class EstateExport
 
         T? ReadMetadata<T>(ZipArchiveEntry entry, Func<byte[], T> parse) where T : class
         {
-            if (ReadMember(entry) is not { } bytes)
+            if (ReadMember(entry, metadata: true) is not { } bytes)
             {
-                return null;
-            }
-
-            if (bytes.LongLength != entry.Length)
-            {
-                findings.Error("export.format", entry.FullName, "The export metadata entry does not match its declared ZIP length.");
                 return null;
             }
 
@@ -278,12 +277,19 @@ public static class EstateExport
             }
         }
 
-        byte[]? ReadMember(ZipArchiveEntry entry)
+        byte[]? ReadMember(ZipArchiveEntry entry, bool metadata = false)
         {
-            byte[]? bytes = ReadEntry(entry);
+            byte[]? bytes = ExportZip.ReadEntry(entry, out bool truncated);
             if (bytes is null)
             {
-                findings.Error("export.entry-data", entry.FullName, "The archive entry is damaged or has an invalid ZIP checksum.");
+                if (metadata && truncated)
+                {
+                    findings.Error("export.format", entry.FullName, "The export metadata entry is shorter than its declared ZIP length.");
+                }
+                else
+                {
+                    findings.Error("export.entry-data", entry.FullName, "The archive entry is encrypted, damaged or has an invalid ZIP checksum.");
+                }
             }
 
             return bytes;
@@ -415,7 +421,7 @@ public static class EstateExport
             {
                 string relative = member.Entry.FullName;
                 // The open archive fixes its identity, but a writer holding that same file can still change its bytes.
-                if (ReadEntry(member.Entry) is not { } bytes || bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
+                if (ExportZip.ReadEntry(member.Entry) is not { } bytes || bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
                 {
                     throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory.");
                 }
@@ -534,22 +540,6 @@ public static class EstateExport
 
         using Stream stream = entry.Open();
         stream.Write(bytes);
-    }
-
-    private static byte[]? ReadEntry(ZipArchiveEntry entry)
-    {
-        try
-        {
-            using Stream stream = entry.Open();
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            return buffer.ToArray();
-        }
-        catch (InvalidDataException)
-        {
-            // The entry can fail an integrity check while opening, decompressing or checking its CRC.
-            return null;
-        }
     }
 
     private static byte[] Canonical(JsonNode node)

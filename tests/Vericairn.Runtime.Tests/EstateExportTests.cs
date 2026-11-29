@@ -125,9 +125,9 @@ public sealed class EstateExportTests : IDisposable
     }
 
     [Theory]
-    [InlineData("docs/probe.md", "verified payload bytes", "export.entry-hash")]
-    [InlineData(EstateExport.InventoryEntry, "\"path\":\"docs/probe.md\"", "export.inventory")]
-    public void DamagedEntryIsReportedBeforeRestoringAnything(string path, string storedBytes, string hashFinding)
+    [InlineData("docs/probe.md", "verified payload bytes")]
+    [InlineData(EstateExport.InventoryEntry, "\"path\":\"docs/probe.md\"")]
+    public void DamagedEntryIsReportedBeforeRestoringAnything(string path, string storedBytes)
     {
         string archive = WriteExport([("docs/first.md", "verified first"), ("docs/probe.md", "verified payload bytes")]);
         byte[] bytes = File.ReadAllBytes(archive);
@@ -137,7 +137,42 @@ public sealed class EstateExportTests : IDisposable
         bytes[offset] ^= 1;
         File.WriteAllBytes(archive, bytes);
 
-        AssertRefused(archive, Environment.Version.Major >= 11 ? "export.entry-data" : hashFinding, path);
+        AssertRefused(archive, "export.entry-data", path);
+    }
+
+    [Theory]
+    [InlineData("docs/probe.md", false)]
+    [InlineData("docs/probe.md", true)]
+    [InlineData(EstateExport.SummaryEntry, false)]
+    [InlineData(EstateExport.InventoryEntry, true)]
+    [InlineData("docs/", false)]
+    [InlineData("docs/", true)]
+    public void DamagedZipHeadersAreRefusedWithTheSameFinding(string path, bool encrypted)
+    {
+        (string Path, string Content)[] payload = [("docs/probe.md", "verified payload bytes")];
+        string archive = WriteExport([.. payload, ("docs/", "")], new JsonArray(Item(payload[0].Path, payload[0].Content)));
+        byte[] bytes = File.ReadAllBytes(archive);
+        (int local, int central) = ExportArchiveFixture.MemberHeaders(bytes, path);
+        if (encrypted)
+        {
+            bytes[local + 6] |= 1;
+            bytes[central + 8] |= 1;
+        }
+        else
+        {
+            bytes[local + 14] ^= 1;
+            bytes[central + 16] ^= 1;
+        }
+        File.WriteAllBytes(archive, bytes);
+
+        AssertRefused(archive, "export.entry-data", path);
+    }
+
+    [Fact]
+    public void ZipChecksumMatchesTheStandardVectors()
+    {
+        Assert.Equal(0u, ExportZip.Crc32([]));
+        Assert.Equal(0xcbf43926u, ExportZip.Crc32("123456789"u8));
     }
 
     [Fact]

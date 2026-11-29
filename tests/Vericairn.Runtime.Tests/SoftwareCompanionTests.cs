@@ -184,6 +184,45 @@ public class SoftwareCompanionTests
     [InlineData(true)]
     public void ExportReportReadsTheArchiveWithoutExtractingAndDistinguishesMissingPayload(bool missing)
     {
+        string text = Read(Render("export-contents", "export.zip", File("export.zip", ExportArchive(missing))));
+        Assert.Contains(missing ? "Missing" : "Bytes match the inventory", text, StringComparison.Ordinal);
+        Assert.Contains("without extraction or restoration", text, StringComparison.Ordinal);
+        Assert.Contains("fixture&#45;export", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("checksum")]
+    [InlineData("data")]
+    [InlineData("encrypted")]
+    public void ExportReportIdentifiesDamagedPayloadWithoutLosingTheReport(string damage)
+    {
+        byte[] archive = ExportArchive(missing: false);
+        (int local, int central) = ExportArchiveFixture.MemberHeaders(archive, "docs/example.md");
+        switch (damage)
+        {
+            case "checksum":
+                archive[local + 14] ^= 1;
+                archive[central + 16] ^= 1;
+                break;
+            case "data":
+                int payload = archive.AsSpan().IndexOf("retained payload\n"u8);
+                Assert.True(payload >= 0);
+                archive[payload] ^= 1;
+                break;
+            case "encrypted":
+                archive[local + 6] |= 1;
+                archive[central + 8] |= 1;
+                break;
+        }
+
+        string text = Read(Render("export-contents", "export.zip", File("export.zip", archive)));
+        string path = DocumentMarkdown.Text("docs/example.md");
+        string hash = DocumentMarkdown.Text(ContentHash.Sha256("retained payload\n"u8));
+        Assert.Contains($"| {path} | 17 | {hash} | Unreadable ZIP entry |", text, StringComparison.Ordinal);
+    }
+
+    private static byte[] ExportArchive(bool missing)
+    {
         byte[] payload = Encoding.UTF8.GetBytes("retained payload\n");
         byte[] inventory = JsonSerializer.SerializeToUtf8Bytes(new[] { new { path = "docs/example.md", bytes = payload.Length, hash = ContentHash.Sha256(payload) } });
         byte[] summary = JsonSerializer.SerializeToUtf8Bytes(new { format = "vericairn.export/1", id = "fixture-export", estate = "fixture-estate", profile = "repository-synced", inventoryHash = ContentHash.Sha256(inventory) });
@@ -193,12 +232,16 @@ public class SoftwareCompanionTests
             Add("export/export.json", summary);
             Add("export/inventory.json", inventory);
             if (!missing) Add("docs/example.md", payload);
-            void Add(string path, byte[] bytes) { using Stream stream = zip.CreateEntry(path).Open(); stream.Write(bytes); }
+            void Add(string path, byte[] bytes)
+            {
+                ZipArchiveEntry entry = zip.CreateEntry(path, CompressionLevel.NoCompression);
+                entry.LastWriteTime = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                using Stream stream = entry.Open();
+                stream.Write(bytes);
+            }
         }
-        string text = Read(Render("export-contents", "export.zip", File("export.zip", buffer.ToArray())));
-        Assert.Contains(missing ? "Missing" : "Bytes match the inventory", text, StringComparison.Ordinal);
-        Assert.Contains("without extraction or restoration", text, StringComparison.Ordinal);
-        Assert.Contains("fixture&#45;export", text, StringComparison.Ordinal);
+
+        return buffer.ToArray();
     }
 
     [Fact]
