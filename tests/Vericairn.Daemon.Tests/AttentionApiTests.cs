@@ -81,6 +81,23 @@ public sealed class AttentionApiTests
     }
 
     [Fact]
+    public void OpenApiAttentionResponseMatchesTheSerializedProperties()
+    {
+        using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement response = api.RootElement.GetProperty("components").GetProperty("schemas").GetProperty(nameof(AttentionResponse));
+        JsonElement properties = response.GetProperty("properties");
+        var serializedNames = ProtocolJson.Options.GetTypeInfo(typeof(AttentionResponse)).Properties
+            .Where(property => property.Get is not null).Select(property => property.Name).Order(StringComparer.Ordinal);
+        Assert.Equal(serializedNames, properties.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+
+        JsonElement keys = properties.GetProperty("retainedMissedReminderKeys");
+        Assert.Equal("array", keys.GetProperty("type").GetString());
+        Assert.Equal("string", keys.GetProperty("items").GetProperty("type").GetString());
+        if (response.TryGetProperty("required", out JsonElement required))
+            Assert.DoesNotContain(required.EnumerateArray(), property => property.GetString() == "retainedMissedReminderKeys");
+    }
+
+    [Fact]
     public void PolicyAttentionIsOptionalForExistingClientsAndDescribesNoWrite()
     {
         var ordinary = new AttentionNotice("information", "Subject", "Inspect it.", "open", "2026-11-01T12:00:00Z",

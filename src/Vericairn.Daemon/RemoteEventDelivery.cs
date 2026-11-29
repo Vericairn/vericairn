@@ -41,6 +41,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     internal IReadOnlyList<EventEnvelope> Advance(
         IReadOnlyList<EventEnvelope> arrivals, CommunicationProfile profile, DateTimeOffset now, Func<EventEnvelope, bool> readable, int catchUpCount = 0)
     {
+        var due = new List<EventEnvelope>();
         for (int i = 0; i < arrivals.Count; i++)
         {
             EventEnvelope envelope = arrivals[i];
@@ -68,6 +69,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
             if (resolved)
             {
                 waiting.Remove(notice);
+                // A corrected miss withdraws the existing phone row without spending an alert slot.
+                if (envelope is { Kind: "due", Change: "cleared", Subject.Type: "reminder-missed" } && readable(envelope))
+                    due.Add(envelope);
                 continue;
             }
 
@@ -86,7 +90,6 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
                 waiting.Add(notice, new(envelope, hasDeliveredState, sequence++));
         }
 
-        var due = new List<EventEnvelope>();
         NextDelivery = null;
         Summary = null;
         var limitedBreakthroughs = new List<RemoteNoticeIdentity>();
@@ -202,8 +205,8 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
 
         DateTimeOffset DeliveryTime(EventEnvelope item, bool ask, bool historical)
         {
-            // A due event is raised at the reminder's own scheduled delivery time.
-            DateTimeOffset at = item.Kind == "due" ? now : AvailabilityRules.DeliverAt(profile.QuietHours, item.Category!, now);
+            // A missed reminder can be held or replayed into a different quiet-hours window.
+            DateTimeOffset at = ScheduledAtQuietStart(item) ? now : AvailabilityRules.DeliverAt(profile.QuietHours, item.Category!, now);
             if (!ask) return at;
             DateTimeOffset askAt = asks >= MaxAsks ? now + AskDeliveryGap : historical ? nextCatchUpAskDelivery : nextAskDelivery;
             return askAt > at ? askAt : at;
@@ -324,6 +327,9 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     private static bool IsBreakthrough(CommunicationProfile profile, string category) =>
         (profile.QuietHours?.Breakthrough ?? AvailabilityRules.DefaultBreakthrough).Contains(category, StringComparer.Ordinal);
 
+    private static bool ScheduledAtQuietStart(EventEnvelope item) =>
+        item.Kind == "due" && item.Subject.Type != "reminder-missed";
+
     private static int CategoryPriority(EventEnvelope item) => item.Category switch
     {
         "decision-needed" => 0,
@@ -337,7 +343,7 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
     private readonly record struct CatchUpLane(string Category, bool Scheduled, bool Ask, string? Progress)
     {
         internal static CatchUpLane Of(EventEnvelope item) => new(item.Category!,
-            item.Kind == "due" && item.Subject.Type != "reminder-missed", IsAsk(item),
+            ScheduledAtQuietStart(item), IsAsk(item),
             item.Category == "information" && item.Kind is "step" or "run" or "presence" ? item.Kind : null);
     }
 
@@ -362,10 +368,10 @@ internal sealed class RemoteEventDelivery(RemoteNoticeRate? sharedRate = null, s
 // A person's devices share admission, while each device has its own catch-up pace.
 internal sealed class RemoteNoticeRate
 {
-    internal const int NoticesPerWindow = 12;
+    internal const int NoticesPerWindow = EventVocabulary.RemoteNoticesPerWindow;
     private const int MaxPeople = 512;
-    internal const int BreakthroughsPerWindow = 60;
-    internal static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
+    internal const int BreakthroughsPerWindow = EventVocabulary.RemoteBreakthroughNoticesPerWindow;
+    internal static readonly TimeSpan Window = EventVocabulary.RemoteNoticeWindow;
     private readonly Dictionary<string, List<DeliveredNotice>> people = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Person, string Key, string Id), DateTimeOffset> admittedOccurrences = [];
     private readonly Queue<(string Person, string Key, string Id)> admittedOrder = new();

@@ -377,6 +377,11 @@ internal static class EventRoutes
                     if (delivery is not null)
                     {
                         deliveredSinceCheckpoint = true;
+                        foreach (EventEnvelope item in events)
+                        {
+                            if (item.Change == "raised")
+                                host.Service.ObserveReminderRead(item.Key, item.Kind, item.Subject.Type, remote!.NetworkProfile);
+                        }
                     }
                 }
 
@@ -460,8 +465,18 @@ internal static class EventRoutes
             return Refused(context, device, StatusCodes.Status401Unauthorized, new Problem("denied", "Events belong to the requesting device's principal.", []));
         }
 
-        (EventEnvelope? envelope, Problem? problem) = host.Service.EventByKeyFor(key, principal, device?.Identity, device?.PublicKey,
-            device?.NetworkProfile);
+        string? occurrence = Single(context.Request.Query, "occurrence");
+        if (occurrence is not null && device?.LocalNetwork != true)
+        {
+            return Refused(context, device, StatusCodes.Status400BadRequest, new Problem("invalid",
+                "Checking a notification occurrence requires a paired network device.", []));
+        }
+
+        (EventEnvelope? envelope, Problem? problem) = occurrence is null
+            ? host.Service.EventByKeyFor(key, principal, device?.Identity, device?.PublicKey,
+                device?.NetworkProfile)
+            : host.Service.CurrentRemoteNotice(key, occurrence, device!.Principal, device.Identity, device.PublicKey,
+                device.NetworkProfile!);
         if (problem is not null)
         {
             return Refused(context, device, problem.Code == "unavailable" ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized, problem);

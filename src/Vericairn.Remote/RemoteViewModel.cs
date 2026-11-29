@@ -118,6 +118,7 @@ public sealed partial class RemoteViewModel : Observable
         selected = Estates.FirstOrDefault();
         RestoreDecisions();
         ChangeNotificationAccount();
+        ObserveNotificationClockChange();
         RestoreInterventions();
         RestorePendingHandoffMessage();
         Show(selected);
@@ -180,7 +181,7 @@ public sealed partial class RemoteViewModel : Observable
         {
             if (!Set(ref pairing, value)) return;
             if (value) StopNotifications();
-            else if (Selected is { } estate) StartNotifications(estate, estate.Observation?.Attention.EventsCursor);
+            else if (Selected is { } estate) StartNotifications(estate, null);
             Raise(nameof(ShowHome));
             Raise(nameof(ShowAreas));
             Raise(nameof(HasHandoffForm));
@@ -483,7 +484,7 @@ public sealed partial class RemoteViewModel : Observable
                 };
                 estate.Current = true;
                 Keep(estate);
-                StartNotifications(estate, observedAttention.EventsCursor);
+                StartNotifications(estate, observedAttention);
                 await ReadAccessDevicesAsync(estate).ConfigureAwait(true);
             }
             else SetClient(estate, null);

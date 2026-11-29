@@ -74,11 +74,32 @@ public interface IRemoteConnections
     /// <summary>Keeps this account's private settings for this phone.</summary>
     void SaveNotificationPreferences(RuntimeConnection connection, RemoteNotificationPreferences preferences) => throw new NotSupportedException("This connection cannot keep notification preferences.");
 
+    /// <summary>Claims a durable reminder key for one account. False when this phone has already presented it.</summary>
+    bool RememberReminder(RuntimeConnection connection, string key) => true;
+
+    /// <summary>Claims a reminder for this account and records when its claim can be retired.</summary>
+    bool RememberReminder(RuntimeConnection connection, WindowReminder reminder) => RememberReminder(connection, reminder.EventKey);
+
+    /// <summary>Prunes expired claims. A missed claim is only retired using a complete inventory of retained missed keys.</summary>
+    void PruneReminderClaims(RuntimeConnection connection, IReadOnlyList<WindowReminder> reminders, DateTimeOffset now,
+        IReadOnlyList<string>? retainedMissedKeys = null) { }
+
     /// <summary>Restores the stream's replay-safe checkpoint for this exact pairing.</summary>
     string? LoadNotificationCheckpoint(RuntimeConnection connection) => null;
 
     /// <summary>Durably remembers the stream's replay-safe checkpoint for this exact pairing.</summary>
     void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor) { }
+
+    /// <summary>Restores alerts waiting for the phone's allowance for this exact pairing.</summary>
+    IReadOnlyList<RemotePendingPhoneAlert> LoadPendingPhoneAlerts(RuntimeConnection connection) => [];
+
+    /// <summary>Durably keeps the alerts represented by the next checkpoint before that checkpoint advances.</summary>
+    void SavePendingPhoneAlerts(RuntimeConnection connection, IReadOnlyList<RemotePendingPhoneAlert> alerts) =>
+        throw new NotSupportedException("This connection cannot keep queued phone alerts.");
+
+    /// <summary>Rechecks the current journal occurrence through the signed account connection before posting a queued alert.</summary>
+    Task<bool> PhoneNotificationIsCurrentAsync(IEstateApi client, RuntimeConnection connection, string key, string occurrence, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
 
     /// <summary>Restores a bounded history of recently posted alerts for this exact pairing.</summary>
     IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) => [];
@@ -105,6 +126,12 @@ public interface IRemoteConnections
 
     /// <summary>Whether this exact pairing received the latest posted system alert.</summary>
     bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) => false;
+
+    /// <summary>Restores recent system alerts against the ordinary or breakthrough allowance for this estate and person.</summary>
+    IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection, bool breakthrough = false) => [];
+
+    /// <summary>Keeps recent alerts against the ordinary or breakthrough allowance for this estate and person.</summary>
+    void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times, bool breakthrough = false) { }
 
     /// <summary>Forgets paired accounts, app data and local device keys. The runtime retains admission and history.</summary>
     void SignOut() => throw new NotSupportedException("This host cannot sign out.");

@@ -249,6 +249,55 @@ public sealed class RemoteEventDeliveryTests
     }
 
     [Fact]
+    public void DueOccurrencesHaveTheirOwnKeysAndUseTheOrdinaryDeliveryBudget()
+    {
+        var delivery = new RemoteEventDelivery();
+        var profile = Profile() with { QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")]) };
+        EventEnvelope booked = Event("reminder-advance", "information", "window", kind: "due");
+        EventEnvelope opening = Event("reminder-start", "information", "window", kind: "due");
+        EventEnvelope information = Event("information", "information", "window");
+
+        Assert.Equal([booked, opening], delivery.Advance([booked, information, opening], profile, Midnight, _ => true));
+        EventEnvelope[] burst = Enumerable.Range(0, RemoteNoticeRate.NoticesPerWindow)
+            .Select(n => Event("another-due-" + n, "information", "another-window", kind: "due")).ToArray();
+        EventEnvelope incident = Event("incident", "incident", "window");
+        Assert.Equal([incident, .. burst.Take(burst.Length - 2)],
+            delivery.Advance([.. burst, incident], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(burst.TakeLast(2), delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true));
+        Assert.Equal([information], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
+    }
+
+    [Fact]
+    public void TheDeliverySummaryCountsAReminderHeldBehindTheOrdinaryAllowance()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] information = Enumerable.Range(0, RemoteNoticeRate.NoticesPerWindow + 30)
+            .Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope reminder = Event("reminder-start", "information", "window", kind: "due");
+
+        Assert.Equal(information.Take(RemoteNoticeRate.NoticesPerWindow), delivery.Advance(
+            information.Take(RemoteNoticeRate.NoticesPerWindow).ToArray(), profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([.. information.Skip(RemoteNoticeRate.NoticesPerWindow), reminder],
+            profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(31, delivery.Summary?.Ordinary);
+        Assert.Equal(reminder, delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true)[0]);
+    }
+
+    [Fact]
+    public void AnOpeningReminderSurvivesAFullInformationQueue()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] flood = Enumerable.Range(0, 600).Select(n => Event("information-" + n, "information")).ToArray();
+        EventEnvelope reminder = Event("reminder-start", "information", "window", kind: "due");
+
+        Assert.Equal(flood.Take(RemoteNoticeRate.NoticesPerWindow), delivery.Advance(flood, profile, Midnight, _ => true));
+        Assert.Empty(delivery.Advance([reminder], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.Equal(reminder, delivery.Advance([], profile, Midnight.AddMinutes(2), _ => true)[0]);
+    }
+
+    [Fact]
     public void FiftyThousandAsksKeepOnlyRecentAsksAndLeaveOtherNoticesDeliverable()
     {
         var delivery = new RemoteEventDelivery();
@@ -364,6 +413,40 @@ public sealed class RemoteEventDeliveryTests
             for (int j = 0; j < streams.Length; j++)
                 Assert.Equal([notice], streams[(n + j) % streams.Length].Advance([notice], profile, now, _ => true));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReplayOfAMissedReminderRespectsCurrentQuietHours(bool breakthrough)
+    {
+        var delivery = new RemoteEventDelivery();
+        var profile = Profile() with
+        {
+            QuietHours = new("UTC", [new(["mon"], "00:00", "01:00")], breakthrough ? ["blocked"] : null),
+        };
+        EventEnvelope missed = Event("missed", "blocked", kind: "due") with { Subject = new("reminder-missed", "window") };
+        EventEnvelope blocked = Event("other-blocker", "blocked");
+        DateTimeOffset inside = Midnight.AddMinutes(10);
+
+        Assert.Equal(breakthrough ? [missed, blocked] : [], delivery.Advance([missed, blocked], profile, inside, _ => true));
+        Assert.Equal(breakthrough ? [] : [missed, blocked], delivery.Advance([], profile, Midnight.AddHours(1), _ => true));
+    }
+
+    [Fact]
+    public void AWithdrawnMissClearsItsPendingRaiseAndReachesThePhoneAtTheLimit()
+    {
+        var delivery = new RemoteEventDelivery();
+        CommunicationProfile profile = Profile();
+        EventEnvelope[] notices = Enumerable.Range(0, 12).Select(n => Event("blocker-" + n, "blocked")).ToArray();
+        EventEnvelope falseMiss = Event("false-miss", "blocked", kind: "due") with { Subject = new("reminder-missed", "window") };
+        EventEnvelope corrected = falseMiss with { Change = "cleared" };
+        EventEnvelope realMiss = falseMiss with { Key = "real-miss" };
+        Assert.Equal(notices, delivery.Advance([.. notices, falseMiss], profile, Midnight, _ => true));
+
+        Assert.Equal([corrected], delivery.Advance([corrected], profile, Midnight.AddSeconds(1), _ => true));
+        Assert.False(delivery.Holding);
+        Assert.Equal([realMiss], delivery.Advance([realMiss], profile, Midnight.AddMinutes(2), _ => true));
     }
 
     [Fact]

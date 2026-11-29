@@ -58,7 +58,7 @@ public sealed partial class EstateService
     public void EnableEvents(string directory, TimeProvider? time = null, int capacity = 100_000) =>
         EnableEvents(directory, time, capacity, EventJournal.DefaultRetention);
 
-    internal void EnableEvents(string directory, TimeProvider? time, int capacity, TimeSpan retention)
+    internal void EnableEvents(string directory, TimeProvider? time, int capacity, TimeSpan retention, Action<string>? log = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         lock (gate)
@@ -80,6 +80,8 @@ public sealed partial class EstateService
             };
             audience = EventAudience.From(session.Load());
         }
+
+        log?.Invoke($"reminder elapsed clock uses {SleepCountingClock.PathName(eventClock)}");
     }
 
     /// <summary>
@@ -112,7 +114,7 @@ public sealed partial class EstateService
 
     /// <summary>
     /// The derivation pump: after a write it derives within a second, never more than once a second, and on each tick it derives what
-    /// time changed (due states, overdue progress) and what was found after a pull; only while a reader listens. A failed pass is told
+    /// time changed (due reminders, overdue progress) and what was found after a pull. A failed pass is told
     /// to the log and tried again on the next signal; it never stops the runtime.
     /// </summary>
     public async Task RunEventDerivationAsync(TimeSpan tick, Action<string>? log, CancellationToken cancellationToken)
@@ -125,11 +127,6 @@ public sealed partial class EstateService
             {
                 // A pass holds the estate's gate, so passes are spaced to hold it at most a fifth of the time, whatever the estate's size.
                 await eventWork.WaitAsync(Max(tick, took * 5), cancellationToken).ConfigureAwait(false);
-                if (listening.IsEmpty)
-                {
-                    continue;
-                }
-
                 TimeSpan spacing = Max(TimeSpan.FromSeconds(1), took * 4);
                 TimeSpan since = Stopwatch.GetElapsedTime(last);
                 if (last != 0 && since < spacing)
@@ -368,14 +365,19 @@ public sealed partial class EstateService
     /// itself may not read events (a device not admitted now, an unknown principal) or that no journal is kept.
     /// </summary>
     public (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device = null, string? devicePublicKey = null, string? profile = null) =>
-        EventByKeyFor(key, principal, device, devicePublicKey, profile, remoteNotification: false);
+        EventByKeyFor(key, principal, device, devicePublicKey, profile, remoteNotification: null);
+
+    /// <summary>Rechecks the exact journal occurrence before a queued phone alert posts.</summary>
+    internal (EventEnvelope? Event, Problem? Problem) CurrentRemoteNotice(string key, string occurrence,
+        string principal, string device, string publicKey, string profile) =>
+        EventByKeyFor(key, principal, device, publicKey, profile, remoteNotification: null, currentOccurrence: occurrence);
 
     /// <summary>Rechecks a Remote notice at delivery, including whether an ask still awaits a decision.</summary>
     internal bool RemoteNotificationReadable(EventEnvelope envelope, string principal, string? device = null, string? devicePublicKey = null, string? profile = null) =>
-        EventByKeyFor(envelope.Key, principal, device, devicePublicKey, profile, remoteNotification: true).Event is not null;
+        EventByKeyFor(envelope.Key, principal, device, devicePublicKey, profile, remoteNotification: envelope).Event is not null;
 
     private (EventEnvelope? Event, Problem? Problem) EventByKeyFor(string key, string? principal, string? device, string? devicePublicKey, string? profile,
-        bool remoteNotification)
+        EventEnvelope? remoteNotification, string? currentOccurrence = null)
     {
         EventJournal? events = journal;
         if (events is null)
@@ -400,11 +402,26 @@ public sealed partial class EstateService
 
         foreach (JournalEntry entry in events.WithKey(key, 64))
         {
-            if (EventReadable(principal!, entry) && (!remoteNotification || entry is not { Subject.Type: "ask", Category: "decision-needed" } ||
+            if (remoteNotification is not null && entry.Kind == "due" && entry.Subject.Type == ReminderMissed &&
+                (entry.Change != remoteNotification.Change || entry.Change != "cleared" && !MissedReminderReadable(model, entry)))
+                continue;
+            if (EventReadable(principal!, entry) && ((remoteNotification is null && currentOccurrence is null) || entry is not { Subject.Type: "ask", Category: "decision-needed" } ||
                 model.ById.TryGetValue(entry.Subject.Id, out RecordEnvelope? ask) && model.IsCurrent(ask) &&
                 global::Vericairn.Records.Estate.Asks.IsWaiting(global::Vericairn.Records.Estate.Asks.State(model, ask).State)))
             {
-                return (Envelope(events, entry, principal!), null);
+                if (remoteNotification is null && currentOccurrence is null && entry.Change != "cleared") ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
+                EventEnvelope envelope = Envelope(events, entry, principal!);
+                if (currentOccurrence is not null)
+                {
+                    if (entry.To != principal || entry.Kind == "due" || entry.Category is null || entry.Change is not ("raised" or "changed"))
+                        continue;
+                    string occurrence = events.Name("remote-occurrence",
+                        events.Epoch + ":" + entry.Position.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if ((occurrence != currentOccurrence && entry.At != currentOccurrence) || events.HasNewerNotice(entry))
+                        continue;
+                    envelope = envelope with { Occurrence = currentOccurrence };
+                }
+                return (envelope, null);
             }
         }
 
@@ -592,7 +609,10 @@ public sealed partial class EstateService
         EventPassStarting?.Invoke();
         EventJournal events = journal!;
         Volatile.Write(ref audience, EventAudience.From(model));
-        string at = RecordParser.FormatTimestamp(eventClock.GetUtcNow());
+        DateTimeOffset now = eventClock.GetUtcNow();
+        long clockStamp = eventClock.GetTimestamp();
+        SleepCountingClockSample? sleepSample = SleepCountingClock.Sample(eventClock);
+        string at = RecordParser.FormatTimestamp(now);
         bool initialize = !events.Initialized;
         var relations = new EventRelations(model);
         var appended = new List<PendingEvent>();
@@ -696,6 +716,11 @@ public sealed partial class EstateService
             Compare("presence", PresenceItems(model, relations), events.Baseline("presence"), initialize);
         }
 
+        // Time-bound reminders derive even if nobody is connected. Persist the attempts before journal append, and confirm
+        // the append afterward so a restart leaves an exact occurrence to reconcile.
+        (List<PendingEvent> reminders, Action reminderCommitted) = ReminderEvents(model, now, clockStamp, sleepSample, events);
+        appended.AddRange(reminders);
+
         var touched = new List<string>();
         foreach ((string named, AttentionResponse? computed) in pass.Attention)
         {
@@ -708,13 +733,15 @@ public sealed partial class EstateService
 
             string projection = AttentionProjection(principal);
             // A projection registering now starts empty, so its first derivation raises every current item, even in an epoch's first pass.
-            Compare(projection, AttentionItems(model, principal, computed ?? AttentionLocked(model, principal), relations), events.Baseline(projection), silent: false);
+            AttentionResponse attention = computed ?? AttentionLocked(model, principal);
+            pass.AttentionResults[principal] = attention;
+            Compare(projection, AttentionItems(model, principal, attention, relations), events.Baseline(projection), silent: false);
             touched.Add(projection);
         }
 
-        long now = eventClock.GetUtcNow().ToUnixTimeSeconds();
+        long stamp = now.ToUnixTimeSeconds();
         var dropped = events.Registrations()
-            .Where(r => now - r.Value > (long)RegistrationLifetime.TotalSeconds && !touched.Contains(r.Key, StringComparer.Ordinal)
+            .Where(r => stamp - r.Value > (long)RegistrationLifetime.TotalSeconds && !touched.Contains(r.Key, StringComparer.Ordinal)
                 && !listening.Keys.Any(s => AttentionProjection(s.Principal) == r.Key))
             .Select(r => r.Key).ToList();
 
@@ -725,6 +752,7 @@ public sealed partial class EstateService
             .Select(g => g.Last()).OrderBy(x => x.index).Select(x => x.e.Event with { ProjectionItem = x.e.Item });
         appended.AddRange(collapsed);
         events.Commit(at, appended, observedNow, updates, touched, dropped, initialize: !events.Initialized);
+        reminderCommitted();
         EventsDerived?.Invoke();
     }
 
@@ -748,7 +776,7 @@ public sealed partial class EstateService
     private Dictionary<string, EventItem> AttentionItems(EstateModel model, string principal, AttentionResponse attention, EventRelations relations)
     {
         var items = new Dictionary<string, EventItem>(StringComparer.Ordinal);
-        foreach (AttentionNotice notice in attention.Items)
+        foreach (AttentionNotice notice in attention.Items.Where(notice => notice.Reminder is null))
         {
             EventReference subject = Reference(model, notice.SubjectType, notice.SubjectId, null);
             var sources = new List<EventReference>();
@@ -948,6 +976,8 @@ public sealed partial class EstateService
     /// <summary>What one derivation pass covers.</summary>
     private sealed class EventPass
     {
+        public Dictionary<string, AttentionResponse> AttentionResults { get; } = new(StringComparer.Ordinal);
+
         /// <summary>The asks, as an asks read shows them.</summary>
         public bool Asks { get; init; }
 

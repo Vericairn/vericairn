@@ -22,6 +22,10 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PolicyAttention? Policy { get; init; }
 
+    /// <summary>Exact live-clock window and delivery attempts, when this notice is a reminder.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WindowReminder? Reminder { get; init; }
+
     /// <summary>A preview of the exact delivered ask. Absent on other notices and older runtimes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AskAttentionPreview? Ask { get; init; }
@@ -29,6 +33,19 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
 
 /// <summary>An exact condition with its basis digest, time and origin, plus operator preparation. The policy read carries the full basis inventory.</summary>
 public sealed record PolicyAttention(PolicyFindingDto Finding, string Origin, IReadOnlyList<OperatorDutyDto> Operator);
+
+/// <summary>One reminder, including its original UTC window and local time zone. Each attempt is an observation, independent of the work.</summary>
+/// <param name="Occurrence">Stable identity of this exact window and revision.</param>
+/// <param name="Kind">Advance, opening or missed, as named by the event's subject type.</param>
+/// <param name="Opening">The original UTC opening.</param>
+/// <param name="Closing">The original UTC closing.</param>
+/// <param name="Zone">IANA zone used for the scheduled window.</param>
+/// <param name="Due">The original UTC instant this notification concerns.</param>
+/// <param name="EventKey">Stable key for the event journal's hint, including on another attempt after a restart.</param>
+/// <param name="Deliverable">Whether a follower recovering a lost cursor can still present this notification.</param>
+/// <param name="Attempts">UTC times when the runtime attempted to append this notification to the event journal.</param>
+public sealed record WindowReminder(string Occurrence, string Kind, string Opening, string Closing, string Zone, string Due,
+    string EventKey, bool Deliverable, IReadOnlyList<string> Attempts);
 
 /// <summary>The authored question and recommendation already available to the recipient of a delivered ask.</summary>
 public sealed record AskAttentionPreview(string Question, string Recommendation)
@@ -48,6 +65,11 @@ public sealed record AttentionResponse(string Principal, string AsOf, IReadOnlyL
     /// <summary>The event journal's position as of this read, sealed for the reader, so a stream from it leaves no gap (0.9.2); null when the runtime keeps no journal.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EventsCursor { get; init; }
+
+    /// <summary>Missed alert keys the runtime still keeps for this recipient, including temporarily hidden windows.
+    /// Null when the runtime cannot give a complete inventory.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RetainedMissedReminderKeys { get; init; }
 }
 
 /// <summary>Acknowledge only the exact observed notice for the acting principal, without a record or a signature.</summary>

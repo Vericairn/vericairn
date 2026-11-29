@@ -15,9 +15,12 @@ namespace Vericairn.Remote.iOS;
 [Register("AppDelegate")]
 public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
 {
+    private NSObject? clockChanges;
+
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
+        clockChanges ??= UIApplication.Notifications.ObserveSignificantTimeChange(static (_, _) => RemoteApp.ObservePhoneClockChange());
         var notifications = new IosNotifications();
         UNUserNotificationCenter.Current.Delegate = notifications;
         RemoteApp.NotificationPresenter = notifications;
@@ -32,6 +35,13 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
         // Dynamic Type: the body text style's size against its default of 17 points.
         RemoteApp.TextScale = (UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Body)?.PointSize ?? 17) / 17;
         return base.CustomizeAppBuilder(builder);
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) clockChanges?.Dispose();
+        base.Dispose(disposing);
     }
 
     /// <summary>

@@ -52,11 +52,33 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Exception? PairFailure { get; set; }
 
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
+    public Func<RuntimeConnection, string, string, bool>? CurrentPhoneNotification { get; set; }
+
+    public Task<bool> PhoneNotificationIsCurrentAsync(IEstateApi client, RuntimeConnection connection, string key, string occurrence, CancellationToken cancellationToken)
+    {
+        if (client is CountingApi counting) ObjectDisposedException.ThrowIf(counting.Disposals != 0, counting);
+        return Task.FromResult(CurrentPhoneNotification?.Invoke(connection, key, occurrence) ?? true);
+    }
+
     public IEstateApi? NotificationClient { get; private set; }
     public Dictionary<string, RemoteNotificationPreferences> NotificationPreferences { get; } = [];
     public LocalNetworkConnections? PhoneNotifications { get; set; }
     public EventEnvelope? EventToRetrieve { get; set; }
+    public AttentionResponse? NotificationAttention { get; set; }
     public List<string> NotificationReads { get; } = [];
+    private readonly HashSet<(string Account, string Key)> rememberedReminders = [];
+
+    public IRemoteConnections? ReminderStorage { get; set; }
+
+    public bool RememberReminder(RuntimeConnection connection, string key) =>
+        ReminderStorage?.RememberReminder(connection, key) ?? rememberedReminders.Add((connection.Id, key));
+
+    public bool RememberReminder(RuntimeConnection connection, WindowReminder reminder) =>
+        ReminderStorage?.RememberReminder(connection, reminder) ?? RememberReminder(connection, reminder.EventKey);
+
+    public void PruneReminderClaims(RuntimeConnection connection, IReadOnlyList<WindowReminder> reminders, DateTimeOffset now,
+        IReadOnlyList<string>? retainedMissedKeys = null) =>
+        ReminderStorage?.PruneReminderClaims(connection, reminders, now, retainedMissedKeys);
 
     public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
         CancellationToken cancellationToken)
@@ -84,6 +106,12 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         PhoneNotifications?.SaveNotificationCheckpoint(connection, cursor);
         notificationCheckpoints[connection.Id] = cursor;
     }
+
+    public IReadOnlyList<RemotePendingPhoneAlert> LoadPendingPhoneAlerts(RuntimeConnection connection) =>
+        PhoneNotifications?.LoadPendingPhoneAlerts(connection) ?? [];
+
+    public void SavePendingPhoneAlerts(RuntimeConnection connection, IReadOnlyList<RemotePendingPhoneAlert> alerts) =>
+        PhoneNotifications?.SavePendingPhoneAlerts(connection, alerts);
 
     public IReadOnlyList<RemoteNotificationReceipt> LoadRecentPhoneNotifications(RuntimeConnection connection) =>
         PhoneNotifications?.LoadRecentPhoneNotifications(connection) ?? recentNotifications.GetValueOrDefault(connection.Id, []);
@@ -113,14 +141,24 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public bool ReceivedPhoneNotification(RuntimeConnection connection, RemoteNotificationTap tap) =>
         postedNotification == (connection.Id, tap);
 
+    private readonly Dictionary<(string Estate, string Principal, bool Breakthrough), DateTimeOffset[]> phoneAlertTimes = [];
+
+    public IReadOnlyList<DateTimeOffset> LoadPhoneAlertTimes(RuntimeConnection connection, bool breakthrough = false) =>
+        phoneAlertTimes.GetValueOrDefault((connection.Estate, connection.Principal, breakthrough), []);
+
+    public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times, bool breakthrough = false) =>
+        phoneAlertTimes[(connection.Estate, connection.Principal, breakthrough)] = times.ToArray();
+
     public void SignOut()
     {
         Kept.Clear();
         observations.Clear();
         decisions.Clear();
         NotificationPreferences.Clear();
+        rememberedReminders.Clear();
         notificationCheckpoints.Clear();
         recentNotifications.Clear();
+        phoneAlertTimes.Clear();
         postedNotification = null;
     }
 
@@ -249,6 +287,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         ((CountingApi)client).RenderCompanion = (request, token) => RenderCompanionAsync(connection, request, token);
         ((CountingApi)client).CompanionSources = (request, token) => ReadCompanionAsync(connection, api => api.CompanionSourcesAsync(request, token));
         ((CountingApi)client).LoseAcknowledgmentResponse = () => LoseAcknowledgmentResponse;
+        ((CountingApi)client).AttentionRead = () => NotificationAttention;
         ((CountingApi)client).EventRead = () =>
         {
             NotificationReads.Add(connection.Id);
@@ -307,6 +346,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<DesktopHandoffRequest, CancellationToken, Task<DesktopHandoffResponse>> PrepareHandoff { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
         public Func<EventEnvelope?> EventRead { get; set; } = null!;
+        public Func<AttentionResponse?> AttentionRead { get; set; } = null!;
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -314,6 +354,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             Called();
             BeforeCall(targetMethod!.Name);
             if (targetMethod!.Name == nameof(IEstateApi.EventGetAsync)) return Task.FromResult(EventRead());
+            if (targetMethod.Name == nameof(IEstateApi.AttentionGetAsync) && AttentionRead() is AttentionResponse attention) return Task.FromResult(attention);
             if (targetMethod.Name == nameof(IEstateApi.CompanionsAsync)) return Companions((CancellationToken)args![0]!);
             if (targetMethod.Name == nameof(IEstateApi.CompanionRenderAsync)) return RenderCompanion((CompanionRequest)args![0]!, (CancellationToken)args[1]!);
             if (targetMethod.Name == nameof(IEstateApi.CompanionSourcesAsync)) return CompanionSources((CompanionRequest)args![0]!, (CancellationToken)args[1]!);
