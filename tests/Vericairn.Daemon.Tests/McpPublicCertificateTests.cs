@@ -228,6 +228,7 @@ public sealed class McpPublicCertificateTests
     [Fact]
     public async Task AnInvalidPersistedPublicBindLeavesLocalAndSignedMcpRunning()
     {
+        DaemonTestHome.Ensure();
         using var estate = new TestEstate(3);
         McpPublicEndpoint endpoint = Endpoint(estate, 8443) with { Bind = "127.0.0.1:8444" };
         new RuntimeSettings { Mcp = true, PublicEndpoint = endpoint }
