@@ -167,5 +167,5 @@
 > [Format 3 exposure fields](record-format-v3.md#holds-reads-and-sends-095).
 >
 > A format 3 qualification's confinement digest binds the recorded launcher, version and all six probe digests
-> to the confinement platform, outcomes and any observed evidence. The optional setup-token sign-in declaration
-> is validated separately.
+> to the platform, channel and key-custody outcomes, any observed evidence and the diagnostic limitation when
+> present. The optional setup-token sign-in declaration is validated separately.
