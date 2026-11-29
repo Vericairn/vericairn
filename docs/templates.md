@@ -1033,11 +1033,11 @@ same history. After restore, `recover inspect` lists both devices with their
 keys absent. The run position and exact approval survive the restore.
 See [export and restore](operator-guide.md#10-export-restore-recovery-and-divergence).
 
-The live worker qualification is pending RUN-06. It covers an isolated account,
-the operator's presence key, a workspace baseline and a worker-launched scheduler.
-The `operation.exposure` verdict for the draft preview is pending RUN-06 and
-GOAL-15. When both land, the draft preview must report the typed paths and the
-exposure verdict for uncovered workspace history.
+The live worker journey still needs a qualifying launcher and configuration, an isolated account,
+the operator's presence key and a workspace baseline. From 0.9.5, `goal step --check` reports the
+step's permitted paths and exposure using the intended repository and explicit launcher configuration.
+Uncovered workspace history counts as outside text. An exposure report on the goal proposal and generalized
+outward-effect stops are planned under GOAL-15. [Admission check](holds-reads-sends.md#preview-and-act-on-a-refusal)
 
 ## Client and extension contract
 
