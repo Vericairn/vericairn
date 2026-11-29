@@ -113,6 +113,22 @@ internal static partial class RegularFileHandle
             return OpenWindows(full, directory: false, singleLink: singleLink);
         }
 
+        internal FileStream OpenSharedRead(string leaf, Entry before, out int mode)
+        {
+            SafeFileHandle file = OpenFile(leaf, before, out mode, singleLink: false);
+            try
+            {
+                // Windows enforces sharing at open. On Unix match FileStream's advisory lock on this descriptor.
+                if (!OperatingSystem.IsWindows()) ShareUnixRead(file);
+                return new FileStream(file, FileAccess.Read);
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+        }
+
         internal IEnumerable<string> Names()
         {
             if (OperatingSystem.IsWindows())
@@ -239,6 +255,19 @@ internal static partial class RegularFileHandle
         throw OpenFailure(error, full, directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.");
     }
 
+    private static void ShareUnixRead(SafeFileHandle file)
+    {
+        const int sharedNonBlocking = 1 | 4; // LOCK_SH | LOCK_NB
+        const int interrupted = 4; // EINTR
+        int wouldBlock = OperatingSystem.IsMacOS() ? 35 : 11; // EWOULDBLOCK
+        while (flock(file, sharedNonBlocking) != 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            if (error == wouldBlock) throw NativeFailure("the estate file is held exclusively.");
+            if (error != interrupted) return; // Like FileStream, allow reads on filesystems without flock support.
+        }
+    }
+
     private static int UnixOpenFlags(bool directory)
     {
         UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
@@ -295,6 +324,7 @@ internal static partial class RegularFileHandle
 #pragma warning disable CA2101 // Explicit UTF-8 Unix paths and Unicode Windows paths.
     [DllImport("libc", SetLastError = true)] private static extern int openat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int descriptor);
+    [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle file, int operation);
     [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)] private static extern int FstatMac(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", SetLastError = true)] private static extern int fstatat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);

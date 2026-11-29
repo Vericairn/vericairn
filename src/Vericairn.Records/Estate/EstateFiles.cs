@@ -141,14 +141,14 @@ internal static partial class EstateFiles
         return Walk(root, path, recursive: true, (relative, parent, entry) =>
         {
             if (select is not null && !select(relative)) return;
-            using FileStream stream = Open(parent, Path.GetFileName(relative), entry, out _);
+            using FileStream stream = parent.OpenSharedRead(Path.GetFileName(relative), entry, out _);
             read(relative, stream);
         }, skipEntry: skipEntry, reportLink: reportLink);
     }
 
     internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false) =>
         Visit(root, path, (parent, leaf, entry) => missingForDirectory && entry.Type == DirectoryMode
-            ? null : Open(parent, leaf, entry, out _), exactCase);
+            ? null : parent.OpenSharedRead(leaf, entry, out _), exactCase);
 
     internal static bool Exists(string root, string path) => Visit(root, path, static (_, _, entry) => entry.Type == RegularMode);
 
@@ -169,7 +169,7 @@ internal static partial class EstateFiles
     internal static byte[] ReadAllBytes(string root, string path, out int unixMode)
     {
         int mode = 0;
-        using FileStream? file = Visit(root, path, (parent, leaf, entry) => Open(parent, leaf, entry, out mode));
+        using FileStream? file = Visit(root, path, (parent, leaf, entry) => parent.OpenSharedRead(leaf, entry, out mode));
         unixMode = mode;
         return file is not null ? ReadAllBytes(file) : throw new FileNotFoundException($"The estate file {JsonSerializer.Serialize(path)} is absent.");
     }
@@ -182,9 +182,6 @@ internal static partial class EstateFiles
         file.ReadExactly(bytes);
         return bytes;
     }
-
-    private static FileStream Open(OpenedDirectory parent, string leaf, Entry entry, out int mode)
-        => new(parent.OpenFile(leaf, entry, out mode, singleLink: false), FileAccess.Read);
 
     private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file, bool exactCase = false,
         Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null)
