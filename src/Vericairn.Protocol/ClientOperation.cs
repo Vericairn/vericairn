@@ -116,11 +116,19 @@ internal sealed class ClientOperationActivity
 }
 
 /// <summary>The transport lost the response; a possible effect remains uncertain.</summary>
-public sealed class ClientUnavailableException(bool outcomeUnknown, Exception innerException)
-    : HttpRequestException(ClientFailure.UnavailableMessage(outcomeUnknown), innerException), IClientOperationFailure
+public sealed class ClientUnavailableException : HttpRequestException, IClientOperationFailure
 {
+    /// <summary>Creates an unavailable failure with the standard message.</summary>
+    public ClientUnavailableException(bool outcomeUnknown, Exception innerException)
+        : this(outcomeUnknown, ClientFailure.UnavailableMessage(outcomeUnknown), innerException)
+    {
+    }
+
+    internal ClientUnavailableException(bool outcomeUnknown, string message, Exception innerException)
+        : base(message, innerException) => OutcomeUnknown = outcomeUnknown;
+
     /// <inheritdoc />
-    public bool OutcomeUnknown { get; } = outcomeUnknown;
+    public bool OutcomeUnknown { get; }
 }
 
 /// <summary>A definite refusal, before dispatch or in the runtime's answer; no effect is uncertain.</summary>
@@ -146,6 +154,7 @@ public sealed record ClientFailure(string Code, string Message, bool OutcomeUnkn
         {
             TimeoutException => new("timed-out", TimeoutMessage(unknown), unknown, 124),
             OperationCanceledException => new("cancelled", CancelledMessage(unknown), unknown, 130),
+            ClientUnavailableException unavailable => new("unavailable", unavailable.Message, unknown, 2),
             HttpRequestException => new("unavailable", UnavailableMessage(unknown), unknown, 2),
             _ => null,
         };

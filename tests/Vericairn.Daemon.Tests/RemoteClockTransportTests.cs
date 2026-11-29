@@ -129,7 +129,9 @@ public sealed class RemoteClockTransportTests
         var phone = new OffsetTime(TimeProvider.System, TimeSpan.FromSeconds(seconds));
         using VericairnClient client = VericairnClient.LocalNetwork(connection, harness.Signer(connection), timeout: null, clock: phone, useRuntimeTime: true);
 
-        ClientRefusedException refusal = await Assert.ThrowsAsync<ClientRefusedException>(() => client.HealthAsync(TestContext.Current.CancellationToken));
+        ClientUnavailableException refusal = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.HealthAsync(TestContext.Current.CancellationToken));
+        Assert.False(refusal.OutcomeUnknown);
+        Assert.Equal("unavailable", ClientFailure.FromException(refusal)?.Code);
         Assert.Contains("The phone's clock may be wrong", refusal.Message, StringComparison.Ordinal);
         Assert.Contains(estimate, refusal.Message, StringComparison.Ordinal);
     }

@@ -131,6 +131,11 @@ public partial class RelayTests
         Assert.Contains("The phone's clock may be wrong", probe.Message, StringComparison.Ordinal);
         Assert.Contains(estimate, probe.Message, StringComparison.Ordinal);
         Assert.Equal(ConnectionPaths.Direct, probe.Path);
+
+        using VericairnClient client = store.Connect(phone);
+        ClientUnavailableException unavailable = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.HealthAsync(TestStop));
+        Assert.Contains("The phone's clock may be wrong", unavailable.Message, StringComparison.Ordinal);
+        Assert.Contains(estimate, unavailable.Message, StringComparison.Ordinal);
     }
 
     private sealed class SkewedPhoneClock(TimeSpan offset) : TimeProvider

@@ -127,13 +127,11 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                     ? await Dial(route, cancellationToken).ConfigureAwait(false)
                     : await preferred.ConnectAsync(Dial, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception)
+            catch
             {
                 if (!cancellationToken.IsCancellationRequested)
                 {
                     ObserveConnectionPath(preferred?.Path ?? (route is null ? ConnectionPaths.Direct : ConnectionPaths.Relayed));
-                    if (exception is RuntimeConnectionException { ClockDiagnostic: true } diagnostic)
-                        throw new ClientRefusedException(diagnostic.Message, diagnostic);
                 }
                 throw;
             }
@@ -184,7 +182,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                 catch (Exception exception) when (exception is RuntimeConnectionException or SocketException or IOException)
                 {
                     // This proof precedes dispatch and runs outside the HTTP handler's connection error mapping.
-                    throw new ClientUnavailableException(false, exception);
+                    throw exception is RuntimeConnectionException { ClockDiagnostic: true } diagnostic
+                        ? new ClientUnavailableException(false, diagnostic.Message, diagnostic)
+                        : new ClientUnavailableException(false, exception);
                 }
             }
 
@@ -815,7 +815,14 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
             request.Headers.TryAddWithoutValidation(RequestSigning.DeviceHeader, signer.DeviceId);
             request.Headers.TryAddWithoutValidation(RequestSigning.SignedAtHeader, signedAt);
             request.Headers.TryAddWithoutValidation(RequestSigning.SignatureHeader, Base64Url.EncodeToString(signer.Sign(digest)));
-            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (HttpRequestException exception) when (exception.InnerException is RuntimeConnectionException { ClockDiagnostic: true } diagnostic)
+            {
+                throw new ClientUnavailableException(false, diagnostic.Message, diagnostic);
+            }
         }
     }
     /// <summary>Read retained release-admission evidence or its resolution problem; null means an unknown or unsupported hash. Grants no submission authority.</summary>
