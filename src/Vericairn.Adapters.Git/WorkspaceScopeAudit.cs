@@ -79,7 +79,7 @@ internal static class WorkspaceScopeAudit
             long searched = 0;
             foreach (string excluded in exclusions?.IgnoredDirectories ?? [])
             {
-                if (NestedRepository(Path.Combine(workspace, excluded), ref searched))
+                if (SearchExcluded(workspaceDirectory, excluded.Split('/'), 0, ref searched))
                 {
                     problem = "A submodule or nested repository needs a separate scope audit; assignment scope is incomplete.";
                     break;
@@ -113,14 +113,29 @@ internal static class WorkspaceScopeAudit
         };
 
         // A names-only search of excluded output, bounded like the inventory; links are not followed.
-        bool NestedRepository(string directory, ref long count)
+        bool SearchExcluded(OpenedDirectory parent, string[] names, int index, ref long count)
         {
-            foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+            if (index == names.Length) return NestedRepository(parent, ref count);
+            string leaf = names[index];
+            if (!SafeName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
+            using OpenedDirectory child = parent.OpenDirectory(leaf);
+            return SearchExcluded(child, names, index + 1, ref count);
+        }
+
+        bool NestedRepository(OpenedDirectory directory, ref long count)
+        {
+            foreach (string leaf in directory.Names())
             {
                 if (++count > 1_000_000 || watch.Elapsed >= deadline) throw new IOException("The nested repository search reached its work or time limit.");
-                if (Path.GetFileName(path) == ".git") return true;
-                FileAttributes attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.Directory) != 0 && (attributes & FileAttributes.ReparsePoint) == 0 && NestedRepository(path, ref count)) return true;
+                if (leaf == ".git") return true;
+                if (!SafeName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
+                try
+                {
+                    if (directory.Classify(leaf).Type != DirectoryMode) continue;
+                    using OpenedDirectory child = directory.OpenDirectory(leaf);
+                    if (NestedRepository(child, ref count)) return true;
+                }
+                catch (LinkRefusedException) { } // Excluded links do not lead to another workspace repository.
             }
             return false;
         }

@@ -388,7 +388,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((OperatingSystem.IsLinux() ? common : common.ToUpperInvariant()) + "\n" + branch))) + ".json");
 
     private static string? ReadRegistration(string registration) =>
-        WorkspaceGitScope.TryRead(VericairnHome.Path(), "workspaces/" + Path.GetFileName(registration), 65536);
+        WorkspaceGitScope.TryRead(Path.GetDirectoryName(registration)!, Path.GetFileName(registration), 65536);
 
     private static void Register(string registration, Location location)
     {
