@@ -39,7 +39,21 @@ Agents built with LangGraph, CrewAI or AutoGen connect through their frameworks'
 
 ## Run-bound access and outside text (0.9.5)
 
-The worker can bind its stdio server to the exact run, principal and admitted run device. Brief reach serves the retained brief, its exact pins and projections, and the run's observed writes. An unbound session's exposure counts as unknown. General MCP views withhold outside-derived text. A bound run can request an allowed exact pin through `context_read`, subject to its holds and sending channels. Otherwise the runtime returns `mcp.exposure`. General record and outward-effect cuts are planned. The [holds, reads and sends guide](holds-reads-sends.md) describes the complete admission procedure.
+The worker can bind its stdio server to the exact run, principal and admitted run device. The local
+ticket authenticates the binding. Brief reach serves the retained brief, its exact pins and projections,
+and confirmed writes from the binding. A bound server refuses calls after the run stops being in flight.
+A manually supplied run id alone gives only session access.
+
+An unbound session's exposure counts as unknown. General MCP views withhold outside-derived text.
+A brief or context package lists withheld sources in its selection and labels the selection incomplete.
+A withheld document's listed pin identifies its revision record and retrieves that record where permitted.
+An admitted bound run can request an exact original allowed by its reach through `context_read`. The
+runtime accounts for an outside read before returning the bytes and refuses it with `mcp.exposure` if
+it would give a sending run both holds and reads. An exact outside read from a session also returns
+`mcp.exposure`. A source outside brief reach returns `mcp.record-reach`.
+
+General individual-record cuts and outward-effect stops are planned under GOAL-15.
+[Admission and withholding procedure](holds-reads-sends.md)
 
 ## Search (0.9.2)
 
@@ -58,13 +72,11 @@ candidates of each become optional sources pinned by exact hash after the explic
 search. A record the estate does not count is never selected: it is recorded as `excluded`, with its reason. Without
 `search` both tools are unchanged.
 
-A worker starts its run's server as `mcp serve --as <agent> --run <run id>`. With `--run`, each search the server serves is
-appended to a log in that run's own machine-local, owner-only directory, which the worker creates empty as the run starts, and
-the run's settlement records them as `searchesObserved` (record format 3): the searches as logged by the run's MCP server.
-The log is not tamper-evident: an agent whose harness does not sandbox it runs as the same user and could change it, and the
-run does not record whether its harness was sandboxed. A log that went missing, or a line that cannot be read as a selection,
-is recorded as an incomplete list; an empty log records nothing. Searches made any other way are ordinary reads and are not
-recorded.
+A worker starts its run's server as `mcp serve --as <agent> --run <run id>`. The worker prepares an empty
+machine-local, owner-only search log for the run. The run's settlement records searches from that log as
+`searchesObserved` in format 3. A missing log or an unreadable selection yields an incomplete list.
+An empty log records nothing. A same-user process with access to the log can change it. Searches
+outside the run's server are ordinary reads and do not appear in that log.
 
 ## Discovery and dnx
 
@@ -749,8 +761,9 @@ vericairn connections add 192.168.1.20:7443 --code <code> --name "Agent laptop"
 claude mcp add vericairn -- vericairn mcp serve --connection <connection id>
 ```
 
-Token mode for OAuth-only clients, the public endpoint and MCP over the relay are `MCP-04`, `REMOTE-10`
-and the relay's work, planned for 0.9.5; `<harness> over MCP HTTP` rows stay non-claims until qualified. See
+The separate HTTPS listener serves OAuth token mode from 0.9.5 (MCP-04). It applies the same unbound
+session exposure rules as signed network MCP. MCP over the relay remains planned. The
+`<harness> over MCP HTTP` rows stay non-claims until qualified. See
 [limitations](limitations-and-platforms.md#network-mcp-limits-092) and
 [API compatibility for 0.9.2](api-compatibility-0.9.2.md#network-mcp-over-streamable-http-mcp-03).
 
