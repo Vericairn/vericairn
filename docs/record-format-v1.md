@@ -164,9 +164,11 @@ or authority; record signatures are still checked separately.
 From 0.9.3, each inventory entry also carries `mode` as a JSON string, with Git's regular file modes `100755` for an
 executable file and `100644` for any other regular file. The archive entry's attributes carry the same mode for other
 tools. Restore reads the mode from the verified inventory alone and applies it on Linux and macOS. An unsupported mode
-string gives `export.entry-mode` at the member path. An entry without `mode`, as every release before 0.9.3 wrote it,
-restores as before. From 0.9.5, a present `mode` of any other JSON type, including `null`, is malformed inventory metadata
-and gives `export.format` at `export/inventory.json`.
+string gives `export.entry-mode` at the member path. Restore never creates a link, a directory or a special file from
+an archive member. It creates the destination and any parent directories needed to place the regular files. An entry
+without `mode`, as every release before 0.9.3 wrote it, restores as before. From 0.9.5, a present `mode` of any other JSON
+type, including `null`, is malformed inventory metadata and gives `export.format` at `export/inventory.json`. Previous
+releases that read the mode gave `export.entry-mode` at the member path for those values.
 
 From 0.9.4, an export also carries the owner's agent instruction files at the estate's root, each one present as a file of
 exactly the name the estate check allows there, with its bytes and mode, and the restore writes it back like any other
