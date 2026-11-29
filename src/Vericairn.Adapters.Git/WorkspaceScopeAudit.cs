@@ -117,7 +117,7 @@ internal static class WorkspaceScopeAudit
         {
             if (index == names.Length) return NestedRepository(parent, ref count);
             string leaf = names[index];
-            if (!SafeName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
+            if (!EstateFiles.SafeEstateName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
             using OpenedDirectory child = parent.OpenDirectory(leaf);
             return SearchExcluded(child, names, index + 1, ref count);
         }
@@ -128,7 +128,7 @@ internal static class WorkspaceScopeAudit
             {
                 if (++count > 1_000_000 || watch.Elapsed >= deadline) throw new IOException("The nested repository search reached its work or time limit.");
                 if (leaf == ".git") return true;
-                if (!SafeName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
+                if (!EstateFiles.SafeEstateName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
                 try
                 {
                     if (directory.Classify(leaf).Type != DirectoryMode) continue;

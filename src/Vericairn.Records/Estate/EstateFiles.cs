@@ -288,7 +288,7 @@ internal static partial class EstateFiles
     private static EstatePathRefusedException RefuseType(string path) => new(path, "not a regular file or directory.");
 
     // Estate paths are split on '/'. On Unix a colon or backslash in a component is a literal filename character.
-    private static bool SafeEstateName(string name) => OperatingSystem.IsWindows() ? SafeName(name)
+    internal static bool SafeEstateName(string name) => OperatingSystem.IsWindows() ? SafeName(name)
         : name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(['/', '\0', '\ufffd']) < 0;
 
     private static bool IsMissing(Exception error) => error is FileNotFoundException or DirectoryNotFoundException;
