@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Compression;
@@ -148,6 +149,78 @@ public sealed class EstateExportTests : IDisposable
         AssertRefused(archive, "export.format", archive);
     }
 
+    [Theory]
+    [InlineData(EstateExport.SummaryEntry, "{")]
+    [InlineData(EstateExport.SummaryEntry, """{"format":"vericairn.export/1"}""")]
+    [InlineData(EstateExport.SummaryEntry, """{"format":"vericairn.export/1","id":null}""")]
+    [InlineData(EstateExport.InventoryEntry, "[")]
+    [InlineData(EstateExport.InventoryEntry, "{}")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","bytes":5}]""")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":"5"}]""")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":9223372036854775808}]""")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":5,"mode":33261}]""")]
+    [InlineData(EstateExport.InventoryEntry, """[{"path":"docs/probe.md","hash":"hash","bytes":5,"mode":null}]""")]
+    public void MalformedMetadataRestoresNothing(string member, string replacement)
+    {
+        string archive = WriteExport([("docs/probe.md", "bytes")], metadataOverride: (member, replacement));
+
+        AssertRefused(archive, "export.format", member);
+    }
+
+    [Theory]
+    [InlineData(EstateExport.SummaryEntry)]
+    [InlineData(EstateExport.InventoryEntry)]
+    public void ShortDeflatedMetadataRestoresNothing(string member)
+    {
+        string archive = WriteRealExport();
+        byte[] bytes = File.ReadAllBytes(archive);
+        (int local, int central) = ExportArchiveFixture.MemberHeaders(bytes, member);
+        Assert.Equal(8, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(central + 10))); // Deflate.
+        int compressedSize = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(central + 20));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(local + 18), compressedSize / 2);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(central + 20), compressedSize / 2);
+        File.WriteAllBytes(archive, bytes);
+
+        AssertRefused(archive, "export.format", member);
+    }
+
+    [Fact]
+    public void SeededBitFlipsEitherRestoreVerifiedBytesOrRefuseBeforeWriting()
+    {
+        string archive = WriteRealExport();
+        string damaged = Path.Combine(scratch, "bit-flip.zip");
+        string destination = Path.Combine(scratch, "restored");
+        byte[] original = File.ReadAllBytes(archive);
+        byte[] bytes = (byte[])original.Clone();
+        var random = new Random(188);
+        int restored = 0, rejected = 0;
+        for (int attempt = 0; attempt < 3200; attempt++)
+        {
+            int offset = random.Next(bytes.Length);
+            bytes[offset] ^= (byte)(1 << random.Next(8));
+            File.WriteAllBytes(damaged, bytes);
+            bytes[offset] = original[offset];
+
+            (ExportSummary? summary, FindingList verify) = EstateExport.Verify(damaged);
+            (ExportSummary? result, FindingList restore) = EstateExport.TryRestore(damaged, destination);
+            Assert.Equal(verify.Select(f => (f.Code, f.Location)), restore.Select(f => (f.Code, f.Location)));
+            if (verify.HasErrors)
+            {
+                Assert.False(Directory.Exists(destination), $"Mutation {attempt} at byte {offset} wrote into the destination.");
+                rejected++;
+                continue;
+            }
+
+            Assert.NotNull(summary);
+            Assert.Equal(summary, result);
+            Assert.Equal("verified bytes", File.ReadAllText(Path.Combine(destination, "docs", "probe.md")));
+            Directory.Delete(destination, recursive: true);
+            restored++;
+        }
+
+        Assert.True(restored > 0 && rejected > 0);
+    }
+
     [Fact]
     public void RestoreOpensTheArchiveOnceAndNeverWritesMembersFromAReplacement()
     {
@@ -269,8 +342,6 @@ public sealed class EstateExportTests : IDisposable
     [InlineData("\"104755\"")]
     [InlineData("\"100777\"")]
     [InlineData("\"755\"")]
-    [InlineData("33261")]
-    [InlineData("null")]
     public void ModeOtherThanARegularFileRestoresNothing(string mode)
     {
         JsonObject item = Item("docs/link.md", "target.md");
@@ -516,7 +587,7 @@ public sealed class EstateExportTests : IDisposable
         return exception;
     }
 
-    private string WriteExport((string Path, string Content)[] members, JsonArray? inventory = null)
+    private string WriteExport((string Path, string Content)[] members, JsonArray? inventory = null, (string Member, string Content)? metadataOverride = null)
     {
         string path = Path.Combine(scratch, Guid.NewGuid().ToString("N") + ".zip");
         using ZipArchive zip = ZipFile.Open(path, ZipArchiveMode.Create);
@@ -526,7 +597,8 @@ public sealed class EstateExportTests : IDisposable
         }
 
         inventory ??= new JsonArray(members.Select(m => (JsonNode)Item(m.Path, m.Content)).ToArray());
-        byte[] inventoryBytes = Encoding.UTF8.GetBytes(inventory.ToJsonString());
+        byte[] inventoryBytes = Encoding.UTF8.GetBytes(metadataOverride is { Member: EstateExport.InventoryEntry } replacement
+            ? replacement.Content : inventory.ToJsonString());
         WriteEntry(zip, EstateExport.InventoryEntry, inventoryBytes);
         var summary = new JsonObject
         {
@@ -540,8 +612,19 @@ public sealed class EstateExportTests : IDisposable
             ["documents"] = members.Length,
             ["inventoryHash"] = ContentHash.Sha256(inventoryBytes),
         };
-        WriteEntry(zip, EstateExport.SummaryEntry, Encoding.UTF8.GetBytes(summary.ToJsonString()));
+        WriteEntry(zip, EstateExport.SummaryEntry, Encoding.UTF8.GetBytes(metadataOverride is { Member: EstateExport.SummaryEntry } description
+            ? description.Content : summary.ToJsonString()));
         return path;
+    }
+
+    private string WriteRealExport()
+    {
+        using var estate = new TestEstate();
+        estate.WriteFile("docs/probe.md", "verified bytes");
+        using EstateSession session = EstateSession.Open(estate.Root);
+        string archive = Path.Combine(scratch, "estate-export.zip");
+        EstateExport.Write(session, archive);
+        return archive;
     }
 
     private static bool MakeFifo(string path)

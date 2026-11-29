@@ -187,27 +187,22 @@ public static class EstateExport
             return verified;
         }
 
-        if (ReadMember(inventoryEntry) is not { } inventoryBytes || ReadMember(summaryEntry) is not { } summaryBytes)
+        ExportSummary? summary = ReadMetadata(summaryEntry, ParseSummary);
+        if (summary is null || ReadMetadata(inventoryEntry, bytes => ParseInventory(bytes, summary.InventoryHash)) is not { } inventory)
         {
             return verified;
         }
 
-        using JsonDocument summaryDocument = JsonDocument.Parse(summaryBytes);
-        JsonElement summary = summaryDocument.RootElement;
-        string inventoryHash = summary.GetProperty("inventoryHash").GetString() ?? string.Empty;
-        if (ContentHash.Sha256(inventoryBytes) != inventoryHash)
+        if (!inventory.HashMatches)
         {
             findings.Error("export.inventory", InventoryEntry, "The inventory does not match the hash in the export summary.");
             return verified;
         }
 
-        using JsonDocument inventoryDocument = JsonDocument.Parse(inventoryBytes);
         var listed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JsonElement item in inventoryDocument.RootElement.EnumerateArray())
+        foreach (InventoryMember item in inventory.Members)
         {
-            string path = item.GetProperty("path").GetString() ?? string.Empty;
-            string hash = item.GetProperty("hash").GetString() ?? string.Empty;
-            long size = item.GetProperty("bytes").GetInt64();
+            string path = item.Path;
             if (!listed.Add(path))
             {
                 findings.Error("export.inventory-duplicate", path, $"Duplicate inventory path '{path}'; each member must be listed exactly once.");
@@ -228,17 +223,10 @@ public static class EstateExport
             }
 
             // An export written before 0.9.3 records no mode; its members restore as they always did.
-            bool executable = false;
-            if (item.TryGetProperty("mode", out JsonElement mode))
+            if (item.Mode is not (null or ExecutableMode or RegularMode))
             {
-                string? value = mode.ValueKind == JsonValueKind.String ? mode.GetString() : null;
-                if (value is not (ExecutableMode or RegularMode))
-                {
-                    findings.Error("export.entry-mode", path, $"Refusing the mode {mode.GetRawText()} of '{path}': a member is a regular file, {ExecutableMode} when executable and {RegularMode} otherwise; a restore never creates a link, a directory or any other kind of file.");
-                    continue;
-                }
-
-                executable = value == ExecutableMode;
+                findings.Error("export.entry-mode", path, $"Refusing the mode {JsonSerializer.Serialize(item.Mode)} of '{path}': a member is a regular file, {ExecutableMode} when executable and {RegularMode} otherwise; a restore never creates a link, a directory or any other kind of file.");
+                continue;
             }
 
             if (ReadMember(entry) is not { } bytes)
@@ -246,13 +234,13 @@ public static class EstateExport
                 continue;
             }
 
-            if (bytes.LongLength != size || ContentHash.Sha256(bytes) != hash)
+            if (bytes.LongLength != item.Size || ContentHash.Sha256(bytes) != item.Hash)
             {
                 findings.Error("export.entry-hash", path, "The entry's bytes do not match the inventory.");
                 continue;
             }
 
-            verified.Members.Add(new VerifiedMember(entry, size, hash, executable));
+            verified.Members.Add(new VerifiedMember(entry, item.Size, item.Hash, item.Mode == ExecutableMode));
         }
 
         foreach (ZipArchiveEntry entry in members.Values.Where(e => e.FullName != InventoryEntry && e.FullName != SummaryEntry && !e.FullName.EndsWith('/')))
@@ -263,16 +251,32 @@ public static class EstateExport
             }
         }
 
-        verified.Summary = new ExportSummary(
-            summary.GetProperty("id").GetString() ?? string.Empty,
-            summary.GetProperty("estate").GetString() ?? string.Empty,
-            summary.GetProperty("createdAt").GetString() ?? string.Empty,
-            summary.GetProperty("profile").GetString() ?? string.Empty,
-            summary.GetProperty("records").GetInt32(),
-            summary.GetProperty("objects").GetInt32(),
-            summary.GetProperty("documents").GetInt32(),
-            inventoryHash);
+        verified.Summary = summary;
         return verified;
+
+        T? ReadMetadata<T>(ZipArchiveEntry entry, Func<byte[], T> parse) where T : class
+        {
+            if (ReadMember(entry) is not { } bytes)
+            {
+                return null;
+            }
+
+            if (bytes.LongLength != entry.Length)
+            {
+                findings.Error("export.format", entry.FullName, "The export metadata entry does not match its declared ZIP length.");
+                return null;
+            }
+
+            try
+            {
+                return parse(bytes);
+            }
+            catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                findings.Error("export.format", entry.FullName, "The export metadata has invalid JSON or missing or invalid fields.");
+                return null;
+            }
+        }
 
         byte[]? ReadMember(ZipArchiveEntry entry)
         {
@@ -285,6 +289,48 @@ public static class EstateExport
             return bytes;
         }
     }
+
+    private static ExportSummary ParseSummary(byte[] bytes)
+    {
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        JsonElement summary = document.RootElement;
+        if (MetadataString(summary.GetProperty("format")) != "vericairn.export/1")
+        {
+            throw new FormatException();
+        }
+
+        if (summary.TryGetProperty("by", out JsonElement by) && by.ValueKind != JsonValueKind.Null) _ = MetadataString(by);
+        if (summary.TryGetProperty("vericairn", out JsonElement version)) _ = MetadataString(version);
+        if (summary.TryGetProperty("carries", out JsonElement carries)) _ = MetadataString(carries);
+
+        return new ExportSummary(
+            MetadataString(summary.GetProperty("id")),
+            MetadataString(summary.GetProperty("estate")),
+            MetadataString(summary.GetProperty("createdAt")),
+            MetadataString(summary.GetProperty("profile")),
+            summary.GetProperty("records").GetInt32(),
+            summary.GetProperty("objects").GetInt32(),
+            summary.GetProperty("documents").GetInt32(),
+            MetadataString(summary.GetProperty("inventoryHash")));
+    }
+
+    private static ParsedInventory ParseInventory(byte[] bytes, string expectedHash)
+    {
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var members = new List<InventoryMember>();
+        foreach (JsonElement item in document.RootElement.EnumerateArray())
+        {
+            members.Add(new InventoryMember(
+                MetadataString(item.GetProperty("path")),
+                item.GetProperty("bytes").GetInt64(),
+                MetadataString(item.GetProperty("hash")),
+                item.TryGetProperty("mode", out JsonElement mode) ? MetadataString(mode) : null));
+        }
+
+        return new ParsedInventory(members, ContentHash.Sha256(bytes) == expectedHash);
+    }
+
+    private static string MetadataString(JsonElement value) => value.GetString() ?? throw new FormatException();
 
     /// <summary>
     /// Restores a verified export into an empty directory as a repository-synced estate (its records as files),
@@ -411,6 +457,8 @@ public static class EstateExport
     }
 
     private sealed record VerifiedMember(ZipArchiveEntry Entry, long Size, string Hash, bool Executable);
+    private sealed record InventoryMember(string Path, long Size, string Hash, string? Mode);
+    private sealed record ParsedInventory(List<InventoryMember> Members, bool HashMatches);
 
     private sealed class VerifiedExport(FindingList findings)
     {
