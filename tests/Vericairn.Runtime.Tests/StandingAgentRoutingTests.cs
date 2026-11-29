@@ -75,6 +75,16 @@ public partial class StandingAgentRoutingTests
         string order = run.Estate.Load().ById[goal].Body.GetProperty("plan").GetProperty("workOrders")[0].GetString()!;
         ReviseStandingOrder(run, order, new JsonArray("path:elsewhere/**"));
 
+        GoalStepResponse check = run.Service.GoalStep(goal, new GoalStepRequest(run.Estate.OperatorId, run.Resource) { Check = true });
+        Assert.False(check.Ok);
+        Assert.Equal("flow.permitted-paths", check.Problem!.Code);
+
+        NextResponse next = run.Service.GoalNext(goal)!;
+        JsonElement card = Assert.Single(next.Json.GetProperty("runCards").EnumerateArray());
+        Assert.Equal(check.Step, card.GetProperty("step").GetString());
+        Assert.Equal(check.Problem.Code, card.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Equal(check.Problem.Message, card.GetProperty("reason").GetString());
+
         GoalStepResponse refused = Step(run, goal, "standing-disjoint-revision");
 
         Assert.False(refused.Ok);
