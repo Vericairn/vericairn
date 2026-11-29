@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub.Releases;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -108,6 +111,31 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         Assert.Null(repeatProblem);
         Assert.False(repeated!.Applied);
         Assert.Equal(request.Id, Assert.Single(run.Estate.Load().OfType("operator-request")).Id);
+    }
+
+    [Fact]
+    public void AnInterruptedUpgradeKeepsTheAdoptionBaselineWhenTheCloneMovesBeforeResume()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        run.Service.Providers.Register(new GitCommandAdapter());
+        string root = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+        string adoptionHead = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", "Review the submission locally.\n");
+        string estate = run.Service.Session.Manifest.Estate;
+        var baseline = new RepositoryReviewRange(null, adoptionHead, null, root);
+        Assert.False(RepositoryBaselines.Matches(estate, baseline));
+
+        using var published = new PublishedReleaseFixture(Release);
+        using var client = new HttpClient(published);
+        var upgrade = new UpgradeRequest(Release, run.Estate.OperatorId, false) { OneWay = true };
+        RecordEnvelope migration = InterruptBeforeInstructionRequest(run, published, client, upgrade);
+        string later = RepositoryInstructionAdmissionTests.Commit(run, "README.md", "A change before the resume.\n");
+
+        var (applied, problem) = run.Service.Upgrade(upgrade);
+        Assert.Null(problem);
+        Assert.True(applied!.Applied);
+        Assert.Equal(migration.Id, applied.Migration!.Id);
+        Assert.True(RepositoryBaselines.Matches(estate, baseline));
+        Assert.False(RepositoryBaselines.Matches(estate, baseline with { Head = later }));
     }
 
     [Fact]

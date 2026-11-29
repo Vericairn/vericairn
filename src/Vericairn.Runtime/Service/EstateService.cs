@@ -2278,11 +2278,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
                 // The migration names the restore point, so it is kept from here, whatever stops the run before the manifest moves.
                 restoreKept = true;
+                foreach (RepositoryObservation baseline in exposureBaselines)
+                    RepositoryBaselines.Remember(session.Manifest.Estate, baseline);
                 if (instructionRequestNeeded && !written.Any(record => proposed.Any(proposal => proposal.Envelope.Id == record.Id
                     && proposal.Envelope.Type == "operator-request")))
                     return (null, new Problem("reconcile-required", "The migration was recorded but its instruction-file review request was not. Reconcile the interrupted batch and retry the upgrade.", []));
-                foreach (RepositoryObservation baseline in exposureBaselines)
-                    RepositoryBaselines.Remember(session.Manifest.Estate, baseline);
                 UpgradeStage?.Invoke("recorded");
                 try
                 {
