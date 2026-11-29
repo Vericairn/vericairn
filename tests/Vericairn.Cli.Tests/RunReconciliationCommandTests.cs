@@ -90,8 +90,9 @@ public sealed class RunReconciliationCommandTests
                 + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run. "
                 + "For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
                 + "to sign with that same locally enrolled presence device. "
-                + "The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. "
-                + "On Linux and Windows, devices create cannot create a presence device. Batch and individual reconciliation there wait for that pairing. "
+                + "The SDK also accepts a verified Android presence signature for either form of reconciliation when no open unconfined run lists the device. "
+                + "Reconciliation in the Remote app is planned under REMOTE-13. "
+                + "On Linux and Windows, devices create cannot create a presence device. "
                 + "Reading runs stay open until reconciled.", result.Err.TrimEnd());
             Assert.Empty(((ReconciliationApi)api).Requests);
         }

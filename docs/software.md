@@ -1189,19 +1189,23 @@ that pin or trustworthy write order treat the two records as possibly overlappin
 
 From a paired CLI connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as
 the paired principal. A CLI connection's device has declared presence and cannot sign a reconciliation batch.
-On the runtime's Mac with the Secure Enclave helper, run `vericairn run reconcile --settled` with an admitted device that verifies presence,
-created there without pairing using `vericairn devices create` after the runs started and unlisted by every open unconfined run.
-For the SDK, authenticate as a paired request device for the same person and sign with that locally enrolled
-presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. Phone reconciliation is planned for
-REMOTE-13. It requires a paired phone with verified presence that no open unconfined run lists. On Linux and Windows,
-`vericairn devices create` cannot create a presence device. Batch and individual reconciliation there wait for
-REMOTE-13. Reading runs stay open until a batch is signed or the runs are reconciled individually.
+On the runtime's Mac with the Secure Enclave helper, run `vericairn run reconcile --settled` with an admitted
+device that verifies presence. Create it there without pairing using `vericairn devices create` after the
+runs started. It must be unlisted by every open unconfined run. For the SDK, authenticate as a paired request
+device for the same person and sign with that locally enrolled presence device through
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. On Linux and Windows, `vericairn devices create`
+cannot create a presence device. Reading runs stay open until a batch is signed or the runs are reconciled
+individually.
 
 To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
 Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
 paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an
 admitted presence device created on the runtime's Mac with the Secure Enclave helper after the runs started.
 Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
+
+The runtime accepts verified Android presence signatures through the SDK for instruction-file reviews and
+for batch and individual run reconciliation. Remote in 0.9.5 offers neither instruction-file review nor
+reconciliation. Phone support for both is **planned in REMOTE-13**.
 
 The three-platform run for RUN-06 scope line 7 remains with the merge queue.
 

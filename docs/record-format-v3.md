@@ -696,10 +696,11 @@ or write stamps. Exact prior-closure pins let later intents or reconciliations c
 An unresolved device listing can overlap a closure. An unreconciled legacy run without an exposure record
 has unknown device reach and can affect any signing device.
 
-A verified Android signature on an instruction-file review can count with the pairing evidence in the
-device and its signed admission. For run reconciliation, phone pairing that can supply the required
-presence is **planned in REMOTE-13**. Declared phone presence is insufficient. Run admission checks the
-instruction review's clean local origin, the prepared bytes and the reviewed commit's ancestry.
+The runtime accepts verified Android presence signatures on instruction-file reviews and run
+reconciliations through the SDK. Verification relies on the pairing evidence in the device and its
+signed admission. Declared phone presence is insufficient. Remote in 0.9.5 offers neither operation.
+Phone support for both is **planned in REMOTE-13**. Run admission checks the instruction review's
+clean local origin, the prepared bytes and the reviewed commit's ancestry.
 Closing the upgrade request checks clean local origin and the current committed instruction paths and
 bytes. A later commit or branch with identical instruction content can still close it. After closure,
 readers can validate the signed outcome and the exact signed reviews without those local receipts.

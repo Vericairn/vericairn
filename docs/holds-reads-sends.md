@@ -272,9 +272,10 @@ request device for the same person, use `DeviceSignedRecords.WriteWithPresenceAs
 enrolled Mac presence device to supersede the current operation revision. Keep the exact subject and recorded
 facts, and explain how you verified exit in `reconciliation`. This is the reviewed individual signing route.
 
-Batch and individual reconciliation from Linux, Windows or an Android phone await verified-presence pairing,
-**planned in REMOTE-13**. The Android signing path for an instruction-file review is described separately
-below.
+The runtime also accepts verified Android presence signatures on batch and individual reconciliations
+through the SDK, subject to the same checks on the signer and open runs. Remote in 0.9.5 offers neither
+reconciliation nor instruction-file review. Phone support for both is **planned in REMOTE-13**.
+On Linux and Windows, `devices create` cannot create a verified-presence device.
 
 ### Establish one baseline
 
@@ -319,8 +320,7 @@ After the baseline, render a range with `vericairn --json sources render-review 
 --head <head-commit>`. Inspect each commit's patch, including material added and removed within the range. Use the
 same passing-review procedure with the returned `range` and `renderedHash`. Sign through the runtime that
 will use the review, with a verified-presence Mac device after checking that no unconfined reading run remains
-open on that machine. The Android instruction-review signing path has different support. Phone rendering of
-commit ranges is **planned**.
+open on that machine. Phone rendering of commit ranges is **planned**.
 
 The range covers commits reachable from the head outside the base's ancestry. Commits arriving through
 unreviewed pushes, merges, sessions or other agent runs remain reads until covered. The worker can give
@@ -344,11 +344,10 @@ an operator nor an author of any revision of the resource. A review with `indepe
 range. On the Mac, use the same `records new review` command as for a range with a body containing `files`.
 A new resource revision, instruction path or changed bytes requires a review that covers it.
 
-A verified Android phone can sign the review on its own presence key. Inspect the same rendering and have a
-paired client show the prepared review and its exact pins, then sign and submit with
-`DeviceSignedRecords.WriteWithPresenceAsync`. The runtime verifies the phone's Android key attestation
-and records the review's origin when it accepts the record. A review recorded this way can settle the upgrade
-request. A Mac can sign through the runtime from a verified-presence device clear of open exposure.
+The runtime accepts a verified Android presence signature on an instruction-file review submitted through
+the SDK. It checks the signature and records the review's origin when it accepts the record. Remote in
+0.9.5 offers no instruction-file review or run reconciliation. Phone support for both is
+**planned in REMOTE-13**.
 
 The reviewed commit must be in the workspace branch's verified ancestry. Admission refuses when it cannot
 audit that ancestry. The inventory requires regular Git blobs. It refuses instruction links, directory links

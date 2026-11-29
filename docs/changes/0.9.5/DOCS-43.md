@@ -40,9 +40,9 @@
 > previews the same evidence for the paired principal. A declared-presence CLI connection can preview.
 > Signing the batch requires verified presence.
 >
-> Until REMOTE-13 qualifies a verified Android pairing for this procedure, batch signing uses the
-> runtime's Mac with the Secure Enclave helper. Create a device there without pairing after the runs
-> started and have it admitted. The signing device must be unlisted by every open unconfined run.
+> Use the runtime's Mac with the Secure Enclave helper to sign the batch in 0.9.5. Create a device
+> there without pairing after the runs started and have it admitted. The signing device must be
+> unlisted by every open unconfined run.
 >
 > ```sh
 > vericairn devices create --principal <person> --name "Run reconciliation" --custody secure-enclave --presence
@@ -64,8 +64,9 @@
 > you confirmed it in `reconciliation`. Keep the original operation subject and facts, supersede the
 > current revision, and use `DeviceSignedRecords.WriteWithPresenceAsync` through that same paired
 > request and local presence arrangement. Linux and Windows cannot create a verified presence device
-> with `devices create`. Batch and individual signing on those platforms await the verified Android
-> pairing in REMOTE-13.
+> with `devices create`. The runtime accepts verified Android presence signatures through the SDK
+> for batch and individual reconciliation. Remote in 0.9.5 offers neither reconciliation nor
+> instruction-file review. Phone support for both is **planned in REMOTE-13**.
 >
 > **Review committed instruction files.** Preview a format-2 upgrade with the target binary and
 > `vericairn estate upgrade --to 0.9.5 --check`, then apply it as the operator. For each repository,
@@ -76,10 +77,9 @@
 > `files` pins. Use `operator`, `self` for an operator who authored any revision of the resource, or
 > `independent-person` for a person who is neither an operator nor an author of any revision. A
 > `files` review can be written on the Mac as above, with an admitted presence key after clearing open
-> exposure. A verified Android phone can sign an instruction-file review through a paired client using
-> `DeviceSignedRecords.WriteWithPresenceAsync`. Show the exact prepared review and pins before the
-> phone's presence prompt and submit through the runtime that will judge the review. A declared key
-> supplies no verified presence. Phone rendering of commit ranges and general stop approvals is
+> exposure. The runtime also accepts a verified Android presence signature through the SDK. Remote
+> in 0.9.5 offers neither instruction-file review nor run reconciliation. Phone support for both
+> is **planned in REMOTE-13**. Phone rendering of commit ranges and general stop approvals is
 > **planned**.
 >
 > The worker checks `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and

@@ -448,9 +448,10 @@ against the resolved build and the independently reviewed journeys.
   commit. Check that the instruction inventory's close follows the approved paths and bytes across unrelated
   commits, and that a changed inventory requires a verified-presence revision.
 - Check that ordinary settlement leaves an unconfined reading interval open. Check the liveness-based batch
-  and the separate individual signing path. In 0.9.5, a verified Android phone can sign an instruction-file review through
-  a signed client. Phone reconciliation is planned for REMOTE-13. The shipped reconciliation signing paths
-  use a locally enrolled presence device on the runtime's Mac with the Secure Enclave helper.
+  and the separate individual signing path. Check that the runtime accepts verified Android presence
+  signatures through the SDK for both reconciliation and instruction-file reviews. Remote in 0.9.5
+  offers neither. Phone support for both is **planned in REMOTE-13**. The shipped reconciliation
+  procedure uses a locally enrolled presence device on the runtime's Mac with the Secure Enclave helper.
 - Label launcher confinement diagnostic in 0.9.5 and RUN-10's redesign planned. Label the generalized
   outward-effect stop and rendered individual-record cuts planned under GOAL-15, and read-only triage
   tokens planned in 0.9.6 under ID-18.

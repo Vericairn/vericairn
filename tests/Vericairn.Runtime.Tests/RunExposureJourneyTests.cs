@@ -500,7 +500,8 @@ public sealed class RunExposureJourneyTests
             Assert.Equal("Reconcile from the person's admitted device that verifies presence and is unlisted by every open unconfined run. "
                 + "The local command and SDK signing with a locally created presence device require a Mac with the Secure Enclave helper. "
                 + "On Linux and Windows, devices create cannot create a presence device. "
-                + "Batch and individual reconciliation there require REMOTE-13 to pair a verified Android phone. Nothing was written.", refused.Message);
+                + "The SDK also accepts a verified Android presence signature for either form of reconciliation. "
+                + "Reconciliation in the Remote app is planned under REMOTE-13. Nothing was written.", refused.Message);
         }
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
     }
