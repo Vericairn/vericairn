@@ -180,8 +180,11 @@ public class LocalNetworkConformanceTests
         await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync();
         RuntimeConnection connection = harness.Pair(harness.Estate.BuilderId, "Build laptop");
         using VericairnClient client = harness.Connections.Connect(connection);
+        Assert.Null(client.ConnectionPath);
         Assert.Equal("local-network", client.Transport);
         Assert.Equal(harness.Estate.Estate.Id, client.Health().Estate);
+        Assert.Equal("local-network", client.Transport);
+        Assert.Equal(ConnectionPaths.Direct, client.ConnectionPath);
         Assert.Equal(CanonicalJson.SerializePretty(harness.Socket.Status().Json), CanonicalJson.SerializePretty(client.Status().Json));
 
         // It writes as its own principal, whose authority the runtime evaluates as for any request...
@@ -237,15 +240,16 @@ public class LocalNetworkConformanceTests
             Assert.Contains("pairs first", body, StringComparison.Ordinal);
         }
 
-        // Through the SDK it is refused while the connection is set up, before any request of its own.
+        // A never-paired device gets a bare 401 during setup. The SDK reports unavailable because a relay could forge that refusal.
         var pretend = new RuntimeConnection(Ulid.NewUlid().Value, harness.Address, harness.Estate.Estate.Id, null, harness.Host.IdentityPublicKey!, id, Base64Url.EncodeToString(spki), harness.Estate.BuilderId, null, ["local-network"], "2026-10-15T00:00:00Z");
         using (VericairnClient client = VericairnClient.LocalNetwork(pretend, strangerSigner))
         {
-            HttpRequestException refused = Assert.Throws<HttpRequestException>(() => client.Health());
-            Assert.Equal(ConnectionStates.Denied, Refusal(refused).State);
-            ClientRefusedException asynchronous = await Assert.ThrowsAsync<ClientRefusedException>(() => client.NewRecordAsync(null!, TestContext.Current.CancellationToken));
+            RuntimeConnectionException unavailable = Refusal(Assert.Throws<HttpRequestException>(() => client.Health()));
+            Assert.Equal(ConnectionStates.Unavailable, unavailable.State);
+            Assert.Contains("without proving its identity", unavailable.Message, StringComparison.Ordinal);
+            ClientUnavailableException asynchronous = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.NewRecordAsync(null!, TestContext.Current.CancellationToken));
             Assert.False(asynchronous.OutcomeUnknown);
-            Assert.Equal("refused", ClientFailure.FromException(asynchronous)!.Code);
+            Assert.Equal("unavailable", ClientFailure.FromException(asynchronous)!.Code);
         }
 
         // A paired device's certificate makes no other key's requests acceptable, nor does its key make another certificate acceptable.
@@ -420,16 +424,17 @@ public class LocalNetworkConformanceTests
             RuntimeConnectionException refused = Refusal(Assert.Throws<HttpRequestException>(() => misled.Health()));
             Assert.Equal(ConnectionStates.Unavailable, refused.State);
             Assert.Contains("did not prove the runtime identity", refused.Message, StringComparison.Ordinal);
-            ClientRefusedException asynchronous = await Assert.ThrowsAsync<ClientRefusedException>(() => misled.NewRecordAsync(null!, TestContext.Current.CancellationToken));
-            Assert.Equal("refused", ClientFailure.FromException(asynchronous)!.Code);
+            ClientUnavailableException asynchronous = await Assert.ThrowsAsync<ClientUnavailableException>(() => misled.NewRecordAsync(null!, TestContext.Current.CancellationToken));
+            Assert.Equal("unavailable", ClientFailure.FromException(asynchronous)!.Code);
             Assert.False(asynchronous.OutcomeUnknown);
-            Assert.Equal(refused.Message, asynchronous.Message);
+            Assert.Equal(refused.Message, Refusal(asynchronous).Message);
         }
 
         ConnectionStatus check = harness.Connections.Probe(redirected, TestTiming.HangTimeout);
         Assert.Equal(ConnectionStates.Unavailable, check.State);
         ConnectionStatus asynchronousCheck = await harness.Connections.ProbeAsync(redirected, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(ConnectionStates.Denied, asynchronousCheck.State);
+        Assert.Equal(check.State, asynchronousCheck.State);
+        Assert.Equal(check.Message, asynchronousCheck.Message);
         await impostor.DisposeAsync();
         Assert.All(impostor.Requests, r => Assert.StartsWith("GET /v1/runtime/identity?nonce=", r, StringComparison.Ordinal));
         Assert.NotEmpty(impostor.Requests);

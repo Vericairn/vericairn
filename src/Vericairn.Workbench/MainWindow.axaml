@@ -16,7 +16,7 @@
         <MenuItem Name="CommunicationMenu" Header="_Communication settings" Click="OnOpenCommunication" />
         <MenuItem Header="Record my _observation of the estate" Click="OnObserveEstate" />
       </MenuItem>
-      <MenuItem Header="_Runtime" Name="RuntimeMenu">
+      <MenuItem Header="_Runtime" Name="RuntimeMenu" IsEnabled="{Binding CanManageRuntime}">
         <MenuItem Header="_Start the daemon" Click="OnStartRuntime" />
         <MenuItem Header="S_top the daemon" Click="OnStopRuntime" />
         <MenuItem Header="Show the _install plan" Click="OnInstallPlan" />
@@ -114,7 +114,7 @@
       <GridSplitter Name="LeftSplitter" Grid.Column="1" Grid.Row="0" Grid.RowSpan="3" Width="4" IsVisible="{Binding LeftVisible}" />
 
       <Grid Grid.Column="2" Grid.Row="0" RowDefinitions="Auto,*">
-        <StackPanel Name="FirstRun" Grid.Row="0" Margin="16" Spacing="8" IsVisible="{Binding !HasEstate}" AutomationProperties.Name="Open an estate">
+        <StackPanel Name="FirstRun" Grid.Row="0" Margin="16" Spacing="8" IsVisible="{Binding ShowEstatePicker}" AutomationProperties.Name="Open an estate">
           <!-- The identity: the cairn mark drawn as geometry (brand/cairn-mark.svg at half scale) and the wordmark in the title face. -->
           <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,8">
             <Canvas Width="32" Height="32" AutomationProperties.Name="Vericairn mark">
@@ -126,10 +126,20 @@
             <TextBlock Text="Vericairn" FontFamily="{DynamicResource BrandTitleFont}" FontWeight="SemiBold" FontSize="26" VerticalAlignment="Center" />
           </StackPanel>
           <TextBlock Text="Open an estate" FontSize="20" FontWeight="SemiBold" FontFamily="{DynamicResource BrandHeadingFont}" />
-          <TextBlock TextWrapping="Wrap" Text="Create locally, adopt existing work, or connect to an authorized estate. In this release Workbench opens an existing estate's root; creation and adoption follow with the work screens. Records stay in that directory and nothing leaves this machine unless a provider you connect sends it." />
+          <TextBlock TextWrapping="Wrap" Text="Open an estate by its root directory or choose a connection already paired on this machine." />
           <StackPanel Orientation="Horizontal" Spacing="8">
             <TextBox Name="EstatePathBox" Width="520" MinHeight="32" PlaceholderText="Path of the estate root (the directory with estate/manifest.json)" Text="{Binding EstatePath}" AutomationProperties.Name="Estate root" />
             <Button Name="OpenButton" Content="Open" MinHeight="32" MinWidth="80" Click="OnOpenEstate" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ComboBox x:Name="PairedEstatesBox" ItemsSource="{Binding PairedEstates}" PlaceholderText="Paired connection" MinWidth="300" AutomationProperties.Name="Paired connections">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="local:PairedEstateTarget">
+                  <TextBlock Text="{Binding Name}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Content="Connect" Click="OnOpenPairedEstate" AutomationProperties.Name="Open paired connection" />
           </StackPanel>
           <TextBlock Text="Recent" FontWeight="SemiBold" Margin="0,8,0,0" />
           <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
@@ -549,14 +559,14 @@
                     <TextBlock Text="{Binding Where}" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Health}" TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
                     <TextBlock Text="{Binding Acting}" Opacity="0.8" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanManage}">
                       <Button Content="Start the daemon" MinHeight="28" Click="OnStartRuntime" />
                       <Button Content="Stop the daemon" MinHeight="28" Click="OnStopRuntime" />
                       <Button Content="Show the install plan" MinHeight="28" Click="OnInstallPlan" />
                       <Button Content="Install (after the plan)" MinHeight="28" IsEnabled="{Binding PlanShown}" Click="OnInstallRuntime" />
                       <Button Content="Uninstall (after the plan)" MinHeight="28" IsEnabled="{Binding PlanShown}" Click="OnUninstallRuntime" />
                     </StackPanel>
-                    <TextBlock Text="The plan is shown before anything is installed or removed; the command line beside Workbench does both." TextWrapping="Wrap" Opacity="0.8" />
+                    <TextBlock IsVisible="{Binding CanManage}" Text="The plan is shown before anything is installed or removed; the command line beside Workbench does both." TextWrapping="Wrap" Opacity="0.8" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Plan}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Output}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                   </StackPanel>
