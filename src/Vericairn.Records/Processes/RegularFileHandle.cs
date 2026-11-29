@@ -27,7 +27,9 @@ internal static partial class RegularFileHandle
         bool windows = OperatingSystem.IsWindows();
         var current = new OpenedDirectory(filesystem,
             windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem),
-            windowsRelativeEntries: windowsRelativeEntries);
+            windowsRelativeEntries: windowsRelativeEntries,
+            // Anchored workspace reads retain the sharing of the previous path-based reads.
+            windowsRelativeFileShare: FileShare.ReadWrite | FileShare.Delete);
         try
         {
             // The caller has already resolved its boundary. Reject a replacement anywhere along its ancestry.
@@ -91,7 +93,7 @@ internal static partial class RegularFileHandle
     }
 
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
-        bool windowsRelativeEntries = false) : IDisposable
+        bool windowsRelativeEntries = false, FileShare windowsRelativeFileShare = FileShare.Read) : IDisposable
     {
         private int Descriptor => handle.DangerousGetHandle().ToInt32();
 
@@ -128,7 +130,7 @@ internal static partial class RegularFileHandle
             SafeFileHandle directory = !OperatingSystem.IsWindows() ? OpenUnix(Descriptor, leaf, directory: true, child)
                 : windowsRelativeEntries ? OpenWindowsRelativeDirectory(leaf, child)
                 : OpenWindows(child, directory: true);
-            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeEntries);
+            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeEntries, windowsRelativeFileShare);
         }
 
         internal SafeFileHandle OpenFile(string leaf, Entry before, out int mode, bool singleLink = true)
@@ -137,7 +139,7 @@ internal static partial class RegularFileHandle
             string full = Path.Combine(path, leaf);
             if (!OperatingSystem.IsWindows()) return OpenUnixFile(Descriptor, leaf, full, singleLink, out mode);
             mode = RegularMode;
-            if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink);
+            if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink, windowsRelativeFileShare);
             return OpenWindows(full, directory: false, singleLink: singleLink);
         }
 
