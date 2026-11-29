@@ -71,7 +71,7 @@ public sealed class OperatorActApiTests
     }
 
     [Fact]
-    public async Task TheLocalNetworkLedgerKeepsARefusedActAsFailedAndNamesTheLastRecordOfOneThatSigned()
+    public async Task TheLocalNetworkLedgerKeepsRefusedActsAndAnswersAsFailed()
     {
         using var f = new OperatorCloseFixture();
         f.Add("STEP-1");
@@ -99,18 +99,20 @@ public sealed class OperatorActApiTests
 
         OperatorActRequest act = new(f.Estate.OperatorId, [close.Choose()]);
         OperatorActResponse acted = Assert.IsType<OperatorActResponse>(Assert.IsAssignableFrom<IValueHttpResult>(await Send("/v1/operator/act", act, () => f.Api.OperatorAct(act))).Value);
-        Assert.True(acted.Ok, acted.Problem?.Message);
+        Assert.Equal("presence-required", acted.Problem?.Code);
+        Assert.Empty(acted.Written);
         LocalNetworkWrite kept = LocalNetworkLedger.Read(f.Estate.Root)[^1];
-        Assert.Equal(("written", acted.Written[^1].Record.Id, acted.Written[^1].Record.Hash), (kept.State, kept.Record, kept.Hash));
+        Assert.Equal(("POST /v1/operator/act", "failed", (string?)null), (kept.Operation, kept.State, kept.Record));
 
         OperatorAnswerRequest staleAnswer = new(f.Estate.OperatorId, [new(new(first.Id, "sha256:" + new string('0', 64)), OperatorAnswers.RecommendationHash(first)!)]);
         await Send("/v1/operator/answers", staleAnswer, () => f.Api.OperatorAnswer(staleAnswer));
         Assert.Equal("failed", LocalNetworkLedger.Read(f.Estate.Root)[^1].State);
         OperatorAnswerRequest answer = new(f.Estate.OperatorId, [.. f.Api.OperatorAnswerCandidates(f.Estate.OperatorId).Items.Select(i => i.ToSelection())], All: true);
         OperatorAnswerResponse answered = Assert.IsType<OperatorAnswerResponse>(Assert.IsAssignableFrom<IValueHttpResult>(await Send("/v1/operator/answers", answer, () => f.Api.OperatorAnswer(answer))).Value);
-        Assert.True(answered.Ok, answered.Problem?.Message);
+        Assert.Equal("presence-required", answered.Problem?.Code);
+        Assert.Empty(answered.Written);
         kept = LocalNetworkLedger.Read(f.Estate.Root)[^1];
-        Assert.Equal(("POST /v1/operator/answers", "written", answered.Written[^1].Id), (kept.Operation, kept.State, kept.Record));
+        Assert.Equal(("POST /v1/operator/answers", "failed", (string?)null), (kept.Operation, kept.State, kept.Record));
     }
 
     [Fact]

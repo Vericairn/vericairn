@@ -9,6 +9,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
@@ -201,7 +202,8 @@ public sealed partial class EstateService
             key = taken.Key;
             IReadOnlyList<string>? permitted = null;
             Problem? pathsProblem = null;
-            if (taken.Step is { } routedStep && route.State is not ("rule" or "request" or "attention"))
+            FlowStep? routedStep = taken.Step?.Step ?? taken.Standing?.Step;
+            if (routedStep is not null && route.State is not ("rule" or "request" or "attention"))
                 pathsProblem = StepPathProblem(model, current, taken, routedStep, out permitted);
 
             bool carriesBasis = request.Check || request.Basis is not null;

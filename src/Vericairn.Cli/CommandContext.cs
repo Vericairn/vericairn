@@ -295,6 +295,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             return ReportFindings(new FindingsResponse("rejected", problem.Findings.Count(f => f.Severity == "error"), problem.Findings.Count(f => f.Severity == "warning"), problem.Findings), json);
         }
 
+        if (json && problem.Code == "presence-required")
+            Output.WriteLine(JsonSerializer.Serialize(new { ok = false, problem }, ProtocolJson.Options));
+
         return runtimeProblem ? Runtime(problem.Message) : Fail(problem.Message);
 
         int Runtime(string message)

@@ -27,12 +27,45 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Run07DocumentsTheDiagnosticAndItsFixtureLimits()
+    {
+        string root = RepositoryRoot();
+        if (Frozen(root).Contains("0.9.5")) return;
+        string fragment = File.ReadAllText(Path.Combine(root, "docs", "changes", "0.9.5", "RUN-07.md"));
+        Assert.Contains("OPS-25 cannot produce a confined result for either shipped launcher on macOS or Linux in 0.9.5", fragment, StringComparison.Ordinal);
+        Assert.Contains("`edit`, narrower Codex tool sets and retrieval stay refused there", fragment, StringComparison.Ordinal);
+        Assert.Contains("alongside the harness temporary directory", fragment, StringComparison.Ordinal);
+        Assert.Contains("run folder under the Vericairn home", fragment, StringComparison.Ordinal);
+        Assert.Contains("disposable keychain, separate from the login keychain", fragment, StringComparison.Ordinal);
+        Assert.Contains("single loopback listener", fragment, StringComparison.Ordinal);
+        Assert.Contains("A deny-list sandbox covering those folders, or a proxy sandbox allowing only listed domains", fragment, StringComparison.Ordinal);
+        Assert.Contains("trusts the exact harness binary to relay the probe's output faithfully", fragment, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheLayoutGuideNamesEveryHeldGuideAndTheCompatibilityNotes()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "changes", "README.md"));
         foreach (string held in HeldGuides) Assert.Contains($"`{held}`", guide, StringComparison.Ordinal);
         Assert.Contains("`docs/api-compatibility-<version>.md`", guide, StringComparison.Ordinal);
         Assert.Contains("`docs/changes/<version>/<KEY>.md`", guide, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("docs/software.md", "To reconcile a run outside the batch")]
+    [InlineData("docs/changes/0.9.5/RUN-06.md", "To reconcile a run individually")]
+    public void IndividualReconciliationGuidanceNamesThePairedRequestAndLocalPresenceDevice(string path, string start)
+    {
+        string file = Path.Combine(RepositoryRoot(), path);
+        if (path.StartsWith("docs/changes/", StringComparison.Ordinal) && !File.Exists(file)) return;
+        string text = File.ReadAllText(file).ReplaceLineEndings("\n");
+        string paragraph = Assert.Single(text.Split("\n\n"), part => part.Contains(start, StringComparison.Ordinal));
+
+        Assert.Contains("`DeviceSignedRecords.WriteWithPresenceAsync`", paragraph, StringComparison.Ordinal);
+        Assert.Contains("paired request device for the same person", paragraph, StringComparison.Ordinal);
+        Assert.Contains("after the runs started", paragraph, StringComparison.Ordinal);
+        Assert.DoesNotContain("records new operation", paragraph, StringComparison.Ordinal);
+        Assert.DoesNotContain("eligible paired presence device", paragraph, StringComparison.OrdinalIgnoreCase);
     }
 
     // Two fixes can hand distinct valid fragments to the owner of the same compatibility notes.

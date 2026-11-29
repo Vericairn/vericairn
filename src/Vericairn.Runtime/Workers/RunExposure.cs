@@ -28,7 +28,14 @@ internal sealed class RunExposure
 
     public string? InstructionReviewUnavailable { get; set; }
 
-    internal const string LegacyInstructionReviewRemedy = "Preview with vericairn run reconcile --settled --check, then reconcile the settled runs with vericairn run reconcile --settled using an admitted presence-required device. After reconciliation, record a new review of the named bytes.";
+    internal const string InstructionReviewReconciliationRemedy = "Preview with vericairn run reconcile --settled --check and wait until the recorded processes are gone. "
+        + "On the runtime's Mac with the Secure Enclave helper, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+        + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run. "
+        + "For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
+        + "to sign with that same locally enrolled presence device. "
+        + "The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. "
+        + "On Linux and Windows, devices create cannot create a presence device. Batch and individual reconciliation there wait for that pairing. "
+        + "After reconciliation, record a new review of the named bytes.";
 
     internal string? InstructionReviewOriginProblem { get; set; }
 
@@ -62,7 +69,10 @@ internal sealed class RunExposure
         if (instructionInventoryProblem is not null)
             reason += "Run admission needs a complete repository instruction inventory. " + instructionInventoryProblem + " ";
         if (instructionsUnreviewed)
-            reason += (InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run. Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " " + InstructionReviewOriginProblem;
+        {
+            reason += InstructionReviewUnavailable ?? "Run admission requires a person's passing review of every repository instruction file at its exact hash. Inspect the repository and review the named bytes before starting the run.";
+            reason += " " + (InstructionReviewOriginProblem ?? "Record the review with the person's admitted presence-required device from a session with no outside-derived exposure.") + " ";
+        }
         string message = reason + (includeFacts ? DescribeFacts() : "") + (combined ? " " + Remedies : "");
         return new Problem(code, includeFacts ? message : message.Trim(), includeFacts ? Findings(code) : []);
     }

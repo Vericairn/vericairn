@@ -32,9 +32,9 @@ internal static class RunProcesses
         }
     }
 
-    // The worker's state belongs to this machine. An operation's author can report an exit but cannot supply this
-    // machine's process identity. A recorded boundary exit also lets us distinguish a later, unrelated Unix group
-    // which reused the leader's identifier. Without that observation the original group must be absent now.
+    // An operation can report an exit. The process identity comes from this machine's state file, which a
+    // same-user unconfined agent can alter. A recorded boundary exit lets us distinguish a later, unrelated Unix
+    // group which reused the leader's identifier. Without that observation the original group must be absent now.
     internal static bool ObservedGone(RunDirectory directory, AgentRuns.Run run)
     {
         try

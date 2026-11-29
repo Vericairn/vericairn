@@ -63,7 +63,7 @@ public sealed partial class EstateService
             StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, preview: true, previewOffset: offset);
             string state = step.Route.State;
             Problem? pathProblem = state == "agent" && step.Step is { } instance
-                ? StepPathProblem(model, goal, step, instance, out _) : null;
+                ? StepPathProblem(model, goal, step, instance.Step, out _) : null;
             Problem? problem = pathProblem ?? inspection.Problem;
             JsonObject? exposure = inspection.Exposure is { } inspected ? JsonNode.Parse(inspected.GetRawText())!.AsObject() : null;
             if (pathProblem is not null && exposure is not null) exposure["verdict"] = pathProblem.Code;

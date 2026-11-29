@@ -6,7 +6,10 @@ using System.Text.Json;
 using Vericairn.Cli;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
@@ -57,21 +60,59 @@ public sealed class RunReconciliationCommandTests
         Assert.Empty(((ReconciliationApi)api).Requests);
     }
 
-    [Fact]
-    public void PreparingForAPairedDeviceSendsEveryPreviewPinAndOutputsTheUnsignedPlan()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADeclaredCliConnectionCannotSignABatch(bool hasPresenceDevice)
     {
+        string scratch = CliHarness.TempDirectory("reconcile-connection");
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            string id = Ulid.NewUlid().Value;
+            string person = Ulid.NewUlid().Value;
+            var connection = new RuntimeConnection(id, "localhost:1", Ulid.NewUlid().Value, null, "fixture-runtime",
+                "fixture-device", "fixture-public-key", person, null, [], RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
+            {
+                PresenceDevice = hasPresenceDevice ? "fixture-presence-device" : null,
+            };
+            string directory = Path.Combine(VericairnHome.Path(), "connections");
+            Directory.CreateDirectory(directory);
+            CliHarness.WriteJson(directory, id + ".json", JsonSerializer.Serialize(connection, ProtocolJson.Options));
+            IEstateApi api = Api(new(person, []));
+
+            CliHarness.Outcome result = CliHarness.RunWithApi(api, null,
+                "--estate", scratch, "run", "reconcile", "--settled", "--connection", id);
+
+            Assert.Equal(2, result.Code);
+            Assert.Equal("error: A CLI connection's device has declared presence and cannot sign a reconciliation batch. "
+                + "On a Mac running the runtime with the Secure Enclave helper, use vericairn run reconcile --settled with an admitted device that verifies presence, "
+                + "created there without pairing using devices create after the runs started and unlisted by every open unconfined run. "
+                + "For the SDK, authenticate as a paired request device for the same person and use DeviceSignedRecords.ReconcileRunsWithPresenceAsync "
+                + "to sign with that same locally enrolled presence device. "
+                + "The Android phone can sign once REMOTE-13 pairs it with verified presence, if no open unconfined run lists it. "
+                + "On Linux and Windows, devices create cannot create a presence device. Batch and individual reconciliation there wait for that pairing. "
+                + "Reading runs stay open until reconciled.", result.Err.TrimEnd());
+            Assert.Empty(((ReconciliationApi)api).Requests);
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    [Fact]
+    public void LocalReconciliationSendsEveryPreviewPinAndReportsTheWrittenRecord()
+    {
+        using var estate = new TestEstate(3);
         string[] pins = ["first-settlement", "second-settlement"];
-        var preview = new RunReconcileResponse("paired-person", [.. pins.Select(pin => new RunReconcileItem(pin, "observed-success", pin, null, null))]);
-        RecordPrepared plan = new("plan", "record", "prepared-at", "draft-hash", "expires-at", JsonSerializer.SerializeToElement(new { kind = "run-reconciliation" }));
+        var preview = new RunReconcileResponse(estate.OperatorId, [.. pins.Select(pin => new RunReconcileItem(pin, "observed-success", pin, null, null))]);
+        RecordWritten written = new("fixture-path", "fixture-record", "fixture-hash");
         IEstateApi api = Api(preview);
         var fixedApi = (ReconciliationApi)api;
-        fixedApi.Prepared = preview with { Prepared = plan };
-        using var output = new StringWriter();
-        using var error = new StringWriter();
+        fixedApi.Settled = preview with { Written = written };
 
-        int status = RunCommand.Reconcile(new CommandContext(output, error), api, null, "paired-presence-device", check: false, json: true);
+        CliHarness.Outcome result = CliHarness.RunWithApi(api, null,
+            "--estate", estate.Root, "run", "reconcile", "--settled", "--json");
 
-        Assert.Equal(0, status);
+        Assert.Equal(0, result.Code);
         Assert.Collection(fixedApi.Requests,
             request =>
             {
@@ -83,11 +124,10 @@ public sealed class RunReconciliationCommandTests
             {
                 Assert.Equal(preview.By, request.By);
                 Assert.Equal(pins, request.Settlements);
-                Assert.Equal("paired-presence-device", request.PresenceDevice);
+                Assert.Null(request.PresenceDevice);
             });
-        using JsonDocument result = JsonDocument.Parse(output.ToString());
-        Assert.Equal(plan.Plan, result.RootElement.GetProperty("prepared").GetProperty("plan").GetString());
-        Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("written").ValueKind);
+        Assert.Equal(written.Id, result.Json.GetProperty("written").GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, result.Json.GetProperty("prepared").ValueKind);
     }
 
     private static IEstateApi Api(RunReconcileResponse response)
@@ -100,7 +140,7 @@ public sealed class RunReconciliationCommandTests
     public class ReconciliationApi : DispatchProxy
     {
         internal RunReconcileResponse Response { get; set; } = null!;
-        internal RunReconcileResponse? Prepared { get; set; }
+        internal RunReconcileResponse? Settled { get; set; }
         internal List<RunReconcileRequest> Requests { get; } = [];
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
@@ -110,7 +150,7 @@ public sealed class RunReconciliationCommandTests
             RunReconcileRequest request = Assert.IsType<RunReconcileRequest>(args![0]);
             Requests.Add(request);
             RunReconcileResponse result = request.Settlements is null ? Response
-                : Prepared ?? throw new InvalidOperationException("An unexpected preparation was sent.");
+                : Settled ?? throw new InvalidOperationException("An unexpected reconciliation was sent.");
             return targetMethod.Name == nameof(IEstateApi.RunReconcileAsync) ? Task.FromResult(result) : result;
         }
     }

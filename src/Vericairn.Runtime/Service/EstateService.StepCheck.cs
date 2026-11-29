@@ -8,6 +8,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
@@ -294,18 +295,20 @@ public sealed partial class EstateService
         }
     }
 
-    private static Problem? StepPathProblem(EstateModel model, RecordEnvelope goal, Taken step, FlowPosition.StepInstance instance,
+    private static Problem? StepPathProblem(EstateModel model, RecordEnvelope goal, Taken step, FlowStep routedStep,
         out IReadOnlyList<string>? permitted)
     {
-        IReadOnlyList<string> paths = FlowPermissions.For(model, goal, step.Order, instance.Step);
+        IReadOnlyList<string> paths = FlowPermissions.For(model, goal, step.Order, routedStep);
         permitted = paths.Count > 0 ? paths : FlowPermissions.Prose(step.Order);
         if (step.Route.State != "agent") return null;
-        if (paths.Count == 0) return new Problem(FlowPermissions.Code, FlowPermissions.Message(step.Key), []);
-        if (step.Route.Assignment is not { } previous) return null;
-        if (FlowPermissions.Carried(paths, previous) is not { } carried)
-            return new Problem(FlowPermissions.Code, $"Assignment {previous.Id} of flow step {step.Key} needs a brief with permitted paths within the step's current path declarations.", []);
-        permitted = carried;
-        return null;
+        if (step.Route.Assignment is { } previous)
+        {
+            if (FlowPermissions.Carried(paths, previous) is not { } carried)
+                return new Problem(FlowPermissions.Code, FlowPermissions.HeldMessage(previous, routedStep.Key), []);
+            permitted = carried;
+            return null;
+        }
+        return paths.Count == 0 ? new Problem(FlowPermissions.Code, FlowPermissions.Message(step.Standing is null ? step.Key : routedStep.Key), []) : null;
     }
 
     private (JsonObject Body, IReadOnlyList<string> Notices, IReadOnlyList<string> Held) RoutedStepBody(

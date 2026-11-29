@@ -136,6 +136,12 @@ internal sealed class WorkspacePreparation
         if (Link(workspace.Path, reference) is string link)
             throw new ProviderRefusedException($"The workspace at '{workspace.Path}' holds a symbolic link or reparse point at '{link}' {since}, and the agent starts in a workspace without new links. Install dependencies without links (npm, for example, with --no-bin-links).");
 
+        CheckScope(provider, workspace, commit, reference, permitted, since);
+    }
+
+    /// <summary>Checks permitted changes after setup, once the prepared instruction audit has checked its links.</summary>
+    internal static void CheckScope(IWorkspaceProvider provider, PreparedWorkspace workspace, string commit, WorkspaceSnapshot reference, IReadOnlyList<string> permitted, string since)
+    {
         // The provider compares from the reference's commit, so commits made since count as changes too.
         RunScope scope = provider.CheckScope(workspace with { Commit = commit }, reference, permitted);
         if (scope.Problem is not null)

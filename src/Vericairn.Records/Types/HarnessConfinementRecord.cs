@@ -13,6 +13,7 @@ namespace Vericairn.Records.Types;
 internal static class HarnessConfinementRecord
 {
     internal const string ObservedProtocol = "worker-canaries-v1";
+    internal const string DiagnosticLimitation = "In 0.9.5 the confinement probe is a diagnostic. No shipped launcher is counted confined on macOS, Linux or Windows. RUN-10 takes up the confinement redesign.";
 
     private static readonly ImmutableArray<string> Platforms = ["linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64"];
     private static readonly ImmutableArray<string> Channels = ["reads", "writes", "sockets", "cli", "network"];
@@ -54,7 +55,7 @@ internal static class HarnessConfinementRecord
 
     private static bool Blocked(JsonElement parent, string name) => parent.TryGetProperty(name, out JsonElement outcome) && outcome.GetString() == "blocked";
 
-    internal static JsonObject Create(JsonObject identity, string platform, IReadOnlyDictionary<string, string> outcomes, JsonObject? evidence = null)
+    internal static JsonObject Create(JsonObject identity, string platform, IReadOnlyDictionary<string, string> outcomes, JsonObject? evidence = null, bool diagnostic = false)
     {
         var record = new JsonObject { ["platform"] = platform };
         foreach (string channel in Channels) record[channel] = outcomes[channel];
@@ -62,6 +63,7 @@ internal static class HarnessConfinementRecord
         foreach (string key in KeyCustodies(platform)) custody[key] = outcomes["keyCustody." + key];
         record["keyCustody"] = custody;
         if (evidence is not null) record["observedEvidence"] = evidence;
+        if (diagnostic) record["limitation"] = DiagnosticLimitation;
         record["probeDigest"] = Digest(JsonSerializer.SerializeToElement(identity), JsonSerializer.SerializeToElement(record));
         return record;
     }
@@ -85,6 +87,7 @@ internal static class HarnessConfinementRecord
                 evidence.Error("harness-qualification.confinement-observation", "protocol", "The observed outcomes disagree with the recorded confinement.");
             evidence.NoOtherKeys();
         }
+        confinement.Enum("limitation", false, [DiagnosticLimitation]);
         string? digest = confinement.Hash("probeDigest", true);
         confinement.NoOtherKeys();
         if (digest is not null && identity.Has("launcher") && identity.Has("version") && identity.Has("probes")
