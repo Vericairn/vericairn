@@ -116,6 +116,20 @@ public sealed class ClaudeOutputRedactorTests
     }
 
     [Theory]
+    [InlineData(@"%\x30\x31")]
+    [InlineData(@"%\x31\x66")]
+    [InlineData(@"&#\x31;")]
+    public void NestedEscapedControlsInWindowsPathsWithholdSetupTokenTailsByShapeAlone(string separator)
+    {
+        string setup = Token()[..108];
+        string input = $@"error: C:\Users\runneradmin\{setup[..70]}{separator}{setup[70..]}!";
+
+        Assert.True(SecretShapes.RedactOutput(input, "<secret>", out int count) == "<secret>");
+        Assert.Equal(1, count);
+        Assert.True(Redact(new SecretShapes.OutputRedactor(), [input]).SequenceEqual(["<secret>"]));
+    }
+
+    [Theory]
     [InlineData("aws-credentials")]
     [InlineData("service-account")]
     public void EscapedCredentialFilesAreWithheldInStreamJson(string kind)
