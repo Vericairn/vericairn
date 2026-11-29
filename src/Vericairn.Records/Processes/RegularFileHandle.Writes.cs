@@ -44,9 +44,7 @@ internal static partial class RegularFileHandle
                 UnixFileOpenFlags nativeFlags = UnixFileOpenFlags.Current;
                 int flags = UnixFileOpenFlags.WriteOnly | nativeFlags.Create | nativeFlags.Exclusive | nativeFlags.NoFollow
                     | nativeFlags.CloseOnExec | nativeFlags.NonBlock | nativeFlags.NoControllingTerminal;
-                int descriptor = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64
-                    ? OpenCreateAtMacArm64(Descriptor, leaf, flags, 0, 0, 0, 0, 0, (long)mode)
-                    : OpenCreateAt(Descriptor, leaf, flags, (int)mode);
+                int descriptor = UnixFileOpen.CreateAt(Descriptor, leaf, flags, mode);
                 file = new SafeFileHandle(descriptor, ownsHandle: true);
                 if (exactMode && !file.IsInvalid && fchmod(file, (int)mode) != 0)
                 {
@@ -112,15 +110,6 @@ internal static partial class RegularFileHandle
 #pragma warning disable CA2101 // Explicit UTF-8 Unix paths and Unicode Windows paths.
     [DllImport("libc", SetLastError = true)]
     private static extern int mkdirat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string leaf, int mode);
-
-    [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
-    private static extern int OpenCreateAt(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string leaf, int flags, int mode);
-
-    // On Darwin ARM64, the variadic mode must occupy the first 8-byte stack slot. Reserve x3 through x7
-    // so a fixed managed declaration of openat supplies that stack argument and the kernel still applies the umask.
-    [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
-    private static extern int OpenCreateAtMacArm64(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string leaf, int flags,
-        long unusedX3, long unusedX4, long unusedX5, long unusedX6, long unusedX7, long mode);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

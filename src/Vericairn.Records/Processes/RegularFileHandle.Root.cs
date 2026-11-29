@@ -22,7 +22,7 @@ internal static partial class RegularFileHandle
 
             // Only this lookup follows links. The kernel opens the resolved root without opening its parents for reading.
             UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
-            int descriptor = openat(-1, full, UnixFileOpenFlags.ReadOnly | flags.CloseOnExec | flags.Directory);
+            int descriptor = UnixFileOpen.OpenAt(-1, full, UnixFileOpenFlags.ReadOnly | flags.CloseOnExec | flags.Directory);
             if (descriptor < 0) throw OpenFailure(Marshal.GetLastPInvokeError(), full, "the selected directory could not be opened.");
             return new OpenedDirectory(full, new SafeFileHandle(descriptor, ownsHandle: true));
         }

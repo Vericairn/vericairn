@@ -28,7 +28,7 @@ internal static class DirectoryHandles
         UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
         int access = searchOnly ? (OperatingSystem.IsMacOS() ? 0x40000000 : 0x200000) : 0; // O_SEARCH or O_PATH
         // An absolute path ignores the parent descriptor.
-        int descriptor = OpenAt(parent is null ? -1 : (int)parent.DangerousGetHandle(), path, access | flags.DirectoryNoFollow, 0);
+        int descriptor = UnixFileOpen.OpenAt(parent is null ? -1 : (int)parent.DangerousGetHandle(), path, access | flags.DirectoryNoFollow);
         return descriptor >= 0 ? new SafeFileHandle(descriptor, ownsHandle: true) : throw Failure();
     }
 
@@ -125,7 +125,6 @@ internal static class DirectoryHandles
 
 #pragma warning disable SYSLIB1054 // Runtime marshalling keeps the project free of unsafe code.
 #pragma warning disable CA2101 // UTF-8 on Unix, explicit Unicode entry points on Windows.
-    [DllImport("libc", EntryPoint = "openat", SetLastError = true)] internal static extern int OpenAt(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, int mode);
     [DllImport("libc", EntryPoint = "unlinkat", SetLastError = true)] internal static extern int UnlinkAt(SafeFileHandle parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint sharing, nint security, uint creation, uint flags, nint template);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out AttributeTag tag, int size);

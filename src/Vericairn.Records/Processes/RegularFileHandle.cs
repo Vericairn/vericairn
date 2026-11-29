@@ -142,7 +142,7 @@ internal static partial class RegularFileHandle
             }
 
             // Open "." relative to the pinned directory for enumeration. fdopendir takes ownership of this second descriptor.
-            int descriptor = openat(Descriptor, ".", UnixOpenFlags(directory: true));
+            int descriptor = UnixFileOpen.OpenAt(Descriptor, ".", UnixOpenFlags(directory: true));
             if (descriptor < 0) throw NativeFailure("the directory could not be opened for enumeration.");
             nint directory = MacIntel ? FdOpenDirMac(descriptor) : fdopendir(descriptor);
             if (directory == 0)
@@ -252,7 +252,7 @@ internal static partial class RegularFileHandle
 
     private static SafeFileHandle OpenUnix(int parent, string name, bool directory, string full)
     {
-        int descriptor = openat(parent, name, UnixOpenFlags(directory));
+        int descriptor = UnixFileOpen.OpenAt(parent, name, UnixOpenFlags(directory));
         if (descriptor >= 0) return new SafeFileHandle(descriptor, ownsHandle: true);
         int error = Marshal.GetLastPInvokeError();
         int linkLoop = OperatingSystem.IsMacOS() ? 62 : 40; // ELOOP
@@ -351,7 +351,6 @@ internal static partial class RegularFileHandle
 
 #pragma warning disable SYSLIB1054 // The project does not use unsafe code.
 #pragma warning disable CA2101 // Explicit UTF-8 Unix paths and Unicode Windows paths.
-    [DllImport("libc", SetLastError = true)] private static extern int openat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int descriptor);
     [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle file, int operation);
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]

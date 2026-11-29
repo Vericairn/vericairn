@@ -43,7 +43,7 @@ internal static class WorkspaceMetadata
             void ReplaceUnix(string name, string content)
             {
                 int parent = (int)metadata.DangerousGetHandle();
-                int existing = DirectoryHandles.OpenAt(parent, name, UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.NonBlock | flags.CloseOnExec, 0);
+                int existing = UnixFileOpen.OpenAt(parent, name, UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.NonBlock | flags.CloseOnExec);
                 if (existing >= 0)
                 {
                     using var prior = new SafeFileHandle(existing, ownsHandle: true);
@@ -57,7 +57,7 @@ internal static class WorkspaceMetadata
                 int create = UnixFileOpenFlags.WriteOnly | flags.Create | flags.Exclusive | flags.NoFollow | flags.CloseOnExec;
                 try
                 {
-                    using (SafeFileHandle file = OpenAt(parent, temporary, create))
+                    using (SafeFileHandle file = CreateUnixFile(parent, temporary, create))
                     using (var stream = new FileStream(file, FileAccess.Write))
                     {
                         stream.Write(Encoding.UTF8.GetBytes(content));
@@ -84,7 +84,7 @@ internal static class WorkspaceMetadata
             string temporary = Path.Combine(own, ".worker-" + Guid.NewGuid().ToString("N"));
             try
             {
-                using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (FileStream file = WorkerConfigurationStore.CreateOwnerFile(temporary))
                 {
                     file.Write(Encoding.UTF8.GetBytes(content));
                 }
@@ -128,10 +128,9 @@ internal static class WorkspaceMetadata
         }
     }
 
-    private static SafeFileHandle OpenAt(int parent, string name, int flags)
+    private static SafeFileHandle CreateUnixFile(int parent, string name, int flags)
     {
-        // openat with an absolute name ignores parent, so no platform-specific AT_FDCWD constant is needed for the root.
-        int descriptor = DirectoryHandles.OpenAt(parent, name, flags, 0x180); // 0600 for a newly created file.
+        int descriptor = UnixFileOpen.CreateAt(parent, name, flags, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         return descriptor >= 0 ? new SafeFileHandle(descriptor, ownsHandle: true) : throw Failure();
     }
 
