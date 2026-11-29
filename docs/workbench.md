@@ -61,7 +61,17 @@ The setting is reread at Workbench's next hourly check or when it is reopened. S
 
 ## Run exposure in Goals (0.9.5)
 
-A step's card shows holds, reads and sends with sources, exact hand-offs, unknowns and the verdict. For recorded agent runs it shows exposure at intent and retained audit signals from settlement. The card previews without the final workspace selection. Use [the full step check](holds-reads-sends.md#preview-and-act-on-a-refusal) to resolve the selected repository and configuration.
+The Goals workspace shows previews for steps with a current route to act and the latest recorded run
+per step. A card gives the verdict, counts and examples of holds, reads and sends with their sources,
+and a bounded list of the exact reviewed hand-offs. The launch card is an unprobed preview. Supply the
+intended repository and configuration to `goal step --check` for the admission verdict based on current
+records. Admission itself probes the launcher.
+A settled run's card shows the recorded intent facts and retained audit signals. If the reading interval
+is still open, it shows that and the worker installation when known.
+
+Use `goal next <goal> --exposure-step <step-or-run-id>` to inspect the paged facts behind a card.
+Continue with the reported `--exposure-offset`.
+[Full step check](holds-reads-sends.md#preview-and-act-on-a-refusal)
 
 ## Readable views (0.8.0)
 
