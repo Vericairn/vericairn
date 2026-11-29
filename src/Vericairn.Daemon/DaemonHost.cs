@@ -29,6 +29,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Events;
 using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 
@@ -322,7 +323,7 @@ public sealed class DaemonHost : IAsyncDisposable
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
-            service.EnableEvents(directory, host.Time, options.EventCapacity);
+            service.EnableEvents(directory, host.Time, options.EventCapacity, EventJournal.DefaultRetention, options.Log);
             host.Relay = relayUrl is null ? null : new RuntimeRelay(directory, relayUrl, service, host.Time, host.Log, options.ConnectRelay,
                 gatewayDomain, gatewayAcme);
             if (publicMcp is not null && host.Relay is { GatewayName: { } gatewayName } gatewayRelay

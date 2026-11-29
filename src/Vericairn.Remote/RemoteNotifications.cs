@@ -22,6 +22,7 @@ public sealed record RemoteNotificationPreferences(string Privacy, IReadOnlyList
 public sealed record RemoteNotification(string Key, string Text)
 {
     internal string? Occurrence { get; init; }
+    internal bool Reminder { get; init; }
 }
 
 /// <summary>The occurrence of a posted system alert and when the phone stops suppressing its replay.</summary>
@@ -45,3 +46,6 @@ public sealed class RemoteNotificationCategory(string category, bool enabled) : 
     /// <summary>Whether Remote follows this category.</summary>
     public bool Selected { get => selected; set => Set(ref selected, value); }
 }
+
+/// <summary>An alert this pairing received but is still waiting to post under the phone's allowance.</summary>
+public sealed record RemotePendingPhoneAlert(string Key, string Occurrence, string Category, WindowReminder? Reminder, bool JournalOccurrence);

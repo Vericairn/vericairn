@@ -1,10 +1,11 @@
 name: ci
 
 # CI-12: a pull request gets a light run, and the merge queue the full gate on the merged result. The plan job decides what
-# an event runs: for a pull request, Linux build-test in its shares, or only the documentation check when it changes nothing
-# but documentation; for a merge queue group, a push and a manual run, the three-platform build-test in every share the shard
-# plan (.github/test-shards.json) gives each platform, both Remote builds and the packaging path. ci-gate, the one check the
-# branches require, passes only when every job the event's plan runs has passed, so the same required check holds a pull
+# an event runs: for a pull request, Linux build-test in its shares and the .NET 11 compatibility job, or only the
+# documentation check when it changes nothing but documentation; for a merge queue group, a push and a manual run, the
+# three-platform build-test in every share the shard plan (.github/test-shards.json) gives each platform, the .NET 11 job,
+# both Remote builds and the packaging path. ci-gate, the one check the branches require, passes only when every job
+# the event's plan runs has passed, so the same required check holds a pull
 # request and the queue whichever jobs ran. Release branches are treated as main is: the queue's group, the push and its
 # lookup are the same.
 on:
@@ -61,8 +62,8 @@ jobs:
           echo "event $EVENT, commit $COMMIT: skip=$skip"
 
   # What this event runs (ci-plan.py): full for a merge queue group, a push and a manual run; for a pull request, Linux
-  # build-test, or the documentation check alone when every changed file is documentation (docs/ outside docs/releases/,
-  # README.md, ROADMAP.md). A pull request's checkout is its merge commit, whose first parent is the base it is tested on.
+  # build-test and .NET 11, or the documentation check alone when every changed file is documentation (docs/ outside
+  # docs/releases/, README.md, ROADMAP.md). A pull request's checkout is its merge commit, whose first parent is the base.
   plan:
     needs: [queue-tested]
     if: needs.queue-tested.outputs.skip != 'true'
@@ -375,6 +376,64 @@ jobs:
               dotnet("restore", project, "--source", feed, "--configfile", config, "-p:NuGetAudit=false")
               dotnet("build", project, "--no-restore", "--configuration", "Release")
 
+  # Build the net10.0 binaries with the pinned SDK, then run the file and archive tests on the runner's .NET 11.
+  dotnet-11:
+    needs: [plan]
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the runner's .NET 11 runtime
+        id: image-dotnet
+        # Record the image's host before SDK setup can change PATH or DOTNET_ROOT.
+        run: |
+          set -eu
+          host=$(command -v dotnet)
+          host=$(readlink -f "$host")
+          runtimes=$("$host" --list-runtimes)
+          printf '%s\n' "$runtimes"
+          if ! grep -Eq '^Microsoft\.NETCore\.App 11\.[0-9]+\.[0-9]+ \[' <<< "$runtimes"; then
+            echo "::error::The runner image must provide the Microsoft.NETCore.App 11 runtime."
+            exit 1
+          fi
+          echo "root=${host%/*}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        timeout-minutes: 10
+        with:
+          global-json-file: global.json
+      - name: Restore (locked)
+        timeout-minutes: 10
+        run: dotnet restore tests/Vericairn.Cli.Tests --locked-mode
+      - name: Build
+        run: dotnet build tests/Vericairn.Cli.Tests --no-restore --configuration Release
+      - name: Test estate files and archives on .NET 11
+        env:
+          DOTNET_ROOT: ${{ steps.image-dotnet.outputs.root }}
+          DOTNET_ROLL_FORWARD: LatestMajor
+        run: |
+          set -eu
+          run_tests() {
+            local assembly="$1"
+            local trace
+            shift
+            trace=$(mktemp "$RUNNER_TEMP/$assembly-net11.XXXXXX")
+            DOTNET_HOST_TRACE=1 DOTNET_HOST_TRACEFILE="$trace" DOTNET_HOST_TRACE_VERBOSITY=4 "$DOTNET_ROOT/dotnet" \
+              "artifacts/bin/$assembly/release/$assembly.dll" --filter-class "$@"
+            if ! grep -m 1 -E "^CoreCLR path = '.*/Microsoft\.NETCore\.App/11\.[0-9]+\.[0-9]+/libcoreclr\." "$trace"; then
+              echo "::error::$assembly did not load the .NET 11 runtime."
+              exit 1
+            fi
+          }
+          run_tests Vericairn.Runtime.Tests \
+            Vericairn.Runtime.Tests.EstateExportTests \
+            Vericairn.Runtime.Tests.SoftwareCompanionTests \
+            Vericairn.Runtime.Tests.SoftwareCompanionGitTests
+          run_tests Vericairn.Records.Tests Vericairn.Records.Tests.RegularFileHandleTests Vericairn.Records.Tests.UnixFileOpenFlagsTests
+          run_tests Vericairn.Cli.Tests Vericairn.Cli.Tests.PortabilityJourneyTests
+
   package:
     # The release's packaging path in the full gate, everything but the draft: release.yml runs the same package.yml. It runs
     # beside the tests rather than after them, so it adds no time to the run's critical path. A pull request does not run it:
@@ -417,14 +476,14 @@ jobs:
   # The one check the default and release branches require, for pull requests and the merge queue alike: it runs whatever
   # happened before it (always(): a job skipped because a job it needs failed would otherwise report as passing). A push the
   # merge queue already tested passes with every job skipped; no other event may skip, since the lookup skips only a push.
-  # For every other event but a pull request it requires the full gate whatever the plan says: every job but the
-  # documentation check passed, the plan full, and each platform's shares in build-test's matrix exactly 1 to the count the
+  # For every other event but a pull request it requires the full gate whatever the plan says: every build job and
+  # workflow policy passed, the plan full, and each platform's shares in build-test's matrix exactly 1 to the count the
   # tested commit's shard plan gives it, as run-tests.py splits the classes, so a faulty plan cannot shrink what a queue
-  # group runs. A pull request requires the plan, the workflow policy and whichever of build-test and the documentation
-  # check its plan runs, Linux's shares counted the same way, every other job skipped. A cancelled run fails it. The shard
+  # group runs. A pull request requires the plan, the workflow policy and either build-test plus .NET 11 or the documentation
+  # check, Linux's shares counted the same way, every other job skipped. A cancelled run fails it. The shard
   # plan is the one file it checks out, without credentials, and it is read as data only.
   ci-gate:
-    needs: [queue-tested, plan, workflow-policy, build-test, remote-ios, remote-android, package, docs-check]
+    needs: [queue-tested, plan, workflow-policy, build-test, dotnet-11, remote-ios, remote-android, package, docs-check]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -457,12 +516,12 @@ jobs:
           expect queue-tested success
           skip=$(output queue-tested skip)
           if [ "$skip" = true ] && [ "$EVENT" = push ]; then
-            for job in plan workflow-policy build-test remote-ios remote-android package docs-check; do expect "$job" skipped; done
+            for job in plan workflow-policy build-test dotnet-11 remote-ios remote-android package docs-check; do expect "$job" skipped; done
           elif [ "$skip" = true ]; then
             echo "queue-tested: skip on a $EVENT run, where only a push can skip"
             failed=1
           elif [ "$EVENT" != pull_request ]; then
-            for job in plan workflow-policy build-test remote-ios remote-android package; do expect "$job" success; done
+            for job in plan workflow-policy build-test dotnet-11 remote-ios remote-android package; do expect "$job" success; done
             expect docs-check skipped
             planned="$(output plan full) $(output plan build) $(output plan docs)"
             echo "plan: full, build, docs = $planned"
@@ -473,6 +532,7 @@ jobs:
             expect workflow-policy success
             on() { if [ "$(output plan "$1")" = true ]; then echo success; else echo skipped; fi; }
             expect build-test "$(on build)"
+            expect dotnet-11 "$(on build)"
             expect docs-check "$(on docs)"
             for job in remote-ios remote-android package; do expect "$job" skipped; done
             if [ "$(output plan build)" = "$(output plan docs)" ]; then failed=1; fi

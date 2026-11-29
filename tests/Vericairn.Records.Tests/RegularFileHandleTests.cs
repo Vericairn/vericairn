@@ -22,20 +22,41 @@ public sealed class RegularFileHandleTests
             byte[] contents = [1, 2, 3];
             byte[] digest = SHA256.HashData(contents);
             string name = Convert.ToHexStringLower(digest);
-            File.WriteAllBytes(Path.Combine(root.CreateSubdirectory("objects").FullName, name), contents);
+            string path = Path.Combine(root.CreateSubdirectory("objects").FullName, name);
+            File.WriteAllBytes(path, contents);
 
             using FileStream file = Assert.IsAssignableFrom<FileStream>(EstateFiles.TryOpen(root.FullName, "objects/" + name));
+            AssertBlockingFileStatus(file.SafeFileHandle, path, UnixFileOpenFlags.ReadOnly);
             Assert.Equal(digest, SHA256.HashData(file));
             file.Position = 0;
             Assert.Equal(contents, EstateFiles.ReadAllBytes(file));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
 
-            if (!OperatingSystem.IsWindows())
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnchoredCreateCanOverwriteBytesAfterSeeking(bool exactMode)
+    {
+        DirectoryInfo root = Directory.CreateTempSubdirectory("vericairn-estate-create-");
+        try
+        {
+            const string name = "entry";
+            string path = Path.Combine(root.FullName, name);
+            using RegularFileHandle.OpenedDirectory directory = RegularFileHandle.OpenRoot(root.FullName);
+            using (SafeFileHandle handle = directory.CreateFile(name, UnixFileMode.UserRead | UnixFileMode.UserWrite, exactMode))
             {
-                // .NET 10 ignores O_NONBLOCK on a raw handle. Check the native flag as well as the rewind.
-                int flags = GetFileStatusFlags(file.SafeFileHandle, 3); // F_GETFL
-                Assert.True(flags >= 0);
-                Assert.Equal(0, flags & UnixFileOpenFlags.Current.NonBlock);
+                AssertBlockingFileStatus(handle, path, UnixFileOpenFlags.WriteOnly);
+                using var file = new FileStream(handle, FileAccess.Write, bufferSize: 1);
+                file.Write([1, 2, 3]);
+                file.Position = 1;
+                file.WriteByte(4);
             }
+            Assert.Equal(new byte[] { 1, 4, 3 }, File.ReadAllBytes(path));
         }
         finally
         {
@@ -186,10 +207,61 @@ public sealed class RegularFileHandleTests
         }
     }
 
+    private static void AssertBlockingFileStatus(SafeFileHandle file, string path, int access)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            // The kernel reports different flags on each Unix ABI. Compare all of them with a
+            // direct blocking open so unexpected flags from a bad fcntl call also fail the test.
+            UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+            using var expected = new SafeFileHandle(OpenUnixFile(path, access | flags.NoFollow | flags.CloseOnExec | flags.NoControllingTerminal), ownsHandle: true);
+            Assert.False(expected.IsInvalid);
+            // EstateFiles takes a shared lock, which macOS also reports in F_GETFL.
+            bool sharedRead = access == UnixFileOpenFlags.ReadOnly;
+            if (sharedRead)
+            {
+                const int sharedNonBlocking = 1 | 4; // LOCK_SH | LOCK_NB
+                Assert.Equal(0, LockFileRetryingInterrupts(expected, sharedNonBlocking));
+            }
+            try
+            {
+                const int getFileStatus = 3; // F_GETFL
+                int expectedStatus = GetFileStatusFlags(expected, getFileStatus);
+                Assert.True(expectedStatus >= 0);
+                Assert.Equal(expectedStatus, GetFileStatusFlags(file, getFileStatus));
+            }
+            finally
+            {
+                if (sharedRead)
+                {
+                    // Release before close in case a concurrent child inherited the open file description.
+                    const int unlock = 8; // LOCK_UN
+                    Assert.Equal(0, LockFileRetryingInterrupts(expected, unlock));
+                }
+            }
+        }
+        Assert.False(file.IsAsync);
+    }
+
+    private static int LockFileRetryingInterrupts(SafeFileHandle file, int operation)
+    {
+        const int interrupted = 4; // EINTR
+        int result;
+        do { result = LockFile(file, operation); }
+        while (result != 0 && Marshal.GetLastPInvokeError() == interrupted);
+        return result;
+    }
+
 #pragma warning disable SYSLIB1054 // The project does not use unsafe code.
     [DllImport("libc", EntryPoint = "dup")]
     private static extern int DuplicateDescriptor(SafeFileHandle file);
 
+#pragma warning disable CA2101 // Explicit UTF-8 Unix path.
+    [DllImport("libc", EntryPoint = "open")]
+    private static extern int OpenUnixFile([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+#pragma warning restore CA2101
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static extern int LockFile(SafeFileHandle file, int operation);
     [DllImport("libc", EntryPoint = "fcntl")]
     private static extern int GetFileStatusFlags(SafeFileHandle file, int command);
 #pragma warning restore SYSLIB1054

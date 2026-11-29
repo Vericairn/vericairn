@@ -46,12 +46,22 @@ internal static partial class RegularFileHandle
                     | nativeFlags.CloseOnExec | nativeFlags.NonBlock | nativeFlags.NoControllingTerminal;
                 int descriptor = UnixFileOpen.CreateAt(Descriptor, leaf, flags, mode);
                 file = new SafeFileHandle(descriptor, ownsHandle: true);
-                if (exactMode && !file.IsInvalid && fchmod(file, (int)mode) != 0)
+                if (!file.IsInvalid)
                 {
-                    IOException error = NativeFailure("the staging file's private permissions could not be set.");
-                    file.Dispose();
-                    _ = unlinkat(Descriptor, leaf, 0);
-                    throw error;
+                    try
+                    {
+                        // A successful exclusive create yields a new regular file. Switch to blocking
+                        // mode before FileStream inspects the descriptor and chooses how to seek.
+                        ClearUnixNonBlocking(file);
+                        if (exactMode && fchmod(file, (int)mode) != 0)
+                            throw NativeFailure("the staging file's private permissions could not be set.");
+                    }
+                    catch
+                    {
+                        file.Dispose();
+                        _ = unlinkat(Descriptor, leaf, 0);
+                        throw;
+                    }
                 }
             }
 

@@ -116,7 +116,7 @@ public sealed class EventSubscription
 
     /// <summary>
     /// Scans Remote delivery candidates through one journal head, in bounded pages. Delivery starts only when the interval is
-    /// complete so a later page can supersede or resolve an earlier notice.
+    /// complete so a later page can supersede or resolve an earlier notice. The route observes raised reminders when written.
     /// </summary>
     internal EventBatch ReadForRemoteDelivery()
     {
@@ -201,6 +201,7 @@ public sealed class EventSubscription
             if (service.EventReadable(Principal, entry) && matcher.Matches(entry, Principal, service))
             {
                 delivered.Add(EstateService.Envelope(journal, entry, Principal));
+                if (entry.Change == "raised") service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();

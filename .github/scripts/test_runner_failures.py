@@ -59,6 +59,12 @@ class VerdictTests(unittest.TestCase):
         retry, _ = rf["verdict"]([job(1, "remote-ios", [])], {1: ["The job was not acquired by Runner of type hosted even after multiple attempts"]})
         self.assertTrue(retry)
 
+    def test_the_dotnet_11_runtime_check_distinguishes_a_lost_runner_from_a_missing_runtime(self):
+        steps = [step(1, "Set up job"), step(2, "Require the runner's .NET 11 runtime", "failure")]
+        jobs = [job(1, "dotnet-11", steps)]
+        self.assertTrue(rf["verdict"](jobs, {1: [LOST]})[0])
+        self.assertFalse(rf["verdict"](jobs, {1: ["The runner image must provide the Microsoft.NETCore.App 11 runtime."]})[0])
+
     def test_a_lost_runner_still_running_a_setup_step_is_a_runner_failure(self):
         steps = build_test("Restore (locked)", conclusion=None, status="in_progress")
         self.assertTrue(rf["verdict"]([job(1, "build-test (macos-latest, 1)", steps)], {1: [LOST]})[0])

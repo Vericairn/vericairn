@@ -6,7 +6,9 @@ using System.CommandLine;
 using System.CommandLine.Help;
 using Vericairn.Cli;
 using Vericairn.DocsTool;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 
 namespace Vericairn.Cli.Tests;
@@ -18,6 +20,24 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public class DocsTests
 {
+    [Fact]
+    public void ExactBuildCompanionSourcesMatchTheEmbeddedResources()
+    {
+        var assembly = typeof(SoftwareCompanions).Assembly;
+        string[] embedded = assembly.GetManifestResourceNames()
+            .Where(name => name.StartsWith("companion-source/", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal).ToArray();
+        SortedDictionary<string, string> exactSources = ReferenceSet.ExactBuildCompanionSources();
+        Assert.Equal(embedded, exactSources.Keys);
+        foreach (string name in embedded)
+        {
+            using Stream source = assembly.GetManifestResourceStream(name)!;
+            using var bytes = new MemoryStream();
+            source.CopyTo(bytes);
+            Assert.Equal(ContentHash.Sha256(bytes.ToArray()), exactSources[name]);
+        }
+    }
+
     [Fact]
     public void GeneratedReferencesIncludePublicationPassSelectionAssignmentAndPatchOutput()
     {

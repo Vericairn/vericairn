@@ -37,6 +37,13 @@ public sealed partial class VericairnClient
         RunOperationAsync(nameof(EventGet), token => GetAsync<EventEnvelope>(EventPath(key, principal), allowNotFound: true, cancellationToken: token),
             false, OperationTimeout?.Invoke(nameof(EventGet)), cancellationToken);
 
+    /// <summary>Checks whether the exact notification occurrence is still current for this paired account.</summary>
+    public Task<EventEnvelope?> CurrentRemoteNoticeAsync(string key, string occurrence, string principal,
+        CancellationToken cancellationToken = default) =>
+        RunOperationAsync(nameof(EventGet), token => GetAsync<EventEnvelope>(
+            EventPath(key, principal) + "&occurrence=" + Uri.EscapeDataString(occurrence), allowNotFound: true, cancellationToken: token),
+            false, OperationTimeout?.Invoke(nameof(EventGet)), cancellationToken);
+
     /// <summary>
     /// Follows one server-sent event stream from a cursor (the journal's head when null) until the runtime ends it or the caller
     /// cancels: each event, each reset (re-read state, then continue from its cursor), and each cursor-only message, the opening one

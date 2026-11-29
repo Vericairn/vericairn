@@ -130,6 +130,15 @@ public sealed record RemoteNotificationBacklog(int Ordinary, int Breakthrough)
 /// <summary>The vocabulary of the event envelope and its filters.</summary>
 public static class EventVocabulary
 {
+    /// <summary>How many ordinary Remote notices one person can receive in a rolling delivery window.</summary>
+    public const int RemoteNoticesPerWindow = 12;
+
+    /// <summary>How many breakthrough Remote notices one person can receive in a rolling delivery window.</summary>
+    public const int RemoteBreakthroughNoticesPerWindow = 60;
+
+    /// <summary>The length of a Remote delivery window, shared by stream and phone presentation.</summary>
+    public static TimeSpan RemoteNoticeWindow { get; } = TimeSpan.FromMinutes(2);
+
     /// <summary>The envelope's format.</summary>
     public const string Format = "vericairn.event/1";
 
@@ -163,7 +172,7 @@ public static class EventVocabulary
     /// </summary>
     public const string NoJournal = "no-journal";
 
-    /// <summary>Every kind of event. due and presence are reserved for reminders and presence leases, which later releases raise.</summary>
+    /// <summary>Every kind of event, including due reminders and presence leases.</summary>
     public static ImmutableArray<string> Kinds { get; } = ["record", "attention", "ask", "step", "request", "due", "run", "presence"];
 
     /// <summary>Every change an event names.</summary>
