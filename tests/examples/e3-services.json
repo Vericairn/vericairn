@@ -331,13 +331,16 @@
       "role": "operator",
       "arguments": ["goal", "step", "${goal}", "--by", "${operator}", "--repository", "${workspaceResource}", "--check"],
       "expect": {
-        "exitCode": 0,
+        "exitCode": 2,
+        "errorContains": "explicit launcher configuration",
         "fields": {
           "/step/outcome": "check",
+          "/step/ok": false,
           "/step/step": "draft",
           "/step/route": "agent",
           "/step/principal": "${scheduler}",
           "/step/assignment": null,
+          "/step/run": null,
           "/step/permittedChanges": ["path:appointments/**"]
         }
       }
@@ -374,7 +377,7 @@
       ],
       "expect": {
         "exitCode": 2,
-        "errorContains": "can sign without its owner's presence on this machine"
+        "errorContains": "file-owner-only"
       },
       "surface": "services"
     },
@@ -406,10 +409,41 @@
       ],
       "expect": {
         "exitCode": 0
-      },
-      "capture": {
-        "custodyException": "/id"
       }
+    },
+    {
+      "id": "refuse-after-custody-exception",
+      "role": "operator",
+      "arguments": ["goal", "step", "${goal}", "--by", "${operator}", "--repository", "${workspaceResource}", "--setting", "command=${launcherCommand}"],
+      "expect": {
+        "exitCode": 2,
+        "errorContains": "file-owner-only"
+      },
+      "surface": "services"
+    },
+    {
+      "id": "isolate-operator-key",
+      "role": "operator",
+      "arguments": ["isolate-operator-key", "${operatorDevice}"],
+      "expect": { "exitCode": 0 },
+      "setup": true,
+      "surface": "services"
+    },
+    {
+      "id": "preview-isolated-draft",
+      "role": "operator",
+      "arguments": ["goal", "step", "${goal}", "--by", "${operator}", "--repository", "${workspaceResource}", "--setting", "command=${launcherCommand}", "--check"],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/outcome": "check",
+          "/step/ok": true,
+          "/step/assignment": null,
+          "/step/run": null,
+          "/step/permittedChanges": ["path:appointments/**"]
+        }
+      },
+      "surface": "services"
     },
     {
       "id": "route-draft",
@@ -442,7 +476,15 @@
       "surface": "services"
     },
     {
-      "id": "inspect-run-custody",
+      "id": "return-operator-key",
+      "role": "operator",
+      "arguments": ["return-operator-key", "${operatorDevice}"],
+      "expect": { "exitCode": 0 },
+      "setup": true,
+      "surface": "services"
+    },
+    {
+      "id": "inspect-run-assignment",
       "role": "operator",
       "arguments": [
         "records",
@@ -452,7 +494,6 @@
       "expect": {
         "exitCode": 0,
         "fields": {
-          "/body/target/custodyException": "${custodyException}",
           "/body/target/assignment": "${draftAssignment}"
         }
       }

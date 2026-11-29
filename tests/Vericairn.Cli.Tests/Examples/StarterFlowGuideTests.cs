@@ -10,6 +10,8 @@ public sealed class StarterFlowGuideTests
     [Theory]
     [InlineData("runs locally in your own coding-agent harness, using your own harness account")]
     [InlineData("No hosted service takes part.")]
+    [InlineData("exits 2 when it cannot establish a matching explicit launcher configuration")]
+    [InlineData("A custody exception leaves the launch guard in force.")]
     [InlineData("`estate check` reports the earlier review as `record.subject-stale`")]
     [InlineData("A review with outcome `findings` sends the draft back to the scheduler for another attempt.")]
     [InlineData("The flow asks again only through `goal step`, never unattended")]
