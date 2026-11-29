@@ -1773,6 +1773,11 @@ the attempt. Changing any of those fields is refused; a completed phase cannot
 be reopened. Later configuration never invalidates a historical completion.
 Format-2 estates retain their existing notes and refuse the new fields.
 
+From 0.9.5, an MCP retry of a withheld completion returns the original record
+only to its writer, using the same bound run, unbound stdio session or authenticated
+network device.
+After an `mcp.exposure` refusal, use a new phase to report further progress.
+
 The human `status`, `progress` and Workbench work view show the agent's claim:
 its type, value, status text and submission time, with its freshness beside an
 independent worker liveness observation. Required values and status stay visible

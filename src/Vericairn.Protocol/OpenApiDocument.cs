@@ -1552,7 +1552,7 @@ public static class OpenApiDocument
         ("POST", "/v1/work/assign") => "Delegate a work order to a contributor under a brief.",
         ("POST", "/v1/work/attempt") => "Record the start of an attempt.",
         ("GET", "/v1/progress/{id}") => "Read the current agent claim, request and freshness for an attempt or run, beside worker liveness. Missing requested updates yield progress-overdue attention and never stop a run.",
-        ("POST", "/v1/work/progress") => "Publish the contributor's latest progress claim on its own attempt. Active notes replace local state; a completed phase is recorded once, and an identical completion retry returns its record. Claims never establish worker liveness, scope or acceptance.",
+        ("POST", "/v1/work/progress") => "Publish the contributor's latest progress claim on its own attempt. Active notes replace local state. A completed phase is recorded once, and an identical retry returns its record. For a withheld MCP completion, retry through the bound run, unbound stdio session or authenticated network device that wrote it. Claims never establish worker liveness, scope or acceptance.",
         ("POST", "/v1/work/result") => "Submit a result with exact duty proof bindings; a duty result requires the current attempt hash and an admitted signature.",
         ("GET", "/v1/release-bases/{hash}") => "Read retained exact release-admission inputs and findings; historical evidence grants no new authority.",
         ("POST", "/v1/work/review") => "Review the expected exact result revision with its evidence read, signed as the acting principal; no acceptance is recorded.",

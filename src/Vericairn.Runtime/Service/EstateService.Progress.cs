@@ -44,8 +44,10 @@ public sealed partial class EstateService
             RecordEnvelope? completed = model.Records.FirstOrDefault(r => r.Type == "work-progress" && r.Subject?.Id == attempt.Id && EstateModel.BodyString(r, "phase") == request.Phase);
             if (completed is not null)
             {
-                if (McpWithholds(model, completed) && !McpOwnWrite(model, completed))
-                    return new WorkProgressResponse(null, Problem: McpExposure("The completed phase requires an exact context pin."));
+                // Check ownership before comparing the submitted text with a withheld completion.
+                if (McpWithholds(model, completed) && !McpOwnProgress(model, completed))
+                    return new WorkProgressResponse(null, Problem: new Problem("mcp.exposure",
+                        "This phase is already recorded. Use a new phase to report further progress.", []));
                 // A retry of the same completion returns the original record and does not replace a later live note.
                 return request.Completed && EstateModel.BodyString(completed, "note") == request.Note
                     && EstateModel.BodyString(completed, "statusText") == request.StatusText && SameProgress(completed, request.Progress)

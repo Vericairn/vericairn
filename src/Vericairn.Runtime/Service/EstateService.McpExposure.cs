@@ -26,10 +26,13 @@ public sealed partial class EstateService
 
     private sealed class McpRequest(EstateService service, McpRequest? previous, string? run, string? principal, string? device, string? localSession) : IDisposable
     {
+        private string? progressSession = localSession;
+
         internal string? Run { get; } = run;
         internal string? Principal { get; } = principal;
         internal string? Device { get; } = device;
         internal string? LocalSession { get; } = localSession;
+        internal string ProgressSession => progressSession ??= Guid.NewGuid().ToString("N");
         internal bool Closed { get; private set; }
         internal EstateModel? Model { get; set; }
         internal ExposureOrigins? Origins { get; set; }
@@ -83,6 +86,19 @@ public sealed partial class EstateService
         if (request.OwnAttempts.Contains(record.Reference) || request.LocalSession is { } local && attribution == local) return true;
         return RequestPrincipal(model) == record.By && requestDevice.Value is { Closed: false } device
             && record.Signatures.Any(signature => signature.Device == device.Device);
+    }
+
+    private bool McpOwnProgress(EstateModel model, RecordEnvelope record) => McpOwnWrite(model, record)
+        || (McpProgressWriter(mcpRequest.Value!, record) is { } writer
+            && session.Live.Meta(ExposureOrigins.SessionWriteKey(record)) == writer);
+
+    // The local scope identifies a stdio session. Network MCP can be stateless, so its authenticated signing device identifies the writer.
+    private string? McpProgressWriter(McpRequest request, RecordEnvelope record)
+    {
+        if (request.Run is not null || request.Principal is { } principal && principal != record.By) return null;
+        if (requestDevice.Value is { Closed: false } device)
+            return record.Signatures.Any(signature => signature.Device == device.Device) ? "device:" + device.Device : null;
+        return "session:" + request.ProgressSession;
     }
 
     // Lists omit outside records and private records that would make a sending run read and hold. Exact reads can
@@ -246,7 +262,8 @@ public sealed partial class EstateService
                 ObservedMcpWrites.Append(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run), record.Reference);
             else
             {
-                session.Live.SetMeta(ExposureOrigins.SessionWriteKey(record), request.LocalSession ?? "observed");
+                string? progressWriter = record.Type == "work-progress" ? McpProgressWriter(request, record) : null;
+                session.Live.SetMeta(ExposureOrigins.SessionWriteKey(record), progressWriter ?? request.LocalSession ?? "observed");
                 request.RememberAttempt(record);
             }
         }

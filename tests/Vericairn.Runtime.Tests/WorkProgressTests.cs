@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Text;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 
@@ -47,6 +50,89 @@ public class WorkProgressTests
         Assert.Contains("Build passed.", reopened.Progress().Text, StringComparison.Ordinal);
         Assert.Contains("[work-progress " + first.Written!.Id, reopened.Progress().Text, StringComparison.Ordinal);
         Assert.Equal(0, reopened.Check().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnMcpSessionCanRetryItsOwnCompletedPhase(bool separateRequests)
+    {
+        using var estate = new RunEstate(recordFormat: 3);
+        EstateService service = estate.Service;
+        WorkProgressRequest request = Completion(estate);
+        string sessionId = Guid.NewGuid().ToString("N");
+        using IDisposable? embedded = separateRequests ? null : service.ForMcpRequest(principal: request.By);
+        WorkProgressResponse first;
+        using (separateRequests ? service.ForMcpRequest(principal: request.By, localSession: sessionId) : null)
+            first = service.WorkProgress(request);
+
+        Assert.True(first.Ok, first.Problem?.Message);
+        RecordWritten record = Assert.IsType<RecordWritten>(first.Written);
+        using (separateRequests ? service.ForMcpRequest(principal: request.By, localSession: sessionId) : null)
+        {
+            WorkProgressResponse retry = service.WorkProgress(request);
+            Assert.True(retry.Ok, retry.Problem?.Message);
+            Assert.Equal(record, retry.Written);
+            Assert.Equal(first.Claim, retry.Claim);
+            Assert.Throws<McpExposureRefusal>(() => service.Record(record.Id));
+        }
+    }
+
+    [Fact]
+    public void AMcpDeviceCanRetryItsOwnSignedCompletion()
+    {
+        using var estate = new RunEstate(recordFormat: 3);
+        EstateService service = estate.Service;
+        WorkProgressRequest request = Completion(estate);
+        string publicKey = EstateModel.BodyString(estate.Estate.Load().ById[estate.BuilderDevice], "publicKey")!;
+        DeviceSigning preparing = DeviceSigning.Prepare();
+        using (service.ForMcpRequest())
+        using (service.ForDeviceRequest(estate.BuilderDevice, publicKey, null, preparing))
+            Assert.Equal("prepared", service.WorkProgress(request).Problem?.Code);
+
+        RecordPrepared plan = Assert.IsType<RecordPrepared>(preparing.Prepared);
+        var keys = new FileKeyStore(VericairnHome.Path());
+        string signature = Base64Url.EncodeToString(keys.Sign(estate.BuilderDevice, RecordSigning.Digest(plan.Hash)));
+        using (service.ForMcpRequest())
+        using (service.ForDeviceRequest(estate.BuilderDevice, publicKey, null, DeviceSigning.Sign(plan.Plan, signature)))
+        {
+            WorkProgressResponse first = service.WorkProgress(request);
+            Assert.True(first.Ok, first.Problem?.Message);
+            Assert.Equal(plan.Id, first.Written?.Id);
+        }
+
+        using (service.ForMcpRequest())
+        using (service.ForDeviceRequest(estate.BuilderDevice, publicKey, null, DeviceSigning.Prepare()))
+        {
+            WorkProgressResponse retry = service.WorkProgress(request);
+            Assert.True(retry.Ok, retry.Problem?.Message);
+            Assert.Equal((plan.Id, plan.Hash), (retry.Written?.Id, retry.Written?.Hash));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMcpSessionCannotProbeAnotherSessionsWithheldCompletion(bool identical)
+    {
+        using var estate = new RunEstate(recordFormat: 3);
+        EstateService service = estate.Service;
+        WorkProgressRequest request = Completion(estate);
+        using (service.ForMcpRequest(principal: request.By, localSession: Guid.NewGuid().ToString("N")))
+        {
+            WorkProgressResponse first = service.WorkProgress(request);
+            Assert.True(first.Ok, first.Problem?.Message);
+        }
+
+        using (service.ForMcpRequest(principal: request.By, localSession: Guid.NewGuid().ToString("N")))
+        {
+            WorkProgressResponse retry = service.WorkProgress(identical ? request : request with { Note = "A different note." });
+            Assert.Null(retry.Claim);
+            Assert.Null(retry.Written);
+            Problem refusal = Assert.IsType<Problem>(retry.Problem);
+            Assert.Equal("mcp.exposure", refusal.Code);
+            Assert.Equal("This phase is already recorded. Use a new phase to report further progress.", refusal.Message);
+        }
     }
 
     [Fact]
@@ -111,5 +197,12 @@ public class WorkProgressTests
         RunEstate.Ok(service.NewRecord(new NewRecordRequest("work-order", estate.OperatorId, RunEstate.Json("""{"key":"W-1","kind":"ordinary","title":"Widget","intent":"Build it.","scope":["widget"],"exitQuestion":"Built?","inputs":[],"deliverables":["widget"]}"""))));
         string assignment = RunEstate.Ok(service.Assign(new AssignRequest("W-1", estate.BuilderId, estate.OperatorId, RunEstate.Json(RunEstate.Brief)))).Id;
         return RunEstate.Ok(service.Attempt(new AttemptRequest(assignment, estate.BuilderId, "widget repository, work branch", "Build it."))).Id;
+    }
+
+    private static WorkProgressRequest Completion(RunEstate estate)
+    {
+        string by = estate.Estate.BuilderId;
+        string attempt = RunEstate.Ok(estate.Service.Attempt(new AttemptRequest(estate.Assignment, by, "Fixture workspace", "Build it."))).Id;
+        return new WorkProgressRequest(attempt, by, "build", "The build passed.", Completed: true);
     }
 }

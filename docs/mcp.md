@@ -769,7 +769,15 @@ session exposure rules as signed network MCP. MCP over the relay remains planned
 
 ## Agent progress claims (0.7.0)
 
-`work_progress` takes `attempt`, a stable lower-case `phase`, `note`, and `state` (`active` or `completed`). It is available to an admitted contributor and publishes only that contributor's own attempt. Active notes replace local live state; completion creates one signed `work-progress` record for the phase. Retrying the identical completion returns that record. A completed phase cannot be reopened or recorded twice. A result closes further progress submissions, except an identical completion retry returning its existing record. Notes must pass the same portable-content checks as records.
+`work_progress` takes `attempt`, a stable lower-case `phase`, `note`, and `state` (`active` or `completed`). It is available
+to an admitted contributor and publishes only that contributor's own attempt. Active notes replace local live state.
+Completion creates one signed `work-progress` record for the phase. Retrying the identical completion returns that record,
+even after a result closes further progress submissions. A completed phase cannot be reopened or recorded twice. Notes
+must pass the same portable-content checks as records.
+
+From 0.9.5, an identical retry of a withheld completion returns the existing record only to the MCP caller that wrote it.
+Retry through the same bound run, the same unbound stdio session, or the same authenticated network device. A refused
+retry returns `mcp.exposure`. Use a new phase to report further progress.
 
 `estate_progress` includes the latest claim for each attempt, labelled as a claim. It is never evidence of liveness, permitted scope, or acceptance. Interim notes are local to this runtime and survive its restart; another machine sees recorded phase completions only.
 

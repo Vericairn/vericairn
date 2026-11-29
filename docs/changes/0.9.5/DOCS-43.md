@@ -119,6 +119,12 @@
 > push guard applies now, and status and Remote can show a recorded exposure stop now. Read-only
 > triage tokens are **planned for 0.9.6 (ID-18)**.
 
+### In "23. Watching claims and observed runs", after the paragraph beginning "An agent can call MCP `work_progress` on its own attempt."
+
+> From 0.9.5, retry a withheld phase completion through the bound run, unbound stdio session or authenticated network device
+> that wrote it. An identical retry returns the original record. After an `mcp.exposure` refusal, use a new phase to report
+> further progress.
+
 ## docs/limitations-and-platforms.md
 
 ### In "Worker launchers, limits and custody", after the paragraph beginning "From 0.9.4 (RUN-04), retrieval is an interim admission"
@@ -129,6 +135,14 @@
 > **planned work in GOAL-15**, and read-only triage tokens are **planned for 0.9.6 (ID-18)**. The public-estate
 > push check and the recorded exposure stop display apply in 0.9.5.
 > [Holds, reads and sends](holds-reads-sends.md).
+
+## docs/api-v1.md
+
+### In "Agent progress claims (0.7.0, additive)", after the paragraph beginning "`POST /v1/work/progress` accepts"
+
+> From 0.9.5, a withheld MCP completion also requires the retry to use the bound run, unbound stdio session or authenticated
+> network device that wrote it. An identical retry returns the original record. A caller outside that write's scope receives
+> `mcp.exposure` and can use a new phase to report further progress.
 
 ## docs/api-compatibility-0.9.5.md
 
