@@ -2943,7 +2943,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 : Refuse("A device-signed request is signed by its own device only; this write signs on the runtime's machine, and nothing was written.");
         }
 
-        if (RunMcpWriteProblem(current, draft) is Problem scope) return WriteOutcome.Fail(scope);
+        if (RunMcpWriteProblem(current, draft, out _) is Problem scope) return WriteOutcome.Fail(scope);
         return WriteAuthoredLocked(draft, current, signers);
     }
 

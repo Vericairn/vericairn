@@ -115,7 +115,7 @@ internal sealed partial class RunAdmissionService
             exposure.Send("web tools", source);
         }
 
-        bool workspaceIsEstate = resource is not null && IsEstateRepository(model, resource);
+        var workspaceIsEstate = resource is not null && IsEstateRepository(model, resource);
         bool diskReads = !confinedReads || workspaceIsEstate;
         foreach (RecordEnvelope record in diskReads ? model.CountingRecords : [])
         {

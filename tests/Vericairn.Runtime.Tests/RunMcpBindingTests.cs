@@ -135,6 +135,18 @@ public sealed class RunMcpBindingTests
             var observed = ObservedMcpWrites.Read(admitted.Directory);
             Assert.Equal(1, observed.Count);
             Assert.Equal(new RecordReference("attempt", write.Id, write.Hash), Assert.Single(observed.Records));
+
+            var progress = new WorkProgressRequest(write.Id, agent, "build", "The bound run's progress.");
+            Assert.True(estate.Service.WorkProgress(progress).Ok);
+            string evidence = Path.Combine(admitted.Directory.Path, "mcp-writes", write.Id);
+            using (FileStream locked = File.Open(evidence, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                // Metadata remains accessible while the recorded hash cannot be read.
+                Assert.Null(estate.Service.Record(write.Id));
+                Assert.Equal("mcp.record-reach", estate.Service.WorkProgress(progress).Problem?.Code);
+            }
+            Assert.NotNull(estate.Service.Record(write.Id));
+            Assert.True(estate.Service.WorkProgress(progress).Ok);
         }
 
         Assert.NotNull(estate.Service.Record(previous));

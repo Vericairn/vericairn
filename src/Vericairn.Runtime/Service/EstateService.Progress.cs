@@ -38,7 +38,7 @@ public sealed partial class EstateService
                 return new WorkProgressResponse(null, Problem: Refuse("Only the principal that made the attempt claims its progress.").Problem);
             }
 
-            if (RunMcpWriteProblem(model, new RecordDraft("work-progress", request.By, default, attempt.Reference)) is Problem scope)
+            if (RunMcpWriteProblem(model, new RecordDraft("work-progress", request.By, default, attempt.Reference), out _) is Problem scope)
                 return new WorkProgressResponse(null, Problem: scope);
 
             RecordEnvelope? completed = model.Records.FirstOrDefault(r => r.Type == "work-progress" && r.Subject?.Id == attempt.Id && EstateModel.BodyString(r, "phase") == request.Phase);
