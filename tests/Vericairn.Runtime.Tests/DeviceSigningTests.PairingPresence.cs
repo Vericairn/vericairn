@@ -207,6 +207,24 @@ public sealed partial class DeviceSigningTests
         Assert.Equal(before, estate.Load().Records.Select(record => record.ComputedHash).Order(StringComparer.Ordinal));
     }
 
+    [Fact]
+    public void RevokedDevelopmentEnrollmentRemainsInDevicesButLeavesStatus()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        RecordEnvelope device = AddSignedAndroidEnrollment(estate, service, SyntheticAndroidAttestation.DevelopmentDigest, marked: true);
+        Assert.True(service.Status().Json.TryGetProperty("developmentBuildDevices", out _));
+
+        WriteOutcome revoked = service.DeviceRevoke(new(device.Id, estate.OperatorId, "Test revocation."));
+        Assert.True(revoked.Ok, revoked.Problem?.Message);
+        DeviceRow row = Assert.Single(service.Devices(), row => row.Id == device.Id);
+        Assert.Equal("revoked", row.Admission);
+        Assert.True(row.DevelopmentBuild);
+        StatusResponse status = service.Status();
+        Assert.False(status.Json.TryGetProperty("developmentBuildDevices", out _));
+        Assert.DoesNotContain("Android presence devices enrolled with development builds", status.Text, StringComparison.Ordinal);
+    }
+
     private static RecordEnvelope AddSignedAndroidEnrollment(TestEstate estate, EstateService service, string digest, bool marked)
     {
         PairingAuthority authority = Authority(estate, service);

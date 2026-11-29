@@ -160,7 +160,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             EstateModel model = MeasureStatus("load-and-validate", session.Load, observe);
             PolicySections sections = SharedPolicySections(model, observe);
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, ChecksWithBatches(model), sections), observe);
-            var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device))
+            var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device) && SignatureChecks.IsAdmitted(model, device))
                 .Select(device => new { id = model.Chain(device)[0], name = EstateModel.BodyString(device, "name") })
                 .OrderBy(device => device.id, StringComparer.Ordinal).ToArray();
             JsonObject json = MeasureStatus("status-json", () =>
