@@ -56,8 +56,11 @@ opens only on a presence check and signs only its list, and while a run this mac
 the person's own operating-system user, records the person judges each ask their own check and only an action's mechanics
 share one. An agent the runtime did not start, such as one you run by hand under your own user, can still ask the runtime
 for an operator action on the local socket and cause a check, as it could cause a prompt before; read the dialog, and set
-per-signature presence where that matters. Planned for 0.9.5 under the accepted holds, reads and sends design: a person's
-signature with presence cuts a hand-off only from a phone, or from a Mac where no unconfined reading run is open.
+per-signature presence where that matters. From 0.9.5, a repository baseline, commit-range review or instruction-file
+review can cut when the runtime observes a person's verified-presence signature from a device outside the open
+unconfined reading intervals that would list it. Use a Mac with the Secure Enclave helper after clearing open
+reading runs. An instruction-file review can also use a verified Android presence device through a paired client.
+General cuts for individual records and outward effects are planned under GOAL-15. [Review procedure](holds-reads-sends.md)
 
 From 0.9.5, an MCP session the runtime did not launch has unknown exposure and cannot read outside text. The serving
 runtime marks a person's or service's session writes as outside-derived in its live store and owner-only write receipts.
