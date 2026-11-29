@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Mcp;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
@@ -42,6 +43,18 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
             }), "");
         }
 
+        if (command.Arguments is [("isolate-operator-key" or "return-operator-key") and var custody, var device])
+        {
+            // Stand in for a signing account separate from the worker. Only the journey's file key moves.
+            string isolatedKeys = Path.Combine(command.Scratch, "operator-custody", "keys");
+            Directory.CreateDirectory(isolatedKeys);
+            string isolated = Path.Combine(isolatedKeys, device + ".p8");
+            string local = Path.Combine(command.Home, "keys", device + ".p8");
+            if (custody == "isolate-operator-key") File.Move(local, isolated);
+            else File.Move(isolated, local);
+            return new(0, "{}", "");
+        }
+
         using EstateService service = EstateService.Open(command.Estate);
         service.Providers = command.Providers;
         service.FlowClock = command.Clock;
@@ -59,6 +72,8 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
         Composition.Register(providers);
         providers.Register(new ReportedLauncher(providers.Launcher("codex")!));
         service.Providers = providers;
+        // The in-process operator can still sign while the real worker inventory sees only its own home.
+        service.KeyStores = [new FileKeyStore(command.Home), new FileKeyStore(Path.Combine(command.Scratch, "operator-custody"))];
 
         return CliHarness.RunWithApi(service, null, ["--estate", command.Estate, "--json", .. command.Arguments]);
     }
