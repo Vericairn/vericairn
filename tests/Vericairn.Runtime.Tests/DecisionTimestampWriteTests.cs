@@ -57,10 +57,10 @@ public sealed class DecisionTimestampWriteTests
         using var estate = new TestEstate(3);
         string person = estate.OperatorId;
         string device = Ulid.NewUlid(estate.Clock.AddSeconds(1)).Value;
-        var keys = new FileKeyStore(VericairnHome.Path());
+        var keys = new RecordingCustody(Path.Combine(estate.Root, "desktop-keys"));
         string publicKey = RecordSigning.EncodePublicKey(keys.Create(device));
         var signer = new StoreSigner(keys, device);
-        var deviceBody = DeviceRecords.Body(person, "Test device", "other", "file-owner-only", publicKey, ["local-network"], 3);
+        var deviceBody = DeviceRecords.Body(person, "Test desktop", "macos", keys.Kind, publicKey, ["local-network"], 3, "required");
         RecordEnvelope identity = estate.Add("device", person, deviceBody.ToJsonString(), id: device, signer: signer);
         RecordEnvelope admission = estate.Add("admission", person,
             $$"""{"principal":"{{person}}","status":"admitted","note":"Admit the test device."}""", identity.Reference, signer: signer);

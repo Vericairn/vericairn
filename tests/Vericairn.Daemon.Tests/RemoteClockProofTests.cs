@@ -15,9 +15,15 @@ namespace Vericairn.Daemon.Tests;
 public sealed class RemoteClockProofTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AClockRefusalRetriesOnlyIdentityProofAndTrustsTimeOnlyAfterVerification(bool validProof)
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(true, "valid")]
+    [InlineData(false, "valid")]
+    [InlineData(false, "wrong-nonce")]
+    [InlineData(false, "wrong-runtime-certificate")]
+    [InlineData(false, "wrong-client-certificate")]
+    [InlineData(false, "missing")]
+    public async Task AClockRefusalRetriesOnlyIdentityProofAndTrustsTimeOnlyAfterVerification(bool validProof, string? relayRefusalProof)
     {
         DateTimeOffset runtime = new(2026, 11, 28, 21, 10, 46, TimeSpan.Zero);
         var phone = new ManualTime(runtime.AddMinutes(11));
@@ -35,7 +41,9 @@ public sealed class RemoteClockProofTests
         using var stream = new ProofStream(Reply);
         CancellationToken token = TestContext.Current.CancellationToken;
 
-        Task Prove() => LocalNetworkTransport.ProveAsync(stream, connection, signer, certificate, client, clock, token);
+        Task Prove() => LocalNetworkTransport.ProveAsync(stream, connection, signer, certificate, client, clock, token,
+            relayed: relayRefusalProof is not null);
+        bool retries = relayRefusalProof is null or "valid";
         if (validProof)
         {
             await Prove();
@@ -47,11 +55,12 @@ public sealed class RemoteClockProofTests
         else
         {
             var refusal = await Assert.ThrowsAsync<RuntimeConnectionException>(Prove);
-            Assert.Contains("did not prove the runtime identity", refusal.Message, StringComparison.Ordinal);
+            Assert.Equal(ConnectionStates.Unavailable, refusal.State);
+            Assert.Contains(retries ? "did not prove the runtime identity" : "without proving its identity", refusal.Message, StringComparison.Ordinal);
             Assert.False(clock.Current);
             Assert.Equal(phone.GetUtcNow(), clock.Now);
         }
-        Assert.Equal(2, requests);
+        Assert.Equal(retries ? 2 : 1, requests);
 
         byte[] Reply(string request)
         {
@@ -78,7 +87,7 @@ public sealed class RemoteClockProofTests
             {
                 firstNonce = nonce;
                 Assert.Equal(RequestSigning.FormatTime(phone.GetUtcNow()), signedAt);
-                return HttpResponse("401 Unauthorized", runtime, []);
+                return HttpResponse("401 Unauthorized", runtime, [], refusalProof: SignRefusal(nonce));
             }
 
             Assert.Equal(2, requests);
@@ -89,6 +98,18 @@ public sealed class RemoteClockProofTests
             string signature = Base64Url.EncodeToString(identityKey.SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
             var proof = new RuntimeIdentityProof(connection.Estate, identity, certificate, proofClient, nonce, signature);
             return HttpResponse("200 OK", runtime.AddSeconds(1), JsonSerializer.SerializeToUtf8Bytes(proof, ProtocolJson.Options));
+        }
+
+        string? SignRefusal(string nonce)
+        {
+            if (relayRefusalProof is null or "missing") return null;
+            string proofNonce = relayRefusalProof == "wrong-nonce" ? PairingProtocol.NewNonce() : nonce;
+            string proofCertificate = relayRefusalProof == "wrong-runtime-certificate"
+                ? RuntimeIdentityScheme.CertificateFingerprint("another runtime certificate"u8) : certificate;
+            string proofClient = relayRefusalProof == "wrong-client-certificate"
+                ? RuntimeIdentityScheme.CertificateFingerprint("another phone certificate"u8) : client;
+            byte[] digest = RuntimeIdentityScheme.Digest(connection.Estate, proofCertificate, proofClient, proofNonce);
+            return Base64Url.EncodeToString(identityKey.SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
         }
     }
 
@@ -124,7 +145,8 @@ public sealed class RemoteClockProofTests
         RuntimeConnectionException refusal = await Assert.ThrowsAsync<RuntimeConnectionException>(() => LocalNetworkTransport.ProveAsync(
             stream, connection, signer, RuntimeIdentityScheme.CertificateFingerprint("runtime certificate"u8),
             RuntimeIdentityScheme.CertificateFingerprint(credential.RawData), clock, TestContext.Current.CancellationToken, credential));
-        Assert.Equal(ConnectionStates.Denied, refusal.State);
+        Assert.Equal(ConnectionStates.Unavailable, refusal.State);
+        Assert.Equal(estimate is not null, refusal.ClockDiagnostic);
         if (estimate is not null)
         {
             Assert.Contains("The phone's clock may be wrong", refusal.Message, StringComparison.Ordinal);
@@ -132,18 +154,20 @@ public sealed class RemoteClockProofTests
         }
         else
         {
-            Assert.Equal("A new device pairs first.", refusal.Message);
+            Assert.Contains("without proving its identity", refusal.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("A new device pairs first.", refusal.Message, StringComparison.Ordinal);
         }
         Assert.Equal(1, requests);
         Assert.False(clock.Current);
         Assert.Equal(phone.GetUtcNow(), clock.Now);
     }
 
-    private static byte[] HttpResponse(string status, DateTimeOffset? date, byte[] body, bool close = false)
+    private static byte[] HttpResponse(string status, DateTimeOffset? date, byte[] body, bool close = false, string? refusalProof = null)
     {
         string clock = date is { } at ? $"Date: {at.ToString("R", CultureInfo.InvariantCulture)}\r\n" : "";
         string connection = close ? "Connection: close\r\n" : "";
-        string head = FormattableString.Invariant($"HTTP/1.1 {status}\r\n{clock}{connection}Content-Length: {body.Length}\r\n\r\n");
+        string proof = refusalProof is null ? "" : $"{RuntimeIdentityScheme.RefusalProofHeader}: {refusalProof}\r\n";
+        string head = FormattableString.Invariant($"HTTP/1.1 {status}\r\n{clock}{connection}{proof}Content-Length: {body.Length}\r\n\r\n");
         return [.. Encoding.ASCII.GetBytes(head), .. body];
     }
 

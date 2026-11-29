@@ -3,6 +3,7 @@
 
 using System.Buffers.Text;
 using System.Globalization;
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -15,12 +16,13 @@ using Vericairn.Protocol;
 namespace Vericairn.Sdk;
 
 /// <summary>
-/// A connection to a runtime on the local network: TCP to the address, mutual TLS with the device's credential, and then, before
-/// any other request, the runtime identity's proof over the certificate this handshake showed. A connection whose proof fails is
-/// closed with nothing else sent.
+/// A direct or relayed connection to a paired runtime: mutual TLS with the device's credential and then, before any API request,
+/// the runtime identity's proof over both certificates from that handshake. A connection whose proof fails is closed.
 /// </summary>
 internal static class LocalNetworkTransport
 {
+    internal const string RelayedUnavailable = "The relayed connection did not reach the paired runtime.";
+
     /// <summary>
     /// The chain policy of every TLS handshake the SDK makes with a runtime: nothing is fetched to build a chain and no revocation is
     /// checked, since the certificate is accepted by its fingerprint and the runtime identity's proof, never by a chain.
@@ -52,7 +54,8 @@ internal static class LocalNetworkTransport
                 return certificate is not null;
             }, own);
             await LocalNetworkTls.AuthenticateAsync(tls, options, tlsPlatform, cancellationToken).ConfigureAwait(false);
-            await ProveAsync(tls, connection, signer, RuntimeIdentityScheme.CertificateFingerprint(presented ?? []), RuntimeIdentityScheme.CertificateFingerprint(own.RawData), clock, cancellationToken, own).ConfigureAwait(false);
+            await ProveAsync(tls, connection, signer, RuntimeIdentityScheme.CertificateFingerprint(presented ?? []),
+                RuntimeIdentityScheme.CertificateFingerprint(own.RawData), clock, cancellationToken, own, relayed: route is not null).ConfigureAwait(false);
             return tls;
         }
         catch (Exception exception)
@@ -66,12 +69,26 @@ internal static class LocalNetworkTransport
                 transport?.Dispose();
             }
 
+            if (exception is RuntimeConnectionException { State: ConnectionStates.Denied })
+            {
+                if (classifyRefusal)
+                    throw new ClientRefusedException(exception.Message, exception);
+                throw;
+            }
+
+            // The peer had not proven its identity. Do not pass relay-supplied errors or HTTP text to the caller.
+            if (route is not null && exception is (IOException or SocketException or WebSocketException or HttpRequestException
+                or AuthenticationException or RuntimeConnectionException or JsonException))
+            {
+                throw new RuntimeConnectionException(ConnectionStates.Unavailable, RelayedUnavailable);
+            }
+
             if (exception is AuthenticationException && screen?.RefusedPeer != true && clock is not null && own is not null
                 && LocalCredentialClockProblem(own, clock.LocalNow) is string problem)
-                throw new ClientRefusedException(problem, exception);
+                throw new RuntimeConnectionException(problem, exception) { ClockDiagnostic = true };
 
-            if (classifyRefusal && (screen?.RefusedPeer == true || exception is AuthenticationException or RuntimeConnectionException))
-                throw new ClientRefusedException(exception.Message, exception);
+            if (screen?.RefusedPeer == true || exception is AuthenticationException)
+                throw new RuntimeConnectionException(ConnectionStates.Unavailable, exception.Message);
             throw;
         }
     }
@@ -93,9 +110,9 @@ internal static class LocalNetworkTransport
 
     private static async Task<Stream> ConnectRelayAsync(RuntimeConnection connection, RelayRoute route, Func<Uri, CancellationToken, Task<WebSocket>>? connect, CancellationToken cancellationToken)
     {
-        if (!RelayProtocol.TryUrl(route.Url, out Uri? url) || route.Ticket.Device != connection.Device)
+        if (!RelayProtocol.TryUrl(route.Url, out Uri? url) || route.Ticket?.Device != connection.Device)
         {
-            throw new RuntimeConnectionException("The runtime's relay route is unavailable for this device.");
+            throw new IOException("The runtime's relay route is unavailable for this device.");
         }
 
         WebSocket socket = connect is null
@@ -106,7 +123,7 @@ internal static class LocalNetworkTransport
             await RelayProtocol.SendAsync(socket, new("join", Ticket: route.Ticket), cancellationToken).ConfigureAwait(false);
             if (await RelayProtocol.ReceiveAsync(socket, cancellationToken).ConfigureAwait(false) is not { Kind: "joined" })
             {
-                throw new RuntimeConnectionException("The relay refused the ticket or the runtime is unavailable.");
+                throw new IOException("The relay refused the ticket or the runtime is unavailable.");
             }
 
             return new RelayStream(socket);
@@ -118,57 +135,63 @@ internal static class LocalNetworkTransport
         }
     }
 
-    /// <summary>Asks for the runtime identity's proof of this connection's certificates with a fresh nonce, and verifies it with the pinned identity.</summary>
+    /// <summary>Asks for a proof over this connection's certificates and a fresh nonce, verified with the pinned identity.</summary>
+    internal static Task ProveAsync(Stream tls, RuntimeConnection connection, IRequestSigner signer, string certificate, string client,
+        CancellationToken cancellationToken) => ProveAsync(tls, connection, signer, certificate, client, null, cancellationToken);
+
     internal static async Task ProveAsync(Stream tls, RuntimeConnection connection, IRequestSigner signer, string certificate, string client,
-        PairedRuntimeClock? clock, CancellationToken cancellationToken, X509Certificate2? own = null)
+        PairedRuntimeClock? clock, CancellationToken cancellationToken, X509Certificate2? own = null, bool relayed = false)
     {
         string nonce = PairingProtocol.NewNonce();
-        var (status, body, date, closed) = await RequestProofAsync(nonce, clock?.Now ?? DateTimeOffset.UtcNow).ConfigureAwait(false);
-        // Use the provisional date only for a new read-only proof on this same TLS connection. Trust it for subsequent
-        // requests only once the pinned identity proves this connection's certificates and fresh nonce.
-        if (clock is not null && status == 401 && date is { } provisional && !closed)
+        var (status, body, refusalProof, date, closed) = await RequestProofAsync(nonce, clock?.Now ?? DateTimeOffset.UtcNow).ConfigureAwait(false);
+        // A timestamp on an open 401 can be used only for one new read-only proof on the same connection. A relay
+        // refusal must prove its identity first. Direct clients also support older runtimes without refusal proofs.
+        if (clock is not null && status == 401 && date is { } provisional && !closed
+            && (refusalProof is null ? !relayed : VerifiesRefusal(refusalProof, nonce)))
         {
             nonce = PairingProtocol.NewNonce();
-            (status, body, date, _) = await RequestProofAsync(nonce, provisional).ConfigureAwait(false);
+            (status, body, refusalProof, date, _) = await RequestProofAsync(nonce, provisional).ConfigureAwait(false);
         }
+
+        if (status == (int)HttpStatusCode.TooManyRequests)
+        {
+            throw new RuntimeConnectionException(ConnectionStates.Unavailable, "The peer answered the identity proof request with a rate limit (HTTP 429). Wait a few seconds and retry.")
+            {
+                ProofRateLimited = true,
+            };
+        }
+
         if (status == 401)
         {
-            // A refusal's Date is unproven. Use it only to explain a likely time failure when it also puts this
-            // connection's credential outside the runtime's acceptance window.
-            if (clock is not null && own is not null)
+            bool verified = refusalProof is not null && VerifiesRefusal(refusalProof, nonce);
+            string? clockProblem = (verified || !relayed) && clock is not null && own is not null
+                ? RefusalClockProblem(own, clock.LocalNow, date)
+                : null;
+            if (!verified)
             {
-                DateTimeOffset phone = clock.LocalNow;
-                if (date is { } reported)
-                {
-                    TimeSpan outside = OutsideCredentialValidity(own, reported);
-                    TimeSpan difference = phone - reported;
-                    if ((outside < -RequestSigning.MaxSkew || outside > TimeSpan.Zero) && difference.Duration() > TimeSpan.FromMinutes(10))
-                    {
-                        string direction = difference > TimeSpan.Zero ? "ahead of" : "behind";
-                        throw new RuntimeConnectionException(ConnectionStates.Denied,
-                            $"The phone's clock may be wrong. It appears to be about {ApproximateDuration(difference)} {direction} the time reported by the connection that refused it. Check the phone and runtime clocks.");
-                    }
-                }
-                if (LocalCredentialClockProblem(own, phone) is string problem)
-                    throw new RuntimeConnectionException(ConnectionStates.Denied, problem);
+                // A direct peer's Date can explain a credential-time mismatch. Its refusal and text are unauthenticated.
+                if (clockProblem is not null)
+                    throw new RuntimeConnectionException(ConnectionStates.Unavailable, clockProblem) { ClockDiagnostic = true };
+
+                throw new RuntimeConnectionException(ConnectionStates.Unavailable, $"The runtime at {connection.Address} refused this device without proving its identity. The device may be revoked, or the runtime may be older than 0.9.5 and should be upgraded.");
             }
 
-            throw new RuntimeConnectionException(ConnectionStates.Denied, RawHttp.ProblemOf(body)?.Message ?? $"The runtime at {connection.Address} refused device {signer.DeviceId}.");
+            Problem? refusal = RawHttp.ProblemOf(body);
+            throw new RuntimeConnectionException(ConnectionStates.Denied, clockProblem ?? refusal?.Message ?? $"The runtime at {connection.Address} refused device {signer.DeviceId}.")
+            {
+                LocalNetworkProfileRefused = refusal?.Code == RuntimeIdentityScheme.LocalNetworkProfileRefusal,
+            };
         }
 
-        if (status != 200)
-        {
-            throw new RuntimeConnectionException(ConnectionStates.Unavailable, $"The runtime at {connection.Address} answered {status} instead of proving its identity{(RawHttp.ProblemOf(body)?.Message is string said ? ": " + said : ".")}");
-        }
-
-        RuntimeIdentityProof? proof;
+        RuntimeIdentityProof? proof = null;
         try
         {
-            proof = JsonSerializer.Deserialize<RuntimeIdentityProof>(body, ProtocolJson.Options);
+            if (status == 200)
+                proof = JsonSerializer.Deserialize<RuntimeIdentityProof>(body, ProtocolJson.Options);
         }
         catch (JsonException)
         {
-            proof = null;
+            // An unreadable proof cannot establish the runtime identity.
         }
 
         if (!RuntimeIdentityScheme.Verify(proof, connection.Identity, connection.Estate, certificate, client, nonce))
@@ -183,7 +206,11 @@ internal static class LocalNetworkTransport
             clock.Observe(observed);
         }
 
-        async Task<(int Status, byte[] Body, DateTimeOffset? Date, bool Closed)> RequestProofAsync(string requestNonce, DateTimeOffset at)
+        bool VerifiesRefusal(string signature, string requestNonce) => RuntimeIdentityScheme.Verify(
+            new RuntimeIdentityProof(connection.Estate, connection.Identity, certificate, client, requestNonce, signature),
+            connection.Identity, connection.Estate, certificate, client, requestNonce);
+
+        async Task<(int Status, byte[] Body, string? RefusalProof, DateTimeOffset? Date, bool Closed)> RequestProofAsync(string requestNonce, DateTimeOffset at)
         {
             string target = RuntimeIdentityScheme.Path + "?nonce=" + requestNonce + (clock is null ? "" : "&clock=1");
             string signedAt = RequestSigning.FormatTime(at);
@@ -194,6 +221,22 @@ internal static class LocalNetworkTransport
             await tls.FlushAsync(cancellationToken).ConfigureAwait(false);
             return await RawHttp.ReadDatedResponseAsync(tls, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static string? RefusalClockProblem(X509Certificate2 credential, DateTimeOffset phone, DateTimeOffset? date)
+    {
+        if (date is { } reported)
+        {
+            TimeSpan outside = OutsideCredentialValidity(credential, reported);
+            TimeSpan difference = phone - reported;
+            if ((outside < -RequestSigning.MaxSkew || outside > TimeSpan.Zero) && difference.Duration() > TimeSpan.FromMinutes(10))
+            {
+                string direction = difference > TimeSpan.Zero ? "ahead of" : "behind";
+                return $"The phone's clock may be wrong. It appears to be about {ApproximateDuration(difference)} {direction} the time reported by the connection that refused it. Check the phone and runtime clocks.";
+            }
+        }
+
+        return LocalCredentialClockProblem(credential, phone);
     }
 
     private static string? LocalCredentialClockProblem(X509Certificate2 credential, DateTimeOffset phone)

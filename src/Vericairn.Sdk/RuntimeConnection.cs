@@ -38,6 +38,16 @@ public sealed record RuntimeConnection(string Id, string Address, string Estate,
     /// <summary>The most recent ticket received from the paired runtime.</summary>
     public RelayRoute? Relay { get; init; }
 
+    /// <summary>Whether a kept relay ticket has reached the first third of its lifetime (eight hours for a 24-hour ticket).</summary>
+    public bool RelayRefreshDue(DateTimeOffset now) => Relay?.Ticket is { } ticket && RelayRefreshDue(ticket, now);
+
+    internal static bool RelayRefreshDue(RelayTicket ticket, DateTimeOffset now) =>
+        now.ToUnixTimeSeconds() >= ticket.Issued + (ticket.Expires - ticket.Issued) / 3;
+
+    internal static RelayRoute? NewerRelayRoute(RelayRoute? kept, RelayRoute? candidate) =>
+        candidate?.Ticket is { } recent && (kept?.Ticket is not { } prior || recent.Issued > prior.Issued
+            || (recent.Issued == prior.Issued && recent.Counter > prior.Counter)) ? candidate : kept;
+
     /// <summary>The host part of the address.</summary>
     [JsonIgnore]
     public string Host => TryParseAddress(Address, out string host, out _) ? host : Address;
@@ -89,13 +99,31 @@ public sealed record RuntimeConnection(string Id, string Address, string Estate,
 /// <param name="State">One of the connection states: current, partial, denied, cached or unavailable.</param>
 /// <param name="At">When.</param>
 /// <param name="Message">What it means, in words.</param>
-public sealed record ConnectionObservation(string State, string At, string Message);
+public sealed record ConnectionObservation(string State, string At, string Message)
+{
+    /// <summary>The direct or relayed path of this check, when a path was attempted.</summary>
+    public string? Path { get; init; }
+}
 
 /// <summary>A connection with the state its latest check found.</summary>
 /// <param name="Connection">The connection, with that check recorded.</param>
 /// <param name="State">connecting, current, cached, partial, denied or unavailable.</param>
 /// <param name="Message">What it means, in words.</param>
-public sealed record ConnectionStatus(RuntimeConnection Connection, string State, string Message);
+public sealed record ConnectionStatus(RuntimeConnection Connection, string State, string Message)
+{
+    /// <summary>The direct or relayed path of this check, when known.</summary>
+    public string? Path => Connection.Observed?.Path;
+}
+
+/// <summary>Paths a paired device can use to reach its runtime.</summary>
+public static class ConnectionPaths
+{
+    /// <summary>The connection goes directly to the runtime's local-network address.</summary>
+    public const string Direct = "direct";
+
+    /// <summary>The connection goes through the runtime's relay.</summary>
+    public const string Relayed = "relayed";
+}
 
 /// <summary>
 /// The connection states of the state language: what a client can truthfully say about its connection to a runtime. A connection
@@ -163,4 +191,11 @@ public sealed class RuntimeConnectionException : Exception
 
     /// <summary>denied when the runtime refused the device; unavailable when it did not prove its identity or answer.</summary>
     public string State { get; }
+
+    internal bool LocalNetworkProfileRefused { get; init; }
+
+    internal bool ProofRateLimited { get; init; }
+
+    // A local clock diagnostic can be shown even when there is no authenticated refusal.
+    internal bool ClockDiagnostic { get; init; }
 }

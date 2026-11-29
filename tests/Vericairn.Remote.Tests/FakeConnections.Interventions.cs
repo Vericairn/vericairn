@@ -18,7 +18,7 @@ internal sealed partial class FakeConnections
         BeforeApiCall?.Invoke(nameof(IEstateApi.PrepareRecordAsync));
         RecordPrepareResponse result;
         using (service.ForDeviceRequest(connection.Device, connection.DevicePublicKey))
-            result = service.PrepareRecord(request);
+            result = service.PrepareRecord(request with { SigningDevice = connection.PresenceDevice });
         if (result.Prepared is not { } prepared)
             return WriteOutcome.Fail(result.Problem ?? new("refused", "The runtime prepared no intervention.", []));
         if (!review(prepared))
