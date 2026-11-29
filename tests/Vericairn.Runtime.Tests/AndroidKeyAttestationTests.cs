@@ -79,7 +79,7 @@ public sealed class AndroidKeyAttestationTests
     public void ApprovedSignersAreAdmittedAndOnlyDevelopmentIsMarked(string digest, bool expectedDevelopment)
     {
         var (certificates, evidence) = ReadEnrollment([Convert.FromHexString(digest)], 202901);
-        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out bool developmentBuild));
+        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out bool developmentBuild, developmentBuildRecords: true));
         Assert.Equal(expectedDevelopment, developmentBuild);
         Assert.Equal(expectedDevelopment, AndroidAttestationApplication.HasSigner(certificates, AndroidAttestationApplication.DevelopmentSignerSha256));
     }
@@ -106,15 +106,15 @@ public sealed class AndroidKeyAttestationTests
         byte[] unknown = SHA256.HashData("fixture unapproved signer"u8);
         byte[][] signers = includeApprovedSigner ? [Convert.FromHexString(SyntheticAndroidAttestation.ReleaseDigest), unknown] : [unknown];
         var (_, evidence) = ReadEnrollment(signers, 202901);
-        Assert.Equal("pairing.attestation-signer", AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out _)?.Code);
+        Assert.Equal("pairing.attestation-signer", AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out _, developmentBuildRecords: true)?.Code);
     }
 
     [Fact]
     public void EnrollmentAcceptsThePatchAtTwelveMonthsAndRefusesItOneDayLater()
     {
         var (_, evidence) = ReadEnrollment([Convert.FromHexString(SyntheticAndroidAttestation.ReleaseDigest)], 202901);
-        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out _));
-        var refusal = AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt.AddDays(1), out _);
+        Assert.Null(AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt, out _, developmentBuildRecords: true));
+        var refusal = AndroidKeyAttestation.EnrollmentRefusal(evidence, FixtureAt.AddDays(1), out _, developmentBuildRecords: true);
         Assert.Equal("pairing.attestation-patch", refusal?.Code);
         Assert.Contains("2029-01", refusal?.Message, StringComparison.Ordinal);
     }

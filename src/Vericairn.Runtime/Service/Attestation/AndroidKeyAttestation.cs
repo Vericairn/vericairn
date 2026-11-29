@@ -12,7 +12,7 @@ using Vericairn.Records.Hashing;
 namespace Vericairn.Runtime.Service;
 
 /// <summary>Verifies a key's Android Keystore attestation against the pinned Google trust anchors.</summary>
-internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, TimeProvider clock, Func<IReadOnlySet<string>?> revokedSerials)
+internal class AndroidKeyAttestation(X509Certificate2Collection roots, TimeProvider clock, Func<IReadOnlySet<string>?> revokedSerials)
 {
     internal const string KeyDescriptionOid = AndroidAttestationApplication.KeyDescriptionOid;
     private const string ProvisioningInfoOid = "1.3.6.1.4.1.11129.2.1.30";
@@ -62,7 +62,7 @@ internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, Ti
 
     // Only a new enrollment uses the current release's policy. Verify must also work on historical evidence.
     internal static Problem? EnrollmentRefusal(AndroidAttestationEvidence evidence, DateTimeOffset at, out bool developmentBuild,
-        bool developmentBuildRecords = true)
+        bool developmentBuildRecords)
     {
         developmentBuild = false;
         if (evidence.SigningDigests.Any(digest => digest is not
@@ -90,7 +90,7 @@ internal sealed class AndroidKeyAttestation(X509Certificate2Collection roots, Ti
         return null;
     }
 
-    internal bool ChainIsTrusted(X509Certificate2Collection supplied, DateTimeOffset at)
+    internal virtual bool ChainIsTrusted(X509Certificate2Collection supplied, DateTimeOffset at)
     {
         if (supplied.Count is < 1 or > AndroidAttestationEvidence.MaxCertificates) return false;
         X509Certificate2? suppliedRoot = supplied.Count > 1

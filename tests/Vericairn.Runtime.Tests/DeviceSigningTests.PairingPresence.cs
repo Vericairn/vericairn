@@ -40,6 +40,36 @@ public sealed partial class DeviceSigningTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderPairingPlanRefusesTheDevelopmentSignerWithoutWritingRecords(bool signsMarker)
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        PairingAuthority authority = Authority(estate, service);
+        using var attestation = new SyntheticAndroidAttestation();
+        service.PairingAttestation = attestation.VerifierWithChainTrustStandIn();
+        PairingPlan plan = service.PairingPlan(estate.OperatorId, presence: true) with { DevelopmentBuildRecords = false };
+        using ECDsa requestKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa presenceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        PairingDevice request = Device(requestKey, "android", DeviceKeyStores.AndroidKeystoreKind, "none");
+        PairingDevice presence = Device(presenceKey, "android", DeviceKeyStores.AndroidKeystoreKind, "required") with
+        {
+            AndroidAttestation = attestation.Issue(presenceKey.ExportSubjectPublicKeyInfo(), Base64Url.DecodeFromChars(plan.RuntimeNonce),
+                signingDigests: [Convert.FromHexString(SyntheticAndroidAttestation.DevelopmentDigest)]),
+        };
+        int before = estate.Load().Records.Count;
+
+        var result = service.PairDevice(plan, Profiles, request, Sign(plan, plan.Record, request, requestKey), authority, "Test pairing.", presence,
+            Sign(plan, plan.PresenceRecord!, presence, presenceKey, developmentBuild: signsMarker));
+
+        Assert.Equal(before, estate.Load().Records.Count);
+        Assert.False(result.Device.Ok);
+        Assert.Equal("pairing.attestation-signer", result.Device.Problem?.Code);
+        Assert.Contains("Update Remote", result.Device.Problem?.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(SyntheticAndroidAttestation.ReleaseDigest, false)]
     [InlineData(SyntheticAndroidAttestation.DevelopmentDigest, true)]
     public void AndroidRecordsRequiredAndItsMethodOnlyAfterVerification(string signerDigest, bool developmentBuild)

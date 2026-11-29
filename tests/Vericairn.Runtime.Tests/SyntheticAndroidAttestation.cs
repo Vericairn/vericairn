@@ -29,6 +29,16 @@ public sealed class SyntheticAndroidAttestation : IDisposable
     internal AndroidKeyAttestation Verifier(Func<IReadOnlySet<string>?>? revocations = null, TimeProvider? clock = null) =>
         new(new X509Certificate2Collection(root), clock ?? TimeProvider.System, revocations ?? (() => new HashSet<string>()));
 
+    internal AndroidKeyAttestation VerifierWithChainTrustStandIn() => new ChainTrustStandIn(root);
+
+    // Pairing policy tests can use the fixture chain without depending on the platform chain verifier.
+    private sealed class ChainTrustStandIn(X509Certificate2 root)
+        : AndroidKeyAttestation(new X509Certificate2Collection(root), TimeProvider.System, () => new HashSet<string>())
+    {
+        internal override bool ChainIsTrusted(X509Certificate2Collection supplied, DateTimeOffset at) =>
+            supplied.Count == 2 && supplied[1].RawData.AsSpan().SequenceEqual(root.RawData);
+    }
+
     /// <summary>Uses this test root and an empty recorded status list for a test runtime.</summary>
     public void UseFor(EstateService service)
     {
