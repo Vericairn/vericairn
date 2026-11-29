@@ -291,10 +291,10 @@ public sealed partial class EstateService
                 (JsonObject routedBody, notices, IReadOnlyList<string> held) = Sequence(model, Routed(model, current, taken, where, "run"), request.Repository, key, taken.Order);
                 if (held.Count > 0)
                 {
-                    return SequencedStep(model, goalId, taken, route, request, routedBody, held, notices, agentName, stepDrafts);
+                    return SequencedStep(model, current, taken, route, request, routedBody, held, notices, agentName, stepDrafts);
                 }
 
-                var assigning = Fixed(new RecordDraft("assignment", request.By, Element(routedBody), taken.Order.Reference), SessionNow());
+                RecordDraft assigning = FixedStepAssignment(model, current, taken.Order, request.By, routedBody);
                 ExpectPresence(request.By, [DescribeRecord(assigning, model), OperationSignature(global::Vericairn.Records.Types.OperationType.AgentRun, "not-started", "agent run of " + key)], "the step is routed to an agent");
                 // Authored in advance and listed, the assignment is still a single signature: the run's intent is authored by the worker
                 // after its preflight, so it is in no list, and each keeps its own check (design/presence-sessions.md § 5).
@@ -481,6 +481,22 @@ public sealed partial class EstateService
         };
     }
 
+    private RecordDraft FixedStepAssignment(EstateModel model, RecordEnvelope goal, RecordEnvelope order, string by, JsonObject body)
+    {
+        RecordDraft draft = Fixed(new RecordDraft("assignment", by, Element(body), order.Reference), SessionNow());
+        DateTimeOffset second = draft.At!.Value;
+        string? prior = model.About(goal.Id, "goal-status").Append(goal).Append(order)
+            .Where(record => record.AtTime == second).Select(record => record.Id).Max(StringComparer.Ordinal);
+        if (prior is not null && string.CompareOrdinal(draft.Id, prior) <= 0)
+        {
+            // The monotonic generator only knows this process. Follow dependencies written by another process
+            // in the same millisecond, keeping the record's actual whole-second time.
+            draft = draft with { Id = Ulid.NewUlid(Ulid.Parse(prior).Timestamp.AddMilliseconds(1)).Value };
+        }
+
+        return draft;
+    }
+
     /// <summary>
     /// Records what a step routed to a person, or to no one, asks: the person's assignment and ask, authored completely in advance into
     /// <paramref name="stepDrafts"/> so one presence check covers both (ID-16), or the sponsor's ask, a single write.
@@ -511,7 +527,7 @@ public sealed partial class EstateService
             // together, or neither is. Both are authored completely before the first signature, the ask naming the assignment's id.
             // From 0.9.4 (CODE-73): the brief names its repository where it can, and an overlap a refuse-level policy holds records it after the earlier assignment.
             (JsonObject routedBody, notices, _) = Sequence(model, Routed(model, goal, step, "the repositories its scope names, on a work branch, named without machine paths", "ask"), request.Repository, key, step.Order);
-            assigning = Fixed(new RecordDraft("assignment", request.By, Element(routedBody), step.Order.Reference), SessionNow());
+            assigning = FixedStepAssignment(model, goal, step.Order, request.By, routedBody);
             ExpectPresence(request.By, [DescribeRecord(assigning, model), new("ask", SubjectKey(model, step.Order.Reference), "records a question that waits on its principal")], "the step is routed to a person");
             string id = assigning.Id!;
             // From 0.9.4 (PROC-19) a decision step its role decides is asked as a decision among its paths, recorded with goal decide.
@@ -590,7 +606,7 @@ public sealed partial class EstateService
         else
         {
             // The step's list, read at its first signature: the assignment and the ask, by exact hash, in the order they are signed.
-            draft = Fixed(draft, SessionNow());
+            draft = Fixed(draft, assigning.At!.Value);
             stepDrafts.AddRange([assigning, draft]);
             (AuthoredRecord? assignment, Problem? refusal) = AuthorLocked(SessionDraft(assigning), model);
             if (assignment is null)

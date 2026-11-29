@@ -310,20 +310,20 @@ public sealed partial class EstateService
     /// An agent's step whose overlap a refuse-level policy holds (from 0.9.4, CODE-73): routing records its assignment alone, naming in after
     /// the assignments it waits for, so that it holds the step; nothing is dispatched, and its run starts from goal step once each is released.
     /// </summary>
-    private GoalStepResponse SequencedStep(EstateModel model, string goalId, Taken taken, NextEligible.Route route, GoalStepRequest request, JsonObject body,
+    private GoalStepResponse SequencedStep(EstateModel model, RecordEnvelope goal, Taken taken, NextEligible.Route route, GoalStepRequest request, JsonObject body,
         IReadOnlyList<string> held, IReadOnlyList<string> notices, string agentName, List<RecordDraft> stepDrafts)
     {
         body.Remove("routedWith");
-        RecordDraft assigning = Fixed(new RecordDraft("assignment", request.By, Element(body), taken.Order.Reference), SessionNow());
+        RecordDraft assigning = FixedStepAssignment(model, goal, taken.Order, request.By, body);
         ExpectPresence(request.By, [DescribeRecord(assigning, model)], "the step is routed to an agent and recorded to run after the assignments it overlaps");
         stepDrafts.Add(assigning);
         WriteOutcome written = WriteLocked(SessionDraft(assigning), model);
         if (!written.Ok)
         {
-            return new GoalStepResponse(goalId, "none", "Not recorded: " + written.Problem!.Message, false, taken.Key, route.State, route.Principal, Problem: written.Problem) { Notices = notices };
+            return new GoalStepResponse(goal.Id, "none", "Not recorded: " + written.Problem!.Message, false, taken.Key, route.State, route.Principal, Problem: written.Problem) { Notices = notices };
         }
 
-        return new GoalStepResponse(goalId, "assigned", $"{taken.Key} is routed to the agent {agentName} [principal {route.Principal}] through {route.Launcher}, and its assignment {written.Written!.Id} is recorded to run after {string.Join(", ", held)}, whose overlap with it a refuse-level concurrent-paths policy holds: its run starts from goal step once each is released. Nothing was dispatched.",
+        return new GoalStepResponse(goal.Id, "assigned", $"{taken.Key} is routed to the agent {agentName} [principal {route.Principal}] through {route.Launcher}, and its assignment {written.Written!.Id} is recorded to run after {string.Join(", ", held)}, whose overlap with it a refuse-level concurrent-paths policy holds: its run starts from goal step once each is released. Nothing was dispatched.",
             true, taken.Key, route.State, route.Principal, written.Written) { Notices = notices };
     }
 
