@@ -53,11 +53,10 @@ public sealed partial class NetworkMcpTokenTests
     public async Task GatewayServesPublicMcpWithoutOpeningADirectListener()
     {
         TestPrerequisites.RequireLoopback();
-        IPAddress wildcard = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
         int port;
-        using (var reservation = new Socket(SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true })
+        using (var reservation = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true })
         {
-            reservation.Bind(new IPEndPoint(wildcard, 0));
+            reservation.Bind(new IPEndPoint(IPAddress.Any, 0));
             port = ((IPEndPoint)reservation.LocalEndPoint!).Port;
         }
 
@@ -67,9 +66,18 @@ public sealed partial class NetworkMcpTokenTests
         Assert.DoesNotContain(fixture.Host.Addresses(), address => Uri.TryCreate(address, UriKind.Absolute, out Uri? uri)
             && uri.Port == port);
         Assert.Null(fixture.Host.Endpoint.PublicMcpFailure);
-        // The socket is dual-mode on IPv6-capable machines, so the exclusive wildcard bind checks both families.
-        using var probe = new Socket(SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
-        probe.Bind(new IPEndPoint(wildcard, port));
+        // Check each family separately because a dual-mode bind can coexist with an IPv4 listener on macOS.
+        using var ipv4Probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+        ipv4Probe.Bind(new IPEndPoint(IPAddress.Any, port));
+        if (Socket.OSSupportsIPv6)
+        {
+            using var ipv6Probe = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp)
+            {
+                DualMode = false,
+                ExclusiveAddressUse = true,
+            };
+            ipv6Probe.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+        }
 
         using HttpResponseMessage response = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
