@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
@@ -136,6 +137,50 @@ public partial class RelayTests
         ClientUnavailableException unavailable = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.HealthAsync(TestStop));
         Assert.Contains("The phone's clock may be wrong", unavailable.Message, StringComparison.Ordinal);
         Assert.Contains(estimate, unavailable.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AColdProbeReadAndSignedWriteFitInOneRelayJoinWindow()
+    {
+        var relayClock = new ManualTime(DateTimeOffset.UtcNow);
+        await using var relay = new InProcessRelay(relayClock);
+        await using LocalNetworkHarness runtime = await StartRelayRuntimeAsync(relay);
+        RuntimeConnection phone = runtime.Pair(runtime.Estate.BuilderId) with { Address = "127.0.0.1:1" };
+        Assert.NotNull(phone.Relay);
+        // Hold the relay within one ten-second rate window even if startup or the client operations run slowly.
+        relayClock.Advance(DateTimeOffset.UtcNow - relayClock.GetUtcNow());
+        int joins = 0;
+        var store = new RuntimeConnections(runtime.DeviceHome, runtime.DeviceKeys)
+        {
+            Clock = new SkewedPhoneClock(TimeSpan.FromMinutes(-6)),
+            UseRuntimeTime = true,
+            ConnectRelay = (_, _) =>
+            {
+                Interlocked.Increment(ref joins);
+                return Task.FromResult(relay.Connect());
+            },
+        };
+
+        ConnectionStatus probe = await store.ProbeAsync(phone, cancellationToken: TestStop);
+        Assert.Equal(ConnectionStates.Current, probe.State);
+        Assert.Equal(ConnectionPaths.Relayed, probe.Path);
+
+        using VericairnClient reader = store.Connect(probe.Connection);
+        Assert.Equal(phone.Estate, (await reader.HealthAsync(TestStop)).Estate);
+        Assert.False((await reader.StatusAsync(TestStop)).HasErrors);
+        Assert.Equal(ConnectionPaths.Relayed, reader.ConnectionPath);
+
+        using VericairnClient writer = store.Connect(probe.Connection);
+        using JsonDocument body = JsonDocument.Parse("""
+            {"key":"RELAY-SIGNED","kind":"ordinary","title":"Signed over the relay","intent":"Exercise a signed relay write.",
+             "scope":["tests"],"exitQuestion":"Signed?","inputs":[],"deliverables":["evidence"]}
+            """);
+        var request = new NewRecordRequest("work-order", phone.Principal, body.RootElement);
+        WriteOutcome outcome = await DeviceSignedRecords.WriteAsync(writer, request, runtime.DeviceKeys, phone.Device, cancellationToken: TestStop);
+        Assert.True(outcome.Ok, outcome.Problem?.Message);
+        Assert.Equal(ConnectionPaths.Relayed, writer.ConnectionPath);
+        Assert.Equal(phone.Device, Assert.Single(runtime.Estate.Load().ById[outcome.Written!.Id].Signatures).Device);
+        Assert.Equal(3, Volatile.Read(ref joins));
     }
 
     private sealed class SkewedPhoneClock(TimeSpan offset) : TimeProvider
