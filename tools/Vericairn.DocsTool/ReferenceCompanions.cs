@@ -7,6 +7,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using Microsoft.Extensions.FileSystemGlobbing;
 using Vericairn.Cli;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
@@ -270,12 +272,32 @@ internal static partial class ReferenceSet
             || !GitSucceeds(["diff", "--quiet", Commit!, "--", .. BuildPaths])
             || GitRead(["ls-files", "--others", "--exclude-standard", "-z", "--", .. BuildPaths]).Length != 0)
             throw new InvalidOperationException("The build sources differ from the tool's exact commit; commit the sources and rebuild before generating or comparing companions.");
-        const string prefix = "src/Vericairn.Packs.Software/Companions/";
-        var sources = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (string path in GitPaths(Commit!).Where(p => p.StartsWith(prefix, StringComparison.Ordinal) && p.EndsWith(".cs", StringComparison.Ordinal)))
-            sources.Add("companion-source/" + path[prefix.Length..], ContentHash.Sha256(GitBytes(Commit!, path)));
+        SortedDictionary<string, string> sources = ExactBuildCompanionSources();
         if (ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(sources))) != SoftwareCompanions.Generators[0].Descriptor!.ImplementationHash)
             throw new InvalidOperationException("The compiled companion implementation differs from its exact build commit.");
+    }
+
+    internal static SortedDictionary<string, string> ExactBuildCompanionSources()
+    {
+        string commit = Commit ?? throw new InvalidOperationException("The exact build commit is unavailable.");
+        const string projectPath = "src/Vericairn.Packs.Software/Vericairn.Packs.Software.csproj";
+        string root = BuildRoot;
+        string projectDirectory = Path.GetDirectoryName(Path.Combine(root, projectPath))!;
+        using var project = new MemoryStream(GitBytes(commit, projectPath));
+        var matcher = new Matcher(StringComparison.Ordinal);
+        foreach (XElement item in XDocument.Load(project).Root!.Elements("ItemGroup").Elements("CompanionSource"))
+        {
+            string include = (string?)item.Attribute("Include")
+                ?? throw new InvalidOperationException("A companion source is missing its project-relative include.");
+            string directory = Path.GetFullPath(Path.GetDirectoryName(include) ?? "", projectDirectory);
+            string relativeDirectory = Path.GetRelativePath(root, directory).Replace(Path.DirectorySeparatorChar, '/');
+            matcher.AddInclude(relativeDirectory + "/" + Path.GetFileName(include));
+        }
+
+        var sources = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (FilePatternMatch file in matcher.Match(GitPaths(commit)).Files)
+            sources.Add("companion-source/" + Path.GetFileName(file.Path), ContentHash.Sha256(GitBytes(commit, file.Path)));
+        return sources;
     }
 
     private static bool GitSucceeds(params string[] arguments)
