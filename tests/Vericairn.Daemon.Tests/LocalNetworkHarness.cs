@@ -127,7 +127,8 @@ internal sealed class LocalNetworkHarness : IAsyncDisposable
     public RuntimeConnection Pair(string principal, string name = "Phone", params string[] profiles) =>
         Connections.Add(Address, Issue(principal, profiles).Code, new PairingOptions(name));
 
-    internal AndroidPresenceKeyStandIn AndroidPresence(string? home = null) => new(home ?? DeviceHome, attestation);
+    internal AndroidPresenceKeyStandIn AndroidPresence(string? home = null, IReadOnlyList<byte[]>? signingDigests = null, int? osPatch = null) =>
+        new(home ?? DeviceHome, attestation, signingDigests, osPatch);
 
     /// <summary>The signer of a paired device, its key held on the second machine.</summary>
     public DeviceRequestSigner Signer(RuntimeConnection connection) => new(DeviceKeys, connection.Device);
@@ -166,11 +167,17 @@ internal sealed class ManualTime(DateTimeOffset start, bool running = false) : T
 {
     private readonly ClientClock timers = new(allowPeriodic: true);
 
+    public Action<TimeSpan>? TimerCreated { get; set; }
+
     public override DateTimeOffset GetUtcNow() => (running ? DateTimeOffset.UtcNow : start).AddTicks(timers.GetTimestamp());
     public override long TimestampFrequency => timers.TimestampFrequency;
     public override long GetTimestamp() => timers.GetTimestamp();
-    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
-        timers.CreateTimer(callback, state, dueTime, period);
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        ITimer timer = timers.CreateTimer(callback, state, dueTime, period);
+        TimerCreated?.Invoke(dueTime);
+        return timer;
+    }
 
     public void Advance(TimeSpan by)
     {

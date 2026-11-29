@@ -154,7 +154,7 @@ public sealed partial class EstateService
                 byte[] documentBytes;
                 try
                 {
-                    documentBytes = File.ReadAllBytes(GeneratedDocumentVerification.SafeFile(Root, document.Path));
+                    documentBytes = GeneratedDocumentVerification.ReadFile(Root, document.Path);
                     byte[] pinned = draft!.Body.TryGetProperty("hashMode", out _) ? RevisionLines.AuthoredContent(documentBytes) : documentBytes;
                     if (ContentHash.Sha256(documentBytes) != document.Hash || ContentHash.Sha256(pinned) != draft.Body.GetProperty("hash").GetString())
                         return Failed("A design file changed during preparation; read the change set again.");

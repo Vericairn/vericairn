@@ -209,17 +209,6 @@ public sealed class LiveStore : IDisposable
 
     private int Sync(string root)
     {
-        string recordsRoot = System.IO.Path.Combine(root, EstateLayout.RecordsDirectory);
-        var onDisk = new Dictionary<string, (long Size, long Mtime, string Full)>(StringComparer.Ordinal);
-        if (Directory.Exists(recordsRoot))
-        {
-            foreach (string file in Directory.EnumerateFiles(recordsRoot, "*", SearchOption.AllDirectories))
-            {
-                var info = new FileInfo(file);
-                onDisk[EstateLayout.Relative(root, file)] = (info.Length, info.LastWriteTimeUtc.Ticks, file);
-            }
-        }
-
         var held = new Dictionary<string, (long Size, long Mtime)>(StringComparer.Ordinal);
         using (SqliteCommand select = connection.CreateCommand())
         {
@@ -233,18 +222,20 @@ public sealed class LiveStore : IDisposable
 
         int read = 0;
         using SqliteTransaction transaction = connection.BeginTransaction();
-        foreach ((string path, (long size, long mtime, string full)) in onDisk)
+        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, file) =>
         {
-            if (held.TryGetValue(path, out (long Size, long Mtime) entry) && entry.Size == size && entry.Mtime == mtime)
+            long size = file.Length;
+            long mtime = File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks;
+            if (held.Remove(path, out (long Size, long Mtime) entry) && entry.Size == size && entry.Mtime == mtime)
             {
-                continue;
+                return;
             }
 
-            Put(path, File.ReadAllBytes(full), mtime);
+            Put(path, EstateFiles.ReadAllBytes(file), mtime);
             read++;
-        }
+        });
 
-        foreach (string path in held.Keys.Where(p => !onDisk.ContainsKey(p)))
+        foreach (string path in held.Keys)
         {
             Remove(path);
         }

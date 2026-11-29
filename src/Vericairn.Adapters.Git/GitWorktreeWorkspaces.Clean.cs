@@ -34,11 +34,11 @@ public sealed partial class GitWorktreeWorkspaces
         RefuseCheckedOut(source, branch);
         string registration = Registration(source.Common, branch);
         Location? registered = null;
-        if (File.Exists(registration))
+        if (ReadRegistration(registration) is string registrationJson)
         {
             try
             {
-                registered = JsonSerializer.Deserialize<Location>(WorkspaceGitScope.Read(registration, 65536))
+                registered = JsonSerializer.Deserialize<Location>(registrationJson)
                     ?? throw new JsonException();
                 if (string.IsNullOrWhiteSpace(registered.Path) || !Path.IsPathFullyQualified(registered.Path)
                     || registered.CloneHead is not null && !WorkspaceGitScope.ObjectId(registered.CloneHead)

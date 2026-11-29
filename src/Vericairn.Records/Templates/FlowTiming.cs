@@ -105,6 +105,9 @@ public sealed partial record FlowTiming
     /// <summary>How long after its due time the step may start before it is missed; null for no deadline.</summary>
     public TimeSpan? Deadline { get; init; }
 
+    /// <summary>Optional advance offsets for the window. An empty list enables only opening and missed reminders.</summary>
+    public IReadOnlyList<TimeSpan>? RemindBefore { get; init; }
+
     /// <summary>The rule for a missed deadline, one of <see cref="MissedRules"/>.</summary>
     public string Missed { get; init; } = "attention";
 
@@ -171,6 +174,7 @@ public sealed partial record FlowTiming
             Quiet = Spans(window, "quiet"),
             Zone = TJson.Text(when, "zone"),
             Deadline = FlowContract.ParseDuration(TJson.Text(when, "deadline")),
+            RemindBefore = ReminderOffsets(when),
             Missed = TJson.Text(when, "missed") ?? "attention",
             Fixed = when.TryGetProperty("fixed", out JsonElement fixedValue) && fixedValue.ValueKind == JsonValueKind.True,
             Element = when.Clone(),
@@ -368,6 +372,11 @@ public sealed partial record FlowTiming
         }
 
         Duration(when, "deadline", false);
+        if (CheckReminderOffsets(when) && !when.Has("deadline"))
+        {
+            when.Error("flow.when", "remindBefore", "A reminder needs an exact window end. Name the deadline after its start.");
+        }
+
         string? missed = when.Enum("missed", false, [.. MissedRules]);
         if (missed is not null && !when.Has("deadline"))
         {
@@ -397,6 +406,24 @@ public sealed partial record FlowTiming
         }
 
         when.NoOtherKeys();
+    }
+
+    internal static IReadOnlyList<TimeSpan>? ReminderOffsets(JsonElement source) =>
+        source.ValueKind == JsonValueKind.Object && source.TryGetProperty("remindBefore", out _)
+            ? TJson.Strings(source, "remindBefore").Select(FlowContract.ParseDuration).OfType<TimeSpan>().Distinct().OrderDescending().ToArray()
+            : null;
+
+    internal static bool CheckReminderOffsets(BodyReader body, bool required = false)
+    {
+        if (body.StringArray("remindBefore", required, allowEmpty: true, maxItemLength: 40) is not { } offsets) return false;
+
+        TimeSpan?[] parsed = offsets.Select(FlowContract.ParseDuration).ToArray();
+        if (parsed.Length > 8 || parsed.Any(offset => offset is null || offset > TimeSpan.FromDays(30)) || parsed.Distinct().Count() != parsed.Length)
+        {
+            body.Error("reminder.offsets", "remindBefore", "Name up to eight distinct positive ISO 8601 advance offsets of at most 30 days.");
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -530,6 +557,24 @@ public sealed partial record FlowTiming
         }
 
         return null;
+    }
+
+    /// <summary>The first closing boundary after an opening, or null when the window stays open through the supplied deadline.</summary>
+    internal DateTimeOffset? FirstClose(DateTimeOffset opening, DateTimeOffset deadline, TimeZoneInfo zone)
+    {
+        if (!Windowed) return null;
+        // Spans repeat weekly. Two weeks also cover a daylight-saving transition that keeps adjacent spans open.
+        DateTime start = TimeZoneInfo.ConvertTime(opening, zone).DateTime.Date;
+        return Enumerable.Range(-1, 16)
+            .SelectMany(day =>
+            {
+                DateTime date = start.AddDays(day);
+                return Open.Where(span => span.Days.Count == 0 || span.Days.Contains(date.DayOfWeek)).Select(span => End(span, date, zone))
+                    .Concat(Quiet.Where(span => span.Days.Count == 0 || span.Days.Contains(date.DayOfWeek))
+                        .Select(span => LocalToInstant(date.Add(span.From.ToTimeSpan()), zone)));
+            })
+            .Where(boundary => boundary > opening && boundary < deadline && !InWindow(boundary, zone))
+            .Cast<DateTimeOffset?>().Min();
     }
 
     /// <summary>The timing in words, for a position's reasons and the surfaces that show a due time.</summary>

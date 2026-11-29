@@ -35,6 +35,10 @@ public sealed record RuntimeConnection(string Id, string Address, string Estate,
     /// <summary>The presence device's public key, base64url SubjectPublicKeyInfo.</summary>
     public string? PresenceDevicePublicKey { get; init; }
 
+    /// <summary>True when the runtime admitted this connection's presence device based on attestation that Remote was signed with the development signing key.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PresenceDevelopmentBuild { get; init; }
+
     /// <summary>The most recent ticket received from the paired runtime.</summary>
     public RelayRoute? Relay { get; init; }
 

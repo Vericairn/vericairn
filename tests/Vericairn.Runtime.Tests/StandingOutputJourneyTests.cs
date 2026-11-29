@@ -8,6 +8,8 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Templates;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -189,6 +191,110 @@ public class StandingOutputJourneyTests
         Assert.Equal(0, run.Service.Check().Errors);
     }
 
+    [Theory]
+    [InlineData("linked")]
+    [InlineData("deleted")]
+    [InlineData("malformed")]
+    public void TheWriteBoundaryRefusesADispositionWithoutTheStandingAgentsRole(string state)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string builder = run.Estate.BuilderId;
+        string helper = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("principal", op,
+            RunEstate.Json("""{"kind":"agent","name":"Helper","roles":["contributor"],"agent":{"vendor":"Example","product":"Example Agent"}}""")))).Id;
+        var roster = new JsonObject { ["roles"] = new JsonArray(FlowFixture.Role("researcher", builder, helper)) };
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("roster", op, JsonSerializer.SerializeToElement(roster))));
+        (string goal, string assignment) = Carried(run, useRoster: true);
+        string possibility = RunEstate.Ok(run.Service.StandingOutput(new StandingOutputRequest(builder, assignment, "possibility", JsonSerializer.SerializeToElement(Possibility("cache/index"))))).Id;
+        EstateModel model = run.Estate.Load();
+        JsonObject declined = JsonNode.Parse(model.ById[possibility].Body.GetRawText())!.AsObject();
+        declined["disposition"] = "declined";
+        declined["reason"] = "Not worth it.";
+        var request = new NewRecordRequest("possibility", helper, JsonSerializer.SerializeToElement(declined), Supersedes: possibility);
+
+        WriteOutcome tied = run.Service.NewRecord(request);
+        Assert.False(tied.Ok);
+        Assert.Contains(tied.Problem!.Findings, f => f.Code == "standing.own-output");
+        TemplatePin pin = StandingAgents.Pin(model.ById[goal])!;
+        string template = TemplateFixture.TemplatePath(pin.Id, pin.Version);
+        TemplateFixture.MakeUnavailable(run.Estate, template, state);
+        int before = EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count;
+        string? path = null;
+        run.Service.BeforeValidatingRecords = records => path = Assert.Single(records).RelativePath;
+
+        WriteOutcome refused = run.Service.NewRecord(request);
+        Assert.False(refused.Ok, "The disposition was stored without checking the standing agent's role.");
+        Assert.Equal("rejected", refused.Problem!.Code);
+        FindingDto finding = Assert.Single(refused.Problem.Findings, f => f.Code == "standing.flow-unavailable");
+        Assert.StartsWith("records/possibility/", finding.Location, StringComparison.Ordinal);
+        Assert.Equal((path, "error"), (finding.Location, finding.Severity));
+        Assert.Contains(pin.Id, finding.Message, StringComparison.Ordinal);
+        if (state == "linked")
+            Assert.Contains(refused.Problem.Findings, f => f.Code == "flow.template-link" && f.Location == path && f.Message.Contains(template, StringComparison.Ordinal));
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+        Assert.Equal(possibility, run.Estate.Load().Latest(model.ById[possibility]).Id);
+
+        // A person's disposition does not need the agent's role.
+        RunEstate.Ok(run.Service.NewRecord(request with { By = op }));
+    }
+
+    [Theory]
+    [InlineData("linked", false)]
+    [InlineData("linked", true)]
+    [InlineData("deleted", false)]
+    [InlineData("deleted", true)]
+    [InlineData("malformed", false)]
+    [InlineData("malformed", true)]
+    public void TheWriteBoundaryRefusesAGuardedAskAnswerWithoutTheStandingAgentsRole(string state, bool duringValidation)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string builder = run.Estate.BuilderId;
+        string helper = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("principal", op,
+            RunEstate.Json("""{"kind":"agent","name":"Helper","roles":["contributor"],"agent":{"vendor":"Example","product":"Example Agent"}}""")))).Id;
+        var roster = new JsonObject { ["roles"] = new JsonArray(FlowFixture.Role("researcher", builder, helper)) };
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("roster", op, JsonSerializer.SerializeToElement(roster))));
+        (string goal, string assignment) = Carried(run, useRoster: true);
+        string ask = RunEstate.Ok(run.Service.StandingOutput(new StandingOutputRequest(builder, assignment, "ask",
+            RunEstate.Json("""{"question":"Is the legacy index still read?","recommendation":"Drop it if not.","consequence":"The research goes on."}""")))).Id;
+        var request = new NewRecordRequest("decision", helper, AnswerAboutTheLegacyIndex(op, ask));
+
+        // The roster names the helper for the role. The builder carried the occurrence and raised the ask.
+        WriteOutcome tied = run.Service.NewRecord(request);
+        Assert.False(tied.Ok);
+        Assert.Contains(tied.Problem!.Findings, f => f.Code == "standing.own-output" && f.Severity == "error");
+        TemplatePin pin = StandingAgents.Pin(run.Estate.Load().ById[goal])!;
+        string template = TemplateFixture.TemplatePath(pin.Id, pin.Version);
+        int before = EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count;
+        if (!duringValidation)
+            TemplateFixture.MakeUnavailable(run.Estate, template, state);
+        string? path = null;
+        run.Service.BeforeValidatingRecords = records =>
+        {
+            path = Assert.Single(records).RelativePath;
+            if (duringValidation)
+                TemplateFixture.MakeUnavailable(run.Estate, template, state);
+        };
+
+        WriteOutcome refused = run.Service.NewRecord(request);
+        run.Service.BeforeValidatingRecords = null;
+        Assert.False(refused.Ok, "The answer was stored without checking the standing agent's role.");
+        Assert.Equal("rejected", refused.Problem!.Code);
+        FindingDto finding = Assert.Single(refused.Problem.Findings, f => f.Code == "standing.flow-unavailable");
+        Assert.StartsWith("records/decision/", finding.Location, StringComparison.Ordinal);
+        Assert.Equal((path, "error"), (finding.Location, finding.Severity));
+        Assert.Contains(pin.Id, finding.Message, StringComparison.Ordinal);
+        if (state == "linked")
+            Assert.Contains(refused.Problem.Findings, f => f.Code == "flow.template-link" && f.Location == path && f.Message.Contains(template, StringComparison.Ordinal));
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+        EstateModel model = run.Estate.Load();
+        Assert.Equal("open", Asks.State(model, model.ById[ask]).State);
+
+        RunEstate.Ok(run.Service.NewRecord(request with { By = op }));
+        model = run.Estate.Load();
+        Assert.Equal("answered", Asks.State(model, model.ById[ask]).State);
+    }
+
     [Fact]
     public void AnAgentTiedLaterDisposesOfNothingByABackdatedDeclineAndTheOperatorStillAdoptsThePossibility()
     {
@@ -244,21 +350,16 @@ public class StandingOutputJourneyTests
         string ask = RunEstate.Ok(run.Service.StandingOutput(new StandingOutputRequest(builder, assignment, "ask", RunEstate.Json("""{"question":"Is the legacy index still read?","recommendation":"Drop it if not.","consequence":"The research goes on."}""")))).Id;
         int Open() => JsonDocument.Parse(run.Service.GoalDue(goal)!.Json.GetRawText()).RootElement.GetProperty("outputs").GetProperty("open").GetInt32();
         Assert.Equal(1, Open());
-        JsonElement Answer() => JsonSerializer.SerializeToElement(new JsonObject
-        {
-            ["title"] = "Drop it", ["statement"] = "Drop the legacy index.", ["summary"] = "The legacy index goes.", ["synthesis"] = "The operator answers the agent's ask.",
-            ["effects"] = new JsonArray("the legacy index is dropped"), ["affects"] = new JsonArray(), ["decidedBy"] = op, ["decidedAt"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(-1)),
-            ["stake"] = "low", ["notAuthorized"] = new JsonArray("spending"), ["answers"] = new JsonArray(ask),
-        });
+        JsonElement answer = AnswerAboutTheLegacyIndex(op, ask);
 
         // The agent that raised the ask records a decision naming the operator: the record write refuses it, and the ask stays open.
-        WriteOutcome own = run.Service.NewRecord(new NewRecordRequest("decision", builder, Answer()));
+        WriteOutcome own = run.Service.NewRecord(new NewRecordRequest("decision", builder, answer));
         Assert.False(own.Ok);
         Assert.Contains(own.Problem!.Findings, f => f.Code == "standing.own-output" && f.Severity == "error");
         Assert.Equal(1, Open());
 
         // The operator's own decision answers it.
-        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", op, Answer())));
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", op, answer)));
         Assert.Equal(0, Open());
 
         // A plain possibility the builder wrote, with only the fields earlier estates wrote: its adoption by its author is refused at the
@@ -383,9 +484,9 @@ public class StandingOutputJourneyTests
     }
 
     /// <summary>A standing agent whose occurrence goal step routed to the builder, with a second run of it in flight; its goal and assignment.</summary>
-    private static (string Goal, string Assignment) Carried(RunEstate run, string[]? holders = null)
+    private static (string Goal, string Assignment) Carried(RunEstate run, string[]? holders = null, bool useRoster = false)
     {
-        string goal = StandingAgentRoutingTests.Standing(run, holders: holders);
+        string goal = StandingAgentRoutingTests.Standing(run, holders: holders, useRoster: useRoster);
         GoalStepResponse first = StandingAgentRoutingTests.Step(run, goal, "first");
         Assert.True(first.Ok, first.Message);
         Assert.Equal(run.Estate.BuilderId, first.Principal);
@@ -403,6 +504,13 @@ public class StandingOutputJourneyTests
     {
         public override DateTimeOffset GetUtcNow() => now;
     }
+
+    private static JsonElement AnswerAboutTheLegacyIndex(string op, string ask) => JsonSerializer.SerializeToElement(new JsonObject
+    {
+        ["title"] = "Drop it", ["statement"] = "Drop the legacy index.", ["summary"] = "The legacy index goes.", ["synthesis"] = "The operator answers the agent's ask.",
+        ["effects"] = new JsonArray("the legacy index is dropped"), ["affects"] = new JsonArray(), ["decidedBy"] = op, ["decidedAt"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(-1)),
+        ["stake"] = "low", ["notAuthorized"] = new JsonArray("spending"), ["answers"] = new JsonArray(ask),
+    });
 
     private static JsonObject Possibility(string fingerprint, bool draft = false)
     {

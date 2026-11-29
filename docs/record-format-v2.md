@@ -211,6 +211,7 @@ and `harness-qualification` ([exact installed harness admission](#harness-qualif
 | `verification` | `expires` | timestamp, optional | When the claim stops counting as current and needs observing again; it is later than the record |
 | `device` | `presence` | `required`, `none` or, from 0.9.5, `declared`, required | `required` describes custody that enforces a presence check. Desktop presence checks may be per signature or through a presence session (see below). `declared` records a phone's unverified presence requirement. An agent or service uses `none`. |
 | `device` | `presenceVerification` | `android-key-attestation`, optional from 0.9.5 | The attestation method for an initial Android Keystore presence device. The runtime checks the signed admission and its attestation evidence before relying on the claim. |
+| `device` | `developmentBuild` | `true`, optional from 0.9.5 | Marks a verified Android presence key when Remote was signed with the approved development signing key at enrollment. A rename keeps the field and a key rotation omits it. |
 | `admission` | `androidAttestation` | object, optional from 0.9.5 | Verified evidence the runtime writes to the initial signed admission of an Android presence device. See [Android presence evidence](#android-presence-evidence-095). |
 | `device` | `purpose` | `signing` or `recovery`, required | Ordinary signing, or the operator's offline recovery device; a recovery device belongs to an operator |
 | `device` | `custody` | gains `macos-secure-enclave` and `offline` | A key generated inside the Secure Enclave and kept as its enclave-wrapped blob, which signs nothing on any other Mac; or a recovery device's key, exported once and kept off every machine |
@@ -795,7 +796,13 @@ authentication. The signed evidence also identifies the boot state, app and patc
 | `attestationSecurityLevel`, `keySecurityLevel`, `userAuthType`, `perUse` | Security levels of the attestation and the key (`trusted-environment` or `strongbox`), the hardware user authentication mask, and `true` for authentication at each use |
 | `deviceLocked`, `verifiedBootState` | `true` for a locked bootloader and `verified` for a verified boot |
 | `packageName`, `packageVersion`, `signingDigests` | The attested `com.vericairn.remote` package, Android package version and SHA-256 digests of the app's signing certificates |
+| `developmentBuild` | `true` when the new enrollment's attested signers include the approved development signing key. Omitted otherwise. The value must match the initial device record. |
 | `osVersion`, `osPatchLevel`, `vendorPatchLevel`, `bootPatchLevel` | The attested Android OS version and patch month (`YYYYMM`), with vendor and boot patch dates (`YYYYMMDD`) or `null` where the proof omits them |
+
+An explicit `false` or a device marker without Android key attestation gives `device.development-build`. An explicit
+`false` in the evidence or a marker that disagrees with the initial device record gives
+`admission.attestation-development-build`. For an earlier verified enrollment whose records omit the marker, the
+runtime can derive it for display from `signingDigests` in the signed admission evidence.
 
 The runtime revalidates the evidence when it lists devices or accepts a signature for a record prepared by another device.
 It validates the historical certificate path at the signed admission's time and checks current revocation against a fresh

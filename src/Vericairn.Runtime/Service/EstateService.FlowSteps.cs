@@ -293,33 +293,17 @@ public sealed partial class EstateService
     private const long RoleDocumentLimit = 1024 * 1024;
 
     /// <summary>
-    /// The content hash of the estate's copy of a role brief, read through one handle opened only on a plain file: no link on its path,
-    /// no directory or device, and a length from one byte to <see cref="RoleDocumentLimit"/>, so that a FIFO, a socket or a device, which
-    /// report no length, is never opened. The handle's length must match, and the file is hashed as it streams; a file that changes
-    /// while it is read, or becomes a link, is refused. Null with refused false when the file does not exist.
+    /// The content hash of a role brief streamed from one anchored regular-file handle. The length must be from one byte to
+    /// <see cref="RoleDocumentLimit"/> and match the count read. Null with refused false when the file does not exist.
     /// </summary>
     private static (string? Hash, bool Refused) RoleDocumentHash(string root, string path)
     {
         try
         {
-            string full = GeneratedDocumentVerification.SafeFile(root, path);
-            var info = new FileInfo(full);
-            if (!info.Exists && !Directory.Exists(full) && info.LinkTarget is null)
-            {
-                return (null, false);
-            }
-
-            if (!info.Exists || info.LinkTarget is not null || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0
-                || info.Length is <= 0 or > RoleDocumentLimit)
-            {
-                return (null, true);
-            }
-
-            using var stream = new FileStream(full, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.Read, Options = FileOptions.SequentialScan });
-            if (RandomAccess.GetLength(stream.SafeFileHandle) != info.Length)
-            {
-                return (null, true);
-            }
+            using FileStream? stream = GeneratedDocumentVerification.TryOpenFile(root, path);
+            if (stream is null) return (null, false);
+            long length = stream.Length;
+            if (length is <= 0 or > RoleDocumentLimit) return (null, true);
 
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             byte[] buffer = new byte[81920];
@@ -328,7 +312,7 @@ public sealed partial class EstateService
             while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
                 read += count;
-                if (read > info.Length)
+                if (read > length)
                 {
                     return (null, true);
                 }
@@ -336,7 +320,7 @@ public sealed partial class EstateService
                 sha.AppendData(buffer, 0, count);
             }
 
-            return read != info.Length || new FileInfo(full).LinkTarget is not null
+            return read != length || stream.Length != length
                 ? (null, true)
                 : ("sha256:" + Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant(), false);
         }

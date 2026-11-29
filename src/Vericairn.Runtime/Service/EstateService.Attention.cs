@@ -20,11 +20,19 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             principal ??= RequestPrincipal(model) ?? (model.CurrentEstate is { } charter ? EstateModel.BodyString(charter, "operator") : null);
             if (AttentionPrincipalRefusal(model, principal) is { } problem) throw new UnauthorizedAccessException(problem.Message);
-            AttentionResponse attention = AttentionLocked(model, principal!);
-            if (journal is null) return attention;
+            if (journal is null) return AttentionLocked(model, principal!);
             var pass = new EventPass();
-            pass.Attention[principal!] = attention;
-            return attention with { EventsCursor = EventsCursorLocked(model, principal, pass) };
+            pass.Attention[principal!] = null;
+            string? cursor = EventsCursorLocked(model, principal, pass);
+            string identity = model.Chain(model.ById[principal!])[0];
+            AttentionResponse attention = pass.AttentionResults.GetValueOrDefault(identity) ?? AttentionLocked(model, principal!);
+            if (cursor is not null && requestDevice.Value is { Closed: false } device && PairedReminderProfile(device.Profile))
+                ObserveReminderAttentionRead(attention);
+            return attention with
+            {
+                EventsCursor = cursor,
+                RetainedMissedReminderKeys = cursor is null ? null : RetainedMissedReminderKeys(identity),
+            };
         }
     }
 
@@ -37,6 +45,8 @@ public sealed partial class EstateService
             if (session.IsReadOnly) return new(null, new Problem("denied", "This session is read-only; acknowledgment was not stored.", []));
             EstateModel model = session.Load();
             if (AttentionPrincipalRefusal(model, request.By) is { } problem) return new(null, problem);
+            if (request.SubjectType == "reminder" && journal is not null && EventsCursorLocked(model, request.By, new EventPass()) is null)
+                return new(null, new Problem("unavailable", "The current reminder could not be inspected. Refresh attention before acknowledging it.", []));
             AttentionNotice? item = AttentionLocked(model, request.By).Items.FirstOrDefault(i =>
                 i.Kind == request.Kind && i.SubjectType == request.SubjectType && i.SubjectId == request.SubjectId);
             if (item is null || item.Revision != request.Expected)
@@ -63,10 +73,10 @@ public sealed partial class EstateService
             ? new("denied", "A device can acknowledge and read attention only for its own principal.", []) : null;
     }
 
-    // The stage a client operation stopped at its request limit names while attention is derived (FIX-152).
-    internal Func<(string State, string Why)?>? McpCertificateAttention { get; set; }
+    internal Func<(string Subject, string SubjectId, string State, string Why, string Next)?>? McpPublicAttention { get; set; }
     internal string? McpGatewayAttention { get; set; }
 
+    // The stage a client operation stopped at its request limit names while attention is derived (FIX-152).
     private const string AttentionStage = "deriving the required attention";
 
     private AttentionResponse AttentionLocked(EstateModel model, string principal)
@@ -80,11 +90,11 @@ public sealed partial class EstateService
         using JsonDocument status = JsonDocument.Parse(EstateStatus.RenderJson(model, checks));
         JsonElement document = status.RootElement;
 
-        void Add(string kind, string subject, string why, string state, string next, string type, string id, string? hash = null, string? sourceAt = null, AttentionReference? target = null, string? basis = null)
+        void Add(string kind, string subject, string why, string state, string next, string type, string id, string? hash = null, string? sourceAt = null, AttentionReference? target = null, string? basis = null, AskAttentionPreview? ask = null)
         {
             if (model.ById.TryGetValue(id, out RecordEnvelope? record)) { hash ??= record.ComputedHash; sourceAt ??= record.At; }
             string revision = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { kind, subject, why = basis ?? why, state, next, type, id, hash }, ProtocolJson.Options)));
-            notices.Add(new(kind, subject, why, state, sourceAt ?? at, next, type, id, revision) { Target = target });
+            notices.Add(new(kind, subject, why, state, sourceAt ?? at, next, type, id, revision) { Target = target, Ask = ask });
         }
 
         // Acceptance notices are directed to the operator. Shared checks remain visible to every estate reader.
@@ -135,8 +145,18 @@ public sealed partial class EstateService
             if (item is { Kind: "incident" or "information", RecordType: "operation", Record: { } operation } && AgentRuns.Find(model, operation) is { } run &&
                 ReadRuns().Runs.FirstOrDefault(r => r.Run == run.Id) is { } observation)
                 basis = JsonSerializer.Serialize(new { item.Text, observation.Signals, observation.Scope, observation.Stop }, ProtocolJson.Options);
+            AskAttentionPreview? ask = null;
+            if (item is { Kind: "required-decision", RecordType: "ask", Record: { } askId } &&
+                model.ById.TryGetValue(askId, out RecordEnvelope? delivered) &&
+                EstateModel.BodyString(delivered, "question") is string question &&
+                EstateModel.BodyString(delivered, "recommendation") is string recommendation)
+                ask = new(question, recommendation)
+                {
+                    Queued = item.QueuedAsks,
+                    Subject = delivered.Subject is { } subject ? SubjectKey(model, subject) : null,
+                };
             Add(item.Kind, item.Record ?? "Required attention", item.Text, item.State ?? "unknown", item.Command ?? "vericairn status",
-                item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis);
+                item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis, ask);
         }
 
         // Machine-local observations only: reading GitHub never happens under the gate, so attention never waits on the network.
@@ -156,13 +176,13 @@ public sealed partial class EstateService
                 client.Reused ? "A refresh token was reused. The token family was ended." : "An administrator approved a new MCP token device.",
                 client.Reused ? "refresh reuse" : "approved",
                 "Inspect token devices with vericairn mcp clients.", "device", client.Device, sourceAt: client.At);
-        if (model.HasRole(principal, Roles.Operator) && McpCertificateAttention?.Invoke() is { } certificate)
-            Add("incident", "Public MCP certificate", certificate.Why, certificate.State,
-                "Install a current certificate and key at the configured paths, then restart the runtime.", "runtime", "public-mcp-certificate");
+        if (model.HasRole(principal, Roles.Operator) && McpPublicAttention?.Invoke() is { } publicMcp)
+            Add("incident", publicMcp.Subject, publicMcp.Why, publicMcp.State, publicMcp.Next, "runtime", publicMcp.SubjectId);
         if (model.HasRole(principal, Roles.Operator) && McpGatewayAttention is { } gateway)
             Add("incident", "Public MCP gateway", gateway, "unavailable",
                 "Configure the assigned gateway endpoint without a public bind address, then restart the runtime.", "runtime", "public-mcp-gateway");
         notices.AddRange(PolicyNotices(progress, principal));
+        notices.AddRange(ReminderAttention(model, principal));
         Dictionary<string, AttentionAcknowledgment> kept = ReadAcknowledgments(principal);
         // Several findings can concern the same kind and subject. Keep every reason in that notice.
         var current = notices.GroupBy(n => n.Key, StringComparer.Ordinal).Select(group =>
@@ -177,7 +197,12 @@ public sealed partial class EstateService
         }).ToDictionary(n => n.Key, StringComparer.Ordinal);
         bool changed = false;
         foreach (string key in kept.Keys.ToArray())
-            if (!current.TryGetValue(key, out AttentionNotice? item) || kept[key] is null || item.Revision != kept[key].Revision) { kept.Remove(key); changed = true; }
+        {
+            bool found = current.TryGetValue(key, out AttentionNotice? item);
+            // A reminder's key pins its exact occurrence and kind. Keep its acknowledgment even while a source or daemon is unavailable.
+            if (!found && (key.StartsWith("information:reminder:", StringComparison.Ordinal) || key.StartsWith("blocker:reminder:", StringComparison.Ordinal))) continue;
+            if (!found || kept[key] is null || item!.Revision != kept[key].Revision) { kept.Remove(key); changed = true; }
+        }
         // Expire obsolete presentation state so an item that disappears and returns is never silently acknowledged again.
         if (changed && !session.IsReadOnly) session.Live.SetMeta("attention:" + principal, JsonSerializer.Serialize(kept, ProtocolJson.Options));
         return new(principal, at, current.Values.Select(i => kept.TryGetValue(i.Key, out AttentionAcknowledgment? ack) ? i with { AcknowledgedAt = ack.At } : i)

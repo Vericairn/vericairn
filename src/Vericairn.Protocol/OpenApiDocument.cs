@@ -324,7 +324,8 @@ public static class OpenApiDocument
             if (method == "GET" && path == "/v1/events/{key}")
                 operation["parameters"] = new JsonArray(
                     new JsonObject { ["name"] = "key", ["in"] = "path", ["required"] = true, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "An event's key, sha256:<64 hex digits>." },
-                    new JsonObject { ["name"] = "principal", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = EventPrincipalDescription });
+                    new JsonObject { ["name"] = "principal", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = EventPrincipalDescription },
+                    new JsonObject { ["name"] = "occurrence", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "An opaque Remote notification occurrence to recheck from the paired device." });
 
             if (path is "/v1/presence/{lease}/heartbeat" or "/v1/presence/{lease}")
                 operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "lease", ["in"] = "path", ["required"] = true, ["schema"] = new JsonObject { ["type"] = "string" },
@@ -531,10 +532,11 @@ public static class OpenApiDocument
         {
             responses["200"] = new JsonObject
             {
-                ["description"] = "EventEnvelope: the newest event with that key that the reader may read, sealed for it.",
+                ["description"] = "EventEnvelope: the newest readable event with that key, or the exact Remote notification occurrence when it is still current and readable.",
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("EventEnvelope") } },
             };
-            responses["404"] = new JsonObject { ["description"] = "No event with that key is kept that the reader may read: unknown, dropped and unreadable keys are answered alike." };
+            responses["400"] = new JsonObject { ["description"] = "An occurrence check without a paired network device." };
+            responses["404"] = new JsonObject { ["description"] = "No matching readable event is kept. A superseded occurrence also returns 404." };
         }
         else if (path is "/v1/status" or "/v1/progress" or "/v1/asks" or "/v1/goals/{id}")
         {
@@ -1062,6 +1064,14 @@ public static class OpenApiDocument
         JsonObject attentionResponse = Object(("principal", "string"), ("asOf", "string"), ("items", "array"));
         attentionResponse["properties"]!["items"]!["items"] = SchemaReference("AttentionNotice");
         attentionResponse["properties"]!["eventsCursor"] = new JsonObject { ["type"] = "string", ["nullable"] = true, ["description"] = "The event journal's position as of this read, sealed for the reader (0.9.2); absent when the runtime keeps no journal." };
+        attentionResponse["properties"]!["retainedMissedReminderKeys"] = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = new JsonObject { ["type"] = "string" },
+            ["description"] = "Event keys for missed-window alerts the runtime still retains for this principal, including alerts temporarily absent from items, such as during a goal pause. "
+                + "An empty list means no missed-alert keys are retained for the principal. The field is omitted if there is no event cursor or any retained missed alert has a subject or source the principal cannot read. "
+                + "Clients can use the list to prune local missed-alert claims and keep those claims when the field is omitted.",
+        };
         JsonObject acknowledgment = Object(("item", "object"), ("problem", "object"), ("ok", "boolean"));
         acknowledgment["properties"]!["item"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("AttentionNotice")) };
         acknowledgment["properties"]!["problem"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("Problem")) };
@@ -1075,6 +1085,18 @@ public static class OpenApiDocument
         policyAttention["nullable"] = true;
         policyAttention["description"] = "Optional exact PolicyFindingDto, including its basis digest and time, with the time origin and OperatorDutyDto preparation and linked asks for this principal. The policy read carries the full basis inventory. Missing on older runtimes; no approval or completion is inferred from a notice.";
         attentionNotice["properties"]!["policy"] = policyAttention;
+        JsonObject reminder = Object(("occurrence", "string"), ("kind", "string"), ("opening", "string"), ("closing", "string"),
+            ("zone", "string"), ("due", "string"), ("eventKey", "string"), ("deliverable", "boolean"), ("attempts", "array"));
+        reminder["nullable"] = true;
+        reminder["properties"]!["attempts"]!["items"] = new JsonObject { ["type"] = "string" };
+        attentionNotice["properties"]!["reminder"] = reminder;
+        JsonObject askAttention = Object(("question", "string"), ("recommendation", "string"), ("queued", "integer"), ("subject", "string"));
+        askAttention["nullable"] = true;
+        askAttention["required"] = new JsonArray("question", "recommendation");
+        askAttention["description"] = "The exact delivered ask's question and recommendation. Absent on other notices and older runtimes.";
+        askAttention["properties"]!["queued"]!["description"] = "The number of additional asks waiting for the recipient. Omitted when none are queued.";
+        askAttention["properties"]!["subject"]!["description"] = "The subject as it is named for the recipient, when the ask has a subject.";
+        attentionNotice["properties"]!["ask"] = askAttention;
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,
@@ -1579,7 +1601,7 @@ public static class OpenApiDocument
         ("POST", "/v1/documents/pass/{version}/assignments") => "Assign the exact displayed selection to a reviewer through an ordinary work order and assignment, validated together. Rechecks current publication and due declarations; clears no document and applies no patch.",
         ("POST", "/v1/documents/{id}/reviews") => "Review a living document by its declaration: the runtime reads the content, records the covered paths' identity and the triggers the review answers, runs the declared checks, and refuses a clearance a failed check or the declaration's clearedBy forbids.",
         ("GET", "/v1/events") => "Follow the estate's events after a cursor, as server-sent events or a long poll, narrowed by kind, record type, subject, recipient and category. Delivery is at least once within retention; each event passes the audience check at delivery. Writes nothing.",
-        ("GET", "/v1/events/{key}") => "The newest event with a key that the reader may read; unknown and unreadable keys are answered alike. Writes nothing.",
+        ("GET", "/v1/events/{key}") => "Read an event by key or recheck a paired device's Remote notification occurrence. Writes nothing.",
         ("POST", "/v1/events/select") => "From 0.9.2: a long poll of the events after a cursor, as GET /v1/events answers one, that also says for each event which of up to 32 selections it passes, so one read serves a follower with many interests, such as an MCP session's subscriptions. A device's read holds one of its own slots; on the local socket a read that waits holds one of the MCP servers' own four, taken in turns. Never streams; writes nothing.",
         ("GET", "/v1/asks") => "What waits on a principal (to), or on every principal: the asks still open or notified, oldest first, at most three delivered to each with the recommendation first and the consequence of leaving it unanswered, the rest waiting in order (vericairn.asks/1). Reading it answers nothing: an ask is answered by a decision of the principal it is put to that names it, never by waiting.",
         ("GET", "/v1/goals") => "The estate's current goals: each one's current revision, title, status and sponsor.",
@@ -1753,9 +1775,11 @@ public static class OpenApiDocument
             new JsonObject { ["name"] = "Last-Event-ID", ["in"] = "header", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "A reconnecting stream's newest id; it supersedes after." },
             new JsonObject { ["name"] = "principal", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = EventPrincipalDescription },
             new JsonObject { ["name"] = "wait", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = EventVocabulary.MaxWaitSeconds, ["default"] = EventVocabulary.DefaultWaitSeconds }, ["description"] = "A long poll's longest wait in seconds; it answers as soon as an event is delivered." });
+        parameters.Add(new JsonObject { ["name"] = "delivery", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("remote") }, ["description"] = "For a paired network notification stream with at least one category, apply Remote delivery to the signed device's principal. The response confirms it with Vericairn-Event-Delivery: remote. The optional " + EventVocabulary.RemotePathHeader + " response header reports the authenticated path, local-network or relay. Older runtimes omit this header." });
+
         foreach ((string name, string description, IReadOnlyList<string>? values) in new (string, string, IReadOnlyList<string>?)[]
         {
-            ("kind", "Event kinds, repeated; due and presence are reserved for later releases.", EventVocabulary.Kinds),
+            ("kind", "Event kinds, repeated, including due reminders and presence leases.", EventVocabulary.Kinds),
             ("type", "Subject types, such as record types, repeated.", null),
             ("subject", "Record ids, repeated; a goal matches its work orders, steps and runs.", null),
             ("to", "Principals concerned, repeated.", null),
@@ -1782,7 +1806,7 @@ public static class OpenApiDocument
     private static JsonObject EventEnvelopeSchema()
     {
         JsonObject envelope = Object(("format", "string"), ("key", "string"), ("cursor", "string"), ("kind", "string"), ("change", "string"), ("at", "string"),
-            ("subject", "object"), ("sources", "array"), ("to", "string"), ("category", "string"));
+            ("subject", "object"), ("sources", "array"), ("to", "string"), ("category", "string"), ("occurrence", "string"));
         envelope["required"] = new JsonArray("format", "key", "cursor", "kind", "change", "at", "subject", "sources");
         envelope["description"] = "vericairn.event/1: a hint, never authority, carrying no body, title, summary, path, secret or command.";
         envelope["properties"]!["format"]!["enum"] = new JsonArray(EventVocabulary.Format);

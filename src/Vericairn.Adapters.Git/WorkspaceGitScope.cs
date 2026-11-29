@@ -7,6 +7,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Workers;
+using static Vericairn.Records.Processes.RegularFileHandle;
 
 namespace Vericairn.Adapters.Git;
 
@@ -15,16 +16,20 @@ internal static class WorkspaceGitScope
 {
     internal static string DirectoryOf(string workspace)
     {
-        string directory = Path.Combine(workspace, ".git");
-        FileAttributes attributes = File.GetAttributes(directory);
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        try
         {
-            throw new IOException("Linked Git administration is not a scope baseline.");
+            using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
+            if (root.Classify(".git").Type != DirectoryMode)
+                throw new IOException("Linked Git administration is not a scope baseline.");
+            using OpenedDirectory git = root.OpenDirectory(".git");
+            if (git.HasEntry("commondir"))
+                throw new IOException("Linked Git administration is not a scope baseline.");
+            return Path.Combine(workspace, ".git");
         }
-
-        if ((attributes & FileAttributes.Directory) == 0 || Path.Exists(Path.Combine(directory, "commondir")))
-            throw new IOException("Linked Git administration is not a scope baseline.");
-        return directory;
+        catch (LinkRefusedException error)
+        {
+            throw new IOException("Linked Git administration is not a scope baseline.", error);
+        }
     }
 
     internal static string Changes(string? directory, string branch, string? baseline, TimeSpan deadline, HashSet<string> changed)
@@ -117,12 +122,12 @@ internal static class WorkspaceGitScope
 
     internal static string Head(string directory, string reference)
     {
-        string path = Path.Combine(directory, reference.Replace('/', Path.DirectorySeparatorChar));
-        string? head = File.Exists(path) ? Read(path, 4096).Trim() : null;
+        using OpenedDirectory root = OpenUnredirectedRoot(directory, windowsRelativeEntries: true);
+        string? head = TryRead(root, reference, 4096)?.Trim();
         if (head is null)
         {
-            string packed = Read(Path.Combine(directory, "packed-refs"), 16 * 1024 * 1024);
-            head = packed.Split('\n').FirstOrDefault(line => line.EndsWith(" " + reference, StringComparison.Ordinal))?.Split(' ')[0];
+            string? packed = TryRead(root, "packed-refs", 16 * 1024 * 1024);
+            head = packed?.Split('\n').FirstOrDefault(line => line.EndsWith(" " + reference, StringComparison.Ordinal))?.Split(' ')[0];
         }
 
         return ObjectId(head) ? head! : throw new IOException("The run branch's head is unavailable.");
@@ -130,14 +135,51 @@ internal static class WorkspaceGitScope
 
     internal static bool ObjectId(string? value) => value is { Length: 40 or 64 } && value.All(char.IsAsciiHexDigit);
 
-    internal static string Read(string path, int limit)
+    internal static string? TryRead(string directory, string path, int limit)
     {
-        using SafeFileHandle handle = WorkspaceScopeAudit.OpenRegular(path);
+        OpenedDirectory root;
+        try { root = OpenUnredirectedRoot(directory, windowsRelativeEntries: true); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        using (root) return TryRead(root, path, limit);
+    }
+
+    private static string? TryRead(OpenedDirectory root, string path, int limit)
+    {
+        using SafeFileHandle? handle = TryOpenFile(root, path, out _);
+        if (handle is null) return null;
         using var stream = new FileStream(handle, FileAccess.Read);
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         var buffer = new char[limit + 1];
-        int count = reader.ReadBlock(buffer, 0, buffer.Length);
-        return count <= limit ? new string(buffer, 0, count) : throw new IOException("Git metadata exceeded the scope limit.");
+        try
+        {
+            int count = reader.ReadBlock(buffer, 0, buffer.Length);
+            return count <= limit ? new string(buffer, 0, count) : throw new IOException("Git metadata exceeded the scope limit.");
+        }
+        catch (DecoderFallbackException error)
+        {
+            throw new IOException("Git metadata could not be read as text.", error);
+        }
+    }
+
+    internal static SafeFileHandle? TryOpenFile(OpenedDirectory root, string path, out int mode)
+    {
+        string[] names = path.Split('/');
+        if (!WorkspaceScopeAudit.Relative(path) || !names.All(SafeName))
+            throw new IOException("The scope entry has an unsafe name.");
+        return Open(root, 0, out mode);
+
+        SafeFileHandle? Open(OpenedDirectory parent, int index, out int mode)
+        {
+            string name = names[index];
+            Entry entry;
+            mode = 0;
+            try { entry = parent.Classify(name); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+            if (index == names.Length - 1) return parent.OpenFile(name, entry, out mode);
+            if (entry.Type != DirectoryMode) throw new IOException("The scope entry's parent is not an ordinary directory.");
+            using OpenedDirectory child = parent.OpenDirectory(name);
+            return Open(child, index + 1, out mode);
+        }
     }
 
     internal static async Task<string> ReadAsync(StreamReader reader)

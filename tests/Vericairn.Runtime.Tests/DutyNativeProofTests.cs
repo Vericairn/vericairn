@@ -9,6 +9,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Policies;
+using Vericairn.Runtime.Store;
 using static Vericairn.Runtime.Tests.RecurringDutyEvaluationTests;
 
 namespace Vericairn.Runtime.Tests;
@@ -185,6 +186,37 @@ public class DutyNativeProofTests
             state == "present" ? [PolicyBasisTests.File("temporary/fixture.txt", "retained")] : []);
         PolicyFinding finding = Number(Evaluate(f, "2026-10-20T14:00:00Z", repositories: state == "missing-inventory" ? [] : [repository]), 0);
         Assert.Equal(completed, finding.Duty!.Completed); Assert.Equal(verdict, finding.Verdict);
+    }
+
+    [Fact]
+    public void LoadRefusesALinkAtARetirementProofPath()
+    {
+        using var fixture = new PolicyFixture();
+        const string location = "estate/retired.txt";
+        JsonObject body = new() { ["path"] = location, ["reason"] = "Synthetic temporary file.", ["condition"] = "When the fixture duty is due." };
+        RecordEnvelope retirement = fixture.Add("retirement", body);
+        RecordEnvelope policy = Policy(fixture, new JsonObject { ["key"] = "native", ["kind"] = "retirement", ["retirement"] = retirement.Id });
+        fixture.Estate.SetClock(At("2026-10-13T14:00:00Z"));
+        body["retiredAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock);
+        retirement = fixture.Add("retirement", body, supersedes: retirement.Id);
+        Complete(fixture, policy, fixture.Estate.Estate, retirement);
+        fixture.Policy(Retired(policy), policy);
+
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("vericairn-duty-proof-");
+        string path = Path.Combine(fixture.Estate.Root, "estate", "retired.txt");
+        try
+        {
+            using EstateSession session = EstateSession.Open(fixture.Estate.Root, true, scratch.FullName);
+            Assert.False(session.Load().Findings.HasErrors);
+            EstateLoadBoundaryTests.CreateFileLink(path, Path.Combine(scratch.FullName, "retired.txt"));
+            EstatePathRefusedException refused = Assert.Throws<EstatePathRefusedException>(() => session.Load());
+            Assert.Equal($"Refusing estate path \"{location}\": symbolic links and reparse points are not permitted.", refused.Message);
+        }
+        finally
+        {
+            File.Delete(path);
+            scratch.Delete(recursive: true);
+        }
     }
 
     [Theory]

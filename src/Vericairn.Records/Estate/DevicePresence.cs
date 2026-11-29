@@ -42,6 +42,16 @@ internal static class DevicePresence
     private static bool IsPhone(RecordEnvelope device) => EstateModel.BodyString(device, "platform") is "android" or "ios"
         || EstateModel.BodyString(device, "custody") is DeviceKeyStores.AndroidKeystoreKind or DeviceKeyStores.IosSecureEnclaveKind;
 
+    internal static bool TryRecordedAndroidEvidence(EstateModel model, RecordEnvelope initial, RecordEnvelope admission, out JsonElement evidence)
+    {
+        evidence = default;
+        return admission.Subject?.Hash == initial.ComputedHash && admission.Signatures.Count > 0 && admission.Format >= 2
+            && admission.Supersedes is null && admission.AtTime >= initial.AtTime
+            && EstateModel.BodyString(admission, "status") == "admitted"
+            && admission.Body.TryGetProperty(AndroidAttestationEvidence.Field, out evidence) && evidence.ValueKind == JsonValueKind.Object
+            && SignatureChecks.Counts(model, admission);
+    }
+
     private static bool HasVerifiedAndroidPresence(EstateModel model, RecordEnvelope initial, string key, AndroidKeyAttestation verifier)
     {
         if (EstateModel.BodyString(initial, "publicKey") != key || EstateModel.BodyString(initial, "platform") != "android"
@@ -51,19 +61,18 @@ internal static class DevicePresence
 
         foreach (RecordEnvelope admission in model.About(initial.Id, "admission"))
         {
-            if (admission.Subject?.Hash != initial.ComputedHash || admission.Signatures.Count == 0 || admission.Format < 2
-                || admission.Supersedes is not null || admission.AtTime < initial.AtTime
-                || EstateModel.BodyString(admission, "status") != "admitted"
-                || !admission.Body.TryGetProperty(AndroidAttestationEvidence.Field, out JsonElement evidence) || evidence.ValueKind != JsonValueKind.Object
+            if (!TryRecordedAndroidEvidence(model, initial, admission, out JsonElement evidence)
                 || !evidence.TryGetProperty("certificates", out JsonElement certificates) || certificates.ValueKind != JsonValueKind.Array
                 || certificates.GetArrayLength() is < 1 or > AndroidAttestationEvidence.MaxCertificates
-                || !evidence.TryGetProperty("challenge", out JsonElement challenge) || challenge.ValueKind != JsonValueKind.String
-                || !SignatureChecks.Counts(model, admission)) continue;
+                || !evidence.TryGetProperty("challenge", out JsonElement challenge) || challenge.ValueKind != JsonValueKind.String) continue;
 
             string[] supplied = certificates.EnumerateArray().Select(cert => cert.ValueKind == JsonValueKind.String ? cert.GetString()! : "").ToArray();
             // Certificate validity is judged at admission. Active runtime use also checks current Google status.
+            // The classification is pinned by the exact device record and its signed admission, so a new release's
+            // signer or patch policy cannot change the standing of an earlier enrollment.
             AndroidAttestationEvidence? verified = verifier.Verify(supplied, challenge.GetString()!, key, admission.AtTime);
-            if (verified is not null && JsonElement.DeepEquals(evidence, verified.ToElement())) return true;
+            if (verified is not null && JsonElement.DeepEquals(evidence,
+                (verified with { DevelopmentBuild = DeviceRecords.IsDevelopmentBuild(initial.Body) }).ToElement())) return true;
         }
 
         return false;

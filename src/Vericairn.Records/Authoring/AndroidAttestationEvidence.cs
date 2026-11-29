@@ -3,6 +3,7 @@
 
 using System.Buffers.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Types;
 
@@ -47,10 +48,14 @@ public sealed record AndroidAttestationEvidence(IReadOnlyList<string> Certificat
     /// <summary>The verifier established hardware authentication for every signing operation.</summary>
     public bool PerUse { get; } = true;
 
+    /// <summary>The enrolled app was signed by the allowed development certificate. Absent in older evidence and release enrollments.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DevelopmentBuild { get; init; }
+
     /// <summary>Serializes the evidence as a record body field.</summary>
     public JsonElement ToElement() => JsonSerializer.SerializeToElement(this, JsonSerializerOptions.Web);
 
-    internal static void Validate(BodyReader body)
+    internal static bool Validate(BodyReader body)
     {
         IReadOnlyList<string>? certs = body.StringArray("certificates", true, allowEmpty: false, maxItemLength: MaxCertificateText);
         if (certs is not null && (certs.Count > MaxCertificates || certs.Any(c => !Base64Url.IsValid(c))))
@@ -76,6 +81,10 @@ public sealed record AndroidAttestationEvidence(IReadOnlyList<string> Certificat
             || signers.Any(digest => !ContentHash.IsValid(digest))))
             body.Error("admission.attestation-signers", "signingDigests", $"Supply up to {MaxSigningDigests} distinct SHA-256 signing certificate digests.");
 
+        bool? developmentBuild = body.Flag(DeviceRecords.DevelopmentBuildField, false);
+        if (developmentBuild == false)
+            body.Error("admission.attestation-development-build", DeviceRecords.DevelopmentBuildField, "Use true when the attested app uses the development signing key. Omit the field in other evidence.");
+
         body.Number("osVersion", true, 1, 999_999);
         body.Number("osPatchLevel", true, 100_001, 999_912);
         // Optional tags are retained as null when absent in the attestation.
@@ -87,5 +96,6 @@ public sealed record AndroidAttestationEvidence(IReadOnlyList<string> Certificat
                 body.Number(field, true, 10_000_101, 99_991_231);
         }
         body.NoOtherKeys();
+        return developmentBuild == true;
     }
 }

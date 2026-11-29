@@ -128,7 +128,7 @@ public sealed partial class RemoteViewModel
     private void InitializeDecisionCommands()
     {
         RefreshDecisionCommand = Command(() => OpenDecisionAsync(decision!.Review.Subject.Id), () => !Busy && Selected?.Current == true && decision is not null);
-        SubmitDecisionCommand = Command(SubmitDecisionAsync, CanSubmitDecision);
+        SubmitDecisionCommand = SigningCommand(SubmitDecisionAsync, CanSubmitDecision);
         ReconcileDecisionCommand = Command(ReconcileDecisionAsync, () => !Busy && Selected?.Current == true && decision?.Attempted == true);
         OpenDraftCommand = Command(() =>
         {
@@ -275,6 +275,7 @@ public sealed partial class RemoteViewModel
         {
             RuntimeConnection updated = await connections.AddPresenceKeyAsync(estate.Connection, PresenceCode.Trim(), DeviceName.Trim().Length > 0 ? DeviceName.Trim() : "Remote", CancellationToken.None).ConfigureAwait(true);
             estate.Connection = updated;
+            if (Selected == estate) ShowNode(estate, ConnectionState, ConnectionMessage);
             PresenceCode = string.Empty;
             PresenceMessage = connections.HasPresenceKey(updated)
                 ? "Presence key " + updated.PresenceDevice + " added and admitted. Decisions from this phone are signed only with it, after you confirm your presence. Review the material again before signing."
@@ -314,8 +315,7 @@ public sealed partial class RemoteViewModel
 
     private async Task SubmitDecisionAsync()
     {
-        if (!CanSubmitDecision() || Selected is not { Client: { } api } estate || decision is not { } original) return;
-        Busy = true;
+        if (Selected is not { Client: { } api } estate || decision is not { } original) return;
         int epoch = decisionEpoch;
         RemoteDecisionDraft retained = original;
         RemoteDecisionReview? changed = null;
@@ -356,7 +356,7 @@ public sealed partial class RemoteViewModel
                 { changed = checkedAgain; return false; }
                 return epoch == Volatile.Read(ref decisionEpoch);
             }
-            WriteOutcome outcome = await Task.Run(async () => await connections.WriteSignedAsync(estate.Connection, request, StillCurrent, prepared =>
+            WriteOutcome outcome = await WriteWithSigningStatusAsync(estate.Connection, request, StillCurrent, prepared =>
             {
                 if (!StillCurrent(prepared)) return false;
                 if (!PreparedTimeIsCurrent(api, estate.Connection.Principal, prepared))
@@ -369,7 +369,7 @@ public sealed partial class RemoteViewModel
                 connections.SaveDecision(estate.Connection, pending);
                 retained = pending;
                 return true;
-            }).ConfigureAwait(false)).ConfigureAwait(true);
+            }).ConfigureAwait(true);
             if (!retained.Attempted && (epoch != decisionEpoch || Selected != estate)) return;
 
             // Retain a receipt before any fallible persistence or correlation read. A display failure cannot erase a write.
@@ -411,7 +411,6 @@ public sealed partial class RemoteViewModel
                 decision = retained; materialReviewed = false; decisionCurrent = changed is not null;
                 DecisionMessage = retained.Message; NotifyDecision();
             }
-            Busy = false;
         }
     }
 
@@ -458,18 +457,20 @@ public sealed partial class RemoteViewModel
         return observed;
     }
 
-    private static bool PreparedMatches(RecordPrepared prepared, NewRecordRequest request)
+    private static bool PreparedMatches(RecordPrepared prepared, NewRecordRequest request, bool allowFormat2 = false)
     {
         RemoteDecisionReader.Validate(new("", prepared.Id, request.Type, prepared.Hash, true, prepared.Record));
         JsonElement record = prepared.Record;
         string? subject = request.Subject;
         JsonElement pin = RemoteDecisionReader.Property(record, "subject");
+        string? hash = RemoteDecisionReader.Text(pin, "hash");
+        string? format = RemoteDecisionReader.Text(record, "format");
         return RemoteDecisionReader.Text(record, "by") == request.By && RemoteDecisionReader.Text(record, "type") == request.Type &&
-            RemoteDecisionReader.Text(record, "format") == RecordEnvelope.Format3 &&
+            (format == RecordEnvelope.Format3 || allowFormat2 && format == RecordEnvelope.Format2) &&
             RemoteDecisionReader.Text(record, "at") == prepared.At && RemoteDecisionReader.Text(record, "supersedes") == request.Supersedes &&
             CanonicalJson.Serialize(RemoteDecisionReader.Property(record, "body")) == CanonicalJson.Serialize(request.Body) &&
             (subject is null ? pin.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null :
-                subject == RemoteDecisionReader.Text(pin, "type") + ":" + RemoteDecisionReader.Text(pin, "id") + ":" + RemoteDecisionReader.Text(pin, "hash"));
+                subject == RemoteDecisionReader.Text(pin, "type") + ":" + RemoteDecisionReader.Text(pin, "id") + (hash is null ? "" : ":" + hash));
     }
 
     private static bool StorageFailure(Exception exception) => exception is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidOperationException;

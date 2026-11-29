@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace Vericairn.Protocol;
 
@@ -30,7 +31,18 @@ public sealed record EventReference(string Type, string Id, string? Hash = null)
 /// <param name="To">The principal concerned, when one is.</param>
 /// <param name="Category">One of the six attention kinds, when the change is attention.</param>
 public sealed record EventEnvelope(string Format, string Key, string Cursor, string Kind, string Change, string At, EventReference Subject,
-    IReadOnlyList<EventReference> Sources, string? To = null, string? Category = null);
+    IReadOnlyList<EventReference> Sources, string? To = null, string? Category = null)
+{
+    /// <summary>An opaque journal occurrence identity supplied by Remote delivery, stable across replays of this entry.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Occurrence { get; init; }
+
+    [JsonIgnore]
+    internal string? ProjectionItem { get; init; }
+
+    [JsonIgnore]
+    internal string? PredecessorKey { get; init; }
+}
 
 /// <summary>
 /// What a subscriber narrows its events to. Every non-empty list narrows, and a value in any one of a list's entries matches; empty
@@ -92,19 +104,55 @@ public sealed record EventSelectResponse(IReadOnlyList<EventEnvelope> Events, IR
 /// <param name="Cursor">The position after this message.</param>
 /// <param name="Event">The event, or null for a reset or a cursor-only message.</param>
 /// <param name="Reset">True when the reader must re-read state before continuing from the cursor.</param>
-public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null, bool Reset = false);
+public sealed record EventStreamItem(string Cursor, EventEnvelope? Event = null, bool Reset = false)
+{
+    /// <summary>The path of the Remote notification stream, <c>local-network</c> or <c>relay</c>, when the runtime reports it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NotificationPath { get; init; }
+
+    /// <summary>On a Remote delivery status frame, whether the runtime can currently apply delivery preferences.</summary>
+    public bool? DeliveryUnavailable { get; init; }
+
+    /// <summary>On a Remote backlog frame, the number of notices waiting at each rate limit.</summary>
+    public RemoteNotificationBacklog? NotificationBacklog { get; init; }
+}
+
+/// <summary>Counts of readable notifications held or summarized at the Remote delivery limits.</summary>
+/// <param name="Ordinary">Ordinary notifications held or summarized.</param>
+/// <param name="Breakthrough">Breakthrough notifications held or summarized.</param>
+public sealed record RemoteNotificationBacklog(int Ordinary, int Breakthrough)
+{
+    /// <summary>Counts by category of catch-up notices included in the totals and released from the stream.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, int>? CatchUp { get; init; }
+}
 
 /// <summary>The vocabulary of the event envelope and its filters.</summary>
 public static class EventVocabulary
 {
+    /// <summary>How many ordinary Remote notices one person can receive in a rolling delivery window.</summary>
+    public const int RemoteNoticesPerWindow = 12;
+
+    /// <summary>How many breakthrough Remote notices one person can receive in a rolling delivery window.</summary>
+    public const int RemoteBreakthroughNoticesPerWindow = 60;
+
+    /// <summary>The length of a Remote delivery window, shared by stream and phone presentation.</summary>
+    public static TimeSpan RemoteNoticeWindow { get; } = TimeSpan.FromMinutes(2);
+
     /// <summary>The envelope's format.</summary>
     public const string Format = "vericairn.event/1";
 
     /// <summary>The media type of the server-sent event stream.</summary>
     public const string StreamMediaType = "text/event-stream";
 
+    /// <summary>The optional response header reporting a Remote notification stream's authenticated network path.</summary>
+    public const string RemotePathHeader = "Vericairn-Event-Path";
+
     /// <summary>The most sources one envelope carries.</summary>
     public const int MaxSources = 16;
+
+    /// <summary>The maximum number of event occurrences within a resumable journal interval.</summary>
+    public const int JournalCapacity = 100_000;
 
     /// <summary>The longest a long poll waits, in seconds.</summary>
     public const int MaxWaitSeconds = 25;
@@ -124,7 +172,7 @@ public static class EventVocabulary
     /// </summary>
     public const string NoJournal = "no-journal";
 
-    /// <summary>Every kind of event. due and presence are reserved for reminders and presence leases, which later releases raise.</summary>
+    /// <summary>Every kind of event, including due reminders and presence leases.</summary>
     public static ImmutableArray<string> Kinds { get; } = ["record", "attention", "ask", "step", "request", "due", "run", "presence"];
 
     /// <summary>Every change an event names.</summary>

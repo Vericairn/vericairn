@@ -134,7 +134,9 @@ public sealed class DocumentPinTests
             Assert.Skip("Creating Windows symbolic links requires Developer Mode or the symlink privilege.");
         }
         using EstateService service = EstateService.Open(estate.Root);
-        AssertRefusedUnchanged(estate, service, new(directory ? "docs/linked/source.md" : "docs/linked.md", estate.OperatorId, "Refuse a linked document."), "without symbolic links");
+        string entry = directory ? "docs/linked" : "docs/linked.md";
+        AssertRefusedUnchanged(estate, service, new(directory ? entry + "/source.md" : entry, estate.OperatorId, "Refuse a linked document."),
+            $"Refusing estate path \"{entry}\"");
     }
 
     [Fact]

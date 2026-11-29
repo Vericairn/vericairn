@@ -49,6 +49,7 @@ public sealed class DeviceType : IRecordType
         new("profiles", "string[]", true, "Permitted connectivity profiles: embedded, local-socket, loopback, local-network, relay, token (from record format 3)."),
         new("presence", string.Join('|', Presences), true, "Whether each signature needs the owner's presence, or the device only declared that it does. Required or declared only for a person's device.", 2),
         new("presenceVerification", DeviceRecords.AndroidKeyAttestation, false, "How the runtime verified that a paired presence key requires per-use hardware authentication.", 2),
+        new(DeviceRecords.DevelopmentBuildField, "boolean", false, "True for an attested Android presence key enrolled by a Remote build signed with the allowed development certificate. Omitted otherwise.", 2),
         new("purpose", string.Join('|', Purposes), true, "Signing for ordinary work, recovery for the operator's offline recovery device, or run for an agent run device (format 3).", 2),
     ];
 
@@ -66,6 +67,7 @@ public sealed class DeviceType : IRecordType
         IReadOnlyList<string>? profiles = body.StringArray("profiles", true, allowEmpty: false, maxItemLength: 50);
         string? presence = body.Since(2, "presence") ? body.Enum("presence", true, Presences) : null;
         string? presenceVerification = body.Since(2, "presenceVerification") ? body.Enum("presenceVerification", false, DeviceRecords.AndroidKeyAttestation) : null;
+        bool? developmentBuild = body.Since(2, DeviceRecords.DevelopmentBuildField) ? body.Flag(DeviceRecords.DevelopmentBuildField, false) : null;
         string? purpose = body.Since(2, "purpose") ? body.Enum("purpose", true, context.Format >= 3 ? Purposes : ["signing", "recovery"]) : null;
         body.NoOtherKeys();
         if (publicKey is not null && !RecordSigning.IsPublicKey(publicKey))
@@ -126,6 +128,11 @@ public sealed class DeviceType : IRecordType
             context.Error("device.presence-verification", "Android key attestation describes an Android Keystore device requiring presence.");
         }
 
+        if (developmentBuild == false || (developmentBuild == true && presenceVerification is null))
+        {
+            body.Error("device.development-build", DeviceRecords.DevelopmentBuildField, "Use true to mark an attested Android presence key enrolled with the development signing key. Omit the field otherwise.");
+        }
+
         if (purpose == "recovery" && !context.HasRole(principal, Roles.Operator))
         {
             context.Error("device.purpose", "A recovery device belongs to an operator.");
@@ -169,6 +176,12 @@ public sealed class DeviceType : IRecordType
             if (keyChanged && presenceVerification is not null)
             {
                 context.Error("device.presence-verification", "Pair a new device to verify a new Android presence key.");
+            }
+
+            bool expectedDevelopmentBuild = !keyChanged && DeviceRecords.IsDevelopmentBuild(previous!.Body);
+            if ((developmentBuild == true) != expectedDevelopmentBuild)
+            {
+                context.Error("device.development-build", "Keep the development signing key marker with the verified key and omit it on rotation.");
             }
 
             if (!keyChanged && (EstateModel.BodyString(previous!, "custody") != custody || (EstateModel.BodyString(previous!, "presence") ?? "none") != presence

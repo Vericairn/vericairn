@@ -176,7 +176,7 @@ public sealed class OperatorRequestType : IRecordType
         RecordEnvelope? subject = context.Find(context.Record.Subject?.Id);
         if (order is null || subject is not { Type: "work-order" } || context.Model.Chain(subject)[0] != context.Model.Chain(order)[0])
             context.Error("operator-request.flow-step", "A step's request pins the run's work order as its subject.");
-        (FlowDefinition? flow, string? unavailable) = FlowRuns.Resolve(context.Model, current);
+        (FlowDefinition? flow, string? unavailable) = FlowRuns.Resolve(context.Model, current, context);
         if (flow is null)
         {
             context.Warning("flow.unavailable", $"The run's {unavailable}; the step this request names cannot be checked here.");

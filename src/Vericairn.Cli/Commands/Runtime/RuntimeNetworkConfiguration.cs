@@ -177,11 +177,15 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
 
                     string? bind = settings.McpGatewayDomain is null ? publicBind ?? settings.PublicEndpoint?.Bind : null;
                     next = new McpPublicEndpoint(authority, Path.GetFullPath(certificate), Path.GetFullPath(key), bind);
-                    _ = next.BindAddress();
-                    using var checkedCertificate = next.LoadCertificate(DateTimeOffset.UtcNow);
                 }
 
                 settings = settings with { PublicEndpoint = next };
+            }
+
+            var configuredBind = settings.PublicEndpoint?.BindAddress();
+            if (changePublic && settings.PublicEndpoint is { } candidate)
+            {
+                using var checkedCertificate = candidate.LoadCertificate(DateTimeOffset.UtcNow);
             }
 
             bool changed = localNetwork is not null || serveMcp is not null || allowed is not null || relay is not null || changePublic
@@ -243,7 +247,7 @@ internal sealed class RuntimeNetworkConfiguration(CommandContext context)
 
             if (settings.PublicEndpoint is { } configured)
             {
-                string transport = settings.McpGatewayDomain is null ? $"bound to {configured.BindAddress()}" : "through the relay gateway";
+                string transport = settings.McpGatewayDomain is null ? $"bound to {configuredBind}" : "through the relay gateway";
                 context.Output.WriteLine($"  public MCP configured at {configured.Issuer}/mcp, {transport}; MCP must be on");
             }
             if (alive)

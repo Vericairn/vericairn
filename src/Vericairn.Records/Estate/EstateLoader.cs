@@ -19,6 +19,7 @@ public static class EstateLoader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         root = Path.GetFullPath(root);
+        using IDisposable pin = EstateFiles.Pin(root);
         return Load(root, EnumerateRecordFiles(root));
     }
 
@@ -26,16 +27,10 @@ public static class EstateLoader
     public static IReadOnlyList<RecordFile> EnumerateRecordFiles(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        string recordsRoot = Path.Combine(root, EstateLayout.RecordsDirectory);
-        if (!Directory.Exists(recordsRoot))
-        {
-            return [];
-        }
-
-        return Directory.EnumerateFiles(recordsRoot, "*", SearchOption.AllDirectories)
-            .Select(file => new RecordFile(EstateLayout.Relative(root, file), File.ReadAllBytes(file)))
-            .OrderBy(f => f.Path, StringComparer.Ordinal)
-            .ToList();
+        var files = new List<RecordFile>();
+        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory,
+            (path, stream) => files.Add(new RecordFile(path, EstateFiles.ReadAllBytes(stream))));
+        return files.OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>Loads an estate whose records are supplied by the caller (from files, a live store or an export).</summary>
@@ -54,19 +49,19 @@ public static class EstateLoader
     public static Func<string, byte[]?> FileObjects(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        string directory = Path.Combine(Path.GetFullPath(root), EstateLayout.ObjectsDirectory);
+        root = Path.GetFullPath(root);
         return hash =>
         {
             if (!Hashing.ContentHash.IsValid(hash)) return null;
-            string path = Path.Combine(directory, hash[Hashing.ContentHash.Prefix.Length..]);
+            string path = EstateLayout.ObjectsDirectory + "/" + hash[Hashing.ContentHash.Prefix.Length..];
             try
             {
-                var info = new FileInfo(path);
-                if (!info.Exists || info.LinkTarget is not null || info.Length > EstateLayout.MaxObjectBytes) return null;
-                byte[] bytes = File.ReadAllBytes(path);
+                using FileStream? file = EstateFiles.TryOpen(root, path);
+                if (file is null || file.Length > EstateLayout.MaxObjectBytes) return null;
+                byte[] bytes = EstateFiles.ReadAllBytes(file);
                 return Hashing.ContentHash.Sha256(bytes) == hash ? bytes : null;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
             {
                 return null;
             }
@@ -139,6 +134,7 @@ public static class EstateLoader
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(files);
         root = Path.GetFullPath(root);
+        using IDisposable pin = EstateFiles.Pin(root);
         var findings = new FindingList();
         var records = new List<RecordEnvelope>();
         var byId = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);

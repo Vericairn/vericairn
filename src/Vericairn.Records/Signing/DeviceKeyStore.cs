@@ -50,6 +50,13 @@ public interface IDeviceKeyStore
     void Promote(string keyId, string deviceId);
 }
 
+/// <summary>A device-key store that can clear its own namespace for sign-out on a shared device.</summary>
+public interface IAppDeviceKeyStore : IDeviceKeyStore
+{
+    /// <summary>Removes every device key in this store's namespace, including keys without connection records.</summary>
+    void RemoveAll();
+}
+
 /// <summary>Chooses the key store for this platform.</summary>
 public static class DeviceKeyStores
 {
@@ -172,7 +179,7 @@ public static class DeviceKeyStores
 }
 
 /// <summary>Keys as PKCS#8 files readable by the owner only. The weakest custody: a copied file is usable; recorded as such.</summary>
-public sealed class FileKeyStore : IDeviceKeyStore
+public sealed class FileKeyStore : IAppDeviceKeyStore
 {
     private readonly string directory;
 
@@ -257,6 +264,14 @@ public sealed class FileKeyStore : IDeviceKeyStore
         {
             File.Delete(path);
         }
+    }
+
+    /// <summary>Removes every key in this store's directory. Use an app-private home when this serves as an app key store.</summary>
+    public void RemoveAll()
+    {
+        if (!Directory.Exists(directory)) return;
+        foreach (string path in Directory.EnumerateFiles(directory, "*.p8"))
+            File.Delete(path);
     }
 
     private ECDsa? Load(string deviceId)

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Packs.Software;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -49,6 +50,26 @@ public class WorkspaceScopeTests
         Assert.Null(after.Problem);
         Assert.Equal(before.Identity, after.Identity);
         Assert.Equal(before.Files.OrderBy(f => f.Key, StringComparer.Ordinal), after.Files.OrderBy(f => f.Key, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ALinkedLooseReferenceParentRefusesEvenWhenTheReferenceIsPacked()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Symbolic-link creation requires a Windows privilege not granted by this fixture.");
+        using var run = new RunEstate();
+        const string reference = "refs/heads/work/test";
+        string git = Path.Combine(run.Scratch, "ref-inventory");
+        string looseParent = Path.Combine(git, "refs", "heads");
+        string outside = Directory.CreateDirectory(Path.Combine(run.Scratch, "outside-ref")).FullName;
+        string packed = new('a', 40);
+        Directory.CreateDirectory(looseParent);
+        File.WriteAllText(Path.Combine(git, "packed-refs"), $"{packed} {reference}\n");
+        Assert.Equal(packed, WorkspaceGitScope.Head(git, reference));
+
+        File.WriteAllText(Path.Combine(outside, "test"), new string('b', 40) + "\n");
+        Directory.CreateSymbolicLink(Path.Combine(looseParent, "work"), outside);
+
+        Assert.ThrowsAny<IOException>(() => WorkspaceGitScope.Head(git, reference));
     }
 
     [Theory]
@@ -259,7 +280,7 @@ public class WorkspaceScopeTests
             catch (TimeoutException)
             {
                 // A regression must fail without leaving a blocked reader in the test worker. An O_RDWR writer releases it.
-                int descriptor = open(path, OperatingSystem.IsMacOS() ? 2 | 4 : 2 | 0x800);
+                int descriptor = open(path, UnixFileOpenFlags.ReadWrite | UnixFileOpenFlags.Current.NonBlock);
                 Assert.True(descriptor >= 0);
                 _ = close(descriptor);
             }

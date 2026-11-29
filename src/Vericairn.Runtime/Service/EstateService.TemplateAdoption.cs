@@ -32,8 +32,7 @@ public sealed partial class EstateService
             if (RequestDeviceRefusal(model) is { } denied) return new(null, null, null, false, null, null, [], denied);
             try
             {
-                string file = GeneratedDocumentVerification.SafeFile(Root, request.Path);
-                byte[] original = File.ReadAllBytes(file);
+                byte[] original = GeneratedDocumentVerification.ReadFile(Root, request.Path);
                 string hash = ContentHash.Sha256(original);
                 if (hash != request.ExpectedContentHash) return AdoptionRefused("The document changed after inspection; read its bytes and hash again.");
                 RecordEnvelope[] declarations = model.Current("living-document").Where(d => EstateModel.BodyString(d, "repository") is null
@@ -114,7 +113,8 @@ public sealed partial class EstateService
                 var stored = StoreTogetherLocked(batch, "Attach an exact template while retaining authored document bytes and history.", null, current =>
                 {
                     RecordEnvelope? actual = current.Current("living-document").SingleOrDefault(d => EstateModel.BodyString(d, "repository") is null && GeneratedDocumentContract.Owns(d, request.Path));
-                    if (actual?.ComputedHash != request.ExpectedDeclaration || ContentHash.Sha256(File.ReadAllBytes(file)) != hash
+                    if (actual?.ComputedHash != request.ExpectedDeclaration
+                        || ContentHash.Sha256(GeneratedDocumentVerification.ReadFile(Root, request.Path)) != hash
                         || (pinDraft is not null && !RevisionLines.History(current, request.Path).Select(r => r.ComputedHash)
                             .SequenceEqual(RevisionLines.History(model, request.Path).Select(r => r.ComputedHash), StringComparer.Ordinal)))
                         return new Problem("conflict", "The document, pin or declaration changed during preparation; no adoption was stored.", []);

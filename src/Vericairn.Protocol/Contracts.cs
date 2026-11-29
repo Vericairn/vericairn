@@ -294,7 +294,12 @@ public sealed record AmendRequest(string Assignment, string By, JsonElement Body
 /// <param name="Presence">required, declared or none: whether each signature needs the owner's presence, or a paired key only claimed it (record format 2).</param>
 /// <param name="Purpose">signing or recovery (record format 2).</param>
 /// <param name="Profiles">The connectivity profiles the device is permitted, from 0.6.0.</param>
-public sealed record DeviceRow(string Id, string Principal, string? PrincipalName, string? Name, string? Platform, string? Custody, string Admission, bool HeldHere, string? Presence = null, string? Purpose = null, IReadOnlyList<string>? Profiles = null);
+public sealed record DeviceRow(string Id, string Principal, string? PrincipalName, string? Name, string? Platform, string? Custody, string Admission, bool HeldHere, string? Presence = null, string? Purpose = null, IReadOnlyList<string>? Profiles = null)
+{
+    /// <summary>True when this Android presence device was enrolled with the allowlisted development signer.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DevelopmentBuild { get; init; }
+}
 
 /// <summary>Create a device for a principal on the runtime's machine.</summary>
 /// <param name="Principal">Principal id.</param>

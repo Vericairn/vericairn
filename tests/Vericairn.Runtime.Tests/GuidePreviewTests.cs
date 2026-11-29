@@ -158,6 +158,6 @@ public sealed class GuidePreviewTests
         public Dictionary<string, byte[]> Inputs() => Directory.GetFiles(Root, "*", SearchOption.AllDirectories)
             .Where(p => !p.StartsWith(Output + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             .Order(StringComparer.Ordinal).ToDictionary(p => Path.GetRelativePath(Root, p), File.ReadAllBytes, StringComparer.Ordinal);
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose() => TestDirectoryCleanup.Delete(Root);
     }
 }

@@ -39,6 +39,8 @@ public partial class RemoteView : UserControl
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(RemoteViewModel.SigningStatus) && model?.SigningStatus is { Length: > 0 } status)
+            RemoteApp.AnnounceSigningStatus?.Invoke(status);
         if (args.PropertyName == nameof(RemoteViewModel.WorkDetail))
             Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("WorkScroll")!.Offset = default);
         if (args.PropertyName == nameof(RemoteViewModel.CompanionText))

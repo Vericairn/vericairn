@@ -802,7 +802,9 @@ A script that follows `events watch` and runs `goal step` acts with its own prin
 [API version 1](api-v1.md#the-event-stream-092) and the [operator's guide](operator-guide.md#events-092).
 
 From 0.9.4 the daemon raises `presence` events: a session holding work lapsed, the runtime asked about it, or the lapse
-is over (see [events and presence](events-and-presence.md)). `due` stays reserved for reminders, which are planned.
+is over (see [events and presence](events-and-presence.md)). From 0.9.5, `due` events carry the recipient's
+supervised-window reminders and missed-window alerts. A required source record with an error withholds
+its window's reminders. A missing charter withholds all reminders.
 
 ## Network MCP: `runtime configure --mcp` and `mcp serve --connection` (0.9.2)
 
@@ -858,9 +860,14 @@ vericairn mcp clients
 Give the client the `/mcp` URL. Enter the one-time approval code in the client's browser authorization and check the estate,
 principal, client, scope and expiry before confirming. The code lasts ten minutes. `--days <n>` sets the authorization's lifetime
 from 1 to 90 days, defaulting to 30. `--renew <device>` reauthorizes an admitted token device. For work writes use
-`--scope contribute`. `devices revoke <device>` stops that device's access. `runtime status` shows the live public endpoint and
-the certificate's expiry. `--public-bind <address:port>` selects a particular interface, including an overlay interface.
-`--public-endpoint off` removes the listener at the next restart.
+`--scope contribute`. `devices revoke <device>` stops that device's access. `--public-bind <address:port>` selects a particular
+interface, including an overlay interface. Its port must match the published endpoint's port. `--public-endpoint off` removes
+the listener at the next restart.
+
+`runtime status` shows the live public endpoint and the certificate's expiry. If the public listener fails to start, local and
+signed service continue. The `public MCP  unavailable:` line gives the reason and what to do. In `runtime status --json`, those
+details appear in `daemon.publicMcpFailure`. After fixing the cause, run `vericairn runtime stop` followed by
+`vericairn runtime start` to bring the public listener into service.
 
 ## Public MCP through a relay gateway (0.9.5)
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -20,6 +21,9 @@ public sealed record EventBatch(IReadOnlyList<EventEnvelope> Events, string? Ref
     /// empty when the read was given none. A selector is judged only on events the audience check already admitted.
     /// </summary>
     public IReadOnlyList<IReadOnlyList<int>> Selected { get; init; } = [];
+
+    /// <summary>The number of Remote events at the start of this batch that belong to catch-up.</summary>
+    internal int RemoteCatchUpCount { get; init; }
 
     /// <summary>From 0.9.2: one entry per delivered event, as <see cref="Selected"/> has it, or empty entries when no selector was named.</summary>
     public IReadOnlyList<IReadOnlyList<int>> SelectedPerEvent => Selected.Count == Events.Count ? Selected : [.. Events.Select(_ => (IReadOnlyList<int>)[])];
@@ -51,12 +55,17 @@ public sealed class EventSelector
 /// </summary>
 public sealed class EventSubscription
 {
+    private const int RemoteReadableInterval = 256;
+    private const int RemoteJournalPageSize = 1_024;
+
     private readonly EstateService service;
     private readonly EventJournal journal;
     private readonly string? device;
     private readonly string? devicePublicKey;
     private readonly string? profile;
     private readonly EventMatcher matcher;
+    private readonly long openingHead;
+    private long remoteCatchUpThrough;
     private long position;
 
     internal EventSubscription(EstateService service, EventJournal journal, string principal, string? device, string? devicePublicKey, string? profile,
@@ -69,6 +78,8 @@ public sealed class EventSubscription
         this.profile = profile;
         this.matcher = matcher;
         this.position = position;
+        openingHead = journal.Head;
+        remoteCatchUpThrough = openingHead;
         Principal = principal;
         Reset = reset;
     }
@@ -81,6 +92,9 @@ public sealed class EventSubscription
 
     /// <summary>The position after everything read so far, sealed for the reader, with a fresh nonce each time.</summary>
     public string Cursor => journal.Seal(Interlocked.Read(ref position), Principal);
+
+    /// <summary>Whether Remote has scanned all the entries that might have been delivered before this connection.</summary>
+    internal bool CaughtUpOnOpen => Interlocked.Read(ref position) >= openingHead;
 
     /// <summary>Whether its filter admits a kind at all: what the pump derives for listening readers.</summary>
     internal bool Admits(string kind) => matcher.Admits(kind);
@@ -101,6 +115,60 @@ public sealed class EventSubscription
     public EventBatch Read(int max = 256) => Read(max, []);
 
     /// <summary>
+    /// Scans Remote delivery candidates through one journal head, in bounded pages. Delivery starts only when the interval is
+    /// complete so a later page can supersede or resolve an earlier notice. The route observes raised reminders when written.
+    /// </summary>
+    internal EventBatch ReadForRemoteDelivery()
+    {
+        if (journal.Closed)
+        {
+            return new EventBatch([], Closed: true);
+        }
+
+        long from = Interlocked.Read(ref position);
+        long through = journal.Head;
+        var delivered = new List<EventEnvelope>();
+        int readableLiveCount = 0;
+        int catchUpCount = 0;
+        do
+        {
+            // Retention drops only a prefix, so the number of remaining positions also bounds this read at the captured head.
+            int max = (int)Math.Max(0, Math.Min(through - from, RemoteJournalPageSize));
+            IReadOnlyList<JournalEntry> page = journal.After(from, max);
+            if (journal.Closed)
+            {
+                return new EventBatch([], Closed: true);
+            }
+            if (page.Count > 0 ? page[0].Position != from + 1 : from < through || !journal.Holds(from))
+            {
+                return ResetAtHead();
+            }
+            if (Refusal() is string refusal)
+            {
+                return new EventBatch([], refusal);
+            }
+            if (page.Count == 0)
+            {
+                break;
+            }
+
+            AddRemoteEntries(page, delivered, ref readableLiveCount, ref catchUpCount);
+            from = page[^1].Position;
+        }
+        while (from < through);
+
+        Interlocked.Exchange(ref position, from);
+        // For a connected device, only entries the stream could send can start a new catch-up interval.
+        if (readableLiveCount > RemoteReadableInterval)
+        {
+            remoteCatchUpThrough = through;
+            catchUpCount = delivered.Count;
+        }
+
+        return new EventBatch(delivered) { RemoteCatchUpCount = catchUpCount };
+    }
+
+    /// <summary>
     /// Reads as <see cref="Read(int)"/> does and says, for each event delivered, which of <paramref name="selectors"/> it passes
     /// (<see cref="EventBatch.Selected"/>). Selectors only narrow what this subscription delivers: an event its audience check or its
     /// own filter withholds passes none, and nothing tells it from no event.
@@ -117,8 +185,7 @@ public sealed class EventSubscription
         IReadOnlyList<JournalEntry> entries = journal.After(from, max);
         if (entries.Count > 0 ? entries[0].Position != from + 1 : !journal.Holds(from))
         {
-            Interlocked.Exchange(ref position, journal.Head);
-            return new EventBatch([], Reset: true);
+            return ResetAtHead();
         }
 
         if (Refusal() is string refusal)
@@ -134,6 +201,7 @@ public sealed class EventSubscription
             if (service.EventReadable(Principal, entry) && matcher.Matches(entry, Principal, service))
             {
                 delivered.Add(EstateService.Envelope(journal, entry, Principal));
+                if (entry.Change == "raised") service.ObserveReminderRead(entry.Key, entry.Kind, entry.Subject.Type, profile);
                 if (selectors.Count > 0)
                 {
                     var passed = new List<int>();
@@ -151,6 +219,76 @@ public sealed class EventSubscription
         }
 
         return new EventBatch(delivered) { Selected = selectors.Count > 0 ? selected : [] };
+    }
+
+    private void AddRemoteEntries(IReadOnlyList<JournalEntry> entries, List<EventEnvelope> delivered, ref int readableLiveCount, ref int catchUpCount)
+    {
+        foreach (JournalEntry entry in entries)
+        {
+            if (entry.To != Principal || !service.EventReadable(Principal, entry))
+                continue;
+
+            // An ask leaves decision-needed when it closes. Match the closing change to that ask's waiting notice.
+            bool closesAsk = entry is { Kind: "ask", Category: null, Change: "changed" or "cleared" };
+            JournalEntry notice = closesAsk ? entry with
+            {
+                Category = "decision-needed",
+                Change = "cleared",
+                Subject = entry.Related.Count > 0 ? new EventReference(entry.Subject.Type, entry.Related[0]) : entry.Subject,
+            } : entry;
+            if (!matcher.Matches(notice, Principal, service))
+                continue;
+
+            if (DecisionProjectionForAttention(notice) is string primary && matcher.Admits(primary))
+            {
+                // The ask or request projection already reports this decision. Attention can change just
+                // because the queue moved, so its mirror must not use another notification or ask slot.
+                if (notice.Change != "acknowledged") continue;
+
+                // Acknowledging the mirror also resolves the waiting notice for this decision.
+                notice = notice with
+                {
+                    Kind = primary,
+                    ProjectionItem = primary + "\n" + (notice.Related.Count > 0 ? notice.Related[0] : notice.Subject.Id),
+                    PredecessorKey = null,
+                };
+            }
+
+            // Like the cursor, the occurrence must conceal the position. Replaying this entry returns the same token.
+            string identity = journal.Epoch + ":" + entry.Position.ToString(CultureInfo.InvariantCulture);
+            EventEnvelope envelope = EstateService.Envelope(journal, notice, Principal) with
+            {
+                Occurrence = journal.Name("remote-occurrence", identity),
+                ProjectionItem = notice.ProjectionItem,
+                PredecessorKey = notice.PredecessorKey,
+            };
+            if (entry.Position <= remoteCatchUpThrough) catchUpCount++;
+            else if (!closesAsk) readableLiveCount++;
+            delivered.Add(envelope);
+        }
+    }
+
+    private static string? DecisionProjectionForAttention(JournalEntry entry)
+    {
+        if (entry is not { Kind: "attention", Category: "decision-needed", Subject.Hash: not null }) return null;
+
+        (string projection, string attentionKind) = entry.Subject.Type switch
+        {
+            "ask" => ("ask", "required-decision"),
+            "operator-request" => ("request", "operator-request"),
+            _ => (string.Empty, string.Empty),
+        };
+        if (projection.Length == 0) return null;
+        return entry.ProjectionItem is null ||
+            entry.ProjectionItem == $"attention:{entry.To}\n{attentionKind}:{entry.Subject.Type}:{entry.Subject.Id}"
+            ? projection
+            : null;
+    }
+
+    private EventBatch ResetAtHead()
+    {
+        Interlocked.Exchange(ref position, journal.Head);
+        return new EventBatch([], Reset: true);
     }
 }
 

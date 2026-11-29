@@ -7,6 +7,27 @@ namespace Vericairn.Runtime.Tests;
 
 public class WorkspaceMetadataTests
 {
+    [Fact]
+    public void NativeDirectoryOpenRefusesLinksAndNonDirectories()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("This test exercises the Unix directory open.");
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("vericairn-metadata-open-");
+        try
+        {
+            string file = Path.Combine(scratch.FullName, "ordinary-file");
+            string alias = Path.Combine(scratch.FullName, "directory-link");
+            File.WriteAllText(file, "ordinary contents");
+            Directory.CreateSymbolicLink(alias, scratch.CreateSubdirectory("ordinary-directory").FullName);
+
+            Assert.Throws<IOException>(() => DirectoryHandles.OpenUnix(file).Dispose());
+            Assert.Throws<IOException>(() => DirectoryHandles.OpenUnix(alias).Dispose());
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(scratch.FullName);
+        }
+    }
+
     [Theory]
     [InlineData("directory")]
     [InlineData("brief.md")]
@@ -57,7 +78,7 @@ public class WorkspaceMetadataTests
         }
         finally
         {
-            Directory.Delete(scratch, recursive: true);
+            TestDirectoryCleanup.Delete(scratch);
         }
     }
 

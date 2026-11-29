@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -274,34 +275,29 @@ internal static partial class ContextSelection
     internal static byte[]? LocalOriginal(string root, string relative, string hash, ISourceAdapter? history = null, string? hashMode = null)
     {
         // Only normalized repository files are eligible; never follow a link into machine-local custody.
-        string[] parts = relative.Split('/');
-        if (hashMode is not (null or RevisionLines.HashMode) || parts.Length < 2 || parts[0] is not ("design" or "docs") || parts.Any(p => p is "" or "." or ".." || p.Contains('\\', StringComparison.Ordinal)))
+        if (hashMode is not (null or RevisionLines.HashMode)
+            || !(relative.StartsWith("design/", StringComparison.Ordinal) || relative.StartsWith("docs/", StringComparison.Ordinal))
+            || relative.Contains('\\', StringComparison.Ordinal) || !EstateFiles.IsSafeRelativePath(relative))
         {
             return null;
-        }
-
-        string path = root;
-        foreach (string part in parts)
-        {
-            path = Path.Combine(path, part);
-            if (new FileInfo(path).LinkTarget is not null)
-            {
-                return null;
-            }
         }
 
         byte[]? bytes;
         try
         {
-            bytes = File.ReadAllBytes(path);
+            bytes = EstateFiles.TryReadAllBytes(root, relative);
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        catch (EstatePathRefusedException)
         {
-            bytes = null;
+            return null;
+        }
+        catch (IOException error) when (error.InnerException is Win32Exception native &&
+            (OperatingSystem.IsWindows() ? native.NativeErrorCode == 5 : native.NativeErrorCode is 1 or 13))
+        {
+            // Keep the context's metadata-free denial when the native reader reports access failure.
+            throw new UnauthorizedAccessException("The selected original could not be accessed.", error);
         }
 
-        // File.Exists also returns false on denied directory traversal. Only genuine absence is
-        // missing; access failures propagate to the context's generic, metadata-free refusal.
         if (bytes is not null && hashMode == RevisionLines.HashMode)
         {
             try { bytes = RevisionLines.AuthoredContent(bytes); }

@@ -40,7 +40,9 @@ internal static class DaemonRoutes
     {
         if (!DaemonHost.OverLocalSocket(context.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items))
             return Problem(StatusCodes.Status401Unauthorized, "denied", RequestScope.McpApprovalLocalOnly);
-        if (host.OAuth is not { } authorization)
+        if (host.Endpoint.PublicMcpFailure is { } failure)
+            return Problem(StatusCodes.Status409Conflict, "refused", failure.Reason + " " + failure.Remedy);
+        if (host.Endpoint.PublicMcp is null || host.OAuth is not { } authorization)
             return Problem(StatusCodes.Status409Conflict, "refused", "Enable MCP and configure a public endpoint on this runtime before issuing an approval.");
 
         if (!host.PublicMcpCertificateCurrent)
@@ -134,8 +136,11 @@ internal static class DaemonRoutes
         {
             PresenceRecord = plan.PresenceRecord,
             PresenceAttestation = plan.Format >= 2 && hello.PresenceAttestation == true ? true : null,
+            DevelopmentSignerSha256 = plan.Format >= 2 && hello.PresenceAttestation == true && hello.DevelopmentBuildRecords == true
+                ? AndroidAttestationApplication.DevelopmentSignerSha256 : null,
         };
-        return (plan, challenge with { Mac = PairingProtocol.ChallengeMac(pairing.RuntimeKey, hello, challenge) });
+        return (plan with { DevelopmentBuildRecords = challenge.DevelopmentSignerSha256 is not null },
+            challenge with { Mac = PairingProtocol.ChallengeMac(pairing.RuntimeKey, hello, challenge) });
     }
 
     /// <summary>Records the device a confirmation presents, when its MAC matches the code and its key signed its record: the device record, then its admission.</summary>

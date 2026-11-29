@@ -797,6 +797,45 @@ public class StandingOutputTests
         Assert.Equal(("answered", 0), (Asks.State(fixture.Estate.Load(), ask).State, fixture.Agent(fixture.Estate.Clock).OpenOutputs));
     }
 
+    [Theory]
+    [InlineData("linked")]
+    [InlineData("deleted")]
+    [InlineData("malformed")]
+    public void ADispositionCannotBeValidatedWithoutTheStandingAgentsRole(string state)
+    {
+        using var fixture = new StandingFixture();
+        (RecordEnvelope assignment, RecordEnvelope run, string key) = Carried(fixture);
+        RecordEnvelope first = fixture.Add("possibility", Possibility(RaisedBy(fixture, assignment, run, key), "cache/index"), builder: true);
+        string helper = Principal(fixture, "agent", "Helper", "contributor");
+        fixture.Add("roster", Roster(fixture, fixture.Estate.BuilderId, helper), supersedes: Assert.Single(fixture.Estate.Load().Current("roster")).Id);
+        JsonObject declined = Revised(first, body =>
+        {
+            body["disposition"] = "declined";
+            body["reason"] = "Not worth it.";
+        });
+
+        Assert.Contains(Validate(fixture, "possibility", declined, supersedes: first.Id, by: helper), f => f.Code == "standing.own-output");
+        string template = TemplateFixture.TemplatePath(fixture.Flow.Id, fixture.Flow.Version);
+        TemplateFixture.MakeUnavailable(fixture.Estate, template, state);
+
+        RecordEnvelope record = RecordAuthor.Create(new RecordDraft("possibility", helper, Element(declined),
+            Supersedes: first.Id, At: fixture.Estate.Clock.AddSeconds(1), Format: 3)).Envelope;
+        EstateModel model = fixture.Estate.Load();
+        // Status may have read the tie cache before this record is judged.
+        Assert.Null(StandingOutputs.TieOf(model, fixture.Goal, helper));
+        var findings = new FindingList();
+        new PossibilityType().Validate(new ValidationContext(model, record, findings));
+
+        Finding unavailable = Assert.Single(findings, f => f.Code == "standing.flow-unavailable");
+        Assert.Equal((Severity.Warning, record.ExpectedPath), (unavailable.Severity, unavailable.Location));
+        if (state == "linked")
+        {
+            Finding linked = Assert.Single(findings, f => f.Code == "flow.template-link");
+            Assert.Equal(record.ExpectedPath, linked.Location);
+            Assert.Contains(template, linked.Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void ADispositionByAnAgentTiedToTheGoalDisposesOfNothingWhateverItsDate()
     {

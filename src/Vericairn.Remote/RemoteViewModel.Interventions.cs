@@ -77,7 +77,7 @@ public sealed partial class RemoteViewModel
         ReviewPauseCommand = Command(() => ReviewInterventionAsync(PauseGoal), CanReview);
         ReviewCancelCommand = Command(() => ReviewInterventionAsync(CancelRun), CanReview);
         ReviewContainCommand = Command(() => ReviewInterventionAsync(ContainRun), CanReview);
-        SubmitInterventionCommand = Command(SubmitInterventionAsync, () => CanReview() && HasIntervention);
+        SubmitInterventionCommand = SigningCommand(SubmitInterventionAsync, () => CanReview() && HasIntervention);
         ReconcileInterventionCommand = Command(ReconcileInterventionAsync, () => !Busy && Selected?.Current == true && SelectedIntervention is not null);
     }
 
@@ -207,7 +207,6 @@ public sealed partial class RemoteViewModel
     private async Task SubmitInterventionAsync()
     {
         if (Selected is not { Current: true } estate || intervention is not { } review || InterventionTarget is not { } run) return;
-        Busy = true;
         try
         {
             IEstateApi? api = await CheckRuntimeAsync(estate).ConfigureAwait(true);
@@ -234,7 +233,6 @@ public sealed partial class RemoteViewModel
         finally
         {
             if (Selected == estate) SetIntervention(null);
-            Busy = false;
         }
     }
 

@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
@@ -299,7 +300,7 @@ internal sealed class ProgressTargetStore(string directory)
     private static void SyncDirectory(string directory)
     {
         if (OperatingSystem.IsWindows()) return;
-        int handle = open(directory, 0);
+        int handle = open(directory, UnixFileOpenFlags.ReadOnly);
         if (handle < 0) return;
         try
         {

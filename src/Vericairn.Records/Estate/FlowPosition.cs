@@ -173,6 +173,12 @@ public static partial class FlowPosition
         /// <summary>The record its due time counts from, about which a missed step asks the sponsor.</summary>
         internal RecordEnvelope? From { get; init; }
 
+        /// <summary>The end of the first observed reminder window, which may close earlier than the flow's deadline.</summary>
+        internal DateTimeOffset? ReminderEnd { get; init; }
+
+        /// <summary>The time the basis became eligible for a reminder.</summary>
+        internal DateTimeOffset? ReminderReadyAt { get; init; }
+
         /// <summary>The reason a step not yet due is blocked, when it differs from the due time's own words.</summary>
         internal string? Blocking { get; init; }
 
@@ -282,6 +288,9 @@ public static partial class FlowPosition
         /// delay, a time, a schedule, an event, a window or a deadline; null for an instant step and a watch.
         /// </summary>
         public StepDue? Due { get; init; }
+
+        /// <summary>The reminder window remains available for reconciliation after the step settles.</summary>
+        internal StepDue? ReminderDue { get; init; }
 
         /// <summary>
         /// For an optional step that is off, when it was skipped in the run's current shape (from 0.9.4, FIX-144): the operator's dismissal
@@ -1013,6 +1022,7 @@ public static partial class FlowPosition
             {
                 Attempts = attempts, AttemptsUsed = used, AttemptsAllowed = ledger.AttemptsPerStep, AskedSince = asked,
                 Due = instance.State is "done" or "off" ? null : due,
+                ReminderDue = due?.ReminderEnd is not null ? due : null,
                 Reasons = !decides && instance.State is not ("done" or "off") && due is { Missed: not null, Deadline: DateTimeOffset missedAt } && (due.Missed is "late" or "skip" || due.Answered || step.Reserved is not null)
                     ? [.. instance.Reasons, Late(due, missedAt)] : instance.Reasons,
             };
@@ -1133,7 +1143,7 @@ public static partial class FlowPosition
             {
                 if (missed == "skip" && !step.Required && !PolicyRequires(step))
                 {
-                    return Off(step, item, $"skipped: it missed its deadline at {Time(deadline)} ({due.Reason}), and its timing skips an optional step that misses it") with { SkippedAt = deadline };
+                    return Off(step, item, $"skipped: it missed its deadline at {Time(deadline)} ({due.Reason}), and its timing skips an optional step that misses it") with { SkippedAt = deadline, ReminderDue = due.ReminderEnd is not null ? due : null };
                 }
 
                 if (missed == "attention" && !due.Answered)
@@ -2203,6 +2213,9 @@ public static partial class FlowPosition
             {
                 Timing = timing.Describe(), Zone = zoneName, Deadline = deadline, Missed = missed, From = from, Blocking = blocking,
                 Answered = missed == "attention" && from is not null && Answered(from),
+                ReminderEnd = timing.RemindBefore is not null && ready is not null && dueAt is DateTimeOffset opening && deadline is DateTimeOffset end
+                    ? timing.FirstClose(opening, end, zone) ?? end : null,
+                ReminderReadyAt = ready?.At,
             };
         }
 

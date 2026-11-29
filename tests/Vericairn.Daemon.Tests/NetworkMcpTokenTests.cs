@@ -49,6 +49,40 @@ public sealed partial class NetworkMcpTokenTests
         await VerifyOAuthClientJourneyAsync(fixture, metadata: false);
     }
 
+    [Fact]
+    public async Task GatewayServesPublicMcpWithoutOpeningADirectListener()
+    {
+        TestPrerequisites.RequireLoopback();
+        int port;
+        using (var reservation = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true })
+        {
+            reservation.Bind(new IPEndPoint(IPAddress.Any, 0));
+            port = ((IPEndPoint)reservation.LocalEndPoint!).Port;
+        }
+
+        await using var gateway = new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain);
+        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway, gatewayPort: port);
+
+        Assert.DoesNotContain(fixture.Host.Addresses(), address => Uri.TryCreate(address, UriKind.Absolute, out Uri? uri)
+            && uri.Port == port);
+        Assert.Null(fixture.Host.Endpoint.PublicMcpFailure);
+        // Check each family separately because a dual-mode bind can coexist with an IPv4 listener on macOS.
+        using var ipv4Probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+        ipv4Probe.Bind(new IPEndPoint(IPAddress.Any, port));
+        if (Socket.OSSupportsIPv6)
+        {
+            using var ipv6Probe = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp)
+            {
+                DualMode = false,
+                ExclusiveAddressUse = true,
+            };
+            ipv6Probe.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+        }
+
+        using HttpResponseMessage response = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     private static async Task VerifyOAuthClientJourneyAsync(PublicHarness fixture, bool metadata)
     {
         HttpClient client = fixture.Http;
@@ -264,6 +298,20 @@ public sealed partial class NetworkMcpTokenTests
         public string Issuer => host.OAuth!.Issuer;
         public string Resource => host.OAuth!.Resource;
 
+        internal HttpClient NewPublicClient() => PublicClient(Issuer, certificateFingerprint, gateway);
+
+        private static HttpClient PublicClient(string issuer, string fingerprint, RelayTests.InProcessRelay? gateway) =>
+            new(new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                ConnectCallback = gateway is null ? null : (_, _) => ValueTask.FromResult(gateway.ConnectGateway().Client),
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    RemoteCertificateValidationCallback = (_, presented, _, _) => MatchesCertificate(presented, fingerprint),
+                },
+            }) { BaseAddress = new Uri(issuer) };
+
         public async Task<HttpStatusCode> GetWithHostAsync(string hostHeader)
         {
             // HttpClient derives the TLS server name from an overridden Host. Send HTTP/1.1 on a TLS
@@ -290,7 +338,7 @@ public sealed partial class NetworkMcpTokenTests
             presented is X509Certificate2 x509 && RuntimeCertificate.Fingerprint(x509) == fingerprint;
 
         internal static async Task<PublicHarness> StartAsync(RelayTests.InProcessRelay? gateway = null, TimeProvider? time = null,
-            IReadOnlyList<string>? allowedOrigins = null)
+            IReadOnlyList<string>? allowedOrigins = null, Func<IPEndPoint?, IPAddress?>? connectionPeer = null, int gatewayPort = 443)
         {
             DaemonTestHome.Ensure();
             var estate = new TestEstate(3);
@@ -304,6 +352,7 @@ public sealed partial class NetworkMcpTokenTests
                     Mcp = true,
                     Time = time,
                     McpAllowedOrigins = allowedOrigins,
+                    McpPublicConnectionPeer = connectionPeer,
                     McpTokenStore = new FileKeyStore(VericairnHome.Path()),
                     McpClientMetadata = (id, _) => Task.FromResult<McpClientMetadata?>(id == DocumentId ? new(id, "Document client", [Redirect], null) : null),
                 };
@@ -330,7 +379,7 @@ public sealed partial class NetworkMcpTokenTests
                     };
                     await using DaemonHost registration = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: options, cancellationToken: Stop);
                     serverName = Assert.IsType<string>(registration.Endpoint.McpGateway);
-                    port = 443;
+                    port = gatewayPort;
                     bind = null;
                 }
 
@@ -368,16 +417,7 @@ public sealed partial class NetworkMcpTokenTests
                 WriteOutcome assignment = socket.Assign(new AssignRequest("W-1", estate.BuilderId, estate.OperatorId, brief.RootElement));
                 Assert.True(assignment.Ok, assignment.Problem?.Message);
 
-                client = new HttpClient(new SocketsHttpHandler
-                {
-                    AllowAutoRedirect = false,
-                    UseProxy = false,
-                    ConnectCallback = gateway is null ? null : (_, _) => ValueTask.FromResult(gateway.ConnectGateway().Client),
-                    SslOptions = new SslClientAuthenticationOptions
-                    {
-                        RemoteCertificateValidationCallback = (_, presented, _, _) => MatchesCertificate(presented, fingerprint),
-                    },
-                }) { BaseAddress = new Uri(host.OAuth!.Issuer) };
+                client = PublicClient(host.OAuth!.Issuer, fingerprint, gateway);
                 return new PublicHarness(estate, host, socket, client, assignment.Written!.Id, gateway, fingerprint);
             }
             catch

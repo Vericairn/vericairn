@@ -8,6 +8,9 @@ namespace Vericairn.Records.Types;
 /// <summary>Recorded defaults for one exact template at an adoption scope, without granting any authority.</summary>
 public sealed class TemplateDefaultsType : IRecordType
 {
+    internal const string UnavailableTemplateCode = "template.unavailable";
+    internal const string RetainedDefaultsUnavailableMessage = "The exact template for these retained defaults is unavailable here.";
+
     /// <inheritdoc />
     public string Name => "template-defaults";
     /// <inheritdoc />
@@ -52,12 +55,13 @@ public sealed class TemplateDefaultsType : IRecordType
             context.Error("template.defaults-scope", "A defaults revision keeps its template version and scope.");
         try
         {
-            var definition = TemplateCatalog.Resolve(context.Model, new(TJson.Text(template.Element, "id")!, TJson.Text(template.Element, "version")!, TJson.Text(template.Element, "hash")!));
+            var definition = TemplateCatalog.Resolve(context.Model,
+                new(TJson.Text(template.Element, "id")!, TJson.Text(template.Element, "version")!, TJson.Text(template.Element, "hash")!), context.Findings);
             if (definition.IsFlow)
             {
                 // A flow's defaults configure its options and optional steps at the scope (design/flow.md § 5); none turns off a
                 // required step, a reserved marking or a step an estate policy requires.
-                FlowDefinition flow = FlowDefinition.Resolve(definition, pin => TemplateCatalog.Resolve(context.Model, pin));
+                FlowDefinition flow = FlowDefinition.Resolve(definition, pin => TemplateCatalog.Resolve(context.Model, pin, context.Findings));
                 string? product = TJson.Text(scope.Element, "kind") == "product" && TJson.Text(scope.Element, "target") is string target ? Estate.LivingDocuments.ProductIdentity(context.Model, target) : null;
                 foreach ((string code, string message) in Estate.FlowRuns.ConfigurationRefusals(context.Model, flow, choices?.Element ?? default, product, context.Record))
                     context.Error(code, message);
@@ -69,7 +73,11 @@ public sealed class TemplateDefaultsType : IRecordType
                     || !TJson.Strings(option, "values").Contains(choice.Value.GetString(), StringComparer.Ordinal))
                     context.Error("template.defaults-option", "Defaults must name allowed template options and values.");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
-        { context.Warning("template.unavailable", "The exact template for these retained defaults is unavailable here."); }
+        catch (Exception error) when (error is not Estate.EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            context.Warning(UnavailableTemplateCode, error is TemplateLinksUnavailableException
+                ? error.Message
+                : RetainedDefaultsUnavailableMessage);
+        }
     }
 }

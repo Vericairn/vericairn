@@ -86,7 +86,7 @@ public sealed record RuntimeSettings(string? LocalNetwork = null, bool AllowPubl
             }
 
             McpPublicEndpoint? publicEndpoint = node?["publicEndpoint"]?.Deserialize<McpPublicEndpoint>(Vericairn.Protocol.ProtocolJson.Options);
-            _ = publicEndpoint?.BindAddress();
+            // The daemon validates the public endpoint while starting that listener, independently of its local profiles.
             return new RuntimeSettings(string.IsNullOrWhiteSpace(address) ? null : address, allowPublic)
             {
                 Mcp = mcp, AllowedOrigins = origins, Relay = relay, PublicEndpoint = publicEndpoint,

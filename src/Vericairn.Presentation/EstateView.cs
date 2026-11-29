@@ -144,6 +144,10 @@ public sealed record AttentionItem(string Kind, string Subject, string Why, stri
     /// <summary>The acknowledgment's own timestamp, separate from source freshness.</summary>
     public string AttentionDescription => Notice?.AcknowledgedAt is string at ? "acknowledged at " + at : AttentionState;
 
+    /// <summary>The complete Remote card text in reading order.</summary>
+    public string AccessibleName => string.Join('\n', Subject, Why, KindLabel, "State: " + State,
+        AttentionDescription, "Next: " + NextAction, "As of " + AsOf);
+
     /// <summary>Maps a runtime notice without deriving acknowledgment from work state.</summary>
     public static AttentionItem From(AttentionNotice notice)
     {

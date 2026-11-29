@@ -31,28 +31,63 @@ public sealed partial class EstateService
     private static bool SuppliesPairingEvidence(string type, JsonElement body) => type == "admission"
         && body.ValueKind == JsonValueKind.Object && body.TryGetProperty(AndroidAttestationEvidence.Field, out _);
 
-    private string? PairingPresenceRefusal(PairingPlan plan, PairingDevice device, DateTimeOffset at, out AndroidAttestationEvidence? evidence)
+    private Problem? PairingPresenceRefusal(PairingPlan plan, PairingDevice device, DateTimeOffset at, out AndroidAttestationEvidence? evidence)
     {
         evidence = null;
         if (device.AndroidAttestation is not { } chain)
         {
             return device.Presence == "required" || device.Presence == "declared" && device.Custody == DeviceKeyStores.AndroidKeystoreKind
-                ? "Android hardware attestation is required to record verified presence. Update Remote and pair again, or pair a request key alone. Nothing was recorded."
+                ? new Problem("refused", "Android hardware attestation is required to record verified presence. Update Remote and pair again, or pair a request key alone. Nothing was recorded.", [])
                 : null;
         }
         if (plan.Format < 2 || device.Presence != "required" || device.Platform != "android" || device.Custody != DeviceKeyStores.AndroidKeystoreKind
             || ParseAt(plan.At) is not { } plannedAt || plannedAt > at
             || (evidence = PairingAttestation.Verify(chain, plan.RuntimeNonce, device.PublicKey, at)) is null)
         {
-            return "Android key attestation did not verify per-use hardware authentication for this key and pairing. Nothing was recorded.";
+            return new Problem("refused", "Android key attestation did not verify per-use hardware authentication for this key and pairing. Nothing was recorded.", []);
+        }
+        if (AndroidEnrollmentRefusal(evidence, at, out bool developmentBuild, plan.DevelopmentBuildRecords) is { } refusal)
+            return refusal;
+
+        evidence = evidence with { DevelopmentBuild = developmentBuild };
+        return null;
+    }
+
+    // Only a new enrollment uses the current release's policy. Verify must also work on historical evidence.
+    internal static Problem? AndroidEnrollmentRefusal(AndroidAttestationEvidence evidence, DateTimeOffset at, out bool developmentBuild,
+        bool developmentBuildRecords)
+    {
+        developmentBuild = false;
+        if (evidence.SigningDigests.Any(digest => digest is not
+            (AndroidAttestationApplication.ReleaseSignerSha256 or AndroidAttestationApplication.DevelopmentSignerSha256)))
+        {
+            return new Problem("pairing.attestation-signer", "The attested Remote app has an unapproved signing certificate. Install a build signed by an approved Remote key and pair again. Nothing was recorded.", []);
+        }
+
+        // KeyMint reports the OS patch as YYYYMM. Use the earliest date the attestation can establish.
+        var patch = new DateOnly(evidence.OsPatchLevel / 100, evidence.OsPatchLevel % 100, 1);
+        DateOnly minimum = DateOnly.FromDateTime(at.UtcDateTime).AddMonths(-12);
+        if (patch < minimum)
+        {
+            string message = FormattableString.Invariant($"The phone's attested Android OS security patch is {patch:yyyy-MM}; the minimum patch date at enrollment is {minimum:yyyy-MM-dd}. Update Android and pair again. Nothing was recorded.");
+            return new Problem("pairing.attestation-patch", message, []);
+        }
+
+        if (evidence.SigningDigests.Contains(AndroidAttestationApplication.DevelopmentSignerSha256, StringComparer.Ordinal))
+        {
+            if (!developmentBuildRecords)
+                return new Problem("pairing.attestation-signer", "The attested Remote app is signed with the development key. Update Remote and pair again to enroll its presence key. Nothing was recorded.", []);
+
+            developmentBuild = true;
         }
         return null;
     }
 
-    private static JsonObject PairedDeviceBody(PairingPlan plan, IReadOnlyList<string> profiles, PairingDevice device)
+    private static JsonObject PairedDeviceBody(PairingPlan plan, IReadOnlyList<string> profiles, PairingDevice device, AndroidAttestationEvidence? evidence)
     {
         JsonObject body = DeviceRecords.Body(plan.Principal, device.Name, device.Platform, device.Custody, device.PublicKey, profiles, plan.Format, device.Presence);
-        if (device.AndroidAttestation is not null) body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+        if (evidence is not null) body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+        if (evidence is { DevelopmentBuild: true }) body[DeviceRecords.DevelopmentBuildField] = true;
         return body;
     }
 

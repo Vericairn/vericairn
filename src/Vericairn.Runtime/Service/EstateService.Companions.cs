@@ -15,6 +15,7 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel model = session.Load();
             return RequestDeviceRefusal(model) is not null || model.Findings.HasErrors
                 ? new(1, "unavailable", null, [], [], [], "The complete permitted reader basis is unavailable.")
@@ -33,6 +34,7 @@ public sealed partial class EstateService
         ArgumentNullException.ThrowIfNull(request);
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is not null || model.Findings.HasErrors)
                 return CompanionResponse.Unavailable("The complete permitted reader basis is unavailable.");
@@ -53,7 +55,7 @@ public sealed partial class EstateService
             EstateModel.BodyString(revision, "path") == path).All(revision => McpCanServe(model, revision));
     }
 
-    private byte[] ReadCompanionManifest() => File.ReadAllBytes(GeneratedDocumentVerification.SafeFile(session.Root, EstateLayout.ManifestPath));
+    private byte[] ReadCompanionManifest() => EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath);
 
     /// <summary>Fresh comparison writes no repairs, pins, clearance, or recovery journal.</summary>
     public CompanionComparison CompanionCompare(CompanionCompareRequest request)
@@ -61,6 +63,7 @@ public sealed partial class EstateService
         ArgumentNullException.ThrowIfNull(request);
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel model = session.Load();
             return RequestDeviceRefusal(model) is not null || model.Findings.HasErrors
                 ? CompanionReader.UnavailableComparison() : CompanionReader.Compare(McpReadView(model), request);

@@ -35,7 +35,8 @@ public class FlowPolicyEvaluationTests
         EstateModel model = run.Estate.Load();
         Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
 
-        List<PolicyFinding> findings = Evaluate(model, [PolicySources.Estate(model)]);
+        PolicyRepository inventory = PolicySources.Estate(model);
+        List<PolicyFinding> findings = Evaluate(model, [inventory]);
         Assert.Equal(4, findings.Count);
         PolicyFinding unmet = Assert.Single(findings, f => f.Verdict == "unmet");
         Assert.Equal((before.Id, "shorts"), (unmet.Target.Identity, unmet.Item));
@@ -46,6 +47,10 @@ public class FlowPolicyEvaluationTests
         List<PolicyFinding> blind = Evaluate(model, []);
         Assert.All(blind, f => Assert.Equal("unavailable", f.Verdict));
         Assert.Equal(4, blind.Count);
+
+        PolicyFinding incomplete = Assert.Single(Evaluate(model, [inventory with { Complete = false }]));
+        Assert.Equal("unavailable", incomplete.Verdict);
+        Assert.Contains("The estate inventory is incomplete", incomplete.Actual, StringComparison.Ordinal);
     }
 
     [Fact]

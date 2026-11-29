@@ -5,8 +5,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
+using static Vericairn.Records.Processes.RegularFileHandle;
 
 namespace Vericairn.Adapters.Git;
 
@@ -19,6 +21,7 @@ public sealed partial class GitWorktreeWorkspaces
             return null;
         try
         {
+            using OpenedDirectory boundary = OpenUnredirectedRoot(workspace.Path, windowsRelativeEntries: true);
             CheckPreparedHistory(workspace);
             WorkspaceSnapshot after = WorkspaceScopeProbe.Capture(workspace.Path, WorkspaceScopeAudit.Deadline, auditCommand,
                 workspace.Branch, workspace.Commit, baseline.GitDirectory, startExclude: baseline.ExcludeHash);
@@ -48,7 +51,7 @@ public sealed partial class GitWorktreeWorkspaces
                 }
 
                 if (fingerprint.StartsWith("link:", StringComparison.Ordinal)
-                    || !CopyObservedFile(workspace.Path, path, fingerprint, copy, timer))
+                    || !CopyObservedFile(boundary, path, fingerprint, copy, timer))
                     return null;
                 string blob = WorkspaceGitCommand.Require(view.Path, "hash-object", "-w", "--no-filters", "--", copy);
                 if (!WorkspaceGitScope.ObjectId(blob)) return null;
@@ -84,15 +87,11 @@ public sealed partial class GitWorktreeWorkspaces
         return previous.StartsWith("100755 ", StringComparison.Ordinal) ? "100755" : "100644";
     }
 
-    private static bool CopyObservedFile(string workspace, string path, string fingerprint, string copy, Stopwatch timer)
+    private static bool CopyObservedFile(OpenedDirectory boundary, string path, string fingerprint, string copy, Stopwatch timer)
     {
-        string full = workspace;
-        foreach (string part in path.Split('/'))
-        {
-            full = Path.Combine(full, part);
-            RefuseLink(full);
-        }
-        using var input = new FileStream(WorkspaceScopeAudit.OpenRegular(full), FileAccess.Read);
+        using SafeFileHandle? file = WorkspaceGitScope.TryOpenFile(boundary, path, out int openedMode);
+        if (file is null) return false;
+        using var input = new FileStream(file, FileAccess.Read);
         using var output = new FileStream(copy, FileMode.Create, FileAccess.Write);
         using var observed = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[64 * 1024];
@@ -105,7 +104,8 @@ public sealed partial class GitWorktreeWorkspaces
             output.Write(buffer, 0, read);
             observed.AppendData(buffer, 0, read);
         }
-        string mode = OperatingSystem.IsWindows() ? string.Empty : ((int)File.GetUnixFileMode(full)).ToString(CultureInfo.InvariantCulture);
+        // The fingerprint records permissions, without the type bits returned by the native open.
+        string mode = OperatingSystem.IsWindows() ? string.Empty : (openedMode & 0xfff).ToString(CultureInfo.InvariantCulture);
         return fingerprint == mode + ":" + Convert.ToHexString(observed.GetHashAndReset());
     }
 

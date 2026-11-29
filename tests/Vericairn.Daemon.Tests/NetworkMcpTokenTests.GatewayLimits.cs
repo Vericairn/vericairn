@@ -9,6 +9,22 @@ namespace Vericairn.Daemon.Tests;
 public sealed partial class NetworkMcpTokenTests
 {
     [Fact]
+    public async Task GatewayConnectionsDoNotUseTheDirectPeerOverride()
+    {
+        await using var gateway = new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain);
+        int peerOverrideCalls = 0;
+        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway, connectionPeer: _ =>
+        {
+            Interlocked.Increment(ref peerOverrideCalls);
+            return IPAddress.Parse("192.0.2.1");
+        });
+
+        using HttpResponseMessage metadata = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
+        Assert.Equal(HttpStatusCode.OK, metadata.StatusCode);
+        Assert.Equal(0, Volatile.Read(ref peerOverrideCalls));
+    }
+
+    [Fact]
     public async Task FourPublicConnectionsFromOneGatewaySourceLeaveAnotherSourceServed()
     {
         await using var gateway = new RelayTests.InProcessRelay(new FixedPublicClock(), gatewayDomain: RelayTests.GatewayDomain);

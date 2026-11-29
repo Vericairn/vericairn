@@ -15,7 +15,8 @@ This guide covers what is built and labels what is planned:
 | The displaced-holder refusal and the displaced label | Built in 0.9.4 (`ID-11`) |
 | Availability and quiet hours on a person's communication setting | Built in 0.9.4 (`GOAL-11`) |
 | Routing past an away person, the session route, the widened hand-over | Built in 0.9.4 (`GOAL-11`) |
-| Remote's notifications and reminders, which apply quiet hours | Planned for 0.9.5 (`REMOTE-05`, `WATCH-04`) |
+| Remote's local-network notifications | Built in 0.9.5 (`REMOTE-05`) |
+| Supervised-window reminders and missed-window alerts | Built in 0.9.5 (`WATCH-04`) |
 | The carrier's reassignment after a lapse | Planned for 0.9.6 (`GOAL-10`) |
 | Signed, filtered webhooks | Planned (`CODE-50`, the `future-work` backlog) |
 
@@ -34,7 +35,7 @@ An event says that a record was written or that a derived state changed. Its env
 | --- | --- |
 | `key` | A hash of the kind, subject, exact sources and state, stable when the same change is derived again |
 | `cursor` | The opaque position after this event, sealed for the reader; resume from it |
-| `kind` | `record`, `attention`, `ask`, `step`, `request`, `run` or `presence`; `due` is reserved for reminders, which are planned |
+| `kind` | `record`, `attention`, `ask`, `step`, `request`, `due`, `run` or `presence` |
 | `change` | `written` or `found` for a record; `raised`, `changed`, `acknowledged` or `cleared` for a derived state |
 | `at` | When this runtime observed the change |
 | `subject` | What changed: a record by type, id and hash, or another subject by an opaque name |
@@ -93,12 +94,108 @@ A harness that hides notifications calls `events_read` with the cursor it last r
 versions show notifications is recorded per version as a qualification; none is claimed here. See
 [the MCP server](mcp.md#subscriptions-and-notifications-092).
 
-### Remote notifications and reminders (planned)
+### Remote notifications and reminders (0.9.5)
 
-Planned for 0.9.5 (`REMOTE-05`, `WATCH-04`): Remote subscribes to this stream for its person, and the
-runtime decides what becomes a phone notification from events, communication settings and quiet hours,
-coalescing per subject within two minutes and keeping three asks per delivery. Until then nothing sends a
-notification outside the estate; Remote refreshes when asked.
+Remote follows the local-network stream for the signed device's principal and the categories you choose
+in **Preferences and access**. The runtime applies communication settings and quiet hours, coalesces
+by notice subject, kind and category within two minutes, and keeps at most three asks in a delivery. The phone's system alert
+contains generic text and an opaque event key. Opening it checks your current access and reads the event.
+The app needs permission from the phone's operating system to show system alerts. Delivery depends on
+the running app and the local connection. Open Remote and refresh Attention for current state.
+
+Live notice admission is shared across a person's devices. Each device catches up independently at
+up to 32 older occurrences per second. Live notices go first. Each device has its own catch-up allowance of
+12 ordinary and 60 breakthrough notices per rolling two minutes, with one slot in each lane kept for
+notices other than asks. Catch-up summarizes excess history by category and releases it from the stream.
+Open Attention to see the current state.
+Catch-up delivers the latest state for each notice and skips notices the history clears or acknowledges.
+An ask or operator request and its matching Attention item use one alert and one ask slot in both live
+delivery and catch-up. Other notices on the same record keep their own journal identities.
+
+Off-network wakes are planned for `REMOTE-08`.
+
+### Persistent reminders
+
+From 0.9.5 (WATCH-04), supervised steps opt in with `remindBefore` in the step's
+`when`, together with a `deadline`. Duration offsets such as `PT1H` and `PT15M`
+send advance reminders. An empty list enables the opening reminder and the missed-window
+alert. The step or run names its IANA time zone, with UTC as the default. When a step has
+an opening schedule, the reminder window ends at its first closing boundary or its deadline,
+whichever comes first.
+
+For a dated recurring duty with positive grace, put `"reminders":{"zone":"Europe/London","remindBefore":["PT1H"]}`
+in its date schedule. The duty retains its existing UTC opening and deadline and its exact
+date-source evidence. Its declared zone describes the schedule for the reader.
+
+The daemon's live UTC clock (`TimeProvider.System` in production) drives delivery even
+when nobody is connected. It keeps current reminders and their delivery attempts in owner-only
+runtime state. Remote follows the recipient's private `due` events and checks Attention
+after reconnecting or resetting its cursor. The phone keeps reminder claims for the estate
+and account. It retains an open window's claims through a temporary absence, and keeps a missed
+alert's claim until a checked Attention read confirms that its occurrence has retired. Pausing
+and resuming a goal preserves its previously observed deliveries and their read state.
+An advance or opening reminder scheduled inside a quiet window
+is eligible at the start of quiet hours. A missed-window alert becomes eligible after closing.
+If the daemon wakes in quiet hours, a missed alert waits until quiet hours end unless its
+category is set to break through.
+
+Unrelated record errors allow other reminders to continue. An error on a required source
+record withholds the reminders that depend on it. A missing charter withholds all reminders.
+If a record that would show the work was completed cannot be read, the daemon can report a miss
+based on the records it can read.
+
+Reminders share their category's allowance. Remote shows a count while its delivery backlog
+waits. The runtime gives pending reminders priority over routine information. On catch-up the
+phone gives missed and blocked reminders priority over information and keeps the newest
+within each priority. The phone saves queued alerts before advancing its stream checkpoint. When a
+slot opens it checks that the notice occurrence is still current and readable. It checks a queued
+reminder through Attention. A transient read failure leaves the alert queued and the phone retries
+the check on its next wake. A runtime refusal ends the watch and shows a message. The phone
+clamps future allowance timestamps to the current time on startup, on resume and on system
+clock changes the platform reports.
+
+The daemon compares its UTC clock with elapsed time that includes sleep when the platform
+supplies it. A sleep through closing confirms the miss on waking. A forward clock step across
+closing can raise a provisional miss. It stays provisional until elapsed time measured from the
+last agreement reaches closing. A correction back across closing before then withdraws it.
+If elapsed time reaches closing in the same pass as a backward wall-clock step, the daemon
+confirms the existing miss.
+On restart during a forward step, the daemon can reuse its saved comparison only when it can
+read the boot identity and it matches the saved identity. If the operating system denies the boot
+identity read, the daemon compares the clocks within that process and starts a fresh comparison
+on restart. If wall time is still past closing when both clocks advance together, the new
+comparison can confirm the provisional miss. The daemon logs its elapsed-clock source at startup.
+Windows uses `GetTickCount64` when `QueryInterruptTime` is unavailable. Both count sleep. On
+platforms without a clock that counts sleep, the daemon confirms closing once wall time and
+monotonic time advance together again.
+
+An already posted system alert can remain in the phone's notification history. Remote removes
+the withdrawn notice from its list and a tap checks the current Attention state. If the window
+later closes unattended after a withdrawal, the genuine miss has the same window occurrence and
+a fresh event key. A confirmed miss keeps its event key through later clock corrections.
+
+Human status shows the reminder text with its UTC window and scheduled zone. The Attention
+API exposes the exact source revision, delivery attempts, and the recipient's acknowledgement.
+Work completion still uses the step or duty's own evidence.
+
+#### Worked reconciliation
+
+1. A supervised window was set for 16:00–17:00 UTC in `Europe/London`. An advance reminder
+   in the journal at 15:00 had an uncertain delivery when the runtime restarted uncleanly.
+   The runtime tried delivery again at 15:01 under the same occurrence and event key.
+2. The operator acknowledged the reminder. The receipt records that presentation change.
+   The work's state and evidence stayed as they were.
+3. While the operator's review was open, the sponsor revised and activated the window for
+   17:00–18:00 UTC. Refresh the review against the exact revision before choosing to start.
+   The old reminder cannot be acknowledged against the replacement, and refreshing starts
+   no signature or work.
+4. The runtime slept through the new window and woke at 18:06. It recorded a missed alert
+   for 17:00–18:00 UTC. The occurrence retained that timing and did not receive a late opening alert.
+5. Six minutes later a quiet delivery channel appeared as observer attention because the journal
+   had no signed local-network read of the alert. The operator could inspect and acknowledge
+   the missed alert in current attention. Publishing, starting work, reconciling an uncertain
+   effect and recording completion still use their own checked operations.
+
 
 ### Webhooks (planned)
 
@@ -295,9 +392,8 @@ delivery only: views and attention show everything, and routing is unaffected.
 The rule that decides delivery is built: a notification of a category that does not break through, due
 inside a window, is held until the window ends, and a reminder due inside a window arrives at its start.
 `communication show --recipient <person>` says whether the person's quiet hours hold notifications now and until when. A zone
-this machine does not know holds nothing, so a notification is never lost to an unknown zone. Delivering
-notifications to phones is planned for 0.9.5 (`REMOTE-05`, `WATCH-04`), which applies this rule; until
-then nothing is sent, so nothing is held.
+this machine does not know holds nothing, so a notification is never lost to an unknown zone. From
+0.9.5, phone notifications and persistent supervised-window reminders use these rules.
 
 Both fields are additive in record format 3 and belong to a person's own scope only, never to estate
 defaults or an assignment override. A format-2 record cannot carry them, and a release before 0.9.4 refuses

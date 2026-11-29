@@ -263,7 +263,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
             if (!registered) return "it has no worker preparation registration.";
             if (Path.Exists(Path.Combine(git, "objects", "info", "alternates"))) return "its Git object store has an alternate.";
             string head;
-            try { head = WorkspaceGitScope.Read(Path.Combine(git, "HEAD"), 4096).Trim(); }
+            try { head = WorkspaceGitScope.TryRead(directory, ".git/HEAD", 4096)?.Trim() ?? throw new FileNotFoundException(); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return "its .git/HEAD is missing or unreadable."; }
             return head == "ref: refs/heads/" + branch ? null : $"its HEAD is not on branch {branch}.";
         }
@@ -386,6 +386,9 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
 
     private static string Registration(string common, string branch) => Path.Combine(VericairnHome.Path(), "workspaces",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((OperatingSystem.IsLinux() ? common : common.ToUpperInvariant()) + "\n" + branch))) + ".json");
+
+    private static string? ReadRegistration(string registration) =>
+        WorkspaceGitScope.TryRead(VericairnHome.Path(), "workspaces/" + Path.GetFileName(registration), 65536);
 
     private static void Register(string registration, Location location)
     {

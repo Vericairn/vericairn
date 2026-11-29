@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Model;
@@ -100,44 +99,17 @@ public static class FlowRuns
         return id is not null && model.ById.TryGetValue(id, out RecordEnvelope? order) && order.Type == "work-order" ? model.Latest(order) : null;
     }
 
-    /// <summary>Each loaded model's resolved flows, by exact pin: a model is one read of the records, and its flows are read once with it.</summary>
-    private static readonly ConditionalWeakTable<EstateModel, Dictionary<TemplatePin, (FlowDefinition? Flow, string? Unavailable)>> Resolved = [];
-
     /// <summary>The flow a run names, resolved with its bases, or why it cannot be here; a reader without the content shows the run and runs none of it.</summary>
-    public static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal)
+    public static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal) =>
+        Resolve(model, goal, null);
+
+    internal static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal, ValidationContext? context)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
-        if (Pin(goal) is not TemplatePin pin)
-        {
-            return (null, "the goal's plan names no flow");
-        }
-
-        Dictionary<TemplatePin, (FlowDefinition? Flow, string? Unavailable)> flows = Resolved.GetValue(model, _ => []);
-        lock (flows)
-        {
-            if (flows.TryGetValue(pin, out (FlowDefinition? Flow, string? Unavailable) known))
-            {
-                return known;
-            }
-        }
-
-        (FlowDefinition? Flow, string? Unavailable) resolved;
-        try
-        {
-            resolved = (FlowDefinition.Resolve(model, pin), null);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-        {
-            resolved = (null, $"flow {pin.Id} {pin.Version} at {pin.Hash} does not resolve here: {error.Message}");
-        }
-
-        lock (flows)
-        {
-            flows[pin] = resolved;
-        }
-
-        return resolved;
+        return Pin(goal) is TemplatePin pin
+            ? FlowDefinition.ResolveForGoal(model, pin, context)
+            : (null, "the goal's plan names no flow");
     }
 
     /// <summary>
@@ -551,7 +523,7 @@ public static class FlowRuns
             return;
         }
 
-        (FlowDefinition? resolved, string? unavailable) = Resolve(context.Model, context.Record);
+        (FlowDefinition? resolved, string? unavailable) = Resolve(context.Model, context.Record, context);
         if (resolved is null)
         {
             context.Warning("flow.unavailable", $"The run's {unavailable}. The goal is shown, and none of its steps is run on this machine.");
@@ -1029,7 +1001,7 @@ public static class FlowRuns
             return;
         }
 
-        (FlowDefinition? flow, string? unavailable) = Resolve(context.Model, run);
+        (FlowDefinition? flow, string? unavailable) = Resolve(context.Model, run, context);
         if (flow is null)
         {
             context.Warning("flow.unavailable", $"The run's {unavailable}; the step this assignment names cannot be checked here.");

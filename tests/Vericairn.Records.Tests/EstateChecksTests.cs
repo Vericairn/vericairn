@@ -87,6 +87,55 @@ public class EstateChecksTests
         Assert.False(checks.HasErrors, string.Join("\n", checks));
     }
 
+    [Theory]
+    [InlineData("events.db", 1, "layout.unexpected")]
+    [InlineData("events.db-shm", 1, "layout.unexpected")]
+    [InlineData("events.db-wal", 1, "layout.unexpected")]
+    [InlineData("events.key", 1, "layout.unexpected")]
+    [InlineData("presence-sessions.jsonl", 1, "layout.unexpected")]
+    [InlineData("docs/large.bin", EstateLayout.MaxFileBytes + 1, "layout.size")]
+    [InlineData("docs/large.md", EstateLayout.MaxFileBytes + 1, "layout.size")]
+    [InlineData("docs/.DS_Store", 1, "layout.residue")]
+    [InlineData("objects/wrong-name", 1, "objects.name")]
+    public void LayoutChecksMetadataWithoutOpeningFileContents(string path, long length, string code)
+    {
+        using var estate = new TestEstate();
+        EstateModel model = estate.Load();
+        estate.WriteFile(path, "");
+        // Windows rejects a byte reader that does not share write access. On Unix the anchored reader honors an exclusive lock.
+        FileShare share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None;
+        using var writer = new FileStream(Path.Combine(estate.Root, path), FileMode.Open, FileAccess.Write, share);
+        writer.SetLength(length);
+
+        Assert.Contains(EstateChecks.Run(model), finding => finding.Code == code && finding.Location == path);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LayoutRechecksTheSizeOfAnOpenedFile(bool isObject)
+    {
+        using var estate = new TestEstate();
+        const string Content = "Small fixture\n";
+        string path = isObject
+            ? "objects/" + ContentHash.Sha256(Encoding.UTF8.GetBytes(Content))[ContentHash.Prefix.Length..]
+            : "docs/growing.md";
+        long limit = isObject ? EstateLayout.MaxObjectBytes : EstateLayout.MaxFileBytes;
+        estate.WriteFile(path, Content);
+        EstateModel model = estate.Load();
+
+        FindingList checks = EstateChecks.Run(model, ignoredTopLevel: null, beforeContentOpen: relative =>
+        {
+            if (relative != path) return;
+            using var writer = new FileStream(Path.Combine(estate.Root, path), FileMode.Open, FileAccess.Write);
+            writer.Position = limit;
+            writer.WriteByte(0);
+        });
+
+        Finding finding = Assert.Single(checks, finding => finding.Location == path);
+        Assert.Equal("layout.size", finding.Code);
+    }
+
     [Fact]
     public void ObservedTopLevelExclusionsSkipOnlyUnexpectedEntries()
     {

@@ -172,8 +172,11 @@ internal static partial class FoundationPolicyKinds
     private static List<Vericairn.Records.Templates.TemplateDefinition> Templates(PolicyRuleContext context)
     {
         string? estate = context.Model.CurrentEstate is { } record ? PolicyWork.Identity(context.Model, record) : context.Model.Manifest?.Estate;
+        PolicyRepository[] inventories = [.. context.Basis.Repositories.Where(r => r.Identity == estate && !r.Evidence)];
+        if (inventories.Any(r => !r.Complete))
+            throw new PolicyInputException("The estate inventory is incomplete; the flows in scope cannot be determined.");
         var templates = new List<Vericairn.Records.Templates.TemplateDefinition>();
-        foreach (PolicyFile file in context.Basis.Repositories.Where(r => r.Identity == estate && !r.Evidence).SelectMany(r => r.Files)
+        foreach (PolicyFile file in inventories.SelectMany(r => r.Files)
             .Where(f => f.Available && f.Path.StartsWith("docs/templates/", StringComparison.Ordinal) && f.Path.EndsWith(".json", StringComparison.Ordinal)))
         {
             try
