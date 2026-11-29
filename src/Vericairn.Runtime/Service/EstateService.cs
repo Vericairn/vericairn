@@ -160,10 +160,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             EstateModel model = MeasureStatus("load-and-validate", session.Load, observe);
             PolicySections sections = SharedPolicySections(model, observe);
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, ChecksWithBatches(model), sections), observe);
+            var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device) && SignatureChecks.IsAdmitted(model, device))
+                .Select(device => new { id = model.Chain(device)[0], name = EstateModel.BodyString(device, "name") })
+                .OrderBy(device => device.id, StringComparer.Ordinal).ToArray();
             JsonObject json = MeasureStatus("status-json", () =>
             {
                 JsonObject result = JsonNode.Parse(EstateStatus.RenderJson(model, checks))!.AsObject();
                 AddPolicySections(result, sections);
+                if (developmentBuilds.Length > 0) result["developmentBuildDevices"] = JsonSerializer.SerializeToNode(developmentBuilds, ProtocolJson.Options);
                 return result;
             }, observe);
             // Status is portable: neither the progress projection nor the run projection may read local worker state, and nothing in its
@@ -175,7 +179,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 && facts.TryGetProperty("adapter", out _)).Select(r => new { run = r.Id, measurement = r.Latest.Body.GetProperty("executionObserved").GetProperty("adapter") }).ToArray();
             if (adapters.Length > 0) json["efficiencyAdapters"] = JsonSerializer.SerializeToNode(adapters, ProtocolJson.Options);
             string adapterText = adapters.Length == 0 ? string.Empty : "\nRecorded efficiency measurements:\n" + string.Join('\n', adapters.Select(a => "  run " + a.run + " " + AdapterPresentation.Describe(a.measurement))) + "\n";
-            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + adapterText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false) + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false) + "\nWhat waits on the operator\n" + OperatorDutyText(sections), Element(json), model.Findings.HasErrors || checks.HasErrors) { RequestedProgress = CurrentRequestedProgress(model) }, observe);
+            string developmentBuildText = developmentBuilds.Length == 0 ? string.Empty : "\nAndroid presence devices enrolled with the development signing key\n"
+                + string.Join('\n', developmentBuilds.Select(device => $"  {device.id}  {device.name}")) + "\n";
+            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false) + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false) + "\nWhat waits on the operator\n" + OperatorDutyText(sections), Element(json), model.Findings.HasErrors || checks.HasErrors) { RequestedProgress = CurrentRequestedProgress(model) }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
             return journal is null ? status : status with { EventsCursor = EventsCursorLocked(model, null, new EventPass()) };
         }
@@ -735,9 +741,29 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     stores.Any(s => s.Has(identity)),
                     ReportedPresence(model, device),
                     EstateModel.BodyString(device, "purpose"),
-                    ProfilesOf(device));
+                    ProfilesOf(device))
+                {
+                    DevelopmentBuild = HasRecordedDevelopmentBuild(model, device) ? true : null,
+                };
             }).ToList();
         }
+    }
+
+    // The marker describes the enrollment recorded by the admitting runtime. Signed evidence also identifies older enrollments
+    // that predate the explicit marker, without applying today's enrollment policy or changing the key's standing.
+    private static bool HasRecordedDevelopmentBuild(EstateModel model, RecordEnvelope device)
+    {
+        if (EstateModel.BodyString(device, "presenceVerification") != DeviceRecords.AndroidKeyAttestation) return false;
+        RecordEnvelope initial = model.ById[model.Chain(device)[0]];
+        bool marked = DeviceRecords.IsDevelopmentBuild(initial.Body);
+        return EstateModel.BodyString(initial, "presenceVerification") == DeviceRecords.AndroidKeyAttestation
+            && EstateModel.BodyString(device, "publicKey") == EstateModel.BodyString(initial, "publicKey")
+            && marked == DeviceRecords.IsDevelopmentBuild(device.Body)
+            && model.About(initial.Id, "admission").Any(admission => TryRecordedAndroidEvidence(model, initial, admission, out JsonElement evidence)
+                && marked == DeviceRecords.IsDevelopmentBuild(evidence)
+                && (marked || evidence.TryGetProperty("signingDigests", out JsonElement digests) && digests.ValueKind == JsonValueKind.Array
+                    && digests.EnumerateArray().Any(digest => digest.ValueKind == JsonValueKind.String
+                        && digest.ValueEquals(AndroidAttestationApplication.DevelopmentSignerSha256))));
     }
 
     /// <inheritdoc />
@@ -893,6 +919,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             body["custody"] = next.Kind;
             body["presence"] = presence ? "required" : "none";
             body.Remove("presenceVerification");
+            body.Remove(DeviceRecords.DevelopmentBuildField);
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             WriteOutcome outcome = WriteLocked(new RecordDraft("device", EstateModel.BodyString(device!, "principal")!, document.RootElement, Supersedes: device!.Id, At: now, Id: revision), model, [new StoreSigner(current!, identity!), new StoreSigner(next, revision, identity!)]);
             if (!outcome.Ok)
@@ -2428,7 +2455,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             EstateModel model = session.Load();
-            DateTimeOffset now = DateTimeOffset.UtcNow;
+            DateTimeOffset now = PairingAttestation.EnrollmentTime();
             RecordEnvelope? owner = model.CurrentPrincipal(principal);
             long format = Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current);
             return new PairingPlan(
@@ -2477,10 +2504,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return (Refuse("The device presented no usable P-256 public key."), null, null, null);
         }
 
-        DateTimeOffset admittedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        if (PairingPresenceRefusal(plan, device, admittedAt, out AndroidAttestationEvidence? evidence) is string invalidPresence)
+        DateTimeOffset admittedAt = PairingAttestation.EnrollmentTime();
+        if (PairingPresenceRefusal(plan, device, admittedAt, out AndroidAttestationEvidence? evidence) is { } invalidPresence)
         {
-            return (Refuse(invalidPresence), null, null, null);
+            return (WriteOutcome.Fail(invalidPresence), null, null, null);
         }
 
         lock (gate)
@@ -2495,7 +2522,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             string hash;
             try
             {
-                JsonObject body = PairedDeviceBody(plan, profiles, device);
+                JsonObject body = PairedDeviceBody(plan, profiles, device, evidence);
                 draft = DeviceRecords.Draft(plan.Principal, plan.Record, ParseAt(plan.At) ?? DateTimeOffset.UtcNow, plan.Format, body);
                 hash = DeviceRecords.Hash(draft);
             }
@@ -2549,11 +2576,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refused("refused", "The presence device is a second key; it never repeats the paired device's key. Nothing was recorded.");
         if (presence.Presence is not ("required" or "declared") || device.Presence is "required" or "declared")
             return Refused("refused", "The presence device states a presence requirement and the paired device that signs requests does not. Nothing was recorded.");
-        DateTimeOffset admittedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        if (PairingPresenceRefusal(plan, device, admittedAt, out _) is string requestRefusal)
-            return Refused("refused", requestRefusal);
-        if (PairingPresenceRefusal(plan, presence, admittedAt, out AndroidAttestationEvidence? evidence) is string presenceRefusal)
-            return Refused("refused", presenceRefusal);
+        DateTimeOffset admittedAt = PairingAttestation.EnrollmentTime();
+        if (PairingPresenceRefusal(plan, device, admittedAt, out _) is { } requestRefusal)
+            return (WriteOutcome.Fail(requestRefusal), null, null, null);
+        if (PairingPresenceRefusal(plan, presence, admittedAt, out AndroidAttestationEvidence? evidence) is { } presenceRefusal)
+            return (WriteOutcome.Fail(presenceRefusal), null, null, null);
 
         lock (gate)
         {
@@ -2571,9 +2598,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 DateTimeOffset at = ParseAt(plan.At) ?? DateTimeOffset.UtcNow;
                 draft = DeviceRecords.Draft(plan.Principal, plan.Record, at, plan.Format,
-                    PairedDeviceBody(plan, profiles, device));
+                    PairedDeviceBody(plan, profiles, device, null));
                 presenceDraft = DeviceRecords.Draft(plan.Principal, plan.PresenceRecord, at, plan.Format,
-                    PairedDeviceBody(plan, profiles, presence));
+                    PairedDeviceBody(plan, profiles, presence, evidence));
                 hash = DeviceRecords.Hash(draft);
                 presenceHash = DeviceRecords.Hash(presenceDraft);
             }
@@ -3798,6 +3825,9 @@ public sealed record PairingPlan(string Record, string At, long Format, string E
     /// principal is a person in an estate of record format 2 or later; null otherwise.
     /// </summary>
     public string? PresenceRecord { get; init; }
+
+    // Network pairing sets this from the challenge that tells the client which record to sign.
+    internal bool DevelopmentBuildRecords { get; init; } = true;
 
     /// <summary>The runtime's per-exchange nonce, also used as the challenge for hardware key attestation.</summary>
     public string RuntimeNonce { get; } = PairingProtocol.NewNonce();

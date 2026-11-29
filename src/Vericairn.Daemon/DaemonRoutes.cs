@@ -134,8 +134,11 @@ internal static class DaemonRoutes
         {
             PresenceRecord = plan.PresenceRecord,
             PresenceAttestation = plan.Format >= 2 && hello.PresenceAttestation == true ? true : null,
+            DevelopmentSignerSha256 = plan.Format >= 2 && hello.PresenceAttestation == true && hello.DevelopmentBuildRecords == true
+                ? AndroidAttestationApplication.DevelopmentSignerSha256 : null,
         };
-        return (plan, challenge with { Mac = PairingProtocol.ChallengeMac(pairing.RuntimeKey, hello, challenge) });
+        return (plan with { DevelopmentBuildRecords = challenge.DevelopmentSignerSha256 is not null },
+            challenge with { Mac = PairingProtocol.ChallengeMac(pairing.RuntimeKey, hello, challenge) });
     }
 
     /// <summary>Records the device a confirmation presents, when its MAC matches the code and its key signed its record: the device record, then its admission.</summary>

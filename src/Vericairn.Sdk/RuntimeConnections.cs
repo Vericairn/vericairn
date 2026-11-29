@@ -64,6 +64,7 @@ public sealed class RuntimeConnections
             Relay = paired.Relay,
             PresenceDevice = paired.PresenceDevice,
             PresenceDevicePublicKey = paired.PresenceDevicePublicKey,
+            PresenceDevelopmentBuild = paired.PresenceDevice is not null && paired.DevelopmentBuild ? true : null,
         };
         Save(connection);
         foreach (RuntimeConnection earlier in List().Where(c => c.Id != connection.Id && c.Estate == connection.Estate && (c.Identity != connection.Identity || c.Principal == connection.Principal)))
@@ -90,7 +91,12 @@ public sealed class RuntimeConnections
             ? await AcquireAsync(cancellationToken).ConfigureAwait(false) ?? throw Busy()
             : null;
         RuntimeConnection? kept = held is null ? null : Find(connection.Id);
-        RuntimeConnection updated = (kept ?? connection) with { PresenceDevice = paired.Device, PresenceDevicePublicKey = paired.DevicePublicKey };
+        RuntimeConnection updated = (kept ?? connection) with
+        {
+            PresenceDevice = paired.Device,
+            PresenceDevicePublicKey = paired.DevicePublicKey,
+            PresenceDevelopmentBuild = paired.DevelopmentBuild ? true : null,
+        };
         if (kept is not null) Save(updated);
         return updated;
     }

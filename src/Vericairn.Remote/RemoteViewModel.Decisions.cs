@@ -275,6 +275,7 @@ public sealed partial class RemoteViewModel
         {
             RuntimeConnection updated = await connections.AddPresenceKeyAsync(estate.Connection, PresenceCode.Trim(), DeviceName.Trim().Length > 0 ? DeviceName.Trim() : "Remote", CancellationToken.None).ConfigureAwait(true);
             estate.Connection = updated;
+            if (Selected == estate) ShowNode(estate, ConnectionState, ConnectionMessage);
             PresenceCode = string.Empty;
             PresenceMessage = connections.HasPresenceKey(updated)
                 ? "Presence key " + updated.PresenceDevice + " added and admitted. Decisions from this phone are signed only with it, after you confirm your presence. Review the material again before signing."

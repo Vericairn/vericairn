@@ -77,11 +77,14 @@ public sealed record PairedRuntime(string Address, string Estate, string? Estate
     /// <summary>How the presence device's key is held.</summary>
     public string? PresenceCustody { get; init; }
 
+    /// <summary>Whether the runtime admitted this pairing's presence key based on attestation that Remote was signed with the development signing key.</summary>
+    internal bool DevelopmentBuild { get; init; }
+
     /// <summary>The paired runtime's initial relay route when it has one.</summary>
     public RelayRoute? Relay { get; init; }
 }
 
-/// <summary>Why a pairing did not complete: the runtime refused (denied, refused), or nothing answered as the runtime (unavailable).</summary>
+/// <summary>Why a pairing did not complete: a pairing problem from the runtime or a failure to complete the exchange.</summary>
 public sealed class PairingException : Exception
 {
     /// <summary>Creates the exception.</summary>
@@ -110,7 +113,7 @@ public sealed class PairingException : Exception
         Code = code;
     }
 
-    /// <summary>denied, refused, rejected or unavailable.</summary>
+    /// <summary>A pairing problem code, such as denied, pairing.attestation-signer, pairing.attestation-patch or unavailable.</summary>
     public string Code { get; }
 }
 
@@ -220,7 +223,13 @@ public static class RuntimePairing
         {
             string certificate = RuntimeIdentityScheme.CertificateFingerprint(presented ?? []);
             string nonce = PairingProtocol.NewNonce();
-            var hello = new PairingHello(nonce, PairingProtocol.HelloMac(deviceKey, nonce, certificate)) { Relay = true, Presence = options.PresenceKeyStore is null ? null : true, PresenceAttestation = true };
+            var hello = new PairingHello(nonce, PairingProtocol.HelloMac(deviceKey, nonce, certificate))
+            {
+                Relay = true,
+                Presence = options.PresenceKeyStore is null ? null : true,
+                PresenceAttestation = true,
+                DevelopmentBuildRecords = true,
+            };
             PairingChallenge challenge = await SendAsync<PairingHello, PairingChallenge>(tls, address, "/v1/pairing/hello", hello, legacy, mayHaveEffect: false, cancellationToken).ConfigureAwait(false);
             if (!PairingProtocol.Matches(PairingProtocol.ChallengeMac(runtimeKey, hello, challenge), challenge.Mac) || challenge.DeviceNonce != nonce)
             {
@@ -251,11 +260,12 @@ public static class RuntimePairing
                 byte[] publicKey = CreatePairingKey(store, challenge.Record, challenge, presence);
                 requestMade = true;
                 PairingDevice device = DescribePairingKey(options.Name.Trim(), store, challenge.Record, publicKey, challenge, presence);
-                JsonObject body = PairedDeviceBody(challenge, device);
+                JsonObject body = PairedDeviceBody(challenge, device, out bool developmentBuild);
                 string hash = DeviceRecords.Hash(DeviceRecords.Draft(challenge.Principal, challenge.Record, at, challenge.Format, body));
                 string signature = Base64Url.EncodeToString(store.Sign(challenge.Record, RecordSigning.Digest(hash)));
                 var confirm = new PairingConfirm(challenge.RuntimeNonce, device, signature, string.Empty);
                 string? presenceHash = null;
+                bool presenceDevelopmentBuild = false;
                 if (presenceStore is not null)
                 {
                     // The presence key signs its own record, so its owner's presence is asked for once here, before anything is recorded.
@@ -264,7 +274,7 @@ public static class RuntimePairing
                         byte[] presenceKey = CreatePairingKey(presenceStore, challenge.PresenceRecord!, challenge, presence: true);
                         presenceMade = true;
                         PairingDevice second = DescribePairingKey(options.Name.Trim() + " (presence key)", presenceStore, challenge.PresenceRecord!, presenceKey, challenge, presence: true);
-                        JsonObject secondBody = PairedDeviceBody(challenge, second);
+                        JsonObject secondBody = PairedDeviceBody(challenge, second, out presenceDevelopmentBuild);
                         presenceHash = DeviceRecords.Hash(DeviceRecords.Draft(challenge.Principal, challenge.PresenceRecord!, at, challenge.Format, secondBody));
                         confirm = confirm with { PresenceDevice = second, PresenceSignature = Base64Url.EncodeToString(presenceStore.Sign(challenge.PresenceRecord!, RecordSigning.Digest(presenceHash))) };
                     }
@@ -300,6 +310,7 @@ public static class RuntimePairing
                     PresenceDevicePublicKey = confirm.PresenceDevice?.PublicKey,
                     PresenceAdmission = presenceStore is null ? null : completed.PresenceAdmission,
                     PresenceCustody = presenceStore?.Kind,
+                    DevelopmentBuild = developmentBuild || (presenceStore is not null && presenceDevelopmentBuild),
                     Relay = completed.Relay,
                 };
             }
@@ -330,10 +341,17 @@ public static class RuntimePairing
             : device with { Presence = "declared" };
     }
 
-    private static JsonObject PairedDeviceBody(PairingChallenge challenge, PairingDevice device)
+    private static JsonObject PairedDeviceBody(PairingChallenge challenge, PairingDevice device, out bool developmentBuild)
     {
         JsonObject body = DeviceRecords.Body(challenge.Principal, device.Name, device.Platform, device.Custody, device.PublicKey, challenge.Profiles, challenge.Format, device.Presence);
-        if (device.AndroidAttestation is not null) body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+        developmentBuild = false;
+        if (device.AndroidAttestation is { } certificates)
+        {
+            body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+            // Reconstruct the exact device record for signing. The runtime authenticates the attestation before it writes.
+            developmentBuild = challenge.DevelopmentSignerSha256 is string digest && AndroidAttestationApplication.HasSigner(certificates, digest);
+            if (developmentBuild) body[DeviceRecords.DevelopmentBuildField] = true;
+        }
         return body;
     }
 
