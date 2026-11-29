@@ -434,15 +434,26 @@ and `DocumentPassAssign`, or their cancellable asynchronous counterparts. See
 
 ## Holds, reads and sends (0.9.5)
 
-In the release's living-document pass, compare the [operator procedure](holds-reads-sends.md),
-the [format-3 additions](record-format-v3.md#holds-reads-and-sends-095), and the CLI, MCP and Workbench
-claims against the release's build and qualification results. Follow a refused check to its source and
-remedy. Verify custody discovery, exact instruction reviews, the difference between settlement and interval
-closure, and the scope of paired-phone reconciliation. Compare run-card summaries with an exact step check
-and verify the distinction between portable records and this runtime's observations. Check that the guidance
-covers one exact repository baseline, later range reviews and observation of a qualified clean edit's commit.
-Keep general outward-effect approvals and phone rendering of exposure cuts labeled planned until their
-journeys have run. Read-only triage tokens are planned for 0.9.6 (ID-18).
+Before freezing the release's guides, check the operator procedure and the format-3 additions
+against the resolved build and the independently reviewed journeys.
+[Operator procedure](holds-reads-sends.md) · [Format-3 additions](record-format-v3.md#holds-reads-and-sends-095)
+
+- Compare the CLI, Workbench and Remote views. Follow a refused launch check to its fact and remedy.
+  Compare the bounded run card with an exact step check. Compare the local reading intervals and exposure
+  stops with the signed records. Keep inaccessible or unreadable evidence visible as such.
+- Check both exact MCP reads and derived views. A withheld document is identified by its revision record
+  and the listed pin retrieves that record where permitted. Confirm that a withheld selected source leaves
+  the selection incomplete, and that the serving runtime accounts for an allowed bound read.
+- Check one exact repository baseline, later range reviews and the conditions for a worker-observed clean
+  commit. Check that the instruction inventory's close follows the approved paths and bytes across unrelated
+  commits, and that a changed inventory requires a verified-presence revision.
+- Check that ordinary settlement leaves an unconfined reading interval open. Check the liveness-based batch
+  and the separate individual signing path. In 0.9.5, a verified Android phone can sign an instruction-file review through
+  a signed client. Phone reconciliation is planned for REMOTE-13. The shipped reconciliation signing paths
+  use a locally enrolled presence device on the runtime's Mac with the Secure Enclave helper.
+- Label launcher confinement diagnostic in 0.9.5 and RUN-10's redesign planned. Label the generalized
+  outward-effect stop and rendered individual-record cuts planned under GOAL-15, and read-only triage
+  tokens planned in 0.9.6 under ID-18.
 
 After publication, use `vericairn docs pass 0.9.5` to see the declared documents still due for that
 release. For each one, review the exact revised bytes and run its declared checks. Record the outcome
