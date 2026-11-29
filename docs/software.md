@@ -1381,7 +1381,7 @@ what was stored, until the step is held again or is no longer planned; nothing s
 the worker with the launcher routing chose and the settings given, all as `worker run` does, the custody precondition
 included; without `--detach` the command follows the run until it settles. Every refusal before the intent records
 nothing, routing's assignment included: no repository or an unknown one, a cap under one wall minute, a setting the
-launcher does not take, the custody guard with no exception in force, the budget, the launcher's verification, or the
+launcher does not take, the custody guard, which remains in force with a custody exception, the budget, the launcher's verification, or the
 workspace's preparation. A harness that cannot start once the intent is recorded leaves the assignment and the run,
 recorded as a known failure that spent nothing. A person's step is assigned to the person and asked of them, the two
 judged and stored together in the same way, the ask naming the assignment, which is marked `routedWith: ask` and holds

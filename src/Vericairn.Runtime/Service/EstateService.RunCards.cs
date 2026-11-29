@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
@@ -62,8 +63,9 @@ public sealed partial class EstateService
         {
             StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, preview: true, previewOffset: offset);
             string state = step.Route.State;
-            Problem? pathProblem = state == "agent" && step.Step is { } instance
-                ? StepPathProblem(model, goal, step, instance.Step, out _) : null;
+            FlowStep? routedStep = step.Step?.Step ?? step.Standing?.Step;
+            Problem? pathProblem = state == "agent" && routedStep is not null
+                ? StepPathProblem(model, goal, step, routedStep, out _) : null;
             Problem? problem = pathProblem ?? inspection.Problem;
             JsonObject? exposure = inspection.Exposure is { } inspected ? JsonNode.Parse(inspected.GetRawText())!.AsObject() : null;
             if (pathProblem is not null && exposure is not null) exposure["verdict"] = pathProblem.Code;

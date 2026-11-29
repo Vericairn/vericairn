@@ -5,8 +5,9 @@
 ### In "13. Workbench, the desktop", after the paragraph beginning "Goals (Ctrl+Shift+G)"
 
 > From 0.9.5 (CODE-86), Goals previews each step with a current route to act and shows the latest recorded run for each
-> step. Cards give the verdict, fact counts and examples by kind with sources, and reviewed hand-offs. A launch preview
-> is unprobed until `goal step --check` receives the intended repository and configuration. A recorded run shows audit
+> step. Cards give the verdict, fact counts and examples by kind with sources, and reviewed hand-offs. Cards show known
+> path refusals for flow steps and standing occurrences. A launch preview without a known refusal is unprobed until
+> `goal step --check` receives the intended repository and configuration. A recorded run shows audit
 > signals and whether its exposure interval remains open. Use `goal next <goal> --exposure-step <key-or-run-id>` to
 > inspect all facts for one card. Continue with the reported `--exposure-offset` for subsequent pages.
 

@@ -149,14 +149,12 @@ list. An estate created at format 2 has no list, and in it no unsigned admission
   `recommendation` first, the `consequence` of leaving it unanswered, optional `options` and `goal`, and its `state`.
   It starts `open`; the asker alone revises it, to `notified` (delivery stays unknown) or `withdrawn`, never changing
   the question or whom it is put to. A decision that names it in `answers` answers it; waiting never does.
-- **`custody-exception`**, from 0.6.0: the sponsor's exception to the custody precondition for one goal (the estate's
-  `design/goals.md` § 10), about the goal's exact revision: the `reason` and the time it `expires`, later than the record.
-  While it is in force, a coding agent's run of the goal may launch unattended on a machine where a key of an operator or
-  of the sponsor signs without its owner's presence, and the run names it (see [An agent run and its goal's
-  ledger](#an-agent-run-and-its-goals-ledger)). It is recorded only by who decides for the goal, its sponsor when the
-  sponsor is a person and an operator when an agent sponsors it (`custody-exception.sponsor`); a revision is its author's,
-  about the same goal revision (`custody-exception.revision`), and can bring the expiry forward; a revised goal needs a
-  fresh one.
+- **`custody-exception`**, from 0.6.0: a record about a goal's exact revision with a `reason` and the time it
+  `expires`, later than the record. Before 0.9.5, a run launched under an exception named it (see [An agent run
+  and its goal's ledger](#an-agent-run-and-its-goals-ledger)). From 0.9.5, the custody guard applies to every agent
+  launch even when an exception is current. The goal's sponsor, when a person, or an operator for a goal an agent
+  sponsors, can record it (`custody-exception.sponsor`). Only the author can revise it, for the same goal revision
+  (`custody-exception.revision`), and can bring the expiry forward.
 - **`possibility`**: an idea captured with its disposition, explicitly not an approval: the `idea`, its `origin`, and
   its `disposition` (open, parked, adopted or declined, with the `reason` unless it is open). An adopted idea names
   what it became in `adoptedAs`: a work order, a decision or a goal. Nothing is authorized by a possibility.
@@ -543,10 +541,10 @@ A coding agent's run is an operation of action `agent-run` (the estate's `design
 records its intent before anything starts: its identity is `agent-run:` and the intent's id, which is the run's id; its
 `provider` the launcher; its `target` the `assignment`, the agent `principal`, the `workspace` as a repository and branch
 (never a machine path), the `repository` resource, the `branch`, the `goal` it is charged to, the `workOrder` key, the
-worker contract (`worker`: `vericairn.worker/1`) and, for a run launched under it, the sponsor's `custodyException`, which
-must have covered the goal's revision when the intent was recorded, unexpired and not yet replaced by a revision recorded
-before the intent (`operation.custody`), judged as of the intent so that a later revision or expiry leaves the run valid;
-and its `cap`, taken from the goal's budget. Beside the operator and a principal holding `local-engineering`, who record
+worker contract (`worker`: `vericairn.worker/1`) and its `cap`, taken from the goal's budget.
+A run launched under a sponsor's exception before 0.9.5 also names the `custodyException` in its target. It must have
+covered the goal's revision when the intent was recorded, with an expiry after the intent and no superseding revision
+before the intent (`operation.custody`). Later revisions and expiry leave the run valid. Beside the operator and a principal holding `local-engineering`, who record
 every external operation, the sponsor of the goal a run is charged to records the run's operation when the sponsor is a
 person, from 0.6.0 (`operation.author`). The intent is the
 `not-started` revision; `dispatched` records the harness's start, and the settlement records the observed effect
