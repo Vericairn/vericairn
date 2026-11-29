@@ -3,6 +3,7 @@
 
 using System.Text.Json.Nodes;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Signing;
 
 namespace Vericairn.Cli.Tests;
 
@@ -91,8 +92,9 @@ public class SourceProgramIsolationTests
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Filter);
         try
         {
-            string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Range", "--slug", "range", "--purpose", "Review.",
-                "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
+            var initialized = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Range", "--slug", "range", "--purpose", "Review.",
+                "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json;
+            string op = initialized.GetProperty("operator").GetString()!;
             string @base = probe.Git("rev-parse", "HEAD");
             File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "the exact review text\n");
             byte[] instructions = "Run the package tests.\n"u8.ToArray();
@@ -139,6 +141,15 @@ public class SourceProgramIsolationTests
             Assert.NotEqual(0, refusal.Code);
             Assert.Contains("captured at registration or release adoption", refusal.Out + refusal.Err, StringComparison.Ordinal);
             Assert.Contains($"--head {head}", refusal.Err, StringComparison.Ordinal);
+
+            string estate = initialized.GetProperty("estate").GetString()!;
+            string captures = Path.Combine(VericairnHome.Path(), "estates", estate, "repository-baselines");
+            File.WriteAllText(Assert.Single(Directory.GetFiles(captures)), $"{head}\u001b[31mtampered capture");
+            var tampered = CliHarness.Run("--estate", root, "sources", "render-review", id, "--head", later);
+            Assert.NotEqual(0, tampered.Code);
+            Assert.Empty(tampered.Out);
+            Assert.Contains("This machine has no readable baseline head", tampered.Err, StringComparison.Ordinal);
+            Assert.DoesNotContain("tampered capture", tampered.Err, StringComparison.Ordinal);
             Assert.False(probe.Ran);
             Assert.Equal(records, Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length);
         }

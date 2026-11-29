@@ -4,6 +4,7 @@
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -78,6 +79,45 @@ public sealed class RunMcpBindingTests
         }
 
         Assert.Equal("mcp.binding", estate.Service.ForRunMcpOperation(ticket, "POST /v1/devices").Problem?.Code);
+    }
+
+    [Fact]
+    public void ABoundRunCanRetryItsOwnWithheldCompletion()
+    {
+        using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        EstateService service = estate.Service;
+        string agent = estate.Estate.BuilderId;
+        string device = RunEstate.Ok(service.DeviceCreate(new DeviceCreateRequest(agent, "Run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(service.DeviceAdmit(new AdmitRequest(device, estate.Estate.OperatorId, "Admit the fixture run device.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(estate.OperatorDevice);
+        var admitted = RunAdmissionServiceTests.Prepare(estate, RunAdmissionServiceTests.Admission(estate, new object()));
+        string ticket = File.ReadAllText(RunMcpBinding.TicketFile(admitted.Directory));
+        ObservedMcpWrites.MarkRead(admitted.Directory);
+
+        WorkProgressRequest request;
+        WorkProgressResponse first;
+        using (Assert.IsAssignableFrom<IDisposable>(service.ForRunMcp(ticket)))
+        {
+            string attempt = RunEstate.Ok(service.Attempt(new AttemptRequest(estate.Assignment, agent, "Fixture bound run", "Build it."))).Id;
+            request = new WorkProgressRequest(attempt, agent, "build", "The build passed.", Completed: true);
+            first = service.WorkProgress(request);
+        }
+
+        Assert.True(first.Ok, first.Problem?.Message);
+        RecordWritten record = Assert.IsType<RecordWritten>(first.Written);
+        using (service.ForMcpRequest(principal: agent))
+        {
+            Assert.Throws<McpExposureRefusal>(() => service.Record(record.Id));
+            Assert.Equal("mcp.exposure", service.WorkProgress(request).Problem?.Code);
+        }
+
+        using (Assert.IsAssignableFrom<IDisposable>(service.ForRunMcpOperation(ticket, "POST /v1/work/progress").Scope))
+        {
+            WorkProgressResponse retry = service.WorkProgress(request);
+            Assert.True(retry.Ok, retry.Problem?.Message);
+            Assert.Equal(record, retry.Written);
+            Assert.Equal(first.Claim, retry.Claim);
+        }
     }
 
     [Theory]

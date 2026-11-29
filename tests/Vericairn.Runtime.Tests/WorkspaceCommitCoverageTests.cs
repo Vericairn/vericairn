@@ -7,7 +7,9 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -122,6 +124,25 @@ public sealed class WorkspaceCommitCoverageTests
             return run.Service.NewRecord(new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body),
                 $"resource:{resource.Id}:{resource.ComputedHash}"));
         }
+    }
+
+    [Theory]
+    [InlineData(40, "\u001b[31m")]
+    [InlineData(40, "\n")]
+    [InlineData(39, "A")]
+    [InlineData(39, "")]
+    public void ACapturedHeadMustBeAFullLowerCaseGitObjectId(int lowerCaseLength, string suffix)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        RepositoryObservation observation = new GitCommandAdapter().Inspect(run.Clone);
+        string estate = run.Service.Session.Manifest.Estate;
+        Assert.True(RepositoryBaselines.Remember(estate, observation));
+        Assert.Equal(observation.Commit, RepositoryBaselines.CapturedHead(estate, observation.Remote, observation.RootCommit));
+
+        string directory = Path.Combine(VericairnHome.Path(), "estates", estate, "repository-baselines");
+        string capture = Assert.Single(Directory.GetFiles(directory));
+        File.WriteAllText(capture, new string('a', lowerCaseLength) + suffix);
+        Assert.Null(RepositoryBaselines.CapturedHead(estate, observation.Remote, observation.RootCommit));
     }
 
     [Theory]
