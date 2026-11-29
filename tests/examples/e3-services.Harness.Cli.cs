@@ -77,7 +77,7 @@ internal static class ServicesSchedulerHarness
                 process.StandardInput.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = ++id, method, @params = parameters }));
                 process.StandardInput.Flush();
                 string reply = process.StandardOutput.ReadLineAsync().WaitAsync(TestTiming.HangTimeout).GetAwaiter().GetResult()
-                    ?? throw new IOException("The MCP server closed its output.");
+                    ?? throw new IOException($"The MCP server closed its output while answering {method}.");
                 return JsonNode.Parse(reply)?["result"] ?? throw new InvalidDataException(reply);
             }
 
@@ -133,14 +133,16 @@ internal static class ServicesSchedulerHarness
         }
         finally
         {
-            process.StandardInput.Close();
+            try { process.StandardInput.Close(); }
+            catch (IOException) { } // A server that already exited can leave a broken input pipe.
             if (!process.WaitForExit(TestTiming.HangTimeoutMilliseconds))
             {
                 process.Kill(entireProcessTree: true);
                 process.WaitForExit();
             }
+            if (process.ExitCode != 0) Console.Error.WriteLine(serverError.GetAwaiter().GetResult());
         }
-        if (process.ExitCode != 0) throw new IOException(serverError.GetAwaiter().GetResult());
+        if (process.ExitCode != 0) throw new IOException($"The MCP server exited with code {process.ExitCode}.");
     }
 
     private static string WorkerVariable(string name) => Environment.GetEnvironmentVariable(name)
