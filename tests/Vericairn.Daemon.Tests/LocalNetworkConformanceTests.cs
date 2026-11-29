@@ -4,6 +4,7 @@
 using System.Buffers.Text;
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Numerics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -33,6 +34,41 @@ public class LocalNetworkConformanceTests
     public LocalNetworkConformanceTests()
     {
         DaemonTestHome.Ensure();
+    }
+
+    [Fact]
+    public async Task FullLocalNetworkListenerLeavesTheLocalSocketAvailable()
+    {
+        using var estate = new TestEstate();
+        CancellationToken stop = TestContext.Current.CancellationToken;
+        var options = new DaemonOptions
+        {
+            LocalNetwork = new IPEndPoint(IPAddress.Loopback, 0),
+            IdentityStore = new FileKeyStore(VericairnHome.Path()),
+        };
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: options, cancellationToken: stop);
+        int port = host.Endpoint.LocalNetwork!.Port;
+        TcpClient[] idle = Enumerable.Range(0, DaemonHost.ConcurrentConnections)
+            .Select(_ => new TcpClient(AddressFamily.InterNetwork)).ToArray();
+        var allAccepted = TestTiming.Signal();
+        int remaining = idle.Length;
+        host.ConnectionAccepted = () =>
+        {
+            if (Interlocked.Decrement(ref remaining) == 0) allAccepted.TrySetResult();
+        };
+        try
+        {
+            await Task.WhenAll(idle.Select(client => client.ConnectAsync(IPAddress.Loopback, port, stop).AsTask()));
+            await allAccepted.Task.WaitAsync(TestTiming.HangTimeout, stop);
+
+            using var owner = new VericairnClient(host.Endpoint);
+            Assert.Equal(estate.Estate.Id, (await owner.HealthAsync(stop)).Estate);
+        }
+        finally
+        {
+            host.ConnectionAccepted = null;
+            foreach (TcpClient client in idle) client.Dispose();
+        }
     }
 
     [Fact]

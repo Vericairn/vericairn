@@ -40,7 +40,9 @@ internal static class DaemonRoutes
     {
         if (!DaemonHost.OverLocalSocket(context.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items))
             return Problem(StatusCodes.Status401Unauthorized, "denied", RequestScope.McpApprovalLocalOnly);
-        if (host.OAuth is not { } authorization)
+        if (host.Endpoint.PublicMcpFailure is { } failure)
+            return Problem(StatusCodes.Status409Conflict, "refused", failure.Reason + " " + failure.Remedy);
+        if (host.Endpoint.PublicMcp is null || host.OAuth is not { } authorization)
             return Problem(StatusCodes.Status409Conflict, "refused", "Enable MCP and configure a public endpoint on this runtime before issuing an approval.");
 
         if (!host.PublicMcpCertificateCurrent)

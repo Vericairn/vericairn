@@ -63,10 +63,10 @@ public sealed partial class EstateService
             ? new("denied", "A device can acknowledge and read attention only for its own principal.", []) : null;
     }
 
-    // The stage a client operation stopped at its request limit names while attention is derived (FIX-152).
-    internal Func<(string State, string Why)?>? McpCertificateAttention { get; set; }
+    internal Func<(string Subject, string SubjectId, string State, string Why, string Next)?>? McpPublicAttention { get; set; }
     internal string? McpGatewayAttention { get; set; }
 
+    // The stage a client operation stopped at its request limit names while attention is derived (FIX-152).
     private const string AttentionStage = "deriving the required attention";
 
     private AttentionResponse AttentionLocked(EstateModel model, string principal)
@@ -166,9 +166,8 @@ public sealed partial class EstateService
                 client.Reused ? "A refresh token was reused. The token family was ended." : "An administrator approved a new MCP token device.",
                 client.Reused ? "refresh reuse" : "approved",
                 "Inspect token devices with vericairn mcp clients.", "device", client.Device, sourceAt: client.At);
-        if (model.HasRole(principal, Roles.Operator) && McpCertificateAttention?.Invoke() is { } certificate)
-            Add("incident", "Public MCP certificate", certificate.Why, certificate.State,
-                "Install a current certificate and key at the configured paths, then restart the runtime.", "runtime", "public-mcp-certificate");
+        if (model.HasRole(principal, Roles.Operator) && McpPublicAttention?.Invoke() is { } publicMcp)
+            Add("incident", publicMcp.Subject, publicMcp.Why, publicMcp.State, publicMcp.Next, "runtime", publicMcp.SubjectId);
         if (model.HasRole(principal, Roles.Operator) && McpGatewayAttention is { } gateway)
             Add("incident", "Public MCP gateway", gateway, "unavailable",
                 "Configure the assigned gateway endpoint without a public bind address, then restart the runtime.", "runtime", "public-mcp-gateway");

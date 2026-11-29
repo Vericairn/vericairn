@@ -301,6 +301,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             RuntimeSettings settings = RuntimeSettings.Load(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!);
             configured = settings.LocalNetwork;
             mcpConfigured = settings.Mcp;
+            if (!alive)
+            {
+                _ = settings.PublicEndpoint?.BindAddress();
+            }
+
             publicMcpConfigured = settings.PublicEndpoint?.Issuer;
         }
         catch (InvalidOperationException exception)
@@ -351,6 +356,8 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
             if (endpoint.PublicMcp is { } token)
                 context.Output.WriteLine($"  public MCP  {token.Url}; certificate expires {token.CertificateExpiresAt}");
+            if (endpoint.PublicMcpFailure is { } unavailable)
+                context.Output.WriteLine($"  public MCP  unavailable: {unavailable.Reason} {unavailable.Remedy}");
 
             if (serving is not null)
             {

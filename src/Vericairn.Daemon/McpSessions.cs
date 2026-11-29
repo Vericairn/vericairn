@@ -153,7 +153,7 @@ internal sealed class McpSessions(TimeProvider time, EstateService? service = nu
     /// <summary>The most requests one device runs on /mcp at once.</summary>
     internal const int CallsPerDevice = 4;
 
-    /// <summary>The most requests all devices run on /mcp at once: a quarter of the daemon's connections.</summary>
+    /// <summary>The most requests all devices run on /mcp at once: a quarter of a signed listener's connection limit.</summary>
     internal const int CallsPerRuntime = DaemonHost.ConcurrentConnections / 4;
 
     /// <summary>How long a session lasts unused.</summary>

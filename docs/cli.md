@@ -841,9 +841,14 @@ vericairn mcp clients
 Give the client the `/mcp` URL. Enter the one-time approval code in the client's browser authorization and check the estate,
 principal, client, scope and expiry before confirming. The code lasts ten minutes. `--days <n>` sets the authorization's lifetime
 from 1 to 90 days, defaulting to 30. `--renew <device>` reauthorizes an admitted token device. For work writes use
-`--scope contribute`. `devices revoke <device>` stops that device's access. `runtime status` shows the live public endpoint and
-the certificate's expiry. `--public-bind <address:port>` selects a particular interface, including an overlay interface.
-`--public-endpoint off` removes the listener at the next restart.
+`--scope contribute`. `devices revoke <device>` stops that device's access. `--public-bind <address:port>` selects a particular
+interface, including an overlay interface. Its port must match the published endpoint's port. `--public-endpoint off` removes
+the listener at the next restart.
+
+`runtime status` shows the live public endpoint and the certificate's expiry. If the public listener fails to start, local and
+signed service continue. The `public MCP  unavailable:` line gives the reason and what to do. In `runtime status --json`, those
+details appear in `daemon.publicMcpFailure`. After fixing the cause, run `vericairn runtime stop` followed by
+`vericairn runtime start` to bring the public listener into service.
 
 ## Public MCP through a relay gateway (0.9.5)
 
