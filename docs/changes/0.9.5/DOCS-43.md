@@ -2,6 +2,11 @@
 
 ## docs/operator-guide.md
 
+### In "14. Agents through the MCP server", after applying CODE-85, replace the sentence beginning "In a public estate, a push carrying an outside-derived record" with
+
+> See [28. Operator records and checked changes](#28-operator-records-and-checked-changes) for
+> the public-estate push check and what to do if it refuses a range.
+
 ### In "28. Operator records and checked changes", after the paragraph beginning "`changes push`, `open`, `merge` and `observe` require repository-write authority"
 
 > From 0.9.5, the public-estate push check refuses ranges carrying outside-derived or unverified
