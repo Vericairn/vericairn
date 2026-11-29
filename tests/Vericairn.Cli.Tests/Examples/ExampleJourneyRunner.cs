@@ -101,7 +101,7 @@ internal static class ExampleJourneyRunner
                     var reportStep = new ExampleJourneyStep(step.Id, step.Role, stepDriver,
                         instant ? "instant" : step.Clock is null ? "ordinary" : "injected clock", standIns);
                     steps.Add(reportStep);
-                    var invocation = new ExampleCommand(command, estate, scratch, home, clock, registry, binary, captures, variant, step.Text);
+                    var invocation = new ExampleCommand(command, estate, scratch, home, clock, registry, binary, captures, variant, step.Text, attempt > 0);
                     CliHarness.Outcome InvokeChecked(ExampleCommand next)
                     {
                         if (next.Executable is not null)
@@ -216,5 +216,5 @@ internal static class ExampleJourneyRunner
     }
 
     internal sealed record ExampleCommand(string[] Arguments, string Estate, string Scratch, string Home, ClientClock Clock,
-        ProviderRegistry Providers, string? Executable, IReadOnlyDictionary<string, string> Captures, string Variant, bool Text);
+        ProviderRegistry Providers, string? Executable, IReadOnlyDictionary<string, string> Captures, string Variant, bool Text, bool IsRetry);
 }
