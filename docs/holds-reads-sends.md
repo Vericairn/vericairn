@@ -294,9 +294,16 @@ A setup plan and an agent review supply no baseline.
 vericairn --json sources render-review <resource-id> --head <head-commit>
 ```
 
-If you do not have the captured head, start with the clone's current full commit id from
+If you do not know the captured head, start with the clone's current full commit id from
 `git -C <registered-clone> rev-parse HEAD`. If it differs, the refusal names the captured commit.
 Repeat the command with that commit as `--head`.
+
+A machine can cut a baseline only if it captured the head. A clone registered before 0.9.5 can lack a
+capture if its machine received the upgraded estate by sync. For an already registered clone with no
+capture, 0.9.5 provides no way to establish the baseline on that machine. Use a runtime that captured
+the head for work that needs the baseline, and record the review there. The review needs local write
+evidence, so syncing it cannot clear the history on the machine that lacks the capture. A `--base`
+range review leaves the base and its ancestors uncovered by that review.
 
 The output includes the `subject`, `range`, canonical `rendering` and `renderedHash`. The baseline range has
 `head` and `root`, plus the normalized `remote` when the resource has one. Record a passing review using those

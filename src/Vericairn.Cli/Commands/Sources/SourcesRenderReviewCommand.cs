@@ -67,7 +67,7 @@ internal sealed class SourcesRenderReviewCommand : Command
                 remote = RepositoryReviewRange.RemoteOf(repository);
                 string? captured = RepositoryBaselines.CapturedHead(api.Health().Estate, remote, rootCommit);
                 if (captured is null)
-                    return context.Fail("This machine has no readable baseline head captured at registration or release adoption. Supply --base for a range review.");
+                    return context.Fail("This machine has no readable baseline head captured at registration or release adoption. Cut the baseline on a runtime that captured the head.");
                 if (captured != head)
                     return context.Fail($"Use --head {captured} for the exact baseline head captured at registration or release adoption, or supply --base for a range review.");
             }

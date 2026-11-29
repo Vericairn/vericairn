@@ -18,9 +18,14 @@
 >
 > **Give each adopted repository its one baseline.** From the runtime that will use the review, run
 > `vericairn --json sources render-review <resource> --head <commit>` against its registered clone.
-> Use the exact head captured at registration or release adoption. If you do not have it, start with
+> Use the exact head captured at registration or release adoption. If you do not know it, start with
 > the registered clone's current full commit id from `git -C <registered-clone> rev-parse HEAD`.
 > If it differs, the refusal names the captured commit. Repeat with that commit as `--head`.
+> A runtime with an already registered clone and no capture cannot establish the baseline in 0.9.5.
+> This can happen when a machine with a pre-0.9.5 registration receives the upgrade by sync. Use a
+> runtime that captured the head for work that needs the baseline, and record the review there. A
+> synced review cannot cut on the machine without the capture. A range review leaves the base and
+> its ancestors uncovered by that review.
 > Inspect the repository identity and head before accepting the existing history. Save the returned
 > `range` and `renderedHash` in a passing review
 > body with `outcome: "pass"`, a `summary` and `findings` (an empty array when there are none).
