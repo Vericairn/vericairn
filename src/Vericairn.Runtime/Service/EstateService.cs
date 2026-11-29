@@ -749,15 +749,21 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
     }
 
-    // The marker describes the enrollment recorded by the admitting runtime. Its presentation does not depend on this machine's clock or revocation cache.
+    // The marker describes the enrollment recorded by the admitting runtime. Signed evidence also identifies older enrollments
+    // that predate the explicit marker, without applying today's enrollment policy or changing the key's standing.
     private static bool HasRecordedDevelopmentBuild(EstateModel model, RecordEnvelope device)
     {
-        if (!DeviceRecords.IsDevelopmentBuild(device.Body)) return false;
+        if (EstateModel.BodyString(device, "presenceVerification") != DeviceRecords.AndroidKeyAttestation) return false;
         RecordEnvelope initial = model.ById[model.Chain(device)[0]];
-        return DeviceRecords.IsDevelopmentBuild(initial.Body)
+        bool marked = DeviceRecords.IsDevelopmentBuild(initial.Body);
+        return EstateModel.BodyString(initial, "presenceVerification") == DeviceRecords.AndroidKeyAttestation
             && EstateModel.BodyString(device, "publicKey") == EstateModel.BodyString(initial, "publicKey")
+            && marked == DeviceRecords.IsDevelopmentBuild(device.Body)
             && model.About(initial.Id, "admission").Any(admission => TryRecordedAndroidEvidence(model, initial, admission, out JsonElement evidence)
-                && DeviceRecords.IsDevelopmentBuild(evidence));
+                && marked == DeviceRecords.IsDevelopmentBuild(evidence)
+                && (marked || evidence.TryGetProperty("signingDigests", out JsonElement digests) && digests.ValueKind == JsonValueKind.Array
+                    && digests.EnumerateArray().Any(digest => digest.ValueKind == JsonValueKind.String
+                        && digest.ValueEquals(AndroidAttestationApplication.DevelopmentSignerSha256))));
     }
 
     /// <inheritdoc />

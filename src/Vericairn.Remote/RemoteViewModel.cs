@@ -623,9 +623,16 @@ public sealed partial class RemoteViewModel : Observable
             RuntimeIdentityScheme.Fingerprint(c.Identity), c.Address, c.EstateName ?? c.Estate, c.PrincipalName ?? c.Principal, c.Device, string.Join(", ", c.Profiles), c.PairedAt,
             ConnectionWithPath, message, c.LastCurrent?.At ?? "never")
         {
-            PresenceDevelopmentBuild = c.PresenceDevice is not null && c.PresenceDevelopmentBuild == true,
+            PresenceDevelopmentBuild = c.PresenceDevice is { } device
+                && (c.PresenceDevelopmentBuild == true || ObservedDevelopmentSigner(estate.Observation, device)),
         };
     }
+
+    private static bool ObservedDevelopmentSigner(RemoteObservation? observation, string device) =>
+        observation?.Status.Json is { ValueKind: JsonValueKind.Object } status
+        && status.TryGetProperty("developmentBuildDevices", out JsonElement devices) && devices.ValueKind == JsonValueKind.Array
+        && devices.EnumerateArray().Any(row => row.ValueKind == JsonValueKind.Object
+            && row.TryGetProperty("id", out JsonElement id) && id.ValueKind == JsonValueKind.String && id.ValueEquals(device));
 
     private static async Task<IReadOnlyList<ProductItem>> ProductsAsync(IEstateApi api)
     {

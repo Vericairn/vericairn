@@ -191,6 +191,55 @@ public sealed partial class DeviceSigningTests
     }
 
     [Theory]
+    [InlineData(SyntheticAndroidAttestation.DevelopmentDigest, true)]
+    [InlineData(SyntheticAndroidAttestation.ReleaseDigest, false)]
+    public void EarlierAndroidEnrollmentsShowTheirDevelopmentSignerWithoutRewritingRecords(string digest, bool development)
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        RecordEnvelope device = AddSignedAndroidEnrollment(estate, service, digest, marked: false);
+        string[] before = estate.Load().Records.Select(record => record.ComputedHash).Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(development ? true : (bool?)null, Assert.Single(service.Devices(), row => row.Id == device.Id).DevelopmentBuild);
+        JsonElement json = service.Status().Json;
+        Assert.Equal(development, json.TryGetProperty("developmentBuildDevices", out JsonElement devices));
+        if (development) Assert.Equal(device.Id, Assert.Single(devices.EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal(before, estate.Load().Records.Select(record => record.ComputedHash).Order(StringComparer.Ordinal));
+    }
+
+    private static RecordEnvelope AddSignedAndroidEnrollment(TestEstate estate, EstateService service, string digest, bool marked)
+    {
+        PairingAuthority authority = Authority(estate, service);
+        using var attestation = new SyntheticAndroidAttestation();
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        PairingDevice phone = Device(key, "android", DeviceKeyStores.AndroidKeystoreKind, "required");
+        string challenge = PairingProtocol.NewNonce();
+        byte[] nonce = Base64Url.DecodeFromChars(challenge);
+        IReadOnlyList<string> certificates = attestation.Issue(key.ExportSubjectPublicKeyInfo(), nonce, signingDigests: [Convert.FromHexString(digest)]);
+        using X509Certificate2 leaf = X509CertificateLoader.LoadCertificate(Base64Url.DecodeFromChars(certificates[0]));
+        // The admitting runtime already signed these facts. The display reads that record without native trust or a revocation lookup.
+        AndroidAttestationEvidence? evidence = AndroidKeyAttestation.ReadEvidence(certificates, leaf,
+            leaf.Extensions[AndroidKeyAttestation.KeyDescriptionOid]!.RawData, nonce, challenge);
+        Assert.NotNull(evidence);
+        estate.SetClock(DateTimeOffset.UtcNow);
+        string id = Ulid.NewUlid(estate.Clock.AddSeconds(1)).Value;
+        JsonObject body = DeviceRecords.Body(estate.OperatorId, phone.Name, phone.Platform, phone.Custody, phone.PublicKey, Profiles, estate.RecordFormat, phone.Presence);
+        body["presenceVerification"] = DeviceRecords.AndroidKeyAttestation;
+        if (marked) body[DeviceRecords.DevelopmentBuildField] = true;
+        RecordEnvelope device = estate.Add("device", estate.OperatorId, body.ToJsonString(), id: id, signer: new FixtureSigner(id, key));
+        var admission = new JsonObject
+        {
+            ["principal"] = estate.OperatorId,
+            ["status"] = "admitted",
+            ["note"] = DeviceRecords.PairingAdmissionNote,
+            [AndroidAttestationEvidence.Field] = JsonNode.Parse((evidence with { DevelopmentBuild = marked }).ToElement().GetRawText()),
+        };
+        estate.Add("admission", estate.OperatorId, admission.ToJsonString(), subject: device.Reference,
+            signer: new StoreSigner(DeviceKeyStores.Named("file"), authority.Device));
+        return device;
+    }
+
+    [Theory]
     [InlineData("no-auth")]
     [InlineData("timed")]
     [InlineData("software")]

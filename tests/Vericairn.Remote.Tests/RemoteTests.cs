@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -83,6 +85,34 @@ public sealed class RemoteConnectionStateTests(HeadlessFixture fixture) : IDispo
                 TextBlock label = view.FindControl<TextBlock>("PresenceDevelopmentBuild")!;
                 Assert.Equal(developmentBuild == true, label.IsVisible);
                 Assert.Equal("Presence key enrolled with an Android development build", label.Text);
+                return Task.FromResult(true);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NodesUsesTheObservedSignerForItsOwnEarlierPresenceEnrollment(bool matching)
+    {
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection kept = await connections.PairAsync("192.168.1.20:7443", "fixture code", "Test phone", TestContext.Current.CancellationToken);
+        kept = kept with { PresenceDevice = "earlier-presence-key" };
+        connections.Kept[0] = kept;
+        var status = connections.Service.Status();
+        JsonObject json = JsonNode.Parse(status.Json.GetRawText())!.AsObject();
+        json["developmentBuildDevices"] = JsonSerializer.SerializeToNode(new[] { new { id = matching ? kept.PresenceDevice : "other-presence-key", name = "Test phone" } });
+        connections.SaveObservation(kept, new(status with { Json = JsonSerializer.SerializeToElement(json) }, "2026-11-01 12:00:00 UTC", [],
+            new(kept.Principal, "2026-11-01T12:00:00Z", []), connections.Service.Communication(kept.Principal), new Dictionary<string, RemoteWorkDetail>()));
+
+        await fixture.UiAsync(() =>
+        {
+            var model = new RemoteViewModel(connections, new RemoteFixtures.FixedTime());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Assert.Equal(matching, view.FindControl<TextBlock>("PresenceDevelopmentBuild")!.IsVisible);
                 return Task.FromResult(true);
             }
             finally { window.Close(); }
