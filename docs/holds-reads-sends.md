@@ -13,16 +13,19 @@ can narrow tools and record reach. A grant or custody exception cannot waive thi
 | **Reads** | Pinned conversation, retained web and exchange text, inputs from exposed or unknown writers, outside-derived records or retained text on disk within reach, uncovered Git commits, web tools and browser tools. An unknown repository or history is counted. |
 | **Sends** | Web or browser tools, an unconfined shell, a credential with write or unspecified access, and a flow effect's own route in a step preview. The inference route remains governed by execution policy. |
 
-The worker follows record pins and producing assignments, including review findings returned to an author. Holds
-and reads pass along those edges until a qualifying hand-off. At a join it takes the union. Revisiting an already
-followed source adds nothing, even along a cycle. The worker labels dependency restores and outside text that no
-record inventories. Complete exposure accounting across sub-flows, path transitions, and browser and store
-routes is **planned**.
+The worker follows exact record pins, step inputs and producing assignments, including review findings returned to
+an author. It takes the union of holds and reads that reach a step through those inputs. A cycle adds each source
+only once. The receiving step's own tools and credentials supply its sends. An unresolved pin counts as both a hold
+and a read. An unresolved credential named for use also counts as a send. Dependency restores and outside text in
+unregistered clones, caches or downloads appear as an exposure label. The worker does not inventory their bytes.
+Complete accounting across sub-flows, path transitions, and browser and store routes is **planned**.
 
-A run without confined file reads can reach what the worker's operating-system user can read. In an estate clone,
-that includes outside-derived records even when the agent's MCP server has brief reach. A sparse checkout leaves
-Git objects in reach. The worker starts each launch from its branch's committed head in an isolated checkout and
-runs the configured setup again. Preserve earlier uncommitted work before restarting. Estate-source folder
+A run without confined file reads can reach what the worker's operating-system user can read, including the estate
+clone, other clones, private state and harness sign-ins. The worker counts outside originals and outside-derived
+records on disk for that run. It also checks retained public-web originals and outside-derived progress claims
+within unconfined reach. A workspace in the estate repository counts its outside-derived records even with
+confined reads or brief MCP reach. A sparse checkout leaves Git objects in reach. The worker starts each
+launch from its branch's committed head in an isolated checkout and runs the configured setup again. Preserve earlier uncommitted work before restarting. Estate-source folder
 snapshots and separate operating-system identities for reading runs are **planned**.
 
 An unconfined reading run stays open from intent until a person reconciles it, even after worker settlement.
@@ -39,25 +42,31 @@ key from another estate needs classification through a device rotation there. A 
 more than 4,096 entries, an unreadable known directory or an unreadable native store refuses launch and names
 the path or store. Restore access or use an operating-system account whose custody the worker can inventory.
 
-Any session the runtime did not launch, including ordinary stdio and signed MCP sessions, has unknown exposure.
+Any session the runtime did not launch has unknown exposure, including ordinary stdio and signed or OAuth
+MCP connections.
 Its MCP writes and an agent's writes outside a bound run count as outside-derived. For a person's or service's MCP
 session, that provenance lives in this runtime's live store under `mcp-session-write:<id>:<hash>` and in its
-local write receipt. It does not travel with the signed record. Other runtimes can independently derive an agent's unbound origin.
+local write receipt. The signed record carries no session marker. Other runtimes can independently derive
+an agent's unbound origin.
 The local MCP bridge supplies the voluntary `Vericairn-Mcp-Scope` marker to request the session rules. The header
 identifies the request as MCP and conveys no authority or proof of a run binding. A same-user caller can omit it.
-The local SDK can keep an opaque session marker for exact readback of that session's own attempts. Token
-transport integration is **planned**.
+The local SDK can keep an opaque session marker for exact readback of that session's own attempts. Over
+network MCP, exact attempt readback checks the requesting device and the recorded signature.
 
-General MCP lists, searches and composed views withhold outside-derived records and omit information that
-depends on them. Status, check, progress, policies, documents and events remain readable after an outside-derived
-record is written. Events can still report visible identities and generated state. A session can read its own
-observed attempt by exact id and its work order's brief when that brief needs no outside original. An exact
-composed view can refuse when its required source is withheld, for example when a document section selects an
-outside-derived record or a companion renders an outside original. MCP goal detail, standing goal due,
-release check and release basis can still refuse when the estate contains an outside-derived record. Use the
-filtered common views for orientation and an exact authorized pin when the run needs the original. A bound
-server's own device remains visible as typed identity and admission metadata for tool authorization when the
-authored device record is withheld.
+General MCP lists, searches and derived views use the caller's visible records. Status, check, progress, policies,
+documents, events, goal lists and details, goal progress, goal due, release submission checks and release bases
+omit or mark withheld evidence. A release basis with withheld evidence reports `withheld: true`. An exact
+withheld subject can refuse. Events can still report visible identities and generated state. A session can read
+its own observed attempt by exact id and can read its work order's brief with any withheld material named.
+
+A brief or context package lists each withheld original in its selection by exact reference and pin. This includes
+withheld related records, envelope links, prepared-run device references and explicitly named optional sources.
+Any withheld original leaves the selection incomplete. A withheld record's body cannot select further records or
+documents. When the original is a withheld document revision, its entry names only the revision record and its
+pin. That pin retrieves the record, and the package provides no pin for the document bytes. Template rendering
+uses `contextPins` for permitted originals and identifies withheld reachable originals. A bound server's own
+device remains visible as typed identity and admission metadata for tool authorization when its authored device
+record is withheld.
 
 A launched run can read an allowed exact context pin subject to its binding and exposure. The runtime accounts
 for outside and private reads before serving them, including private material that a run reads through a list.
@@ -78,29 +87,38 @@ exception leaves the launch guard in force.
    dispatch will use. It presents routing, the proposed brief, sourced exposure, reviewed hand-offs, labels,
    verdict and any unprobed evidence. It applies the same signed Git configuration review checks as launch.
    A refusal exits nonzero. The check signs, records and dispatches nothing.
-2. With `--json`, save the report and pass it back as `--basis <file>` to `goal step` with the same choices and
-   without `--check`. The worker rechecks the basis and admission at intent and before dispatch. A change may
-   require a new preview. A reading step is fenced from the live-session route.
+2. With `vericairn --json goal step ... --check`, save the report and pass it as `--basis <file>` to `goal step`
+   with the same choices and without `--check`. The basis covers routing, grants, revisions, the target head and
+   configuration. The dispatch rechecks it before acting. Launch also rechecks current exposure at intent and
+   immediately before dispatch. If the basis changes, preview again. A reading step cannot route to a live session.
 3. Inspect Workbench's **Goals** run cards, also available in `goal next --json`. Steps that can still run get a
    sample of up to four exposure facts per kind with full counts. A launched route without the intended repository and
    configuration shows an unprobed verdict. Use `goal step --check` for the complete preflight. To page through
    all facts of one step or recorded run, run `vericairn --json goal next <goal> --exposure-step <step-key-or-run-id>`
    and use `--exposure-offset` with the returned `nextFactOffset`. The default cards show the latest recorded run
    per step with its state, exposure and audit signals. A terminal run can still have an open reading interval.
+   Use `vericairn --json worker runs` for all recorded admission facts and hand-offs.
 4. Read `status` or `worker runs` for open reading intervals by worker installation, recent local refusals and
    recorded exposure stops. Use `status --run-history` to include historical run exposure. Older runs can have
    an unknown installation and unavailable admission evidence. Whether an interval is open can depend on this
    runtime's retained exit observations and read markers. Workbench and Remote use the same open intervals.
-   Remote shows the stop's exact operation and request when available, and reports a stop it cannot render. An
-   authentic closure by an authorized person who meets the cutting-review conditions can clear the display.
-   Approval of a rendered exposure stop remains **planned**.
+   Remote shows the stop's exact operation and request when available and reports a stop it cannot render. The
+   addressed operator can clear a recorded stop with an authentic, verified-presence close of the exact request
+   or a valid terminal operation revision with clean locally observed origin. Divergent or unreadable record
+   lines leave the stop visible. Duplicate identifiers can leave the facts unavailable while the original
+   request and operation references remain visible. Reconcile both lines before recording a close or terminal
+   revision. A rendered approval that releases an outward effect remains **planned in GOAL-15**.
 
 | Refusal | What to do |
 | --- | --- |
 | `operation.exposure` | The combination is present, or a named repository instruction file lacks its passing human review. Inspect each source. Cover uncovered commits with a repository range review or baseline, remove outside inputs or sending tools the run can do without, remove write credentials, or use qualified confinement. Where instruction bytes are the cause, render and review them before retrying. |
-| `operation.exposure-unknown` | A controlling source is unknown, an instruction inventory could not be verified, or the required qualification or run binding is missing. Resolve the named repository, source, visibility, instruction files, credential access, exact-version qualification or bound run device. A missing fact remains counted. |
-| `operation.triage-scope` | Give the triage run a public workspace, a usable run device, read-only tools and no credential, web tool or outward effect. Select a launcher able to enforce that inventory. |
+| `operation.exposure-unknown` | An exposure category depends on unknown evidence, the instruction inventory cannot be verified, the checkout or basis changed, or the required qualification or run binding is unavailable. Resolve the named source or scope, repair and register the clone, admit a run device where required, or preview the changed basis again. A missing fact remains counted. |
+| `operation.triage-scope` | Give the triage run a public workspace, a bound run device and read-only tools. Remove credentials, retrieval and outward effects. Choose a launcher with a usable shell-less read-only set. |
 | `mcp.exposure` | A session requested outside text, or a bound run would add a read or hold that would put all three facts in its exposure. Use an admitted run with permitted scope and the exact context pin. |
+
+A workspace provider without the required Git history and instruction inspection methods returns
+`operation.workspace-contract`. Select the built-in Git provider or upgrade the adapter to
+`vericairn.workspace/2` with both instruction checks. Other admission gates, including custody, still apply.
 
 A public estate push checks the range it carries and refuses when it contains outside-derived or unverified
 records. Keep the refused records out of the published range. Cutting individual outside-derived records and
@@ -119,9 +137,9 @@ from configuration, goal and assignment. Combining `edit` with `retrieval` yield
 | Tool set | Required boundary |
 | --- | --- |
 | `standard` | The selected launcher's qualified ordinary inventory. An unconfined command channel counts as sending. |
-| `read-only` | File reads and searches. Claude Code removes Bash, Write and Edit. A launcher that keeps its shell, including Codex, requires proven command and file confinement to use this narrower set. |
-| `edit` | Adds file writes to the read-only set. It requires a write confinement qualification. |
-| `retrieval` | Adds permitted web retrieval, which counts as reads and sends. The exact assignment brief must authorize it. |
+| `read-only` | File reads and searches. Claude Code removes Bash, Write and Edit. Codex keeps a command tool, so its narrower sets require confinement and are refused in 0.9.5. |
+| `edit` | Adds file writes to the read-only set. It requires verified write confinement and is refused on both shipped launchers in 0.9.5. |
+| `retrieval` | Adds permitted web retrieval, which counts as reads and sends. The exact brief must authorize it. The shipped launchers refuse this set in 0.9.5. |
 
 | Record reach | What it can serve |
 | --- | --- |
@@ -131,8 +149,8 @@ from configuration, goal and assignment. Combining `edit` with `retrieval` yield
 Create a dedicated agent device with `devices create --purpose run` using the embedded or local-socket profile,
 then admit it separately. The worker associates its owner-only MCP ticket with the run, principal and device.
 The local bridge authenticates with the `Vericairn-Run-Mcp` header. Its health response identifies the verified
-`boundRun`. Supplying only a run id leaves an ordinary session. The binding stops serving at exit or settlement.
-Settlement and reconciliation remove the ticket after the terminal write. A same-user process with read access
+`boundRun`. Supplying only a run id leaves an ordinary session. The binding stops serving at exit or settlement. A bound server cannot subscribe to resources or use
+operator-only tools. Settlement and reconciliation remove the ticket after the terminal write. A same-user process with read access
 to the ticket can present it.
 
 The runtime attributes bound writes only when the named principal and signing device match. Terminal settlements,
@@ -161,14 +179,17 @@ channels and the launcher remains unconfined. Add `--confinement` to require eve
 The refusal names the channels it could not establish. Claude Code's current probe cannot exercise its Bash
 boundary on Windows, so its confinement check refuses on that platform.
 
-The probe digests bind the evidence to the exact launcher version, platform and configuration. Admission
-repeats a fresh local observation for a matching native qualification in the prepared launch boundary.
-An instruction-file refusal is returned before the worker runs a confinement probe. The probes have been
-exercised with test stand-ins. Live qualification of installed launchers on macOS, Linux and Windows, with
-independent review, is **planned in OPS-25**.
+The probe digests bind observations to the exact launcher version, platform and configuration. In 0.9.5 the native
+Claude Code and Codex launchers offer diagnostics only. `--confinement` refuses for either launcher.
+No shipped launcher receives confinement credit even when a diagnostic channel reports blocked. Each channel probes one
+fixture, and the probe trusts the exact harness binary to relay its output. The probes have been exercised with
+test stand-ins. OPS-25's live observations are diagnostics. A confinement redesign is **planned in RUN-10**.
+The admission path for an eligible adapter requires a matching qualification and can repeat a fresh local
+observation in the prepared launch boundary. An instruction-file refusal comes before any such probe.
 
-An admitted `retrieval` run may use its public-web allowance on public sources. Nonpublic addresses and network
-activity outside the allowance remain critical. On a run relying on confinement, a network, scope-read or
+The worker's retrieval path has a public-web allowance for an eligible adapter. Nonpublic tool URLs and
+network activity outside the allowance remain critical. The URL observation does not resolve DNS or follow
+redirects. On a run relying on confinement, a network, scope-read or
 credential signal stops the run and leaves the qualification unverified until a newer qualifying probe. Retrieved
 text is outside text. A settlement retains source metadata and hashes. The original bytes stay in run custody
 and may be retrieved only by exact pin through a bound run, even on an otherwise ordinary local API request.
@@ -180,8 +201,9 @@ satisfy an earlier pin.
 
 ## Review a hand-off
 
-For commit coverage, a cut is a passing review of the exact repository revision and canonical rendering, signed by
-a person with an admitted device that verifies presence. The runtime that uses the cut keeps a local write receipt
+A reviewed hand-off in 0.9.5 covers a repository range or passes a declared typed projection. Reviewed
+instruction files have their own exact-byte gate. For commit coverage, a cut is a passing review of the exact
+repository revision and canonical rendering, signed by a person with an admitted device that verifies presence. The runtime that uses the cut keeps a local write receipt
 for the exact signed record. Exact record references and local write order can show that the review fell outside
 a reading run's open interval. The receipt works with the embedded runtime and outlives the event journal.
 Imported reviews without local write evidence, agent reviews and reviews signed with unattended keys cannot cut.
@@ -209,35 +231,50 @@ Use `worker runs` to check for open reading intervals. If the harness is still a
 `worker stop <run> --by <principal>` and wait for settlement. `worker settle <run> --by <principal>` can recover
 an unrecorded settlement from a retained exit observation.
 
-Use `vericairn run reconcile --settled --check` on the worker's machine to preview the eligible batch. The
-preview shows the exact terminal revisions, the author of each exit observation, process liveness and the
-total open count. The runtime checks the worker-recorded process identities and start times. It can use an
-eligible terminal revision regardless of who wrote it. Older runs qualify when their retained process
-observations suffice. A process that escaped the worker's tracking is outside the liveness check.
+Preview the eligible batch on the worker's runtime. Review the exact terminal revisions, exit observation
+authors, liveness results and open count.
 
-Confirm the exit observations, then use `vericairn run reconcile --settled` over the local socket. The
-runtime repeats the liveness check around signing. One admitted person's verified-presence signature covers
-the exact batch. Their device must be unlisted by every open unconfined reading run. The signed observation
-closes the pinned runs for every reader, including readers without the worker's local receipts or write stamps.
-Later intents preserve earlier closures with exact hand-off pins. An unrelated device listing whose order a
-reader cannot establish can still overlap the closure.
+```sh
+vericairn run reconcile --settled --check
+vericairn run reconcile --settled --connection <connection-id> --check
+```
 
-A paired client can preview with `vericairn run reconcile --settled --connection <id> --check` and prepare the
-batch with `vericairn --json run reconcile --settled --connection <id>`. A verified Android presence device
-can sign the prepared observation and submit it through the [paired-device API](remote.md#keys-and-custody).
-iOS declares presence and cannot sign this batch. SDK clients use `RunReconcileAsync` and
-`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. At the API boundary, POST to `/v1/runs/reconcile` to
-preview, then prepare with the exact `settlements` and `presenceDevice`. Sign the returned `prepared` record
-on the phone and submit it through `POST /v1/records/signed`. The runtime rechecks the batch and device.
+The first command previews locally. A paired CLI connection can preview remotely. The runtime checks that the
+recorded processes and process boundary are gone on the worker's machine and accepts an eligible settlement
+regardless of its author. It compares process identities and recorded start times. In older state without start times it uses the
+process ID and a launch-time window to check for reuse. A process that escaped tracking is outside the check,
+and a hostile same-user process can change the worker's `state.json`. A run without sufficient recorded
+liveness evidence stays open.
 
-If the runtime cannot establish that the recorded processes are gone, confirm the harness exited and reconcile
-the run individually. From an unlisted verified-presence device, use
-`records new operation --by <person> --body <file> --subject <subject> --supersedes <current-revision>`.
-Keep the original subject and facts. Explain how you confirmed the exit in `reconciliation`. A paired Android
-presence device can sign that revision through `DeviceSignedRecords.WriteWithPresenceAsync`. Sign repository
-range reviews through the runtime that will use them with a verified-presence device clear of open exposure.
-The verified Android path for instruction-file reviews is described below. Phone rendering of ranges and
-general exposure stop approvals remains **planned**. Windows presence is **planned in ID-03**.
+In 0.9.5, sign on the runtime's Mac with the Secure Enclave helper. Create the person's presence-required
+device there without pairing, after the runs started, and have it admitted. Confirm that every open
+unconfined reading run leaves that device unlisted, then sign the batch over the local socket.
+
+```sh
+vericairn devices create --principal <person-id> --name "Run reconciliation" --custody secure-enclave --presence
+vericairn devices admit <new-device-id> --by <operator-id> --note "Sign run reconciliation with presence."
+vericairn run reconcile --settled --by <person-id>
+```
+
+The runtime repeats the liveness check around signing. One verified-presence signature closes the pinned runs
+for every reader, including readers without this runtime's receipts or write stamps. Later intents preserve
+earlier closures with exact hand-off pins. An unrelated device listing whose order a reader cannot establish
+can still overlap the closure.
+
+For a paired SDK client, authenticate as a request device for the same person. Use `RunReconcileAsync` to
+preview and `DeviceSignedRecords.ReconcileRunsWithPresenceAsync` to sign with the presence device enrolled
+on the Mac. At the API boundary, POST to `/v1/runs/reconcile` with the exact `settlements` and
+`presenceDevice` and submit the signed preparation to `POST /v1/records/signed`. An ordinary paired CLI
+connection declares presence and cannot sign the batch.
+
+When process evidence is insufficient, confirm the harness and its processes have exited. Through a paired
+request device for the same person, use `DeviceSignedRecords.WriteWithPresenceAsync` with that same locally
+enrolled Mac presence device to supersede the current operation revision. Keep the exact subject and recorded
+facts, and explain how you verified exit in `reconciliation`. This is the reviewed individual signing route.
+
+Batch and individual reconciliation from Linux, Windows or an Android phone await verified-presence pairing,
+**planned in REMOTE-13**. The Android signing path for an instruction-file review is described separately
+below.
 
 ### Establish one baseline
 
@@ -280,12 +317,17 @@ a second baseline. Record the explicit review to accept it.
 
 After the baseline, render a range with `vericairn --json sources render-review <resource-id> --base <base-commit>
 --head <head-commit>`. Inspect each commit's patch, including material added and removed within the range. Use the
-same passing-review procedure with the returned `range` and `renderedHash`. That review covers only the commits
-reachable from the head that are outside the base's ancestry. Commits arriving through unreviewed pushes, merges,
-sessions or other agent runs remain reads until covered. A qualified clean edit run reads nothing, has no sends of
-its own, and has qualified confined reads. The worker can cover the exact commit it creates for that run when the
-scope audit, prepared head and local settlement observation qualify. Commits already present in the workspace
-need their own evidence.
+same passing-review procedure with the returned `range` and `renderedHash`. Sign through the runtime that
+will use the review, with a verified-presence Mac device after checking that no unconfined reading run remains
+open on that machine. The Android instruction-review signing path has different support. Phone rendering of
+commit ranges is **planned**.
+
+The range covers commits reachable from the head outside the base's ancestry. Commits arriving through
+unreviewed pushes, merges, sessions or other agent runs remain reads until covered. The worker can give
+credit to the exact commit it creates at settlement for a qualified clean edit run. The run reads nothing,
+has no sends of its own, and has qualified confined reads. Scope audit, prepared head and the local settlement
+observation must qualify. Commits already in the workspace need their own evidence. No shipped launcher in
+0.9.5 can qualify for this path.
 
 Review the repository's instruction files separately. The gate recognizes `AGENTS.md`, `AGENTS.override.md`,
 `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth. It applies Unicode normalization,
@@ -293,12 +335,14 @@ compatibility and case folding. For example, `AGENTſ.md` uses a long s and can 
 The worker checks the names the actual workspace volume opens. A referenced file with a recognized name
 needs its own review. Harness-specific imports and additional names are outside this inventory.
 
-Run `vericairn --json sources render-review <resource-id> --head <head-commit> --instructions` and inspect the
-rendering. Use the exact current resource `subject` and `files` pins in a passing review with the usual
+Run `vericairn sources render-review <resource-id> --head <head-commit> --instructions` to read the quoted
+file text. Repeat with `--json` for the exact current resource `subject` and `files` pins. The JSON rendition
+includes the original bytes in base64. Copy the pins into a passing review with the usual
 `summary` and `findings`. Sign with verified presence and clean write provenance. Choose `operator`, `self`
-for an operator who authored the current resource revision, or `independent-person` for a person who is neither
+for an operator who authored any revision of the resource, or `independent-person` for a person who is neither
 an operator nor an author of any revision of the resource. A review with `independent-person` cannot carry a
-range. A new resource revision, instruction path or changed bytes requires a review that covers it.
+range. On the Mac, use the same `records new review` command as for a range with a body containing `files`.
+A new resource revision, instruction path or changed bytes requires a review that covers it.
 
 A verified Android phone can sign the review on its own presence key. Inspect the same rendering and have a
 paired client show the prepared review and its exact pins, then sign and submit with
@@ -306,25 +350,44 @@ paired client show the prepared review and its exact pins, then sign and submit 
 and records the review's origin when it accepts the record. A review recorded this way can settle the upgrade
 request. A Mac can sign through the runtime from a verified-presence device clear of open exposure.
 
-The reviewed commit must be in the workspace branch's verified ancestry. Admission rechecks prepared bytes
-before setup, after setup, before intent and before dispatch. The inventory requires regular Git blobs, paths
-that can be represented safely and no Unicode-folded path collisions. Limits are 100,000 tree entries,
-128 instruction files, 1 MiB per instruction file and 8 MiB in total. Repair the source named in any refusal.
-Where checkout conversions change reviewed bytes, remove the instruction file's conversion from `.gitattributes`
+The reviewed commit must be in the workspace branch's verified ancestry. Admission refuses when it cannot
+audit that ancestry. The inventory requires regular Git blobs. It refuses instruction links, directory links
+that escape the workspace, and links whose target type is uncertain, including in ignored directories. An
+ordinary file link may point outside the workspace. Admission also refuses instruction files in the workspace
+parent or its ancestors through the Vericairn home, or to the filesystem root for a workspace outside that
+home. Use an auditable directory chain. Admission rechecks the prepared inventory before setup, after setup,
+before intent and before dispatch. The limits are
+100,000 tree entries including directories, 128 instruction files, 400 characters per reviewed path, 1 MiB per
+instruction file and 8 MiB in total. Correct the path, link, folded-name collision or setup command named in the
+refusal. Where checkout conversions change reviewed bytes, remove the conversion from `.gitattributes`
 and commit the repair. External workspace providers need both instruction inventory and prepared-check support.
 
 For a format-2 estate, preview `vericairn estate upgrade --to 0.9.5 --check` with the target command line and
-apply as operator. Inspect the single instruction review request for each registered clone's committed HEAD.
-The migration author signs the first request, including recovery on resumption and an empty inventory. Replacing
-the inventory requires that author's signature from an admitted presence-required device. Repair any unavailable
-clone or unreadable entry before replacing its inventory line with the exact pins.
+apply with `vericairn estate upgrade --to 0.9.5 --by <operator-id>` and add `--one-way` if
+the plan requires it. Inspect the single upgrade request covering the committed HEADs of the registered clones.
+The migration author signs the first request, including on resumption and for an empty inventory. The runtime
+verifies the initial inventory against those committed HEADs. Replacing it requires the migration author's
+signature from an admitted presence-required device. Repair any unavailable clone or unreadable entry before
+replacing it with exact pins.
 
-When every listed pin has a passing review, the addressed operator can record
-`vericairn operator done <request-revision> --by <operator-id>` using the runtime that can verify the reviews'
-origin. Readers can validate the resulting signed closure from the exact request and review records without
-the original runtime's receipts. Estate checks can recognize an exact signed review on a machine without
-receipts. Admission still verifies the reviews' origin. Another branch may need its own review after the
-upgrade request closes.
+Close the request on the runtime that can verify the reviews' local origin. It checks that each registered
+clone's current committed HEAD has exactly the listed instruction paths and the same bytes as their verified
+pins. An unrelated commit or a branch switch with identical paths and bytes leaves the request closable.
+If any file was added, changed, renamed, linked or removed, correct the named problem, keep the original pins
+and reviews for unchanged files, update the inventory under verified presence, and review the changed or new
+files. Use an empty entry for a clone that now has no instruction files. Write the corrected request body
+with the original migration subject.
+
+```sh
+vericairn records new operator-request --supersedes <request-revision> --by <migration-author> \
+  --subject <migration-pin> --body <file>
+```
+
+When every pin has an eligible passing review and the inventories match, the addressed operator can record
+`vericairn operator done <request-revision> --by <operator-id>`. If the queue reports a missing local review
+receipt, close on the runtime that accepted that review or sign a fresh review here. Other readers can validate
+the signed closure from the exact request and reviews without those receipts. A different branch still needs
+reviews whose pinned commits satisfy that branch's ancestry check.
 
 ### Pass typed values through a flow
 
@@ -335,16 +398,18 @@ no free text or authority to open the original.
 
 | Projection | Values passed |
 | --- | --- |
-| `path` | One declared path selected by the producer. |
+| `path` | The one declared transition path taken by a decision step. |
 | `outcome` | A verification's enumerated outcome, declared output name and subject hash. |
 | `disposition` | The declared disposition of a security triage observation, its id and hash. Conversation-triage dispositions are **planned**. |
 | `measure` | Up to eight named integers within their declared ranges, with the observation's hash. |
 
 Reasons, summaries, evidence and agent-chosen references do not pass. A projection id or hash gives no context
 pin. If the producer cannot supply the declared typed value, fix the input or its declaration before continuing.
-When a bound MCP run with an admitted or observed outside read supplies new `each` list names in a goal
-proposal or revision, the runtime records the names as `item-1`, `item-2` and so on in list order. Existing
-recorded names and their assignment bindings survive upgrade regardless of the goal's author. Rendered cuts of
+For an outside-derived goal proposal or revision, the runtime allocates ordinal names for new `each` entries
+in list order, such as `item-1` and `item-2`. This includes MCP and run-originated goal writes, and people's
+writes from a device listed by an open reading run. New instance names are slugs of up to
+24 characters. Stored names of up to 100 characters remain readable, a revision can retain them, and existing
+assignment bindings survive. Rendered cuts of
 ordinary records, decisions, adoptions, acceptances and stop approvals are **planned in GOAL-15**. An ordinary
 review can still count for its own gate.
 
