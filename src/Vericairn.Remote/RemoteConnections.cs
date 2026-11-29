@@ -184,7 +184,7 @@ public sealed partial class LocalNetworkConnections : IRemoteConnections
         if (presenceKeys is not null && DeviceKeyStores.PresenceKinds.IndexOf(presenceKeys.Kind) < 0)
             throw new ArgumentException($"{presenceKeys.Kind} custody cannot enforce its owner's presence, so it cannot hold presence keys.", nameof(presenceKeys));
         this.presenceKeys = presenceKeys;
-        store = new RuntimeConnections(home, keys);
+        store = new RuntimeConnections(home, keys) { UseRuntimeTime = true };
         observations = Path.Combine(home, "remote-observations");
     }
 

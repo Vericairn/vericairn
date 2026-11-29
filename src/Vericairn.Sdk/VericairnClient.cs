@@ -98,19 +98,25 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
         asyncHttp = AsyncTransport(chain, http.BaseAddress);
     }
 
-    private VericairnClient(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout, TimeProvider clock, RelayRoute? route = null, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect = null, PairedConnectionTransport? preferred = null)
+    private VericairnClient(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout, TimeProvider clock,
+        RelayRoute? route = null, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect = null,
+        PairedConnectionTransport? preferred = null, bool useRuntimeTime = false)
     {
         transport = route is null ? "local-network" : "relay";
         Endpoint = new DaemonEndpoint(transport, connection.Address, 0, string.Empty, string.Empty, ApiVersion.Current);
         OperationTimeout = _ => timeout;
         OperationClock = clock;
-        credential = new LocalNetworkCredential(signer, Base64Url.DecodeFromChars(connection.DevicePublicKey));
+        var runtimeClock = useRuntimeTime ? new PairedRuntimeClock(clock) : null;
+        byte[] publicKey = Base64Url.DecodeFromChars(connection.DevicePublicKey);
+        // A newly issued client credential must reach the clock proof even when the phone is fast.
+        credential = useRuntimeTime ? new LocalNetworkCredential(signer, publicKey, clock, TimeSpan.FromMinutes(10)) : new LocalNetworkCredential(signer, publicKey);
         LocalNetworkCredential own = credential;
         async ValueTask<Stream> Connect(bool classifyRefusal, CancellationToken cancellationToken)
         {
             async ValueTask<Stream> Dial(RelayRoute? candidate, CancellationToken token)
             {
-                Stream stream = await LocalNetworkTransport.ConnectAsync(connection, signer, own, token, classifyRefusal, route: candidate, relayConnect: relayConnect).ConfigureAwait(false);
+                Stream stream = await LocalNetworkTransport.ConnectAsync(connection, signer, own, token, classifyRefusal,
+                    route: candidate, relayConnect: relayConnect, clock: runtimeClock).ConfigureAwait(false);
                 string path = candidate is null ? ConnectionPaths.Direct : ConnectionPaths.Relayed;
                 return TrackConnectionPath(stream, path);
             }
@@ -124,32 +130,34 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
             catch
             {
                 if (!cancellationToken.IsCancellationRequested)
+                {
                     ObserveConnectionPath(preferred?.Path ?? (route is null ? ConnectionPaths.Direct : ConnectionPaths.Relayed));
+                }
                 throw;
             }
         }
 
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseProxy = false,
-            // The synchronous client's timeout and the async operation's deadline already cover connection setup.
-            ConnectTimeout = Timeout.InfiniteTimeSpan,
-            ConnectCallback = (_, cancellationToken) => Connect(false, cancellationToken),
-        };
-
-        // TLS and the identity proof happen in the connect callback, so the requests themselves go over that stream as plain HTTP,
-        // each signed for this estate and the runtime identity the device paired with.
-        http = new HttpClient(new SigningHandler(signer, handler, connection), disposeHandler: true) { BaseAddress = new Uri($"http://{connection.Address}/"), Timeout = timeout ?? ClientOperation.EffectDeadline };
-        var asyncHandler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseProxy = false,
-            ConnectTimeout = timeout ?? TimeSpan.FromSeconds(30),
-            ConnectCallback = (_, cancellationToken) => Connect(true, cancellationToken),
-        };
-        asyncHttp = new HttpClient(new SigningHandler(signer, asyncHandler, connection), disposeHandler: true)
+        TimeSpan asyncConnectTimeout = timeout ?? TimeSpan.FromSeconds(30);
+        http = new HttpClient(SignedTransport(false, Timeout.InfiniteTimeSpan), disposeHandler: true)
+            { BaseAddress = new Uri($"http://{connection.Address}/"), Timeout = timeout ?? ClientOperation.EffectDeadline };
+        asyncHttp = new HttpClient(SignedTransport(true, asyncConnectTimeout), disposeHandler: true)
             { BaseAddress = http.BaseAddress, Timeout = Timeout.InfiniteTimeSpan };
+
+        HttpMessageHandler SignedTransport(bool classifyRefusal, TimeSpan connectTimeout)
+        {
+            if (runtimeClock is not null)
+                return new CalibratedConnectionHandler(token => Connect(classifyRefusal, token), runtimeClock, connectTimeout, clock,
+                    (request, body, at) => SignRequest(signer, connection, request, body, at));
+
+            // TLS and the pinned identity proof run before HTTP can dispatch any signed application request.
+            return new SigningHandler(signer, new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                ConnectTimeout = connectTimeout,
+                ConnectCallback = (_, token) => Connect(classifyRefusal, token),
+            }, connection);
+        }
     }
 
     /// <summary>The endpoint this client talks to.</summary>
@@ -175,7 +183,7 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     public static VericairnClient LocalNetwork(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout = null) =>
         LocalNetwork(connection, signer, timeout, TimeProvider.System);
 
-    internal static VericairnClient LocalNetwork(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout, TimeProvider clock)
+    internal static VericairnClient LocalNetwork(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout, TimeProvider clock, bool useRuntimeTime = false)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(signer);
@@ -184,12 +192,12 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
             throw new ArgumentException($"'{connection.Address}' is not an address and port.", nameof(connection));
         }
 
-        return new VericairnClient(connection, signer, timeout, clock);
+        return new VericairnClient(connection, signer, timeout, clock, useRuntimeTime: useRuntimeTime);
     }
 
     internal static VericairnClient Paired(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout, TimeProvider clock,
-        PairedConnectionTransport preferred, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect) =>
-        new(connection, signer, timeout, clock, relayConnect: relayConnect, preferred: preferred);
+        PairedConnectionTransport preferred, Func<Uri, CancellationToken, Task<WebSocket>>? relayConnect, bool useRuntimeTime) =>
+        new(connection, signer, timeout, clock, relayConnect: relayConnect, preferred: preferred, useRuntimeTime: useRuntimeTime);
 
     /// <summary>Connects through the paired runtime's relay using the same pinned identity and signed operations.</summary>
     public static VericairnClient ViaRelay(RuntimeConnection connection, IRequestSigner signer, TimeSpan? timeout = null) =>
@@ -746,34 +754,31 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     /// Adds the device, time and signature headers to every request: version 1 on loopback, and version 2, bound to the estate and the
     /// pinned runtime identity, over the local network, except for the identity proof's request.
     /// </summary>
-    private sealed class SigningHandler : DelegatingHandler
+    private sealed class SigningHandler(IRequestSigner signer, HttpMessageHandler inner, RuntimeConnection? connection = null)
+        : DelegatingHandler(inner)
     {
-        private readonly IRequestSigner signer;
-        private readonly RuntimeConnection? connection;
-
-        public SigningHandler(IRequestSigner signer, HttpMessageHandler inner, RuntimeConnection? connection = null)
-            : base(inner)
-        {
-            this.signer = signer;
-            this.connection = connection;
-        }
-
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             byte[] body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            string signedAt = RequestSigning.FormatTime(DateTimeOffset.UtcNow);
-            string target = request.RequestUri!.PathAndQuery;
-
-            // The identity proof's request is signed as on loopback: it asks which identity answers, before anything has proven it.
-            byte[] digest = connection is null || request.RequestUri.AbsolutePath == RuntimeIdentityScheme.Path
-                ? RequestSigning.Digest(request.Method.Method, target, signedAt, body)
-                : RequestSigning.LocalNetworkDigest(connection.Estate, connection.Identity, request.Method.Method, target, signedAt, body);
-            request.Headers.TryAddWithoutValidation(RequestSigning.DeviceHeader, signer.DeviceId);
-            request.Headers.TryAddWithoutValidation(RequestSigning.SignedAtHeader, signedAt);
-            request.Headers.TryAddWithoutValidation(RequestSigning.SignatureHeader, Base64Url.EncodeToString(signer.Sign(digest)));
+            SignRequest(signer, connection, request, body, DateTimeOffset.UtcNow);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private static void SignRequest(IRequestSigner signer, RuntimeConnection? connection, HttpRequestMessage request, byte[] body, DateTimeOffset at)
+    {
+        string signedAt = RequestSigning.FormatTime(at);
+        string target = request.RequestUri!.PathAndQuery;
+
+        // The identity proof's request is signed as on loopback: it asks which identity answers, before anything has proven it.
+        byte[] digest = connection is null || request.RequestUri.AbsolutePath == RuntimeIdentityScheme.Path
+            ? RequestSigning.Digest(request.Method.Method, target, signedAt, body)
+            : RequestSigning.LocalNetworkDigest(connection.Estate, connection.Identity, request.Method.Method, target, signedAt, body);
+        request.Headers.TryAddWithoutValidation(RequestSigning.DeviceHeader, signer.DeviceId);
+        request.Headers.TryAddWithoutValidation(RequestSigning.SignedAtHeader, signedAt);
+        request.Headers.TryAddWithoutValidation(RequestSigning.SignatureHeader, Base64Url.EncodeToString(signer.Sign(digest)));
+    }
+
     /// <summary>Read retained release-admission evidence or its resolution problem; null means an unknown or unsupported hash. Grants no submission authority.</summary>
     public ReleaseBasisResponse? ReleaseBasis(string hash) => Get<ReleaseBasisResponse>("/v1/release-bases/" + Uri.EscapeDataString(hash), allowNotFound: true);
 }

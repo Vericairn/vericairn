@@ -111,6 +111,10 @@ public sealed partial class EstateService
         if (InterventionRefusal(model, plan.Draft) is { } intervention)
             return WriteOutcome.Fail(intervention);
 
+        // The signature fixes the record's time. A runtime clock correction can make that time future-dated while the device signs.
+        if (plan.Draft.At is { } at && at.ToUnixTimeSeconds() > PreparedClock.GetUtcNow().ToUnixTimeSeconds())
+            return Refuse("The runtime's clock moved behind the prepared record's time. Prepare the record again with the runtime's current time.");
+
         // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
         WriteOutcome written = WriteLocked(plan.Draft, model, [new PresignedSigner(signer.Identity, plan.Hash, request.Signature)]);
         if (!written.Ok || ReadStopRecord(plan.Draft) is not { } stop) return written;

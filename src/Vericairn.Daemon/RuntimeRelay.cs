@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -28,12 +30,16 @@ internal sealed class RuntimeRelay : IDisposable
     private Channel<RelayMessage>? control;
     private WebSocket? registered;
     private long revocations;
+    private long? lastGatewayAddressWarning;
     private readonly string publicKey;
-    private const int StreamLimit = DaemonHost.ConcurrentConnections / 2;
+    private readonly int? gatewayAcmePort;
+    private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
+    private const int GatewayStreamLimit = McpPublicConnections.TotalLimit;
     private const int TicketIssueLimit = 3;
     private const int TicketIssueWindowSeconds = 60 * 60;
 
-    internal RuntimeRelay(string directory, Uri url, EstateService service, TimeProvider clock, Action<string> log, Func<Uri, CancellationToken, Task<WebSocket>>? connect)
+    internal RuntimeRelay(string directory, Uri url, EstateService service, TimeProvider clock, Action<string> log, Func<Uri, CancellationToken, Task<WebSocket>>? connect,
+        string? gatewayDomain = null, int? gatewayAcmePort = null)
     {
         path = Path.Combine(directory, "relay-registration.json");
         this.url = url;
@@ -41,6 +47,7 @@ internal sealed class RuntimeRelay : IDisposable
         this.clock = clock;
         this.log = log;
         this.connect = connect ?? ConnectAsync;
+        this.gatewayAcmePort = gatewayAcmePort;
         key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         try
         {
@@ -91,6 +98,7 @@ internal sealed class RuntimeRelay : IDisposable
                 }
             }
 
+            GatewayName = gatewayDomain is null ? null : RelayProtocol.GatewayName(publicKey, gatewayDomain);
             service.DeviceAdmissionRevoked += RevokeAfterWrite;
         }
         catch
@@ -101,6 +109,10 @@ internal sealed class RuntimeRelay : IDisposable
     }
 
     internal RelayListener Listener { get; } = new();
+    internal RelayListener? GatewayListener { get; private set; }
+    internal string? GatewayName { get; }
+
+    internal void EnableGatewayMcp() => GatewayListener = new RelayListener("relay-mcp-gateway");
 
     internal RelayRoute? Issue(string device)
     {
@@ -208,7 +220,7 @@ internal sealed class RuntimeRelay : IDisposable
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         setup.CancelAfter(TimeSpan.FromSeconds(10));
         using WebSocket socket = await connect(url, setup.Token).ConfigureAwait(false);
-        await RelayProtocol.SendAsync(socket, new("register", state.Address, publicKey), setup.Token).ConfigureAwait(false);
+        await RelayProtocol.SendAsync(socket, new("register", state.Address, publicKey, ServerName: GatewayName), setup.Token).ConfigureAwait(false);
         if (await RelayProtocol.ReceiveAsync(socket, setup.Token).ConfigureAwait(false) is not { Kind: "challenge", Nonce: string nonce } || !RelayProtocol.IsId(nonce))
         {
             throw new IOException("The relay did not issue a registration challenge.");
@@ -218,7 +230,8 @@ internal sealed class RuntimeRelay : IDisposable
         RelayMessage[] revoked;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Channel<RelayMessage> messages = Channel.CreateBounded<RelayMessage>(128);
-        var active = new HashSet<Task>();
+        var pairedStreams = new HashSet<Task>();
+        var gatewayStreams = new HashSet<Task>();
         Task sending = Task.CompletedTask;
         Task working = Task.CompletedTask;
         try
@@ -237,7 +250,8 @@ internal sealed class RuntimeRelay : IDisposable
                 await RelayProtocol.SendAsync(socket, message, setup.Token).ConfigureAwait(false);
             }
             await RelayProtocol.SendAsync(socket, new("ready"), setup.Token).ConfigureAwait(false);
-            if (await RelayProtocol.ReceiveAsync(socket, setup.Token).ConfigureAwait(false) is not { Kind: "registered" })
+            if (await RelayProtocol.ReceiveAsync(socket, setup.Token).ConfigureAwait(false) is not { Kind: "registered" } registration
+                || registration.ServerName != GatewayName)
             {
                 throw new IOException("The relay refused registration.");
             }
@@ -259,15 +273,41 @@ internal sealed class RuntimeRelay : IDisposable
                     break;
                 }
 
-                if (await read.ConfigureAwait(false) is not { Kind: "stream", Nonce: string join, Ticket: RelayTicket ticket } || !RelayProtocol.IsId(join))
+                if (await read.ConfigureAwait(false) is not { Nonce: string join } message || !RelayProtocol.IsId(join))
                 {
                     break;
                 }
 
-                active.RemoveWhere(task => task.IsCompleted);
-                if (active.Count < StreamLimit)
+                if (message is { Kind: "stream", Ticket: { } ticket })
                 {
-                    active.Add(OpenAsync(join, ticket, stop.Token));
+                    pairedStreams.RemoveWhere(task => task.IsCompleted);
+                    if (pairedStreams.Count < PairedStreamLimit)
+                    {
+                        pairedStreams.Add(OpenAsync(join, ticket, stop.Token));
+                    }
+                }
+                else if (message.Kind == "gateway-stream" && GatewayName is { } name && message.ServerName == name)
+                {
+                    if (!IPAddress.TryParse(message.SourceAddress, out IPAddress? sourceAddress))
+                    {
+                        long now = clock.GetTimestamp();
+                        if (lastGatewayAddressWarning is not long previous || clock.GetElapsedTime(previous, now) >= TimeSpan.FromMinutes(1))
+                        {
+                            lastGatewayAddressWarning = now;
+                            log("public MCP gateway stream dropped because the relay supplied no valid source address");
+                        }
+                        continue;
+                    }
+
+                    gatewayStreams.RemoveWhere(task => task.IsCompleted);
+                    if (gatewayStreams.Count < GatewayStreamLimit && (GatewayListener is not null || gatewayAcmePort is not null))
+                    {
+                        gatewayStreams.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
+                    }
+                }
+                else
+                {
+                    break;
                 }
             }
         }
@@ -282,7 +322,7 @@ internal sealed class RuntimeRelay : IDisposable
             await stop.CancelAsync().ConfigureAwait(false);
             try
             {
-                await Task.WhenAll(active.Append(sending).Append(working)).ConfigureAwait(false);
+                await Task.WhenAll(pairedStreams.Concat(gatewayStreams).Append(sending).Append(working)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
@@ -406,6 +446,49 @@ internal sealed class RuntimeRelay : IDisposable
             {
                 streams.Remove(stop);
             }
+        }
+    }
+
+    private async Task OpenGatewayAsync(string name, string nonce, IPAddress sourceAddress, CancellationToken cancellationToken)
+    {
+        using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        setup.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            string signature;
+            lock (gate)
+            {
+                signature = RelayProtocol.ProveGatewayStream(key, name, nonce);
+            }
+
+            using var acme = gatewayAcmePort is null ? null : new TcpClient(AddressFamily.InterNetwork);
+            if (acme is not null)
+            {
+                await acme.ConnectAsync(IPAddress.Loopback, gatewayAcmePort!.Value, setup.Token).ConfigureAwait(false);
+            }
+
+            using WebSocket socket = await connect(url, setup.Token).ConfigureAwait(false);
+            await RelayProtocol.SendAsync(socket, new("gateway-accept", state.Address, Nonce: nonce, Signature: signature), setup.Token)
+                .ConfigureAwait(false);
+            using var stream = new RelayStream(socket);
+            if (acme is null)
+            {
+                await GatewayListener!.ServeAsync(stream, null, cancellationToken, sourceAddress).ConfigureAwait(false);
+                return;
+            }
+
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            NetworkStream challenge = acme.GetStream();
+            Task toChallenge = stream.CopyToAsync(challenge, 16 * 1024, stop.Token);
+            Task toGateway = challenge.CopyToAsync(stream, 16 * 1024, stop.Token);
+            await Task.WhenAny(toChallenge, toGateway).ConfigureAwait(false);
+            await stop.CancelAsync().ConfigureAwait(false);
+            await Task.WhenAll(toChallenge, toGateway).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or SocketException or WebSocketException or OperationCanceledException
+            or ObjectDisposedException or CryptographicException)
+        {
+            // One public stream can fail without ending the registration or touching the paired listener.
         }
     }
 

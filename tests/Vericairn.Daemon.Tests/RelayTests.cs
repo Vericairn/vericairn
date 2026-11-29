@@ -3,6 +3,7 @@
 
 using System.Buffers.Text;
 using System.IO.Pipelines;
+using System.Net;
 using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Authentication;
@@ -353,6 +354,8 @@ public partial class RelayTests
         private long written;
         private long read;
 
+        internal bool Rewritten { get; private set; }
+
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => true;
@@ -369,7 +372,11 @@ public partial class RelayTests
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             int count = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (!sent && read <= offset && offset < read + count) buffer.Span[(int)(offset - read)] ^= 0x01;
+            if (!sent && read <= offset && offset < read + count)
+            {
+                buffer.Span[(int)(offset - read)] ^= 0x01;
+                Rewritten = true;
+            }
             read += count;
             return count;
         }
@@ -380,6 +387,7 @@ public partial class RelayTests
             {
                 byte[] copy = buffer.ToArray();
                 copy[offset - written] ^= 0x01;
+                Rewritten = true;
                 buffer = copy;
             }
 
@@ -578,32 +586,49 @@ public partial class RelayTests
         Assert.Equal(relayed.Connection.LastCurrent, unavailable.Connection.LastCurrent);
     }
 
-    private sealed class InProcessRelay(TimeProvider clock, RelayLimits? limits = null) : IAsyncDisposable
+    internal sealed class InProcessRelay(TimeProvider clock, RelayLimits? limits = null, string? gatewayDomain = null) : IAsyncDisposable
     {
-        private readonly RelayServer server = new(clock, limits);
         private readonly CancellationTokenSource stopped = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         private readonly List<Task> handlers = [];
 
-        internal int Unverified(string address) => server.Unverified(address);
+        internal RelayServer Server { get; } = new(clock, limits, gatewayDomain);
 
-        internal WebSocket Connect(string peer = "in-process")
+        internal int Unverified(string address) => Server.Unverified(address);
+
+        internal WebSocket Connect(string peer = "in-process") => Connect(peer, null);
+
+        private WebSocket Connect(string peer, Func<CancellationToken, Task>? afterRelayWrite) => WebSocket.CreateFromStream(
+            Start(transport => RunAsync(transport, peer), afterRelayWrite).Client, false, null, Timeout.InfiniteTimeSpan);
+
+        internal (Stream Client, Task Forwarding) ConnectGateway(IPAddress? sourceAddress = null) =>
+            Start(transport => ForwardAsync(transport, sourceAddress ?? IPAddress.Loopback));
+
+        private (Stream Client, Task Handling) Start(Func<Stream, Task> run, Func<CancellationToken, Task>? afterRelayWrite = null)
         {
             var incoming = new Pipe();
             var outgoing = new Pipe();
             var client = new Wire(incoming.Reader.AsStream(), outgoing.Writer.AsStream());
-            var relay = new Wire(outgoing.Reader.AsStream(), incoming.Writer.AsStream());
+            var relay = new Wire(outgoing.Reader.AsStream(), incoming.Writer.AsStream(), afterRelayWrite);
             lock (handlers)
             {
-                handlers.Add(RunAsync(relay, peer));
+                Task handling = run(relay);
+                handlers.Add(handling);
+                return (client, handling);
             }
+        }
 
-            return WebSocket.CreateFromStream(client, false, null, Timeout.InfiniteTimeSpan);
+        private async Task ForwardAsync(Stream transport, IPAddress sourceAddress)
+        {
+            using (transport)
+            {
+                await Server.ForwardGatewayAsync(transport, sourceAddress, stopped.Token);
+            }
         }
 
         private async Task RunAsync(Stream transport, string peer)
         {
             using WebSocket socket = WebSocket.CreateFromStream(transport, true, null, Timeout.InfiniteTimeSpan);
-            await server.HandleAsync(socket, peer, stopped.Token);
+            await Server.HandleAsync(socket, peer, stopped.Token);
         }
 
         // Whether a registration of the address with the key is accepted: the relay answers "registered" or closes without a word.
@@ -628,15 +653,22 @@ public partial class RelayTests
             }
         }
 
-        internal async Task<WebSocket> RegisterAsync(string address, ECDsa key, string peer = "in-process")
+        internal async Task<WebSocket> RegisterAsync(string address, ECDsa key, string peer = "in-process", string? serverName = null,
+            Task? waitBeforeRequests = null)
         {
-            WebSocket control = Connect(peer);
-            await RelayProtocol.SendAsync(control, new("register", address, Base64Url.EncodeToString(key.ExportSubjectPublicKeyInfo())), TestStop);
+            bool ready = false;
+            // Let the client receive "registered" while the relay's write is still pending, before it starts draining requests.
+            WebSocket control = Connect(peer, waitBeforeRequests is null ? null :
+                stop => ready ? waitBeforeRequests.WaitAsync(stop) : Task.CompletedTask);
+            await RelayProtocol.SendAsync(control, new("register", address, Base64Url.EncodeToString(key.ExportSubjectPublicKeyInfo()), ServerName: serverName), TestStop);
             RelayMessage challenge = Assert.IsType<RelayMessage>(await RelayProtocol.ReceiveAsync(control, TestStop));
             Assert.Equal("challenge", challenge.Kind);
             await RelayProtocol.SendAsync(control, new("prove", Signature: RelayProtocol.Prove(key, address, challenge.Nonce!)), TestStop);
+            ready = true;
             await RelayProtocol.SendAsync(control, new("ready"), TestStop);
-            Assert.Equal("registered", (await RelayProtocol.ReceiveAsync(control, TestStop))?.Kind);
+            RelayMessage answer = Assert.IsType<RelayMessage>(await RelayProtocol.ReceiveAsync(control, TestStop));
+            Assert.Equal("registered", answer.Kind);
+            Assert.Equal(serverName, answer.ServerName);
             return control;
         }
 
@@ -671,7 +703,7 @@ public partial class RelayTests
         }
     }
 
-    private sealed class Wire(Stream input, Stream output) : Stream
+    private sealed class Wire(Stream input, Stream output, Func<CancellationToken, Task>? afterWrite = null) : Stream
     {
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -685,7 +717,12 @@ public partial class RelayTests
         public override int Read(byte[] buffer, int offset, int count) => input.Read(buffer, offset, count);
         public override void Write(byte[] buffer, int offset, int count) => output.Write(buffer, offset, count);
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => input.ReadAsync(buffer, cancellationToken);
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => output.WriteAsync(buffer, cancellationToken);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Task? finishWrite = afterWrite?.Invoke(cancellationToken);
+            await output.WriteAsync(buffer, cancellationToken);
+            if (finishWrite is not null) await finishWrite;
+        }
 
         protected override void Dispose(bool disposing)
         {

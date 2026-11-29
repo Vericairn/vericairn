@@ -151,6 +151,12 @@ documents changed since the head, the review says so and the answer is decided o
 runtime checks the stated basis again when it prepares the record and when it writes it, so an answer prepared before the
 head moved is refused rather than recorded on a stale basis. The answer pins the exact ask id, hash and answer time.
 
+From 0.9.5 (FIX-186), Remote uses the runtime's clock to date its decisions, answers, acceptances and acts. On a current
+connection, if the phone's clock differs from the runtime's by more than ten minutes, Remote shows the difference and stops
+before signing. Larger clock differences can also make the connection's TLS credential appear too early or expired. If the
+phone can identify a time mismatch, Remote shows an estimate from the available clock and credential information. A refusal
+without usable time information can still show the usual connection or pairing message.
+
 A result or candidate review includes its complete recorded fields, reviews of that exact subject, verification records
 and evidence summaries. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
 the same revision, and its self-attribution follows who authored the subject. An acceptance records your judgment. It does
@@ -189,13 +195,13 @@ stays unanswered. Every ask starts selected; clear any you do not answer this wa
 it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing.
 
 Before the first signature Remote reads the asks again, and the act refuses whole, signing and sending nothing, if any selected
-ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act, with `decidedAt`
-the act's time, signed by the phone's presence key, which asks for Face ID, Touch ID, a fingerprint or the device passcode at
-each signature, as every phone signature does: a phone keeps one presence check per decision. Each decision is prepared by the
-runtime, checked against the request and the ask as shown immediately before the presence key asks and again before its
-signature leaves, and written as its own record; the runtime checks the ask and recommendation again when it writes. A change
-during the act stops it before the next signature: the decisions already written stand as answers of the act, the message says
-how many of how many were written, and an ask once answered is never answered again, so nothing is answered twice. Each decision's
+ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act. Every decision
+in the act has the same `decidedAt`, taken from the runtime's clock. The phone's presence key asks for Face ID, Touch ID, a
+fingerprint or the device passcode at each signature, and a phone keeps one presence check per decision. Each decision is
+prepared by the runtime, checked against the request and the ask as shown immediately before the presence key asks and again
+before its signature leaves, and written as its own record. The runtime checks the ask and recommendation again when it
+writes, so nothing is answered twice. A change during the act stops it before the next signature. The decisions already
+written stand as answers of the act, and the message says how many of how many were written. Each decision's
 `act.count`, and its synthesis, say how many asks the act set out to answer, the ones you chose before its first signature; after a
 stop, fewer decisions name the act than its count, and those that do are the ones written. The act's
 outcome is shown until the app closes; unlike a single decision's draft it is not kept in app storage, and the asks the act

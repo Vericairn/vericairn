@@ -29,6 +29,7 @@ public sealed class LocalNetworkCredential : IDisposable
     private readonly IRequestSigner signer;
     private readonly byte[] publicKey;
     private readonly TimeProvider time;
+    private readonly TimeSpan backdate;
     private readonly object gate = new();
     private X509Certificate2? current;
     private X509Certificate2? previous;
@@ -41,10 +42,16 @@ public sealed class LocalNetworkCredential : IDisposable
 
     /// <summary>A credential issued by a device's key, renewed by the given clock.</summary>
     public LocalNetworkCredential(IRequestSigner signer, byte[] publicKey, TimeProvider time)
+        : this(signer, publicKey, time, TimeSpan.FromMinutes(5))
+    {
+    }
+
+    internal LocalNetworkCredential(IRequestSigner signer, byte[] publicKey, TimeProvider time, TimeSpan backdate)
     {
         this.signer = signer ?? throw new ArgumentNullException(nameof(signer));
         this.publicKey = publicKey ?? throw new ArgumentNullException(nameof(publicKey));
         this.time = time ?? throw new ArgumentNullException(nameof(time));
+        this.backdate = backdate;
     }
 
     /// <summary>
@@ -67,7 +74,7 @@ public sealed class LocalNetworkCredential : IDisposable
             DateTimeOffset now = time.GetUtcNow();
             if (current is null || new DateTimeOffset(current.NotAfter.ToUniversalTime()) - now < RenewBefore)
             {
-                X509Certificate2 next = Issue(signer, publicKey, now);
+                X509Certificate2 next = Issue(signer, publicKey, now, backdate);
                 previous?.Dispose();
                 previous = current;
                 current = next;
@@ -81,7 +88,10 @@ public sealed class LocalNetworkCredential : IDisposable
     /// Issues a client certificate for a new TLS key, signed by the device's key: the subject and issuer are <see cref="SubjectName"/>,
     /// the validity is a day from a few minutes ago, and its key is usable only for client authentication.
     /// </summary>
-    public static X509Certificate2 Issue(IRequestSigner signer, byte[] publicKey, DateTimeOffset now)
+    public static X509Certificate2 Issue(IRequestSigner signer, byte[] publicKey, DateTimeOffset now) =>
+        Issue(signer, publicKey, now, TimeSpan.FromMinutes(5));
+
+    private static X509Certificate2 Issue(IRequestSigner signer, byte[] publicKey, DateTimeOffset now, TimeSpan backdate)
     {
         ArgumentNullException.ThrowIfNull(signer);
         ArgumentNullException.ThrowIfNull(publicKey);
@@ -95,7 +105,7 @@ public sealed class LocalNetworkCredential : IDisposable
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], false));
         byte[] serial = RandomNumberGenerator.GetBytes(16);
         serial[0] &= 0x7F;
-        using X509Certificate2 certificate = request.Create(name, new DeviceKeySignature(signer, publicKey), now.AddMinutes(-5), now.Add(Validity), serial);
+        using X509Certificate2 certificate = request.Create(name, new DeviceKeySignature(signer, publicKey), now - backdate, now.Add(Validity), serial);
         using X509Certificate2 withKey = certificate.CopyWithPrivateKey(key);
 
         // A round trip through PKCS#12 gives the key the form each platform's TLS needs for a client certificate; where that puts
