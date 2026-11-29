@@ -157,6 +157,47 @@ public sealed class PresencePromptTests
     }
 
     [Theory]
+    [InlineData(40)]
+    [InlineData(41)]
+    public void TheWorkOrderKeyLengthIsCheckedBeforeSigning(int length)
+    {
+        using var f = new OperatorCloseFixture();
+        RecordingCustody custody = Presence(f);
+        long start = f.Api.PresencePrompts(new()).Cursor;
+        int records = f.Estate.Load().Records.Count;
+        string key = "WORK-" + new string('A', length - 5);
+        var body = new JsonObject
+        {
+            ["key"] = key, ["kind"] = "ordinary", ["title"] = "Build a widget", ["intent"] = "Build a widget.",
+            ["scope"] = new JsonArray("widget"), ["exitQuestion"] = "Is the widget built?", ["inputs"] = new JsonArray(),
+            ["deliverables"] = new JsonArray("the widget"),
+        };
+
+        WriteOutcome outcome = f.Api.NewRecord(new("work-order", f.Estate.OperatorId, JsonSerializer.SerializeToElement(body)));
+        EstateModel written = f.Estate.Load();
+
+        if (length == 40)
+        {
+            Assert.True(outcome.Ok, outcome.Problem?.Message);
+            Assert.Contains("work-order " + key, Assert.Single(custody.Reasons), StringComparison.Ordinal);
+            Assert.Contains(Since(f.Api, start), notice => notice.Kind == "prompt");
+            Assert.Single(written.ById[outcome.Written!.Id].Signatures);
+            Assert.Equal(records + 1, written.Records.Count);
+        }
+        else
+        {
+            Assert.False(outcome.Ok);
+            Assert.Null(outcome.Written);
+            FindingDto finding = Assert.Single(outcome.Problem!.Findings);
+            Assert.Equal(("error", "body.length"), (finding.Severity, finding.Code));
+            Assert.EndsWith("#body.key", finding.Location, StringComparison.Ordinal);
+            Assert.Empty(custody.Reasons);
+            Assert.Empty(Since(f.Api, start));
+            Assert.Equal(records, written.Records.Count);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ASubjectTheRecordAloneGetsWrongDoesNotAskForASignature(bool wrongType)
