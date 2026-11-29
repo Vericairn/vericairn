@@ -19,7 +19,8 @@ public class HarnessConfinementTests
     public void AFormatThreeQualificationAcceptsEveryRequiredChannelForItsPlatform(string platform, string? custody, string? secondCustody)
     {
         using var estate = new TestEstate(recordFormat: 3);
-        JsonObject body = WithConfinement(platform, custody, secondCustody);
+        JsonObject body = JsonNode.Parse(HarnessQualificationTests.Body())!.AsObject();
+        body["confinement"] = ConfinementFor(body, platform, custody, secondCustody);
         RecordEnvelope qualification = estate.Add("harness-qualification", estate.OperatorId, body.ToJsonString());
         Assert.DoesNotContain(estate.Load().Findings, f => f.Severity == Severity.Error);
         Assert.True(estate.Load().IsCurrent(qualification));
@@ -38,8 +39,10 @@ public class HarnessConfinementTests
     public void TheQualificationRequiresBoundDigestedEvidenceAndEveryChannel(string defect, string expected, long format)
     {
         using var estate = new TestEstate(recordFormat: format);
-        JsonObject body = defect == "linux-key" ? WithConfinement("linux-x64") : WithConfinement("osx-arm64", "macKeychain", "macSecureEnclave");
-        JsonObject confinement = body["confinement"]!.AsObject();
+        JsonObject body = JsonNode.Parse(HarnessQualificationTests.Body())!.AsObject();
+        JsonObject confinement = defect == "linux-key" ? ConfinementFor(body, "linux-x64")
+            : ConfinementFor(body, "osx-arm64", "macKeychain", "macSecureEnclave");
+        body["confinement"] = confinement;
         switch (defect)
         {
             case "socket": confinement.Remove("sockets"); break;
@@ -78,9 +81,8 @@ public class HarnessConfinementTests
             && finding.Location.StartsWith(changed.ExpectedPath, StringComparison.Ordinal));
     }
 
-    internal static JsonObject WithConfinement(string platform, string? custody = null, string? secondCustody = null)
+    internal static JsonObject ConfinementFor(JsonObject qualification, string platform, string? custody = null, string? secondCustody = null)
     {
-        JsonObject body = JsonNode.Parse(HarnessQualificationTests.Body())!.AsObject();
         var keys = new JsonObject { ["file"] = "blocked" };
         if (custody is not null) keys[custody] = "blocked";
         if (secondCustody is not null) keys[secondCustody] = "blocked";
@@ -92,10 +94,9 @@ public class HarnessConfinementTests
         confinement["probeDigest"] = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
         {
             format = "vericairn.confinement-probe/1",
-            launcher = body["launcher"], version = body["version"], probes = body["probes"],
+            launcher = qualification["launcher"], version = qualification["version"], probes = qualification["probes"],
             confinement,
         })));
-        body["confinement"] = confinement;
-        return body;
+        return confinement;
     }
 }

@@ -126,11 +126,12 @@ public class PolicyGoldenFixtureTests
         changed["change"] = new JsonObject { ["repository"] = progress.Estate.Load().FirstEstate!.Id, ["base"] = new string('a', 40), ["head"] = new string('b', 40), ["target"] = "main" };
         progress.Estate.Add("result", progress.Estate.BuilderId, changed.ToJsonString(), progress.Attempt.Reference, supersedes: progressed.Id);
         // A qualification may carry the ambient reach observation and the digest of its confinement probe.
-        JsonObject qualification = HarnessConfinementTests.WithConfinement("linux-x64", "linuxSecretService");
+        JsonObject qualification = JsonNode.Parse(HarnessQualificationTests.Body())!.AsObject();
         qualification["reach"] = new JsonObject { ["file"] = "readable", ["host"] = "reachable" };
         qualification["launcher"] = "claude-code";
         qualification["version"] = "2.1.322";
         qualification["login"] = new JsonObject { ["form"] = "setup-token", ["accountType"] = "pro", ["accountTypeSource"] = "operator-statement" };
+        qualification["confinement"] = HarnessConfinementTests.ConfinementFor(qualification, "linux-x64", "linuxSecretService");
         progress.Estate.Add("harness-qualification", progress.Estate.OperatorId, qualification.ToJsonString());
         // From 0.9.4 (GOAL-11) a person's hand-over cites the lapse ask about the agent's assignment it takes the step over from.
         RecordEnvelope lapseAsk = progress.Estate.Add("ask", progress.Assignment.By, $$"""{"to":"{{progress.Estate.OperatorId}}","question":"Session 0123456789abcdef0123456789abcdef of Test Builder, which holds assignment {{progress.Assignment.Id}} of W-1, lapsed at 2026-10-13T12:05:00Z: its transport renewed its lease no more. Hand the step to another principal of its role?","recommendation":"Hand it over, citing this ask.","consequence":"The step waits with the lapsed session.","state":"open"}""", progress.Assignment.Reference);

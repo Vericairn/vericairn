@@ -165,3 +165,7 @@
 > exposure stop and an exact operator request can name it. General stop producers and cutting reviews
 > of ordinary records are **planned in GOAL-15**.
 > [Format 3 exposure fields](record-format-v3.md#holds-reads-and-sends-095).
+>
+> A format 3 qualification's confinement digest binds the recorded launcher, version and all six probe digests
+> to the confinement platform, outcomes and any observed evidence. The optional setup-token sign-in declaration
+> is validated separately.
