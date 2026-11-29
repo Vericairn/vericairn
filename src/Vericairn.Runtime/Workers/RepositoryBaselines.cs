@@ -46,23 +46,27 @@ internal static class RepositoryBaselines
         }
     }
 
-    internal static bool Matches(string? estate, RepositoryReviewRange range)
+    internal static bool Matches(string? estate, RepositoryReviewRange range) =>
+        range is { Base: null, Root: string root }
+        && CapturedHead(estate, range.Remote, root) is string captured && captured == range.Head;
+
+    internal static string? CapturedHead(string? estate, string? remote, string root)
     {
-        if (estate is null || !Ulid.IsValid(estate) || range is not { Base: null, Root: string root }
-            || !Patterns.GitObjectId.IsMatch(root) || !Patterns.GitObjectId.IsMatch(range.Head)) return false;
-        string path = PathFor(estate, RepositoryReviewRange.NormalizeRemote(range.Remote), root);
+        if (estate is null || !Ulid.IsValid(estate) || !Patterns.GitObjectId.IsMatch(root)) return null;
+        string path = PathFor(estate, RepositoryReviewRange.NormalizeRemote(remote), root);
         try
         {
             if (!File.Exists(path) || OwnerOnlyState.IsOwnRegularFile(path) == false
-                || new DirectoryInfo(Path.GetDirectoryName(path)!).LinkTarget is not null) return false;
+                || new DirectoryInfo(Path.GetDirectoryName(path)!).LinkTarget is not null) return null;
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             Span<byte> recorded = stackalloc byte[65];
             int size = stream.ReadAtLeast(recorded, recorded.Length, throwOnEndOfStream: false);
-            return size == range.Head.Length && recorded[..size].SequenceEqual(Encoding.ASCII.GetBytes(range.Head));
+            string head = Encoding.ASCII.GetString(recorded[..size]);
+            return Patterns.GitObjectId.IsMatch(head) ? head : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
     }
 

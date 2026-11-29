@@ -65,11 +65,14 @@ internal sealed class SourcesRenderReviewCommand : Command
                 if (rootCommit is null)
                     return context.Fail("This baseline needs a single repository root, or a root already declared by its resource.");
                 remote = RepositoryReviewRange.RemoteOf(repository);
+                string? captured = RepositoryBaselines.CapturedHead(api.Health().Estate, remote, rootCommit);
+                if (captured is null)
+                    return context.Fail("This machine has no readable baseline head captured at registration or release adoption. Supply --base for a range review.");
+                if (captured != head)
+                    return context.Fail($"Use --head {captured} for the exact baseline head captured at registration or release adoption, or supply --base for a range review.");
             }
 
             var range = new RepositoryReviewRange(@base, head, remote, rootCommit);
-            if (@base is null && !RepositoryBaselines.Matches(api.Health().Estate, range))
-                return context.Fail("Use the exact baseline head captured at registration or release adoption, or supply a base for a range review.");
             if (RepositoryCommitCoverage.Render(repository, range, history) is not string rendered)
                 return context.Fail("The exact commit range could not be rendered.");
             using JsonDocument document = JsonDocument.Parse(rendered);

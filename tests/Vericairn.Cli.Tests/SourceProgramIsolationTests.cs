@@ -138,6 +138,7 @@ public class SourceProgramIsolationTests
             var refusal = CliHarness.Run("--estate", root, "sources", "render-review", id, "--head", later);
             Assert.NotEqual(0, refusal.Code);
             Assert.Contains("captured at registration or release adoption", refusal.Out + refusal.Err, StringComparison.Ordinal);
+            Assert.Contains($"--head {head}", refusal.Err, StringComparison.Ordinal);
             Assert.False(probe.Ran);
             Assert.Equal(records, Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length);
         }

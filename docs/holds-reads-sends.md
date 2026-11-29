@@ -293,6 +293,10 @@ A setup plan and an agent review supply no baseline.
 vericairn --json sources render-review <resource-id> --head <head-commit>
 ```
 
+If you do not have the captured head, start with the clone's current full commit id from
+`git -C <registered-clone> rev-parse HEAD`. If it differs, the refusal names the captured commit.
+Repeat the command with that commit as `--head`.
+
 The output includes the `subject`, `range`, canonical `rendering` and `renderedHash`. The baseline range has
 `head` and `root`, plus the normalized `remote` when the resource has one. Record a passing review using those
 exact values. Use `operator` for an operator reviewing another author's resource or `self` for the person who

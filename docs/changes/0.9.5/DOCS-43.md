@@ -18,8 +18,11 @@
 >
 > **Give each adopted repository its one baseline.** From the runtime that will use the review, run
 > `vericairn --json sources render-review <resource> --head <commit>` against its registered clone.
-> Use the exact head captured at registration or release adoption. Inspect the repository identity and head
-> before accepting the existing history. Save the returned `range` and `renderedHash` in a passing review
+> Use the exact head captured at registration or release adoption. If you do not have it, start with
+> the registered clone's current full commit id from `git -C <registered-clone> rev-parse HEAD`.
+> If it differs, the refusal names the captured commit. Repeat with that commit as `--head`.
+> Inspect the repository identity and head before accepting the existing history. Save the returned
+> `range` and `renderedHash` in a passing review
 > body with `outcome: "pass"`, a `summary` and `findings` (an empty array when there are none).
 > Set `independence` to `self` if you authored the resource revision or `operator` if you are reviewing
 > a resource revision someone else authored. Write it with
