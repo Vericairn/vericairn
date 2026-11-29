@@ -453,14 +453,6 @@ public sealed class DaemonHost : IAsyncDisposable
         });
         WebApplication app = builder.Build();
         host.app = app;
-        if (options.EnterRequestScope is { } enterRequestScope)
-        {
-            app.Use(async (context, next) =>
-            {
-                using IDisposable scope = enterRequestScope();
-                await next(context);
-            });
-        }
         app.Use(host.HandleRequestAsync);
         // Network MCP (MCP-03) is served once its request is authenticated; it runs each tool's operation through the routes below.
         app.Use(host.Mcp.InvokeAsync);
@@ -734,8 +726,11 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private WebApplication App => app ?? throw new InvalidOperationException("The daemon has not started.");
 
-    internal Task HandleRequestAsync(HttpContext context, RequestDelegate next) =>
-        HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time);
+    internal async Task HandleRequestAsync(HttpContext context, RequestDelegate next)
+    {
+        using IDisposable? scope = options.EnterRequestScope?.Invoke();
+        await HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Holds every HTTP refusal to one completion and bounded discard, including binding errors and size limits. Kestrel's own

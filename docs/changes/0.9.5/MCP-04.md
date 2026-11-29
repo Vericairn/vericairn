@@ -56,6 +56,7 @@
 > as a fallback. Authorization uses the code flow, S256 PKCE, an exact registered redirect and resource binding at authorization
 > and exchange. Success and any redirectable error carry the authorization server issuer in `iss`. The OAuth listener serves no
 > `/v1` operations. On the local socket, `POST /v1/runtime/mcp/authorize` issues an approval under an administrator's authority.
+> On consent, the runtime signs the admission with the issuing administrator's device key held on that runtime.
 > If the configured public listener failed to start, the operation returns `409` with the reason and remedy.
 
 ## docs/api-compatibility-0.9.5.md
@@ -66,4 +67,4 @@
 > `publicMcp` holds the listener details while serving and is `null` otherwise. `publicMcpFailure` holds a reason and remedy
 > when startup fails and is omitted otherwise.
 > The OAuth listener is a separate surface. Record format 3 gains the exclusive, unattended `token` device profile for an
-> agent or service. No records carry an approval code, authorization code or bearer credential.
+> agent or service. Its device purpose is `signing`. No records carry an approval code, authorization code or bearer credential.
