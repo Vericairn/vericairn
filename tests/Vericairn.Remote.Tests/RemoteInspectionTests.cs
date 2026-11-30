@@ -3,6 +3,9 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -193,6 +196,33 @@ public sealed class RemoteWorkDetailTests(HeadlessFixture fixture)
             Assert.Contains("heartbeat 2026-11-01T11:59:50Z; 10 seconds old", model.RunObservations, StringComparison.Ordinal);
             Assert.Contains("as of", model.ProgressClaims, StringComparison.Ordinal);
             Assert.Equal(1, model.SelectedArea);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemotePhoneLayoutTests.Settle(window);
+                var details = view.GetControl<ScrollViewer>("WorkDetailScroll");
+                TextBlock[] text = details.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible).ToArray();
+                RecordEnvelope order = estate.Load().Current("work-order").Single();
+                string workKey = order.Body.GetProperty("key").GetString()!;
+                string workTitle = order.Body.GetProperty("title").GetString()!;
+                TextBlock key = Assert.Single(text, block => block.Text == workKey);
+                TextBlock title = Assert.Single(text, block => block.Text == workTitle);
+                Assert.Equal(1, AutomationProperties.GetHeadingLevel(title));
+                Assert.True(Array.IndexOf(text, key) < Array.IndexOf(text, title));
+                Assert.Contains(text, block => block.Text == "Goal" && AutomationProperties.GetHeadingLevel(block) == 2);
+                Assert.Contains(text, block => block.Text == "Exercise Remote's home.");
+                AssertField("Assignment", assignment.Id);
+                AssertField("Revision", assignment.ComputedHash);
+                AssertField("Pinned work-order", assignment.Subject!.Hash!);
+
+                void AssertField(string label, string value)
+                {
+                    TextBlock fieldLabel = Assert.Single(text, block => block.Text == label);
+                    var field = Assert.IsType<StackPanel>(fieldLabel.GetVisualParent());
+                    Assert.Contains(field.Children.OfType<SelectableTextBlock>(), block => block.Text == value);
+                }
+            }
+            finally { window.Close(); }
 
             clock.Advance(TimeSpan.FromMinutes(2));
             connections.Checks.Enqueue((ConnectionStates.Cached, "Offline."));

@@ -34,18 +34,46 @@ public sealed record RemoteObservation(StatusResponse Status, string AsOf, IRead
 public sealed record RemoteWorkDetail(string Id, string? Assignment, string AsOf, ObserveResponse Work,
     IReadOnlyList<RunRow> Runs, IReadOnlyList<RequestedProgress> Progress)
 {
-    /// <summary>The work's title.</summary>
+    /// <summary>The work's key and title for compact references.</summary>
     [JsonIgnore]
-    public string Title => Text(Body, "key") + " " + Text(Body, "title");
+    public string Title => Key + " " + Name;
+    /// <summary>The work order key.</summary>
+    [JsonIgnore]
+    public string Key => Text(Body, "key");
+    /// <summary>The title as given on the work order.</summary>
+    [JsonIgnore]
+    public string Name => Text(Body, "title");
     /// <summary>The work's goal and exit question, from its record.</summary>
     [JsonIgnore]
-    public string Goal => Text(Body, "intent") + "\nExit question: " + Text(Body, "exitQuestion");
+    public string Goal => Intent + "\nExit question: " + ExitQuestion;
+    /// <summary>The goal as stated on the work order.</summary>
+    [JsonIgnore]
+    public string Intent => Text(Body, "intent");
+    /// <summary>The exit question as stated on the work order.</summary>
+    [JsonIgnore]
+    public string ExitQuestion => Text(Body, "exitQuestion");
     /// <summary>The work scope and each complete admitted assignment brief.</summary>
     [JsonIgnore]
-    public string Scope => "Current work scope\n" + Describe(Property(Body, "scope")) + "\n" + string.Join("\n", Assignments.Select(a =>
-        "Assignment " + Text(a, "id") + " at " + Text(a, "hash") + "; pinned work-order " + Text(a, "workOrderHash") +
-        (Property(a, "historical").ValueKind == JsonValueKind.True ? "\nHistorical assignment; its exact admitted brief follows." : "") +
-        "\nAdmitted brief\n" + Describe(Property(a, "brief"))));
+    public string Scope => "Current work scope\n" + CurrentScope + "\n" + string.Join("\n", AdmittedAssignments.Select(a =>
+        string.Join("\n", a.Fields.Select(item => item.Label + ": " + item.Value)) +
+        (a.Historical ? "\nHistorical assignment; its exact admitted brief follows." : "") +
+        "\nAdmitted brief\n" + string.Join("\n", a.Brief.Select(item => item.Label + ": " + item.Value))));
+    /// <summary>The scope of the current work order, independent of any assignment's pinned scope.</summary>
+    [JsonIgnore]
+    public string CurrentScope => Describe(Property(Body, "scope"));
+    /// <summary>Each assignment's revision, pinned scope and complete admitted brief.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<RemoteAdmittedAssignment> AdmittedAssignments => Assignments.Select(a =>
+        new RemoteAdmittedAssignment(
+            [
+                new("Assignment", Text(a, "id"), true),
+                new("Revision", Text(a, "hash"), true),
+                new("Pinned work-order", Text(a, "workOrderHash"), true),
+            ],
+            Property(a, "brief") is { ValueKind: JsonValueKind.Object } brief
+                ? brief.EnumerateObject().Select(p => new RemoteReviewField(Words(p.Name), Describe(p.Value), p.Name == "permittedChanges")).ToArray()
+                : [new("Brief", "not observed")],
+            Property(a, "historical").ValueKind == JsonValueKind.True)).ToArray();
     /// <summary>Every attempt and its recorded start, note and result, including limitations and unresolved effects.</summary>
     [JsonIgnore]
     public string History => string.Join("\n\n", Assignments.Select(a => "Assignment " + Text(a, "id") + "; contributor " + Text(a, "contributor") + "\n" +
@@ -87,6 +115,9 @@ public sealed record RemoteWorkDetail(string Id, string? Assignment, string AsOf
         return result.ToString();
     }
 }
+
+/// <summary>An observed assignment with exact identity and the fields of its own admitted brief.</summary>
+public sealed record RemoteAdmittedAssignment(IReadOnlyList<RemoteReviewField> Fields, IReadOnlyList<RemoteReviewField> Brief, bool Historical);
 
 internal static class RemoteFreshness
 {

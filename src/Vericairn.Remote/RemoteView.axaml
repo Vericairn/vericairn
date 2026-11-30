@@ -804,20 +804,58 @@
           <StackPanel>
             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
             <StackPanel x:Name="WorkDetailPanel" Margin="18,18,18,24" Spacing="10">
-              <TextBlock Classes="title screen-heading" Text="{Binding WorkDetail.Title}" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
-              <TextBlock Text="{Binding DetailMessage}" />
-              <TextBlock Text="{Binding DetailFreshness}" AutomationProperties.Name="Work detail freshness" />
-              <TextBlock Text="{Binding WorkDetail.Goal}" />
-              <TextBlock FontWeight="SemiBold" Text="Admitted scope" />
-              <TextBlock Text="{Binding WorkDetail.Scope}" />
-              <TextBlock FontWeight="SemiBold" Text="Latest result" />
-              <TextBlock Text="{Binding WorkDetail.LatestResult}" />
-              <TextBlock FontWeight="SemiBold" Text="Attempts and results" />
-              <TextBlock Text="{Binding WorkDetail.History}" />
-              <TextBlock FontWeight="SemiBold" Text="Runs and worker observations" />
-              <TextBlock Text="{Binding RunObservations}" />
-              <TextBlock FontWeight="SemiBold" Text="Agent progress claims beside worker observations" />
-              <TextBlock Text="{Binding ProgressClaims}" />
+              <TextBlock Classes="small" FontWeight="SemiBold" Foreground="{DynamicResource BrandAccent}" Text="{Binding WorkDetail.Key}" />
+              <TextBlock Classes="title screen-heading" Text="{Binding WorkDetail.Name}" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+              <TextBlock Classes="muted" Text="{Binding DetailFreshness}" AutomationProperties.Name="{Binding DetailFreshness, StringFormat='Work detail freshness: {0}'}" />
+              <TextBlock Text="{Binding DetailMessage}" IsVisible="{Binding DetailMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+              <StackPanel Spacing="8">
+                <TextBlock Classes="heading" Text="Goal" />
+                <TextBlock Text="{Binding WorkDetail.Intent}" />
+                <TextBlock><Run FontWeight="SemiBold" Text="Exit question: " /><Run Text="{Binding WorkDetail.ExitQuestion}" /></TextBlock>
+              </StackPanel>
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Admitted scope" />
+                  <TextBlock FontWeight="SemiBold" AutomationProperties.HeadingLevel="3" Text="Current work scope" />
+                  <SelectableTextBlock Text="{Binding WorkDetail.CurrentScope}" />
+                  <ItemsControl ItemsSource="{Binding WorkDetail.AdmittedAssignments}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RemoteAdmittedAssignment">
+                        <StackPanel Spacing="6" Margin="0,8,0,0">
+                          <ItemsControl ItemsSource="{Binding Fields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+                          <TextBlock Classes="muted" IsVisible="{Binding Historical}" Text="Historical assignment; its exact admitted brief follows." />
+                          <TextBlock FontWeight="SemiBold" AutomationProperties.HeadingLevel="3" Text="Admitted brief" />
+                          <ItemsControl ItemsSource="{Binding Brief}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Latest result" />
+                  <TextBlock Text="{Binding WorkDetail.LatestResult}" />
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Attempts and results" />
+                  <TextBlock Text="{Binding WorkDetail.History}" />
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Runs and worker observations" />
+                  <TextBlock Text="{Binding RunObservations}" />
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Agent progress claims beside worker observations" />
+                  <TextBlock Text="{Binding ProgressClaims}" />
+                </StackPanel>
+              </Border>
               <Button Content="Continue in Workbench" Command="{Binding ComposeWorkHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a handoff for this exact work revision" />
               <Expander Header="Intervene on a run" AutomationProperties.Name="Intervene on a run" AutomationProperties.HelpText="Review a pause, cancellation or containment request">
                 <StackPanel Spacing="8">
