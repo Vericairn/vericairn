@@ -595,6 +595,9 @@ public sealed class OperatorRecordGitTests : IDisposable
         (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
         using EstateService owned = service;
         Assert.True(service.OperatorRecord(Accept(estate, milestones[0]), TestContext.Current.CancellationToken).Ok);
+        // The memory provider accepted the first merge. Reflect its fast-forward in the target tip
+        // without changing the branch on which the next operator action prepares its commit.
+        Git("branch", "-f", "main", "HEAD");
         string[] trail = Untracked();
         string before = Git("rev-parse", "HEAD");
         int committed = commits;
