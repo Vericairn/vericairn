@@ -101,4 +101,160 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
             finally { window.Close(); }
         });
     }
+
+    [Fact]
+    public async Task PairingValidationIsALiveRegionAndUsesTheNativeAnnouncement()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded();
+        using var connections = new FakeConnections(estate.Root) { PairFailure = new ArgumentException("Enter a new pairing code.") };
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections)
+            {
+                Address = "192.168.1.20:7443",
+                Code = "fixture",
+                DeviceName = "Test phone",
+            };
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var announced = new List<string>();
+            Action<string>? prior = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announced.Add;
+            try
+            {
+                await model.PairCommand.ExecuteAsync();
+                Assert.Contains("Enter a new pairing code.", model.PairingMessage, StringComparison.Ordinal);
+                Assert.Contains(model.PairingMessage, announced);
+                var feedback = view.GetControl<TextBlock>("PairingResult");
+                Assert.Equal(model.PairingMessage, feedback.Text);
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(feedback));
+                return true;
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = prior;
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task PermissionDenialAndFeedFailureUseTheNativeAnnouncementOnce()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded();
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "fixture", "Test phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Private", ["decision-needed"]));
+        await fixture.UiAsync(async () =>
+        {
+            var presenter = new NotificationPresenter { CanShow = false };
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            (Window window, _) = RemoteFixtures.Show(model);
+            var announced = new List<string>();
+            var feed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Action<string>? prior = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announced.Add;
+            const string failure = "This runtime does not serve Remote notifications.";
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(RemoteViewModel.NotificationMessage) && model.NotificationMessage == failure)
+                    feed.TrySetResult();
+            };
+            try
+            {
+                // A permission refusal can arrive while another section is open.
+                presenter.CanShow = true;
+                model.NotificationPermissionChanged();
+                presenter.CanShow = false;
+                model.NotificationPermissionChanged();
+                model.NotificationPermissionChanged();
+                Assert.Equal(presenter.PermissionBlockedMessage, Assert.Single(announced));
+
+                presenter.CanShow = true;
+                model.SetNotificationForeground(true);
+                await model.RefreshCommand.ExecuteAsync();
+                await feed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                Assert.Single(announced, message => message == failure);
+                return true;
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = prior;
+                model.Selected = null;
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task PolicyRefreshFailureUsesTheNativeAnnouncement()
+    {
+        using var policy = new PolicyFixture();
+        var seed = new RemotePolicySeed(policy);
+        using var connections = new FakeConnections(policy.Estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAttention = Assert.Single(model.Attention, row => row.Notice?.Policy?.Finding.Policy.Id == seed.Missed.Id);
+            await model.OpenAttentionCommand.ExecuteAsync();
+            (Window window, _) = RemoteFixtures.Show(model);
+            var announced = new List<string>();
+            Action<string>? prior = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announced.Add;
+            try
+            {
+                connections.Checks.Enqueue((ConnectionStates.Denied, "Device access changed."));
+                await model.RefreshPolicyCommand.ExecuteAsync();
+                Assert.Contains("Current access is unavailable", model.PolicyMessage, StringComparison.Ordinal);
+                Assert.Equal(model.PolicyMessage, Assert.Single(announced));
+                return true;
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = prior;
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task HandoffFailureUsesTheNativeAnnouncement()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { LoseDesktopHandoffResponse = true };
+        RemoteInspectionSeed.Assign(estate);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAssignment = Assert.Single(model.Assignments);
+            await model.OpenAssignmentCommand.ExecuteAsync();
+            await model.ComposeWorkHandoffCommand.ExecuteAsync();
+            model.HandoffTask = "Inspect the result";
+            model.HandoffReason = "Check the current originals";
+            (Window window, _) = RemoteFixtures.Show(model);
+            var announced = new List<string>();
+            Action<string>? prior = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announced.Add;
+            try
+            {
+                await model.PrepareHandoffCommand.ExecuteAsync();
+                Assert.Contains("uncertain", model.HandoffMessage, StringComparison.Ordinal);
+                Assert.Equal(model.HandoffMessage, Assert.Single(announced));
+                return true;
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = prior;
+                window.Close();
+            }
+        });
+    }
+
+    private sealed class NotificationPresenter : IRemoteNotificationPresenter
+    {
+        public bool CanShow { get; set; }
+        public string PermissionBlockedMessage => "Phone permission was denied. Notifications are off.";
+        public void RequestPermission() { }
+        public void Show(RemoteNotificationTap tap) { }
+        public void Clear() { }
+    }
 }

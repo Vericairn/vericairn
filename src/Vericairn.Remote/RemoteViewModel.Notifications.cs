@@ -94,6 +94,8 @@ public sealed partial class RemoteViewModel
         private set { if (Set(ref notificationMessage, value)) Raise(nameof(NotificationFeedMessage)); }
     }
 
+    internal event Action<string>? NotificationFeedFailed;
+
     /// <summary>The delivery or retrieval outcome below the separate permission state.</summary>
     public string NotificationFeedMessage => NotificationMessage == NotificationPermissionMessage ? "" : NotificationMessage;
 
@@ -308,13 +310,14 @@ public sealed partial class RemoteViewModel
         if (NotificationDeliveryRequested && presenter is { CanShow: false })
         {
             StopNotifications();
-            NotificationPermissionMessage = NotificationMessage = presenter.PermissionBlockedMessage;
+            NotificationPermissionMessage = presenter.PermissionBlockedMessage;
+            NotificationMessage = NotificationPermissionMessage;
             return false;
         }
 
         string previousPermission = NotificationPermissionMessage;
-        NotificationPermissionMessage = string.Empty;
         if (NotificationMessage == previousPermission) NotificationMessage = string.Empty;
+        NotificationPermissionMessage = string.Empty;
         return true;
     }
 
@@ -811,6 +814,7 @@ public sealed partial class RemoteViewModel
                 ClientRefusedException refusal => refusal.Message,
                 _ => "Notification delivery is unavailable. Refresh to check current access.",
             });
+            NotificationFeedFailed?.Invoke(NotificationFeedMessage);
         }
 
         void ReportDelivery(string message) => NotificationMessage = historyReset

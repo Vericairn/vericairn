@@ -91,6 +91,9 @@ Opening the drawer hides the page from the screen reader and moves focus to the 
 screen's heading. Back restores focus to the return control when it is still available. On Android 13 and earlier, Remote
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
+Pairing feedback is a live region. Mobile announcements also cover pairing, policy review, handoff preparation, notification
+denial and notification feed failures, alongside review confirmation changes and signing progress.
+
 ## Notifications
 
 Open **Preferences** from the drawer. Choose the categories you want and set notification privacy to **Off**, **Private** or

@@ -180,7 +180,7 @@
             <Button x:Name="PairButton" Classes="primary" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
             <Button Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Cancel, back to home" />
           </WrapPanel>
-          <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" />
+          <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" AutomationProperties.LiveSetting="Polite" />
           <vm:RemoteExpander Header="Shared phone" AutomationProperties.Name="Sign-out options for a shared phone">
             <StackPanel Spacing="8">
               <Button Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
@@ -1174,7 +1174,7 @@
               <vm:RemoteHeading Classes="title screen-heading" Text="Handoffs" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
               <Button Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.Name="Refresh handoffs" AutomationProperties.HelpText="Read desktop tasks and observed Workbench openings" />
               <TextBlock Text="{Binding HandoffFreshness}" />
-              <TextBlock Text="{Binding HandoffMessage}" />
+              <TextBlock Text="{Binding HandoffMessage}" AutomationProperties.LiveSetting="Polite" />
               <ItemsControl ItemsSource="{Binding Handoffs}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteHandoffRow">

@@ -27,13 +27,21 @@ public partial class RemoteView : UserControl
         AddHandler(KeyDownEvent, EscapeDrawer, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         DataContextChanged += (_, _) =>
         {
-            if (model is not null) model.PropertyChanged -= DetailChanged;
+            if (model is not null)
+            {
+                model.PropertyChanged -= DetailChanged;
+                model.NotificationFeedFailed -= NotifyFeedFailure;
+            }
             model = DataContext as RemoteViewModel;
             routes.Clear();
             suspendedViewports.Clear();
             announced.Clear();
             page = Page.None;
-            if (model is not null) model.PropertyChanged += DetailChanged;
+            if (model is not null)
+            {
+                model.PropertyChanged += DetailChanged;
+                model.NotificationFeedFailed += NotifyFeedFailure;
+            }
             ResetInterventionEvidence();
             UpdatePage();
         };
@@ -59,6 +67,12 @@ public partial class RemoteView : UserControl
         if (model is null || args.PropertyName is not { } property) return;
         string? message = property switch
         {
+            nameof(RemoteViewModel.PairingMessage) when page == Page.Pairing => model.PairingMessage,
+            nameof(RemoteViewModel.PolicyMessage) when page == Page.Policy => model.PolicyMessage,
+            nameof(RemoteViewModel.HandoffMessage) when page is Page.HandoffForm or Page.Handoffs => model.HandoffMessage,
+            nameof(RemoteViewModel.NotificationPermissionMessage) => model.NotificationPermissionMessage,
+            nameof(RemoteViewModel.NotificationFeedMessage) when page == Page.Preferences => model.NotificationFeedMessage,
+            nameof(RemoteViewModel.DetailMessage) when page == Page.Home => model.DetailMessage,
             nameof(RemoteViewModel.SigningStatus) => model.SigningStatus,
             nameof(RemoteViewModel.DecisionReviewReset) when page == Page.Decision => model.DecisionReviewReset,
             nameof(RemoteViewModel.ActStakeReviewMessage) when page == Page.Attention => model.ActStakeReviewMessage,
@@ -72,6 +86,13 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.InterventionStorageProblem) when page == Page.Intervention => model.InterventionStorageProblem,
             _ => null,
         };
+        Announce(property, message);
+    }
+
+    private void NotifyFeedFailure(string message) => Announce(nameof(RemoteViewModel.NotificationFeedMessage), message);
+
+    private void Announce(string property, string? message)
+    {
         if (string.IsNullOrEmpty(message))
             announced.Remove(property);
         else if (announced.GetValueOrDefault(property) != message)
