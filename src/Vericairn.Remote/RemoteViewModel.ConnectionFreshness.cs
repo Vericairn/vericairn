@@ -15,7 +15,7 @@ public sealed partial class RemoteViewModel
     {
         RefreshFreshness();
         ObserveNotificationClockChange();
-        if (Selected is null || Pairing || (Busy && ConnectionState == ConnectionStates.Connecting)) return;
+        if (Selected is null || (Busy && ConnectionState == ConnectionStates.Connecting)) return;
         refreshOnReady = true;
         RefreshConnectionWhenReady();
     }

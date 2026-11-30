@@ -440,7 +440,11 @@ public sealed partial class RemoteViewModel : Observable
             Busy = false;
         }
 
-        if (!Pairing && Selected is not null) await RefreshAsync().ConfigureAwait(true);
+        if (!Pairing && Selected is not null)
+        {
+            refreshOnReady = false;
+            await RefreshAsync().ConfigureAwait(true);
+        }
     }
 
     /// <summary>A command of this shell, whose unhandled exceptions <see cref="Unexpected"/> shows.</summary>
