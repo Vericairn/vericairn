@@ -31,7 +31,8 @@ public sealed partial class EstateService
 
     private CutRendering? RenderCut(EstateModel model, RecordDraft draft) =>
         CutRendering.Render(model, draft, Providers.Workspace("git"), session.Objects.Read,
-            path => GeneratedDocumentVerification.ReadFile(Root, path));
+            path => GeneratedDocumentVerification.ReadFile(Root, path),
+            readOpening: hash => ChangeOpeningPayload.Read(session.Home, session.Manifest.Estate, hash));
 
     private static bool CutDevice(RecordEnvelope device, bool remote) =>
         (EstateModel.BodyString(device, "platform"), EstateModel.BodyString(device, "custody")) switch

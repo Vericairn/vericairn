@@ -38,6 +38,7 @@ public sealed partial class EstateService
         internal bool EffectMayHaveStarted { get; set; }
         internal OutwardEffectInputs? ExposureInputs { get; set; }
         internal string? MergeTargetHead { get; set; }
+        internal byte[]? OpeningPayload { get; set; }
     }
 
     private sealed class ChangeWriteException(Problem problem) : Exception("The operation record could not be stored.")
@@ -291,12 +292,11 @@ public sealed partial class EstateService
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes open", PresencePlan(request.By, () => OpenPresence("branch " + request.Branch)),
             ChangeSession("changes open", request.Product, request.Head, new("change-open", request.Branch, null, null, 3, [])));
-        bool validContent = !string.IsNullOrWhiteSpace(request.Title) && request.Title.Length <= 200 && request.Body is { Length: <= 20000 };
-        string? contentHash = validContent ? ContentHash.Sha256(JsonSerializer.SerializeToUtf8Bytes(new { request.Title, request.Body })) : null;
+        if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200 || request.Body is not { Length: <= 20000 })
+            return ChangeProblem("An opening needs a title of at most 200 characters and a body of at most 20000.");
+        byte[] openingPayload = JsonSerializer.SerializeToUtf8Bytes(new { request.Title, request.Body });
         return ChangeEffect(request.Product, request.By, "change-open", request.Branch, request.Head, request.Reconciliation, claim =>
         {
-            if (!validContent)
-                throw new ProviderRefusedException("An opening needs a title of at most 200 characters and a body of at most 20000.");
             lock (gate)
             {
                 RecordEnvelope? push = ScannedPush(claim, request.Branch, request.Head);
@@ -304,7 +304,7 @@ public sealed partial class EstateService
                     throw new ProviderRefusedException("No successful scanned push is recorded for this repository, branch and exact head.");
                 claim.ExposureInputs = ChangeCommitInputs(claim, request.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"));
             }
-            claim.Body["target"]!["contentHash"] = contentHash;
+            claim.Body["target"]!["contentHash"] = ContentHash.Sha256(openingPayload);
             PresenceEffectAhead();
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
@@ -314,7 +314,7 @@ public sealed partial class EstateService
             claim.Body["target"]!["pullRequest"] = receipt.PullRequest;
             FinishChange(claim, "observed-success", "The host confirmed the opened pull request at the requested head.");
             return ChangeAnswer(claim, true, "The opening and its receipt are recorded.");
-        }, stoppedContentHash: contentHash);
+        }, openingPayload: openingPayload);
     }
 
     /// <summary>Records an exact-head observation, refuses every unmet check, merges with a head pin, then records the target run.</summary>
@@ -800,7 +800,7 @@ public sealed partial class EstateService
     }
 
     private ChangeResponse ChangeEffect(string product, string by, string action, string name, string head, string? reconciliation,
-        Func<ChangeClaim, ChangeResponse> effect, string? stoppedContentHash = null)
+        Func<ChangeClaim, ChangeResponse> effect, byte[]? openingPayload = null)
     {
         ChangeClaim? claim = null;
         try
@@ -858,8 +858,7 @@ public sealed partial class EstateService
                         body["identity"] = exposureIdentity;
                         SetOutwardExposure(model, by, body, configuration.Product.Reference);
                     }
-                    if (stoppedContentHash is not null) body["target"]!["contentHash"] = stoppedContentHash;
-                    return RecordChangeExposureStop(configuration, by, body);
+                    return RecordChangeExposureStop(configuration, by, body, openingPayload);
                 }
                 if (prior is not null)
                 {
@@ -873,7 +872,7 @@ public sealed partial class EstateService
                 }
                 WriteOutcome written = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}", prior?.Id));
                 if (!written.Ok) throw new ChangeWriteException(written.Problem!);
-                claim = new(configuration, by, body, written.Written!);
+                claim = new(configuration, by, body, written.Written!) { OpeningPayload = openingPayload };
                 changeEffects.Add(identity);
             }
             return effect(claim);
@@ -1047,8 +1046,10 @@ public sealed partial class EstateService
     private static bool MergeRangeStop(RecordEnvelope operation) => OutwardExposure.IsStop(operation)
         && operation.Body.TryGetProperty("exposure", out JsonElement exposure) && StopCode(exposure) == "operation.range-review";
 
-    private ChangeResponse RecordChangeExposureStop(ChangeConfiguration configuration, string by, JsonObject body)
+    private ChangeResponse RecordChangeExposureStop(ChangeConfiguration configuration, string by, JsonObject body, byte[]? openingPayload)
     {
+        if (openingPayload is not null)
+            body["target"]!["contentHash"] = ChangeOpeningPayload.Put(session.Home, session.Manifest.Estate, openingPayload);
         WriteOutcome stopped = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}"));
         if (!stopped.Ok) throw new ChangeWriteException(stopped.Problem!);
         return ChangeExposureStop(session.Load().ById[stopped.Written!.Id]);

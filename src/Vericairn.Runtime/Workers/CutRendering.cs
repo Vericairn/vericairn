@@ -35,12 +35,13 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
         new(record.Type, record.By, record.Body, record.Subject, record.Supersedes, Format: record.Format);
 
     internal static CutRendering? Render(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
-        Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null)
+        Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null,
+        Func<string, byte[]?>? readOpening = null)
     {
         if (draft.Body.ValueKind != JsonValueKind.Object) return null;
         try
         {
-            return RenderCore(model, draft, workspace, readObject, readDocument, history);
+            return RenderCore(model, draft, workspace, readObject, readDocument, history, readOpening);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
             or ArgumentException or JsonException or CanonicalJsonException or ProviderRefusedException or ObjectCorruptedException)
@@ -50,7 +51,8 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
     }
 
     private static CutRendering? RenderCore(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
-        Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history)
+        Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history,
+        Func<string, byte[]?>? readOpening)
     {
         var records = new SortedDictionary<string, object>(StringComparer.Ordinal);
         var files = new List<RenderedFile>();
@@ -69,9 +71,9 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             return record;
         }
 
-        bool AddObject(string? name, string? hash)
+        bool AddObject(string? name, string? hash, Func<string, byte[]?>? read = null)
         {
-            if (name is null || !ContentHash.IsValid(hash) || readObject(hash!) is not { } bytes
+            if (name is null || !ContentHash.IsValid(hash) || (read ?? readObject)(hash!) is not { } bytes
                 || ContentHash.Sha256(bytes) != hash) return false;
             string text = StrictUtf8.GetString(bytes);
             if (text.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t'))) return false;
@@ -177,7 +179,8 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             {
                 if (Add(target.Id, target.Hash, target.Type) is not { } requested) return false;
                 if (requested.Type == "operation" && Text(Property(requested.Body, "target"), "contentHash") is string payload
-                    && !AddObject("Outward payload", payload)) return false;
+                    && !AddObject("Outward payload", payload,
+                        Text(requested.Body, "action") == "change-open" ? readOpening : null)) return false;
             }
             if (Text(request.Body, "sourceAsk") is string ask && Add(ask, Text(request.Body, "sourceAskHash"), "ask") is null) return false;
             return Items(request.Body, "content").All(item => Text(item, "kind") != "file" || AddObject(Text(item, "name"), Text(item, "hash")));
