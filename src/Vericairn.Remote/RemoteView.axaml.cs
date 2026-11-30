@@ -22,7 +22,11 @@ public partial class RemoteView : UserControl
         AvaloniaXamlLoader.Load(this);
         DataContextChanged += (_, _) =>
         {
-            if (model is not null) model.PropertyChanged -= DetailChanged;
+            if (model is not null)
+            {
+                model.CancelCutReview();
+                model.PropertyChanged -= DetailChanged;
+            }
             model = DataContext as RemoteViewModel;
             if (model is not null) model.PropertyChanged += DetailChanged;
         };
@@ -34,7 +38,7 @@ public partial class RemoteView : UserControl
                 await selected.RefreshCommand.ExecuteAsync().ConfigureAwait(true);
         };
         AttachedToVisualTree += (_, _) => { timer.Start(); TicketTimer.Start(); };
-        DetachedFromVisualTree += (_, _) => { timer.Stop(); TicketTimer.Stop(); };
+        DetachedFromVisualTree += (_, _) => { timer.Stop(); TicketTimer.Stop(); model?.CancelCutReview(); };
     }
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)
@@ -45,6 +49,8 @@ public partial class RemoteView : UserControl
             Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("WorkScroll")!.Offset = default);
         if (args.PropertyName == nameof(RemoteViewModel.CompanionText))
             Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("ProductScroll")!.Offset = default);
+        if (args.PropertyName == nameof(RemoteViewModel.HasCutReview) && model?.HasCutReview == true)
+            this.FindControl<ScrollViewer>("CutReviewScroll")!.Offset = default;
         if (args.PropertyName == nameof(RemoteViewModel.Decision) && model?.Decision?.Review.Subject.Id is var subject && subject != reviewedSubject)
         {
             reviewedSubject = subject;
