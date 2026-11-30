@@ -814,11 +814,13 @@ the draft is complete. Open the release goal in Goals to see the completed candi
 until review and acceptance. Open that candidate in the review workspace to see its exact hash.
 [Workbench release workspace](workbench.md#what-exists)
 
-The in-process journey uses a presence stand-in to record the baseline, range and instruction-file reviews.
-Its builder stand-in records through MCP and has no outward tool channels.
-The archive journey checks both agent routes against uncovered history and unreviewed instructions. It
-takes `docs-set` as a person to reach the preview of `release-commit`. The archived agents variant checks the
-candidate's typed paths and the refusal to activate with prose alone.
+The tier 1 in-process journey uses a presence stand-in to record the baseline, range and instruction-file
+reviews. Its first agent preview explicitly checks the missing instruction-file review diagnostic. Its builder
+stand-in records through MCP and has no outward tool channels.
+
+The tier 2 archive agents variant checks that both agent previews refuse with `operation.exposure` and
+identify uncovered workspace commits. It takes `docs-set` as a person to reach the agent preview of
+`release-commit`. It also checks the exact typed paths and the refusal to activate with prose alone.
 
 The archive test's people variant starts with the previous published CLI. Its setup omits `--flow-path`
 from the goal proposal and, for 0.9.3, `--repository` from the work assignment. After the sponsor activates
