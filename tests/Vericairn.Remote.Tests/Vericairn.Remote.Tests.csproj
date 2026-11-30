@@ -12,6 +12,8 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Avalonia.Headless" />
+    <!-- Use the desktop package's portable Skia renderer in the headless platform. -->
+    <PackageReference Include="Avalonia.Desktop" />
   </ItemGroup>
 
   <ItemGroup>

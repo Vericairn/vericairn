@@ -18,7 +18,7 @@ public sealed partial class RemoteViewModel
     private string communication = string.Empty;
     private string observationAge = "age unknown";
     private bool detailCurrent;
-    private int selectedArea;
+    private int selectedArea = HomeArea;
 
     /// <summary>The selected home area; opening a work subject moves to Work.</summary>
     public int SelectedArea
@@ -26,9 +26,32 @@ public sealed partial class RemoteViewModel
         get => selectedArea;
         set
         {
-            if (Set(ref selectedArea, value)) SetCompanionsOpen(false);
+            if (!Set(ref selectedArea, value)) return;
+            SetCompanionsOpen(false);
+            Raise(nameof(IsHomeArea));
+            Raise(nameof(IsAttentionArea));
+            Raise(nameof(IsWorkArea));
+            Raise(nameof(IsProductsArea));
+            Raise(nameof(IsNodesArea));
+            Raise(nameof(IsHandoffsArea));
+            Raise(nameof(IsPreferencesArea));
         }
     }
+
+    /// <summary>Whether the selected area is Home.</summary>
+    public bool IsHomeArea => SelectedArea == HomeArea;
+    /// <summary>Whether the selected area is Attention.</summary>
+    public bool IsAttentionArea => SelectedArea == AttentionArea;
+    /// <summary>Whether the selected area is Work.</summary>
+    public bool IsWorkArea => SelectedArea == WorkArea;
+    /// <summary>Whether the selected area is Products.</summary>
+    public bool IsProductsArea => SelectedArea == ProductsArea;
+    /// <summary>Whether the selected area is Nodes.</summary>
+    public bool IsNodesArea => SelectedArea == NodesArea;
+    /// <summary>Whether the selected area is Handoffs.</summary>
+    public bool IsHandoffsArea => SelectedArea == HandoffsArea;
+    /// <summary>Whether the selected area is Preferences.</summary>
+    public bool IsPreferencesArea => SelectedArea == PreferencesArea;
 
     /// <summary>The selected notice; selection writes nothing.</summary>
     public AttentionItem? SelectedAttention { get => selectedAttention; set { if (Set(ref selectedAttention, value)) NotifyInspectionCommands(); } }
@@ -59,7 +82,7 @@ public sealed partial class RemoteViewModel
     /// <summary>The person's effective communication settings, inheritance, conflicts and preview, read-only.</summary>
     public string Communication { get => communication; private set => Set(ref communication, value); }
     /// <summary>The age of the home observation; refreshing a connection never renews old content.</summary>
-    public string ObservationAge { get => observationAge; private set => Set(ref observationAge, value); }
+    public string ObservationAge { get => observationAge; private set { if (Set(ref observationAge, value)) Raise(nameof(CompactStatus)); } }
     /// <summary>The work detail's own observation time, separate from the home refresh.</summary>
     public string DetailFreshness => WorkDetail is null ? "not observed" : $"{(detailCurrent && Selected?.Current == true ? "observed" : "cached")} {WorkDetail.AsOf}; {RemoteFreshness.Age(WorkDetail.AsOf, clock)}";
     /// <summary>Each run's state and independently dated worker observation.</summary>
@@ -94,7 +117,6 @@ public sealed partial class RemoteViewModel
         OpenAssignmentCommand = Command(() => OpenDetailAsync(SelectedAssignment!.Id, "assignment"), () => !Busy && SelectedAssignment is not null);
         BackToWorkCommand = Command(() =>
         {
-            workDetailReturnArea = WorkArea;
             if (Selected is { } estate) estate.DetailKey = null;
             WorkDetail = null;
             DetailMessage = string.Empty;
@@ -105,6 +127,7 @@ public sealed partial class RemoteViewModel
 
     private void NotifyInspectionCommands()
     {
+        Raise(nameof(CanAcknowledgeNotices));
         OpenAttentionCommand?.NotifyCanExecuteChanged();
         AcknowledgeCommand?.NotifyCanExecuteChanged();
         OpenWorkCommand?.NotifyCanExecuteChanged();

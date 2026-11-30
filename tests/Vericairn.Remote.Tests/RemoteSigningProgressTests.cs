@@ -78,7 +78,7 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task TheViewCallsTheVoiceOverBridgeForEachSigningPhase()
+    public async Task TheViewCallsTheVoiceOverBridgeForEachSigningPhaseAndTheDecisionOutcome()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -96,7 +96,7 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
             try
             {
                 await command.ExecuteAsync();
-                Assert.Equal([Preparing, Waiting, Submitting], announcements);
+                Assert.Equal([Preparing, Waiting, Submitting, model.DecisionMessage], announcements);
             }
             finally
             {

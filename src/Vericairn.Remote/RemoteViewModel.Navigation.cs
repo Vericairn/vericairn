@@ -7,8 +7,13 @@ namespace Vericairn.Remote;
 
 public sealed partial class RemoteViewModel
 {
+    internal const int HomeArea = -1;
     private const int AttentionArea = 0;
     private const int WorkArea = 1;
+    private const int ProductsArea = 2;
+    private const int NodesArea = 3;
+    private const int HandoffsArea = 4;
+    private const int PreferencesArea = 5;
     private int workDetailReturnArea = WorkArea;
 
     internal bool NavigateBack()
@@ -40,12 +45,13 @@ public sealed partial class RemoteViewModel
         {
             int origin = workDetailReturnArea;
             BackToWorkCommand.Execute(null);
+            workDetailReturnArea = WorkArea;
             SelectedArea = origin;
             return true;
         }
 
-        if (SelectedArea == AttentionArea) return false;
-        SelectedArea = AttentionArea;
+        if (SelectedArea == HomeArea) return false;
+        SelectedArea = HomeArea;
         return true;
     }
 

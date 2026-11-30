@@ -509,6 +509,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
         public Channel<(RemoteNotificationStreamState State, string? EventCategory)> StreamDiagnostics { get; } =
             Channel.CreateUnbounded<(RemoteNotificationStreamState, string?)>();
         public bool CanShow { get; set; } = true;
+        public string PermissionBlockedMessage => "Notifications are off. Allow notifications for Remote in Android Settings to receive alerts.";
         public int Requests { get; private set; }
         public int LaunchRequests { get; private set; }
         public string? Latest { get; private set; }

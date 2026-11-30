@@ -245,7 +245,7 @@ public sealed partial class RemoteViewModel : Observable
     public string ConnectionState
     {
         get => connectionState;
-        private set { if (Set(ref connectionState, value)) { Raise(nameof(ConnectionLabel)); Raise(nameof(StatusLine)); } }
+        private set { if (Set(ref connectionState, value)) { Raise(nameof(ConnectionLabel)); Raise(nameof(StatusLine)); Raise(nameof(CompactStatus)); } }
     }
 
     /// <summary>The state's words in the shared state language.</summary>
@@ -262,6 +262,17 @@ public sealed partial class RemoteViewModel : Observable
 
     /// <summary>The connection's state and the content's freshness, in one line.</summary>
     public string StatusLine => $"Connection {ConnectionWithPath} · {Freshness}";
+
+    /// <summary>The compact connection state and observation age.</summary>
+    public string CompactStatus => $"Connection {ConnectionWithPath} · {ObservationAge}";
+
+    /// <summary>The first actionable observation on the estate home.</summary>
+    public AttentionItem? HomeAttention => Attention.FirstOrDefault(item => item.CanOpenSubject);
+
+    /// <summary>Whether the home can offer an exact subject to open.</summary>
+    public bool HasHomeAttention => HomeAttention is not null;
+    /// <summary>Whether this connection is current and ready to acknowledge a notice.</summary>
+    public bool CanAcknowledgeNotices => !Busy && Selected?.Current == true;
 
     private string ConnectionWithPath => connectionPath is null ? ConnectionLabel : $"{ConnectionLabel} · {connectionPath}";
 
@@ -595,6 +606,8 @@ public sealed partial class RemoteViewModel : Observable
             Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
+        Raise(nameof(HomeAttention));
+        Raise(nameof(HasHomeAttention));
         Work = view?.WorkOrders.Where(w => w.Status is not ("accepted" or "retired")).ToList() ?? [];
         Assignments = view?.Assignments.Where(a => a.State != "accepted").Select(a => new AssignmentItem(a.Key, a.ContributorName ?? a.Contributor, a.StateLabel) { Id = a.Id }).ToList() ?? [];
         SelectedAttention = Attention.FirstOrDefault(a => a.Notice?.Key == attentionKey);
@@ -699,7 +712,9 @@ public sealed partial class RemoteViewModel : Observable
 
     private void SetConnectionPath(string? path)
     {
-        if (Set(ref connectionPath, path)) Raise(nameof(StatusLine));
+        if (!Set(ref connectionPath, path)) return;
+        Raise(nameof(StatusLine));
+        Raise(nameof(CompactStatus));
     }
 
     private void ShowNode(RemoteEstate estate, string state, string message)

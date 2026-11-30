@@ -70,9 +70,14 @@ public partial class RemoteApp : Application
     {
         ArgumentNullException.ThrowIfNull(resources);
         double clamped = double.IsFinite(scale) ? Math.Clamp(scale, 0.8, 3) : 1;
-        resources["ControlContentThemeFontSize"] = 14 * clamped;
-        resources["RemoteSmallFontSize"] = 12 * clamped;
-        resources["RemoteHeadingFontSize"] = 18 * clamped;
+        resources["ControlContentThemeFontSize"] = 16 * clamped;
+        resources["RemoteSmallFontSize"] = 14 * clamped;
+        resources["RemoteHeadingFontSize"] = 20 * clamped;
+        resources["RemoteTitleFontSize"] = 27.5 * clamped;
+        resources["RemoteBodyLineHeight"] = 23.2 * clamped;
+        resources["RemoteSmallLineHeight"] = 20.3 * clamped;
+        resources["RemoteHeadingLineHeight"] = 25 * clamped;
+        resources["RemoteTitleLineHeight"] = 31.35 * clamped;
     }
 
     /// <inheritdoc />

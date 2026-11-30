@@ -355,7 +355,7 @@ public sealed partial class RemoteViewModel
         SetHandoff(null);
         SetDecision(null);
         SetPolicyDetail(null);
-        SelectedArea = 4;
+        SelectedArea = HandoffsArea;
         HandoffMessage = $"Prepared at {handoff.PreparedAt}. Open this task in Workbench.";
     }
 

@@ -4,16 +4,28 @@
              RequestedThemeVariant="Default">
   <Application.Resources>
     <ResourceDictionary>
-      <!-- Text sizes the phone's text-size setting scales at launch (RemoteApp.ApplyTextScale). -->
-      <x:Double x:Key="ControlContentThemeFontSize">14</x:Double>
-      <x:Double x:Key="RemoteSmallFontSize">12</x:Double>
-      <x:Double x:Key="RemoteHeadingFontSize">18</x:Double>
+      <!-- Default text roles. The platform's text-size setting updates these resources. -->
+      <x:Double x:Key="ControlContentThemeFontSize">16</x:Double>
+      <x:Double x:Key="RemoteSmallFontSize">14</x:Double>
+      <x:Double x:Key="RemoteHeadingFontSize">20</x:Double>
+      <x:Double x:Key="RemoteTitleFontSize">27.5</x:Double>
+      <x:Double x:Key="RemoteBodyLineHeight">23.2</x:Double>
+      <x:Double x:Key="RemoteSmallLineHeight">20.3</x:Double>
+      <x:Double x:Key="RemoteHeadingLineHeight">25</x:Double>
+      <x:Double x:Key="RemoteTitleLineHeight">31.35</x:Double>
       <ResourceDictionary.MergedDictionaries>
         <ResourceInclude Source="avares://Vericairn.Remote/Theme.axaml" />
+        <ResourceInclude Source="avares://Vericairn.Remote/RemoteTheme.axaml" />
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </Application.Resources>
   <Application.Styles>
-    <FluentTheme />
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Light" Accent="#006351" />
+        <ColorPaletteResources x:Key="Dark" Accent="#83EBD5" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+    <StyleInclude Source="avares://Vericairn.Remote/RemoteStyles.axaml" />
   </Application.Styles>
 </Application>

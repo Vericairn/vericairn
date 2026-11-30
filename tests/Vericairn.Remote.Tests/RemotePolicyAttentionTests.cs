@@ -72,9 +72,9 @@ public sealed class RemotePolicyAttentionTests(HeadlessFixture fixture)
             Assert.Contains("Qualified from", model.PolicyDetail.Material, StringComparison.Ordinal);
             Assert.True(view.FindControl<ScrollViewer>("PolicyScroll")!.IsVisible);
             Assert.False(view.FindControl<ScrollViewer>("DecisionScroll")!.IsVisible);
-            Assert.False(view.FindControl<TabControl>("Home")!.IsVisible);
+            Assert.False(view.FindControl<Grid>("Home")!.IsVisible);
             Assert.False(view.FindControl<Button>("SignDecision")!.IsEffectivelyEnabled);
-            TextBlock material = view.FindControl<TextBlock>("PolicyMaterial")!;
+            SelectableTextBlock material = view.FindControl<SelectableTextBlock>("PolicyMaterial")!;
             Assert.Equal(model.PolicyDetail.Material, material.Text);
             Assert.Equal(TextWrapping.Wrap, material.TextWrapping);
             using JsonDocument basis = JsonDocument.Parse(model.PolicyDetail.EvaluationBasis);

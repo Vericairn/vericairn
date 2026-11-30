@@ -44,7 +44,7 @@ public sealed class RemoteAccessTests(HeadlessFixture fixture)
 
         await fixture.UiAsync(async () =>
         {
-            var model = new RemoteViewModel(connections);
+            var model = new RemoteViewModel(connections) { SelectedArea = 5 };
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Expander preferences = Assert.Single(view.GetLogicalDescendants().OfType<Expander>(), x => Equals(x.Header, "Preferences and access"));
             preferences.IsExpanded = true;

@@ -22,8 +22,7 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
-                TabControl home = view.FindControl<TabControl>("Home")!;
-                home.SelectedItem = Assert.Single(home.Items.OfType<TabItem>(), tab => Equals(tab.Header, "Products"));
+                model.SelectedArea = 2;
                 await model.OpenCompanionsCommand.ExecuteAsync();
                 model.SelectedCompanionCollection = Assert.Single(model.CompanionCollections, collection => collection.Name == "Estate records");
                 await model.OpenCompanionCollectionCommand.ExecuteAsync();

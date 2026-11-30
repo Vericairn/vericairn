@@ -1,5 +1,3 @@
-<!-- Remote's one view: pairing at first use, then the home's five areas for the selected estate. Every status is text, never colour
-     alone; every input and command has a screen-reader name; full details are available in scrollable content. -->
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:converters="using:Avalonia.Data.Converters"
@@ -8,215 +6,480 @@
              x:Class="Vericairn.Remote.RemoteView"
              x:DataType="vm:RemoteViewModel"
              TopLevel.AutoSafeAreaPadding="True"
+             Foreground="{DynamicResource BrandText}"
+             TopLevel.SystemBarColor="{DynamicResource BrandSurface}"
              Background="{DynamicResource BrandSurface}"
              FontSize="{DynamicResource ControlContentThemeFontSize}">
+  <UserControl.Resources>
+    <DataTemplate x:Key="ConnectionDetails" x:DataType="vm:RemoteViewModel">
+      <Expander x:Name="ConnectionDisclosure" Classes="connection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                AutomationProperties.Name="{Binding CompactStatus}">
+        <Expander.Template>
+          <ControlTemplate>
+            <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,0,1">
+              <StackPanel>
+                <ToggleButton x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                              Padding="18,6" Background="Transparent" BorderThickness="0"
+                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                              Content="{TemplateBinding Header}" AutomationProperties.AccessibilityView="Raw" />
+                <ContentPresenter x:Name="PART_ContentPresenter" Content="{TemplateBinding Content}" IsVisible="{TemplateBinding IsExpanded}" />
+              </StackPanel>
+            </Border>
+          </ControlTemplate>
+        </Expander.Template>
+        <Expander.Header>
+          <Grid ColumnDefinitions="8,*,14" ColumnSpacing="10">
+            <Ellipse Width="8" Height="8" Fill="{DynamicResource BrandAccent}" />
+            <TextBlock Grid.Column="1" x:Name="StatusText" Classes="small" FontWeight="SemiBold" Text="{Binding CompactStatus}" />
+            <Path Grid.Column="2" Classes="tabler chevron" Classes.flipped="{Binding #ConnectionDisclosure.IsExpanded}"
+                  Data="{x:Static vm:RemoteIcons.Disclosure}" />
+          </Grid>
+        </Expander.Header>
+        <StackPanel Margin="18,0,18,14" Spacing="8">
+          <TextBlock Text="{Binding ConnectionMessage}" />
+          <TextBlock Text="{Binding Freshness}" />
+          <SelectableTextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
+          <TextBlock Text="{Binding Node.Address, StringFormat='Address: {0}', FallbackValue=''}" />
+          <TextBlock Text="{Binding History}" />
+          <TextBlock Text="{Binding CacheMessage}" />
+          <TextBlock IsVisible="{Binding ObservationUnavailable}" Text="This estate has not been observed. Refresh to check." />
+          <TextBlock x:Name="EstatePickerLabel" Text="Paired estate and account" />
+          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
+                    AutomationProperties.LabeledBy="{Binding #EstatePickerLabel}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:RemoteEstate">
+                <StackPanel>
+                  <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                  <TextBlock Classes="muted small" Text="{Binding Detail}" />
+                </StackPanel>
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <WrapPanel>
+            <Button Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" />
+            <Button Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Add, pair with another estate" />
+          </WrapPanel>
+        </StackPanel>
+      </Expander>
+    </DataTemplate>
+    <DataTemplate x:Key="AreaRow" x:DataType="vm:RemoteSection">
+      <Grid ColumnDefinitions="22,*,14" ColumnSpacing="12">
+        <Path Classes="tabler accent" Data="{Binding Icon}" />
+        <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Label}" />
+        <Path Grid.Column="2" Classes="tabler chevron" Data="{x:Static vm:RemoteIcons.Chevron}" />
+      </Grid>
+    </DataTemplate>
+    <StreamGeometry x:Key="ReviewFileIcon">M14 3V7A1 1 0 0 0 15 8H19 M17 21H7A2 2 0 0 1 5 19V5A2 2 0 0 1 7 3H14L19 8V19A2 2 0 0 1 17 21Z M9 9H10 M9 13H15 M9 17H15</StreamGeometry>
+    <StreamGeometry x:Key="ReviewShieldIcon">M12 22S19 18 20 12V5A12 12 0 0 1 12 2A12 12 0 0 1 4 5V12C5 18 12 22 12 22Z M9 12L11 14L15 10</StreamGeometry>
+    <StreamGeometry x:Key="ReviewPauseIcon">M6 5H10V19H6Z M14 5H18V19H14Z</StreamGeometry>
+    <DataTemplate x:Key="ReviewFieldTemplate" x:DataType="vm:RemoteReviewField">
+      <StackPanel Spacing="3" Margin="0,0,0,8">
+        <TextBlock FontWeight="SemiBold" Text="{Binding Label}" />
+        <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Value}" />
+      </StackPanel>
+    </DataTemplate>
+  </UserControl.Resources>
+
   <UserControl.Styles>
-    <Style Selector="TextBlock">
-      <Setter Property="TextWrapping" Value="Wrap" />
-      <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+    <Style Selector="ScrollViewer">
+      <Setter Property="VerticalScrollBarVisibility" Value="Hidden" />
     </Style>
-    <Style Selector="TextBlock.muted">
-      <Setter Property="Foreground" Value="{DynamicResource BrandTextMuted}" />
+    <Style Selector="Button.icon-button:focus-visible /template/ ContentPresenter">
+      <Setter Property="BorderBrush" Value="{DynamicResource RemoteFocus}" />
+      <Setter Property="BorderThickness" Value="2" />
     </Style>
-    <Style Selector="TextBlock.heading">
-      <Setter Property="FontSize" Value="{DynamicResource RemoteHeadingFontSize}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+    <Style Selector="Button.drawer-home">
+      <Setter Property="Background" Value="{DynamicResource RemoteRaised}" />
     </Style>
-    <Style Selector="TextBox[AcceptsReturn=True]">
-      <Setter Property="MaxHeight" Value="160" />
+    <Style Selector="Border.area-divider">
+      <Setter Property="BorderBrush" Value="{DynamicResource RemoteDivider}" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
     </Style>
-    <Style Selector="Border.card">
-      <Setter Property="Background" Value="{DynamicResource BrandSurfaceRaised}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource BrandOutline}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="6" />
-      <Setter Property="Padding" Value="10" />
-      <Setter Property="Margin" Value="0,0,0,8" />
+    <Style Selector="ListBox#DrawerAreas ListBoxItem">
+      <Setter Property="MinHeight" Value="54" />
+    </Style>
+    <Style Selector="Path.tabler">
+      <Setter Property="Width" Value="22" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="Stretch" Value="Uniform" />
+      <Setter Property="Stroke" Value="{DynamicResource BrandText}" />
+      <Setter Property="StrokeThickness" Value="1.8" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="StrokeJoin" Value="Round" />
+      <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+    </Style>
+    <Style Selector="Path.accent">
+      <Setter Property="Stroke" Value="{DynamicResource BrandAccent}" />
+    </Style>
+    <Style Selector="Path.flipped">
+      <Setter Property="RenderTransform" Value="rotate(180deg)" />
+    </Style>
+    <Style Selector="Path.chevron">
+      <Setter Property="Stroke" Value="{DynamicResource BrandTextMuted}" />
+      <Setter Property="Width" Value="12" />
+      <Setter Property="Height" Value="14" />
+    </Style>
+    <Style Selector="ListBox.in-page">
+      <Setter Property="AutoScrollToSelectedItem" Value="False" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" />
+        </ControlTemplate>
+      </Setter>
+      <Setter Property="ItemsPanel"><ItemsPanelTemplate><StackPanel /></ItemsPanelTemplate></Setter>
+    </Style>
+    <Style Selector="ListBox#DrawerAreas ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="CornerRadius" Value="8" />
     </Style>
   </UserControl.Styles>
 
-  <Grid x:Name="Screen" RowDefinitions="Auto,*">
-    <StackPanel Grid.Row="0" Margin="12,8,12,4" Spacing="6">
-      <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding SigningInProgress}">
-        <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding SigningInProgress}"
-                     AutomationProperties.AccessibilityView="Raw" />
-        <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding SigningStatus}"
-                   AutomationProperties.LiveSetting="Polite" />
-      </Grid>
-      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding ShowAreas}">
-        <StackPanel VerticalAlignment="Center" Spacing="2">
-          <TextBlock x:Name="HeaderEstateName" FontWeight="SemiBold" Text="{Binding Selected.Name, FallbackValue=''}"
-                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1"
-                     AutomationProperties.Name="{Binding Selected.Name, FallbackValue=''}" />
-          <TextBlock x:Name="StatusText" Text="{Binding StatusLine}" AutomationProperties.Name="{Binding StatusLine}" />
-        </StackPanel>
-        <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" />
-      </Grid>
-    </StackPanel>
-
-    <ScrollViewer Grid.Row="1" IsVisible="{Binding Pairing}">
-      <StackPanel Margin="12" Spacing="10">
-        <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
-        <TextBlock Classes="heading" Text="Pair with an estate" />
-        <TextBlock Text="{x:Static vm:RemoteViewModel.Companion}" />
-        <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PairingHelp}" />
-        <TextBlock Text="Runtime address" />
-        <TextBox x:Name="AddressBox" Text="{Binding Address}" PlaceholderText="192.168.1.20:7443" AutomationProperties.Name="Runtime address, host and port" />
-        <TextBlock Text="Pairing code" />
-        <TextBox x:Name="CodeBox" Text="{Binding Code}" PlaceholderText="One-time code" AutomationProperties.Name="Pairing code" />
-        <TextBlock Text="This phone's name" />
-        <TextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" />
-        <StackPanel Orientation="Horizontal" Spacing="8">
-          <Button x:Name="PairButton" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
-          <Button Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Back to the home" />
-        </StackPanel>
-        <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" />
-        <Expander Header="Shared phone" AutomationProperties.Name="Sign-out options for a shared phone">
-          <StackPanel Spacing="8">
-            <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
-            <TextBlock Text="{Binding AccessMessage}" />
-            <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
-            <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
-          </StackPanel>
-        </Expander>
-      </StackPanel>
-    </ScrollViewer>
-
-    <ScrollViewer Grid.Row="1" x:Name="PolicyScroll" IsVisible="{Binding HasPolicyDetail}">
-      <StackPanel Margin="12" Spacing="10">
-        <Button Content="Back to attention" Command="{Binding ClosePolicyCommand}" AutomationProperties.Name="Leave policy inspection without sending a request" />
-        <TextBlock Classes="heading" Text="Policy condition and duty history" />
-        <TextBlock Text="{Binding PolicyDestination}" AutomationProperties.Name="Policy estate, runtime and principal" />
-        <TextBlock Text="{Binding PolicyFreshness}" AutomationProperties.Name="Policy observation time and age" />
-        <TextBlock Text="{Binding PolicyMessage}" />
-        <TextBlock x:Name="PolicyMaterial" Text="{Binding PolicyDetail.Material}" AutomationProperties.Name="Exact condition, occurrences, completion proofs and exception history" />
-        <Expander Header="Evaluation basis" AutomationProperties.Name="Complete observed policy evaluation inputs">
-          <TextBlock Text="{Binding PolicyDetail.EvaluationBasis}" />
-        </Expander>
-        <TextBlock Text="{Binding PolicyAuthority}" />
-        <TextBlock Text="{Binding PolicyDetail.DesktopRoute}" AutomationProperties.Name="Exact subject and desktop review route" />
-        <TextBlock Text="This inspection grants no approval or effect. Acknowledgment does not discharge a duty. Review and any action require the desktop's current material and authority." />
-        <WrapPanel Orientation="Horizontal">
-          <Button Content="Refresh policy" Command="{Binding RefreshPolicyCommand}" AutomationProperties.Name="Refresh the policy basis and authority without writing" />
-          <Button Content="Read context package" Command="{Binding PolicyHandoffCommand}" AutomationProperties.Name="Read desktop context for the exact original subject without approving or writing" />
-          <Button Content="Send task to Workbench" Command="{Binding ComposePolicyHandoffCommand}" AutomationProperties.Name="Compose a desktop task for this exact policy condition" />
-        </WrapPanel>
-        <Expander Header="Desktop context and original material" AutomationProperties.Name="Complete desktop handoff or refusal">
-          <TextBlock Text="{Binding PolicyHandoff}" />
-        </Expander>
-      </StackPanel>
-    </ScrollViewer>
-
-    <ScrollViewer Grid.Row="1" x:Name="DecisionScroll" IsVisible="{Binding HasDecisionReview}">
-      <StackPanel Margin="12" Spacing="10">
-        <Button Content="Back" Command="{Binding CloseDecisionCommand}" AutomationProperties.Name="Leave this review and retain the draft or original submission" />
-        <TextBlock Classes="heading" Text="Decision review" />
-        <TextBlock Text="{Binding DecisionTarget}" AutomationProperties.Name="Decision estate, runtime, person and phone device" />
-        <TextBlock Text="{Binding DecisionIdentity}" AutomationProperties.Name="Exact reviewed revision, hash and freshness" />
-        <TextBlock Text="{Binding DecisionQuestion}" />
-        <ComboBox x:Name="DecisionOptions" ItemsSource="{Binding DecisionOptions}" SelectedItem="{Binding SelectedDecisionOption}"
-                  IsVisible="{Binding IsAsk}" IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.Name="Choose an answer's exact words without submitting">
-          <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate></ComboBox.ItemTemplate>
-        </ComboBox>
-        <TextBlock FontWeight="SemiBold" Text="Complete review material, reviews and evidence" />
-        <TextBlock x:Name="DecisionMaterial" Text="{Binding DecisionMaterial}" />
-        <Expander Header="Original draft material" AutomationProperties.Name="Original subject retained with this draft">
-          <TextBlock Text="{Binding OriginalDecisionMaterial}" />
-        </Expander>
-        <TextBlock Text="Your answer or acceptance statement" />
-        <TextBox x:Name="DecisionStatement" Text="{Binding DecisionStatement}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
-                 IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Your exact answer or acceptance statement, saved as a draft" />
-        <StackPanel IsVisible="{Binding IsAsk}" Spacing="6" IsEnabled="{Binding CanEditDecision}">
-          <TextBlock Text="How much rides on this decision" />
-          <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding DecisionStake}" AutomationProperties.Name="Decision stake" />
-          <TextBlock Text="Estate basis, as the runtime supplied it" />
-          <TextBlock x:Name="DecisionBasis" Text="{Binding DecisionBasis}" AutomationProperties.Name="The estate head commit and design document changes the runtime supplied for this answer" />
-        </StackPanel>
-        <TextBlock FontWeight="SemiBold" Text="Proposed record" />
-        <TextBlock Text="Your words are recorded verbatim. An answer's summary, synthesis and effect use those same words. The runtime supplies its record identity and authoring time. No external action is dispatched." />
-        <TextBlock Text="{Binding DecisionPreview}" />
-        <CheckBox IsChecked="{Binding MaterialReviewed}" IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Confirm review of this exact subject, evidence and proposed record">
-          <TextBlock Text="I reviewed this exact revision, all material above and the proposed record." />
-        </CheckBox>
-        <TextBlock Text="{Binding DecisionStorageProblem}" />
-        <TextBlock x:Name="DecisionEligibility" Text="{Binding DecisionEligibility}" AutomationProperties.LiveSetting="Polite" />
-        <StackPanel x:Name="PresenceKeyPanel" IsVisible="{Binding NeedsPresenceKey}" Spacing="6">
-          <TextBlock FontWeight="SemiBold" Text="Add this phone's presence key" />
-          <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PresenceHelp}" />
-          <TextBox x:Name="PresenceCodeBox" Text="{Binding PresenceCode}" PlaceholderText="One-time code for this person" AutomationProperties.Name="Pairing code that adds this phone's presence key" />
-          <Button x:Name="AddPresenceKey" Content="Add presence key" Command="{Binding AddPresenceKeyCommand}" AutomationProperties.Name="Add a presence key to this connection; it asks for your presence once" />
-          <TextBlock Text="{Binding PresenceMessage}" AutomationProperties.Name="What adding the presence key observed" />
-        </StackPanel>
-        <WrapPanel Orientation="Horizontal">
-          <Button Content="Refresh review" Command="{Binding RefreshDecisionCommand}" AutomationProperties.Name="Read current decision material without submitting" />
-          <Button x:Name="SignDecision" Content="Sign and submit" Command="{Binding SubmitDecisionCommand}" AutomationProperties.Name="Sign the reviewed answer or acceptance once with this phone's presence key, which asks for your presence" />
-          <Button Content="Reconcile" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.Name="Read the original submitted record without resending" />
-          <Button Content="Defer" Command="{Binding DeferDecisionCommand}" AutomationProperties.Name="Defer by acknowledging this notice only" />
-          <Button Content="Request changes" Command="{Binding RequestDecisionChangesCommand}" AutomationProperties.Name="Show the desktop route for requesting changes" />
-          <Button Content="Continue in Workbench" Command="{Binding ComposeDecisionHandoffCommand}" AutomationProperties.Name="Compose a desktop task from this original decision and draft" />
-        </WrapPanel>
-        <TextBlock x:Name="DecisionOutcome" Text="{Binding DecisionMessage}" AutomationProperties.Name="Observed submission outcome" />
-        <TextBlock Text="{Binding DecisionReceipt}" />
-      </StackPanel>
-    </ScrollViewer>
-
-    <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto" Margin="12">
-      <Grid.IsVisible>
-        <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
-          <Binding Path="ShowHome" />
-          <Binding Path="ShowInterventionReview" />
-          <Binding Path="!HasHandoffForm" />
-          <Binding Path="!HasDecisionReview" />
-          <Binding Path="!HasPolicyDetail" />
-        </MultiBinding>
-      </Grid.IsVisible>
-      <Button Grid.Row="0" Content="Back to work detail" Command="{Binding CloseInterventionReviewCommand}"
-              AutomationProperties.Name="Return to the work detail" />
-      <ScrollViewer Grid.Row="1" Margin="0,8" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="8">
-          <TextBlock Classes="heading" Text="Intervention review" />
-          <TextBlock Text="{Binding Selected.Name, StringFormat='Estate: {0}', FallbackValue=''}" />
-          <TextBlock Text="{Binding Selected.Detail, StringFormat='Acting as: {0}', FallbackValue=''}" />
-          <TextBlock Text="{Binding WorkDetail.Title, StringFormat='Work: {0}', FallbackValue=''}" />
-          <TextBlock Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite" />
-          <TextBlock Text="{Binding InterventionStorageProblem}" />
-          <TextBlock Text="{Binding InterventionReviewText}" />
+  <Grid x:Name="Screen">
+    <Grid x:Name="PageShell" RowDefinitions="Auto,*">
+      <Border Background="{DynamicResource BrandSurface}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="Auto,*" Margin="10,0,10,4" ColumnSpacing="8">
+          <Button x:Name="MenuButton" Classes="icon-button" Click="OpenMenu" AutomationProperties.Name="Open menu">
+            <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Menu}" />
+          </Button>
+          <Button x:Name="BackButton" Classes="icon-button" Click="GoBack" AutomationProperties.Name="Back" IsVisible="False">
+            <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Back}" />
+          </Button>
+          <TextBlock x:Name="PageTitle" Grid.Column="1" Classes="heading" VerticalAlignment="Center" Text="Remote" />
+        </Grid>
+      </Border>
+      <ScrollViewer Grid.Row="1" x:Name="PairingScroll" IsVisible="{Binding Pairing}">
+        <StackPanel Margin="18,20" Spacing="10">
+          <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
+          <TextBlock Classes="title screen-heading" Text="Pair with an estate" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+          <TextBlock Text="{x:Static vm:RemoteViewModel.Companion}" />
+          <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PairingHelp}" />
+          <TextBlock x:Name="AddressLabel" Text="Runtime address" />
+          <TextBox x:Name="AddressBox" Text="{Binding Address}" PlaceholderText="192.168.1.20:7443" AutomationProperties.Name="Runtime address, host and port" AutomationProperties.LabeledBy="{Binding #AddressLabel}" />
+          <TextBlock x:Name="PairingCodeLabel" Text="Pairing code" />
+          <TextBox x:Name="CodeBox" Text="{Binding Code}" PlaceholderText="One-time code" AutomationProperties.Name="Pairing code" AutomationProperties.LabeledBy="{Binding #PairingCodeLabel}" />
+          <TextBlock x:Name="DeviceNameLabel" Text="This phone's name" />
+          <TextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" AutomationProperties.LabeledBy="{Binding #DeviceNameLabel}" />
+          <WrapPanel>
+            <Button x:Name="PairButton" Classes="primary" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
+            <Button Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Cancel, back to home" />
+          </WrapPanel>
+          <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" />
+          <Expander Header="Shared phone" AutomationProperties.Name="Sign-out options for a shared phone">
+            <StackPanel Spacing="8">
+              <Button Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+              <TextBlock Text="{Binding AccessMessage}" />
+              <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Clear this phone before sharing it" AutomationProperties.HelpText="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+              <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of this phone" AutomationProperties.HelpText="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+            </StackPanel>
+          </Expander>
         </StackPanel>
       </ScrollViewer>
-      <Button Grid.Row="2" MinHeight="48" Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
-              Command="{Binding SubmitInterventionCommand}" AutomationProperties.Name="Submit this exact reviewed intervention once" />
-    </Grid>
 
-    <ScrollViewer Grid.Row="1" IsVisible="{Binding HasHandoffForm}">
-      <StackPanel Margin="12" Spacing="10">
-        <Button Content="Back" Command="{Binding CloseHandoffCommand}" AutomationProperties.Name="Close desktop task preparation" />
-        <TextBlock Classes="heading" Text="Prepare a desktop task" />
-        <SelectableTextBlock Text="{Binding HandoffSubject}" TextWrapping="Wrap" />
-        <TextBlock Text="Next task" />
-        <TextBox Text="{Binding HandoffTask}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Intended next task" TextWrapping="Wrap" />
-        <TextBlock Text="Reason to continue on the desktop" />
-        <TextBox Text="{Binding HandoffReason}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Reason for this handoff" TextWrapping="Wrap" />
-        <TextBlock Text="Draft to carry to Workbench" />
-        <TextBox Text="{Binding HandoffDraft}" AcceptsReturn="True" TextWrapping="Wrap" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Optional draft for the desktop" />
-        <Button Content="{Binding PrepareHandoffLabel}" Command="{Binding PrepareHandoffCommand}" AutomationProperties.Name="Keep this task for opening in Workbench" />
-        <Button Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.Name="Check the handoff list for this original request" />
-        <TextBlock Text="{Binding HandoffMessage}" />
-      </StackPanel>
-    </ScrollViewer>
-
-    <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedArea}" x:Name="Home" IsVisible="{Binding ShowAreas}" TabStripPlacement="Bottom" ClipToBounds="True">
-      <TabItem Header="Attention" AutomationProperties.Name="Attention">
-        <Grid RowDefinitions="Auto,*">
-          <WrapPanel Grid.Row="0" Margin="12,4,12,8" Orientation="Horizontal">
-            <Button Content="Open subject" Command="{Binding OpenAttentionCommand}" AutomationProperties.Name="Open the selected attention subject" />
-            <Button Margin="8,0,0,0" Content="Acknowledge" Command="{Binding AcknowledgeCommand}" AutomationProperties.Name="Acknowledge the selected notice without changing work" />
+      <ScrollViewer Grid.Row="1" x:Name="PolicyScroll" IsVisible="{Binding HasPolicyDetail}" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,20" Spacing="14">
+          <TextBlock Classes="title screen-heading" Text="Policy condition and duty history" AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Exact policy" AutomationProperties.HeadingLevel="2" />
+              <SelectableTextBlock Text="{Binding PolicyDestination}" />
+              <SelectableTextBlock Text="{Binding PolicyDetail.DesktopRoute}" />
+              <TextBlock Classes="muted" Text="{Binding PolicyFreshness}" />
+            </StackPanel>
+          </Border>
+          <TextBlock Text="{Binding PolicyMessage}" AutomationProperties.LiveSetting="Polite" />
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Condition, occurrences, completion proofs and exception history" AutomationProperties.HeadingLevel="2" />
+              <SelectableTextBlock x:Name="PolicyMaterial" Text="{Binding PolicyDetail.Material}" />
+            </StackPanel>
+          </Border>
+          <Expander Header="Evaluation basis" AutomationProperties.Name="Evaluation basis and complete observed inputs">
+            <SelectableTextBlock Text="{Binding PolicyDetail.EvaluationBasis}" />
+          </Expander>
+          <TextBlock Text="{Binding PolicyAuthority}" />
+          <TextBlock Text="Acknowledge the notice in Attention or review the current material and authority in Workbench." />
+          <WrapPanel Orientation="Horizontal">
+            <Button Content="Refresh policy" Command="{Binding RefreshPolicyCommand}" AutomationProperties.HelpText="Read the current policy basis and authority." />
+            <Button Content="Read context package" Command="{Binding PolicyHandoffCommand}" AutomationProperties.HelpText="Read desktop context for the exact original subject." />
+            <Button Content="Send task to Workbench" Command="{Binding ComposePolicyHandoffCommand}" AutomationProperties.HelpText="Compose a desktop task for this exact policy condition." />
           </WrapPanel>
-          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Margin="12" Spacing="6">
+          <Expander Header="Desktop context and original material">
+            <SelectableTextBlock Text="{Binding PolicyHandoff}" />
+          </Expander>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="1" x:Name="DecisionScroll" IsVisible="{Binding HasDecisionReview}" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.Resources>
+          <DataTemplate x:Key="ReviewMaterialTemplate" x:DataType="vm:RemoteReviewMaterial">
+            <Border Classes="card" Margin="0,0,0,12">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="heading" AutomationProperties.HeadingLevel="3" Text="{Binding Heading}" />
+                <TextBlock Classes="muted" Text="{Binding Detail}"
+                           IsVisible="{Binding Detail, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                <SelectableTextBlock Classes="mono" Text="{Binding Hash}" />
+                <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Text}" />
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ScrollViewer.Resources>
+        <StackPanel Margin="18,20" Spacing="14">
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <TextBlock Classes="muted" IsVisible="{Binding IsAsk}" Text="{Binding DecisionRecommendation, StringFormat='Recommendation · {0}'}" />
+              <TextBlock x:Name="DecisionQuestion" Classes="title screen-heading" Text="{Binding DecisionHeading}"
+                         AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
+              <TextBlock Text="{Binding DecisionAlternatives, StringFormat='Alternatives · {0}'}"
+                         IsVisible="{Binding DecisionAlternatives, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock IsVisible="{Binding IsAsk}" Text="{Binding DecisionConsequence, StringFormat='If unanswered · {0}'}" />
+              <TextBlock IsVisible="{Binding !IsAsk}" Text="{Binding DecisionConsequence}" />
+            </StackPanel>
+          </Border>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="24,*" ColumnSpacing="8">
+                <Path Classes="tabler" Data="{StaticResource ReviewFileIcon}" VerticalAlignment="Center"
+                          AutomationProperties.AccessibilityView="Raw" />
+                <TextBlock Grid.Column="1" Classes="heading" Text="Exact subject" AutomationProperties.HeadingLevel="2" />
+              </Grid>
+              <ItemsControl ItemsSource="{Binding DecisionSubjectFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+            </StackPanel>
+          </Border>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="24,*" ColumnSpacing="8">
+                <Path Classes="tabler" Data="{StaticResource ReviewShieldIcon}" VerticalAlignment="Center"
+                          AutomationProperties.AccessibilityView="Raw" />
+                <TextBlock Grid.Column="1" Classes="heading" Text="Estate and signing identity" AutomationProperties.HeadingLevel="2" />
+              </Grid>
+              <ItemsControl ItemsSource="{Binding DecisionSignerFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+              <TextBlock IsVisible="{Binding HasPresenceKey}" Text="This phone's presence key asks for your presence when it signs." />
+            </StackPanel>
+          </Border>
+          <TextBlock x:Name="DecisionEvidenceHeading" Classes="heading" Text="Complete review material, reviews and evidence" AutomationProperties.HeadingLevel="2" />
+          <ItemsControl x:Name="DecisionMaterial" ItemsSource="{Binding DecisionMaterialCards}" ItemTemplate="{StaticResource ReviewMaterialTemplate}" />
+          <Expander Header="Original draft material" AutomationProperties.Name="Original draft material for the retained subject revision">
+            <StackPanel Spacing="8">
+              <SelectableTextBlock Classes="mono" Text="{Binding OriginalDecisionIdentity}" />
+              <ItemsControl ItemsSource="{Binding OriginalDecisionMaterialCards}" ItemTemplate="{StaticResource ReviewMaterialTemplate}" />
+            </StackPanel>
+          </Expander>
+          <TextBlock Classes="heading" Text="Your answer or acceptance statement" AutomationProperties.HeadingLevel="2" />
+          <StackPanel Spacing="6" IsVisible="{Binding IsAsk}">
+            <TextBlock Text="Use an offered answer" />
+            <ComboBox x:Name="DecisionOptions" ItemsSource="{Binding DecisionOptions}" SelectedItem="{Binding SelectedDecisionOption}"
+                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch"
+                      AutomationProperties.Name="Use an offered answer" AutomationProperties.HelpText="Copies the exact words into the draft.">
+              <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+          </StackPanel>
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="DecisionStatementLabel" Text="Your exact statement" />
+            <TextBox x:Name="DecisionStatement" Text="{Binding DecisionStatement}" AutomationProperties.LabeledBy="{Binding #DecisionStatementLabel}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
+                     IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Your exact statement, saved as a draft" />
+          </StackPanel>
+          <StackPanel IsVisible="{Binding IsAsk}" Spacing="6">
+            <TextBlock Text="How much rides on this decision" />
+            <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding DecisionStake}"
+                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.Name="Decision stake" />
+            <TextBlock Classes="muted" Text="Changing the stake updates the proposed record and clears your review confirmation." />
+          </StackPanel>
+          <Border Classes="card" IsVisible="{Binding IsAsk}">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Estate basis, as the runtime supplied it" AutomationProperties.HeadingLevel="3" />
+              <SelectableTextBlock x:Name="DecisionBasis" Text="{Binding DecisionBasis}" />
+            </StackPanel>
+          </Border>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Proposed record" AutomationProperties.HeadingLevel="3" />
+              <TextBlock Text="Your words are recorded verbatim. An answer's summary, synthesis and effect use those same words. The runtime supplies its record identity and authoring time. No external action is dispatched." />
+              <ItemsControl ItemsSource="{Binding DecisionPreviewFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+              <SelectableTextBlock x:Name="DecisionProposedBody" Classes="mono" Text="{Binding DecisionPreview}" />
+            </StackPanel>
+          </Border>
+          <TextBlock x:Name="DecisionSignHeading" Classes="heading" Text="Review and sign" AutomationProperties.HeadingLevel="2" />
+          <TextBlock Classes="muted" IsVisible="{Binding IsAsk}" Text="{Binding DecisionStake, StringFormat='Stake · {0}', TargetNullValue='Stake not chosen'}" />
+          <Border Classes="card">
+            <CheckBox x:Name="DecisionConfirmation" IsChecked="{Binding MaterialReviewed}" IsEnabled="{Binding CanConfirmDecision}"
+                      AutomationProperties.Name="I reviewed this exact revision, all material above and the proposed record.">
+              <TextBlock Text="I reviewed this exact revision, all material above and the proposed record." />
+            </CheckBox>
+          </Border>
+          <TextBlock Text="{Binding DecisionReviewReset}" AutomationProperties.LiveSetting="Polite"
+                     IsVisible="{Binding DecisionReviewReset, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock Text="{Binding DecisionStorageProblem}" AutomationProperties.LiveSetting="Polite"
+                     IsVisible="{Binding DecisionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock x:Name="DecisionEligibility" Text="{Binding DecisionEligibility}" />
+          <Border Classes="card" x:Name="PresenceKeyPanel" IsVisible="{Binding NeedsPresenceKey}">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Add this phone's presence key" AutomationProperties.HeadingLevel="3" />
+              <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PresenceHelp}" />
+              <StackPanel Spacing="6">
+                <TextBlock x:Name="PresenceCodeLabel" Text="One-time pairing code" />
+                <TextBox x:Name="PresenceCodeBox" Text="{Binding PresenceCode}" AutomationProperties.LabeledBy="{Binding #PresenceCodeLabel}" PlaceholderText="One-time code for this person" AutomationProperties.Name="One-time pairing code for the presence key" />
+              </StackPanel>
+              <Button x:Name="AddPresenceKey" Content="Add presence key" Command="{Binding AddPresenceKeyCommand}"
+                      AutomationProperties.HelpText="Asks for your presence once." />
+              <TextBlock Text="{Binding PresenceMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding PresenceMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
+          </Border>
+          <Button x:Name="SignDecision" Classes="primary" HorizontalAlignment="Stretch" Content="Sign and submit"
+                  Command="{Binding SubmitDecisionCommand}" AutomationProperties.HelpText="Uses this phone's presence key and asks for your presence." />
+          <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding DecisionSigningInProgress}">
+            <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding DecisionSigningInProgress}"
+                         AutomationProperties.AccessibilityView="Raw" />
+            <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
+          </Grid>
+          <TextBlock x:Name="DecisionOutcome" Text="{Binding DecisionMessage}" AutomationProperties.LiveSetting="Polite"
+                     IsVisible="{Binding DecisionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <WrapPanel Orientation="Horizontal">
+            <Button Content="Refresh review" Command="{Binding RefreshDecisionCommand}" AutomationProperties.HelpText="Read current material and keep the draft." />
+            <Button Content="Reconcile" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.HelpText="Read the outcome of the original submission." />
+            <Button Content="Defer" Command="{Binding DeferDecisionCommand}" AutomationProperties.HelpText="Acknowledge this notice." />
+            <Button Content="Request changes" Command="{Binding RequestDecisionChangesCommand}" AutomationProperties.HelpText="Show the desktop route for requesting changes." />
+            <Button Content="Continue in Workbench" Command="{Binding ComposeDecisionHandoffCommand}" AutomationProperties.HelpText="Compose a desktop task from this original decision and draft." />
+          </WrapPanel>
+          <SelectableTextBlock Classes="muted" Text="{Binding DecisionReceipt}" />
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="1" x:Name="InterventionScroll" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.IsVisible>
+          <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+            <Binding Path="ShowHome" />
+            <Binding Path="ShowInterventionReview" />
+            <Binding Path="!HasHandoffForm" />
+            <Binding Path="!HasDecisionReview" />
+            <Binding Path="!HasPolicyDetail" />
+          </MultiBinding>
+        </ScrollViewer.IsVisible>
+        <StackPanel Margin="18,20" Spacing="14">
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <Path Classes="tabler" Data="{StaticResource ReviewPauseIcon}" VerticalAlignment="Center"
+                      IsVisible="{Binding IsPauseReview}" AutomationProperties.AccessibilityView="Raw" />
+                <TextBlock Grid.Column="1" x:Name="InterventionHeading" Classes="title screen-heading" Text="{Binding InterventionHeading}"
+                           AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
+              </Grid>
+              <TextBlock Text="{Binding InterventionEffect}" />
+            </StackPanel>
+          </Border>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Exact target" AutomationProperties.HeadingLevel="2" />
+              <ItemsControl ItemsSource="{Binding InterventionTargetFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+            </StackPanel>
+          </Border>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Estate and acting account" AutomationProperties.HeadingLevel="2" />
+              <ItemsControl ItemsSource="{Binding InterventionDestinationFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+            </StackPanel>
+          </Border>
+          <TextBlock Text="{Binding InterventionUncertainty}" />
+          <TextBlock Text="{Binding InterventionStorageProblem}" AutomationProperties.LiveSetting="Polite"
+                     IsVisible="{Binding InterventionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock Text="{Binding InterventionReadiness}"
+                     IsVisible="{Binding InterventionReadiness, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <Button x:Name="InterventionAction" Classes="primary" HorizontalAlignment="Stretch" MinHeight="48"
+                  Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
+                  Command="{Binding SubmitInterventionCommand}"
+                  AutomationProperties.Name="{Binding InterventionActionLabel}"
+                  AutomationProperties.HelpText="Send this exact reviewed intervention once." />
+          <TextBlock x:Name="InterventionOutcome" Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite"
+                     IsVisible="{Binding InterventionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Intervention requests" AutomationProperties.HeadingLevel="2" />
+              <SelectableTextBlock Text="{Binding InterventionReceipt}" />
+              <Button Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" IsEnabled="{Binding CanReconcileReviewedIntervention}"
+                      AutomationProperties.HelpText="Read the outcome of the original request." />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="1" x:Name="HandoffFormScroll" IsVisible="{Binding HasHandoffForm}" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,20" Spacing="14">
+          <TextBlock Classes="title screen-heading" Text="Prepare a desktop task" AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="heading" Text="Exact handoff subject" AutomationProperties.HeadingLevel="2" />
+              <SelectableTextBlock Text="{Binding HandoffSubject}" />
+            </StackPanel>
+          </Border>
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="HandoffTaskLabel" Text="Next task" />
+            <TextBox Text="{Binding HandoffTask}" AutomationProperties.LabeledBy="{Binding #HandoffTaskLabel}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Next task" TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="HandoffReasonLabel" Text="Reason to continue on the desktop" />
+            <TextBox Text="{Binding HandoffReason}" AutomationProperties.LabeledBy="{Binding #HandoffReasonLabel}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Reason to continue on the desktop" TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="HandoffDraftLabel" Text="Draft to carry to Workbench" />
+            <TextBox Text="{Binding HandoffDraft}" AutomationProperties.LabeledBy="{Binding #HandoffDraftLabel}" AcceptsReturn="True" TextWrapping="Wrap" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Draft to carry to Workbench" />
+          </StackPanel>
+          <Button Classes="primary" HorizontalAlignment="Stretch" Content="{Binding PrepareHandoffLabel}" Command="{Binding PrepareHandoffCommand}" AutomationProperties.HelpText="Keep this task for opening in Workbench." />
+          <TextBlock Text="{Binding HandoffMessage}" AutomationProperties.LiveSetting="Polite" />
+          <Button Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.HelpText="Check the handoff list for this original request." />
+        </StackPanel>
+      </ScrollViewer>
+
+      <Grid Grid.Row="1" x:Name="Home" IsVisible="{Binding ShowAreas}" ClipToBounds="True">
+        <ScrollViewer x:Name="HomeScroll" IsVisible="{Binding IsHomeArea}">
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="16">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="title screen-heading" x:Name="HeaderEstateName" Text="{Binding Selected.Name, FallbackValue=''}" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+                <TextBlock Classes="muted" Text="{Binding Node.ActingAs, FallbackValue=''}" />
+              </StackPanel>
+              <TextBlock Text="{Binding DetailMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding DetailMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+              <Border Classes="card" IsVisible="{Binding HasHomeAttention}">
+                <StackPanel Spacing="8">
+                  <Border Background="{DynamicResource RemoteWarningSurface}" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left">
+                    <TextBlock Classes="small" Foreground="{DynamicResource BrandAttention}" FontWeight="SemiBold" Text="{Binding HomeAttention.KindLabel}" />
+                  </Border>
+                  <TextBlock Classes="heading" AutomationProperties.HeadingLevel="2" Text="{Binding HomeAttention.Subject}" />
+                  <TextBlock Text="{Binding HomeAttention.Why}" />
+                  <Button Classes="primary" Content="Open subject" CommandParameter="{Binding HomeAttention}" Click="OpenAttentionRow"
+                          IsEnabled="{Binding !Busy}" AutomationProperties.Name="{Binding HomeAttention.Subject, StringFormat='Open subject: {0}'}" />
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <ItemsControl ItemsSource="{x:Static vm:RemoteIcons.HomeSections}" AutomationProperties.Name="Estate areas">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:RemoteSection">
+                      <Border Classes.area-divider="{Binding HasNextHomeSection}">
+                        <Button Classes="nav-row" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Content="{Binding}"
+                                ContentTemplate="{StaticResource AreaRow}" AutomationProperties.Name="{Binding Label}" Click="OpenArea" />
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Border>
+              <TextBlock Classes="muted small" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="AttentionScroll" IsVisible="{Binding IsAttentionArea}">
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="10">
+              <TextBlock Classes="title screen-heading" Text="Attention" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
               <TextBlock Text="{Binding DetailMessage}" />
               <TextBlock Text="{Binding DecisionStorageProblem}" />
               <TextBlock Classes="muted" IsVisible="{Binding AttentionEmpty}" Text="Nothing needs attention in the last observation. The absence of notices never proves the absence of issues; refresh to check." />
-              <ListBox x:Name="AttentionList" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
+              <ListBox Classes="in-page" x:Name="AttentionList" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:AttentionItem">
@@ -226,14 +489,22 @@
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:AttentionItem">
                     <Border Classes="card">
-                      <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Subject}" />
+                      <StackPanel Spacing="7">
+                        <TextBlock Classes="heading" AutomationProperties.HeadingLevel="2" Text="{Binding Subject}" />
                         <TextBlock Text="{Binding Why}" />
-                        <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" />
+                        <TextBlock Classes="small" FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" />
                         <TextBlock Classes="muted" Text="{Binding State, StringFormat='State: {0}'}" />
                         <TextBlock Text="{Binding AttentionDescription}" />
-                        <TextBlock Classes="muted" Text="{Binding NextAction, StringFormat='Next: {0}'}" />
-                        <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{Binding AsOf, StringFormat='As of {0}'}" />
+                        <TextBlock Text="{Binding NextAction, StringFormat='Next: {0}'}" />
+                        <TextBlock Classes="muted small" Text="{Binding AsOf, StringFormat='As of {0}'}" />
+                        <WrapPanel>
+                          <Button Classes="primary" Content="Open subject" CommandParameter="{Binding}" Click="OpenAttentionRow"
+                                  IsVisible="{Binding CanOpenSubject}" IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
+                                  AutomationProperties.Name="{Binding Subject, StringFormat='Open subject: {0}'}" />
+                          <Button Content="Acknowledge" CommandParameter="{Binding}" Click="AcknowledgeAttentionRow"
+                                  IsVisible="{Binding CanAcknowledge}" IsEnabled="{Binding $parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).CanAcknowledgeNotices}"
+                                  AutomationProperties.Name="{Binding Subject, StringFormat='Acknowledge: {0}'}" />
+                        </WrapPanel>
                       </StackPanel>
                     </Border>
                   </DataTemplate>
@@ -242,7 +513,7 @@
               <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.AttentionLater}" />
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStops}" Text="Stops of runs: what waits on a person" />
               <TextBlock Classes="muted" IsVisible="{Binding HasStops}" Text="{Binding StopsAsOf}" TextWrapping="Wrap" />
-              <ListBox ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
+              <ListBox Classes="in-page" ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:StopRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -269,7 +540,7 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasExposureStops}" Text="Exposure stops" />
-              <ListBox ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
+              <ListBox Classes="in-page" ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:ExposureStopView">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -287,7 +558,7 @@
                 </ListBox.ItemTemplate>
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasPossibleTodos}" Text="Possible todos: optional requests, which hold nothing" />
-              <ListBox ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
+              <ListBox Classes="in-page" ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:TodoRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -308,7 +579,7 @@
                 </ListBox.ItemTemplate>
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStanding}" Text="Standing agents: each one's state and next occurrence" />
-              <ListBox ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
+              <ListBox Classes="in-page" ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:StandingRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -326,7 +597,7 @@
                 </ListBox.ItemTemplate>
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDue}" Text="Due times of runs: when each timed step is due" />
-              <ListBox ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
+              <ListBox Classes="in-page" ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:DueRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -344,7 +615,7 @@
                 </ListBox.ItemTemplate>
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDecisions}" Text="Decisions of runs: who decided what and why" />
-              <ListBox ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
+              <ListBox Classes="in-page" ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:DecisionRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -361,9 +632,9 @@
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <Expander Header="Answer asks with their recommendations" AutomationProperties.Name="Answer the asks waiting on you with their recommendations in one act">
+              <Expander Header="Answer asks with their recommendations" AutomationProperties.Name="Answer asks with their recommendations" AutomationProperties.HelpText="Answer the asks waiting on you with their recommendations in one act">
                 <StackPanel Spacing="6">
-                  <Button Content="Read the asks waiting on me" Command="{Binding ReadAnswersCommand}" AutomationProperties.Name="Read the asks waiting on you, each with its recommendation; reading answers nothing" />
+                  <Button Content="Read the asks waiting on me" Command="{Binding ReadAnswersCommand}" AutomationProperties.Name="Read the asks waiting on me" AutomationProperties.HelpText="Read the asks waiting on you, each with its recommendation; reading answers nothing" />
                   <ItemsControl ItemsSource="{Binding AnswerChoices}" AutomationProperties.Name="Asks and their recommendations, by hash first">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteAnswerChoice">
@@ -380,15 +651,16 @@
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
                   <TextBlock Text="{Binding AnswerStakeReviewMessage}" IsVisible="{Binding AnswerStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
                              AutomationProperties.LiveSetting="Polite" />
-                  <CheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="Confirm you reviewed each ask and recommendation shown" />
-                  <Button Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
+                  <CheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="I reviewed each ask and recommendation shown" AutomationProperties.HelpText="Confirm you reviewed each ask and recommendation shown" />
+                  <Button Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
+                  <TextBlock IsVisible="{Binding AnswerSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
                   <TextBlock Text="{Binding AnswerMessage}" TextWrapping="Wrap" />
                   <ItemsControl ItemsSource="{Binding AnswerReceipts}" AutomationProperties.Name="Decisions the act wrote" />
                 </StackPanel>
               </Expander>
-              <Expander Header="Ready items: one reviewed act" AutomationProperties.Name="Every operator item whose command is ready, signed in one reviewed act">
+              <Expander Header="Ready items: one reviewed act" AutomationProperties.Name="Ready items: one reviewed act" AutomationProperties.HelpText="Every operator item whose command is ready, signed in one reviewed act">
                 <StackPanel Spacing="6">
-                  <Button Content="Read my ready items" Command="{Binding ReadActCommand}" AutomationProperties.Name="Read every operator item whose command is ready for you; reading signs nothing" />
+                  <Button Content="Read my ready items" Command="{Binding ReadActCommand}" AutomationProperties.Name="Read my ready items" AutomationProperties.HelpText="Read every operator item whose command is ready for you; reading signs nothing" />
                   <ItemsControl ItemsSource="{Binding ActChoices}" AutomationProperties.Name="Ready items, each with what its signature records">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteActChoice">
@@ -406,14 +678,15 @@
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
                   <TextBlock Text="{Binding ActStakeReviewMessage}" IsVisible="{Binding ActStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
                              AutomationProperties.LiveSetting="Polite" />
-                  <CheckBox IsChecked="{Binding ActReviewed}" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="Confirm the reviewed act" />
-                  <Button Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the chosen items, each with this phone's presence key" />
+                  <CheckBox IsChecked="{Binding ActReviewed}" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="I reviewed each item and what its signature records" AutomationProperties.HelpText="Confirm the reviewed act" />
+                  <Button Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Sign the chosen items, each with this phone's presence key" />
+                  <TextBlock IsVisible="{Binding ActSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
                   <TextBlock Text="{Binding ActMessage}" TextWrapping="Wrap" />
                   <ItemsControl ItemsSource="{Binding ActReceipts}" AutomationProperties.Name="Records the act wrote" />
                 </StackPanel>
               </Expander>
               <TextBlock FontWeight="SemiBold" Text="Local drafts and original submissions" />
-              <ListBox ItemsSource="{Binding DecisionDrafts}" SelectedItem="{Binding SelectedDraft}" AutomationProperties.Name="Drafts and submissions for this exact phone connection">
+              <ListBox Classes="in-page" ItemsSource="{Binding DecisionDrafts}" SelectedItem="{Binding SelectedDraft}" AutomationProperties.Name="Drafts and submissions for this exact phone connection">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:RemoteDecisionDraft">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
@@ -423,19 +696,24 @@
                   <DataTemplate x:DataType="vm:RemoteDecisionDraft"><TextBlock Text="{Binding Label}" /></DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <Button Content="Open retained draft or submission" Command="{Binding OpenDraftCommand}" AutomationProperties.Name="Open the retained original without sending it" />
+              <Button Content="Open retained draft or submission" Command="{Binding OpenDraftCommand}" AutomationProperties.Name="Open retained draft or submission" AutomationProperties.HelpText="Open the retained original without sending it" />
               <TextBlock Text="{Binding DecisionMessage}" />
             </StackPanel>
-          </ScrollViewer>
-        </Grid>
-      </TabItem>
-      <TabItem Header="Work" AutomationProperties.Name="Work">
+          </StackPanel>
+        </ScrollViewer>
         <ScrollViewer x:Name="WorkScroll" ClipToBounds="True">
-          <StackPanel Margin="12" Spacing="6">
-            <TextBlock Text="{Binding DetailMessage}" />
-            <StackPanel IsVisible="{Binding ShowWorkList}" Spacing="6">
+          <ScrollViewer.IsVisible>
+            <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+              <Binding Path="IsWorkArea" /><Binding Path="ShowWorkList" />
+            </MultiBinding>
+          </ScrollViewer.IsVisible>
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="10">
+              <TextBlock Classes="title screen-heading" Text="Work" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+              <TextBlock Text="{Binding DetailMessage}" />
               <TextBlock Classes="muted" IsVisible="{Binding WorkEmpty}" Text="No open work in the last observation." />
-              <ListBox x:Name="WorkList" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
+              <ListBox Classes="in-page" x:Name="WorkList" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:WorkOrderRow">
                     <Setter Property="AutomationProperties.Name">
@@ -454,13 +732,15 @@
                         <TextBlock FontWeight="SemiBold" Text="{Binding Key}" />
                         <TextBlock Text="{Binding Title}" />
                         <TextBlock Classes="muted" Text="{Binding StatusLabel}" />
+                        <Button Content="Open work" CommandParameter="{Binding}" Click="OpenWorkRow"
+                                IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
+                                AutomationProperties.Name="{Binding Key, StringFormat='Open work {0}'}" />
                       </StackPanel>
                     </Border>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <Button Content="Open work" Command="{Binding OpenWorkCommand}" AutomationProperties.Name="Open the selected work order" />
-              <ListBox x:Name="AssignmentList" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
+              <ListBox Classes="in-page" x:Name="AssignmentList" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:AssignmentItem">
                     <Setter Property="AutomationProperties.Name">
@@ -479,84 +759,100 @@
                         <TextBlock FontWeight="SemiBold" Text="{Binding Key, StringFormat='Assignment of {0}'}" />
                         <TextBlock Text="{Binding Contributor}" />
                         <TextBlock Classes="muted" Text="{Binding State}" />
+                        <Button Content="Open assignment" CommandParameter="{Binding}" Click="OpenAssignmentRow"
+                                IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
+                                AutomationProperties.Name="{Binding Key, StringFormat='Open assignment of {0}'}" />
                       </StackPanel>
                     </Border>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <Button Content="Open assignment" Command="{Binding OpenAssignmentCommand}" AutomationProperties.Name="Open the selected assignment" />
             </StackPanel>
-            <Border Classes="card" IsVisible="{Binding HasWorkDetail}">
-              <StackPanel x:Name="WorkDetailPanel" Spacing="8">
-                <Button Content="Back to work" Command="{Binding BackToWorkCommand}" AutomationProperties.Name="Back to the work list" />
-                <TextBlock Classes="heading" Text="{Binding WorkDetail.Title}" />
-                <TextBlock Text="{Binding DetailFreshness}" AutomationProperties.Name="Work detail freshness" />
-                <TextBlock Text="{Binding WorkDetail.Goal}" />
-                <TextBlock FontWeight="SemiBold" Text="Admitted scope" />
-                <TextBlock Text="{Binding WorkDetail.Scope}" />
-                <TextBlock FontWeight="SemiBold" Text="Latest result" />
-                <TextBlock Text="{Binding WorkDetail.LatestResult}" />
-                <TextBlock FontWeight="SemiBold" Text="Attempts and results" />
-                <TextBlock Text="{Binding WorkDetail.History}" />
-                <TextBlock FontWeight="SemiBold" Text="Runs and worker observations" />
-                <TextBlock Text="{Binding RunObservations}" />
-                <TextBlock FontWeight="SemiBold" Text="Agent progress claims beside worker observations" />
-                <TextBlock Text="{Binding ProgressClaims}" />
-                <Button Content="Continue in Workbench" Command="{Binding ComposeWorkHandoffCommand}" AutomationProperties.Name="Compose a handoff for this exact work revision" />
-                <Expander Header="Intervene on a run" AutomationProperties.Name="Review a pause, cancellation or containment request">
-                  <StackPanel Spacing="8">
-                    <ComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
-                              AutomationProperties.Name="Select the exact run to review" HorizontalAlignment="Stretch">
-                      <ComboBox.Styles>
-                        <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionTarget">
-                          <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
-                        </Style>
-                      </ComboBox.Styles>
-                      <ComboBox.ItemTemplate>
-                        <DataTemplate x:DataType="vm:RemoteInterventionTarget">
-                          <TextBlock Text="{Binding Label}" />
-                        </DataTemplate>
-                      </ComboBox.ItemTemplate>
-                    </ComboBox>
-                    <WrapPanel Orientation="Horizontal">
-                      <Button Content="Review pause" Command="{Binding ReviewPauseCommand}" AutomationProperties.Name="Review the effect of pausing the run’s goal" />
-                      <Button Content="Review cancel" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review the effect of requesting this run to stop" />
-                      <Button Content="Review containment" Command="{Binding ReviewContainCommand}" AutomationProperties.Name="Review the effect of requesting containment for this run" />
-                    </WrapPanel>
-                  </StackPanel>
-                </Expander>
-              </StackPanel>
-            </Border>
-            <Expander Header="Intervention requests" AutomationProperties.Name="Original requests and their observed results">
-              <StackPanel Spacing="6">
-                <TextBlock Text="{Binding InterventionStorageProblem}" />
-                <ComboBox ItemsSource="{Binding Interventions}" SelectedItem="{Binding SelectedIntervention}"
-                          HorizontalAlignment="Stretch" AutomationProperties.Name="Select an original intervention request">
-                  <ComboBox.Styles>
-                    <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionReceipt">
-                      <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
-                    </Style>
-                  </ComboBox.Styles>
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RemoteInterventionReceipt">
-                      <TextBlock Text="{Binding Label}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-                <TextBlock Text="{Binding SelectedIntervention.Observation, FallbackValue=''}" />
-                <Button Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Read the original intervention outcome without resending" />
-              </StackPanel>
-            </Expander>
-            <TextBlock Text="{Binding InterventionMessage}" AutomationProperties.Name="Most recent intervention observation" />
-            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.WorkLater}" />
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-      <TabItem Header="Products" AutomationProperties.Name="Products">
+        <ScrollViewer x:Name="WorkDetailScroll" ClipToBounds="True">
+          <ScrollViewer.IsVisible>
+            <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+              <Binding Path="IsWorkArea" /><Binding Path="HasWorkDetail" />
+            </MultiBinding>
+          </ScrollViewer.IsVisible>
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel x:Name="WorkDetailPanel" Margin="18,18,18,24" Spacing="10">
+              <TextBlock Classes="title screen-heading" Text="{Binding WorkDetail.Title}" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+              <TextBlock Text="{Binding DetailMessage}" />
+              <TextBlock Text="{Binding DetailFreshness}" AutomationProperties.Name="Work detail freshness" />
+              <TextBlock Text="{Binding WorkDetail.Goal}" />
+              <TextBlock FontWeight="SemiBold" Text="Admitted scope" />
+              <TextBlock Text="{Binding WorkDetail.Scope}" />
+              <TextBlock FontWeight="SemiBold" Text="Latest result" />
+              <TextBlock Text="{Binding WorkDetail.LatestResult}" />
+              <TextBlock FontWeight="SemiBold" Text="Attempts and results" />
+              <TextBlock Text="{Binding WorkDetail.History}" />
+              <TextBlock FontWeight="SemiBold" Text="Runs and worker observations" />
+              <TextBlock Text="{Binding RunObservations}" />
+              <TextBlock FontWeight="SemiBold" Text="Agent progress claims beside worker observations" />
+              <TextBlock Text="{Binding ProgressClaims}" />
+              <Button Content="Continue in Workbench" Command="{Binding ComposeWorkHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a handoff for this exact work revision" />
+              <Expander Header="Intervene on a run" AutomationProperties.Name="Intervene on a run" AutomationProperties.HelpText="Review a pause, cancellation or containment request">
+                <StackPanel Spacing="8">
+                  <ComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
+                            AutomationProperties.Name="Select the exact run to review" HorizontalAlignment="Stretch">
+                    <ComboBox.Styles>
+                      <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionTarget">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                      </Style>
+                    </ComboBox.Styles>
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RemoteInterventionTarget">
+                        <TextBlock Text="{Binding Label}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <WrapPanel Orientation="Horizontal">
+                    <Button Content="Review pause" Command="{Binding ReviewPauseCommand}" AutomationProperties.Name="Review pause" AutomationProperties.HelpText="Review the effect of pausing the run’s goal" />
+                    <Button Content="Review cancel" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review cancel" AutomationProperties.HelpText="Review the effect of requesting this run to stop" />
+                    <Button Content="Review containment" Command="{Binding ReviewContainCommand}" AutomationProperties.Name="Review containment" AutomationProperties.HelpText="Review the effect of requesting containment for this run" />
+                  </WrapPanel>
+                </StackPanel>
+              </Expander>
+              <Expander Header="Intervention requests" AutomationProperties.Name="Intervention requests" AutomationProperties.HelpText="Original requests and their observed results">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="{Binding InterventionStorageProblem}" />
+                  <ComboBox ItemsSource="{Binding Interventions}" SelectedItem="{Binding SelectedIntervention}"
+                            HorizontalAlignment="Stretch" AutomationProperties.Name="Select an original intervention request">
+                    <ComboBox.Styles>
+                      <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionReceipt">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                      </Style>
+                    </ComboBox.Styles>
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RemoteInterventionReceipt">
+                        <TextBlock Text="{Binding Label}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <TextBlock Text="{Binding SelectedIntervention.Observation, FallbackValue=''}" />
+                  <Button Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Reconcile request" AutomationProperties.HelpText="Read the original intervention outcome without resending" />
+                </StackPanel>
+              </Expander>
+              <TextBlock Text="{Binding InterventionMessage}" AutomationProperties.Name="Most recent intervention observation" />
+              <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.WorkLater}" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
         <ScrollViewer x:Name="ProductScroll">
-          <StackPanel Margin="12" Spacing="8">
-            <StackPanel IsVisible="{Binding ShowProductList}" Spacing="8">
-              <ListBox x:Name="ProductList" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}" AutomationProperties.Name="Products">
+          <ScrollViewer.IsVisible>
+            <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+              <Binding Path="IsProductsArea" /><Binding Path="ShowProductList" />
+            </MultiBinding>
+          </ScrollViewer.IsVisible>
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="10">
+              <TextBlock Classes="title screen-heading" Text="Products" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+
+              <ListBox Classes="in-page" x:Name="ProductList" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}" AutomationProperties.Name="Products">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:ProductItem">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
@@ -573,214 +869,268 @@
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <Button Content="Continue in Workbench" Command="{Binding ComposeProductHandoffCommand}" AutomationProperties.Name="Compose a desktop task for the selected product" />
+              <Button Content="Continue in Workbench" Command="{Binding ComposeProductHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a desktop task for the selected product" />
               <Button Content="Readable companions" Command="{Binding OpenCompanionsCommand}" AutomationProperties.Name="Open readable companions" />
             </StackPanel>
-            <StackPanel IsVisible="{Binding CompanionsOpen}" Spacing="8">
-              <TextBlock Classes="heading" Text="Readable companions" />
-              <WrapPanel>
-                <Button Content="Back" Command="{Binding BackCompanionCommand}" AutomationProperties.Name="Back in readable companions" />
-                <Button Content="Refresh" Command="{Binding RefreshCompanionCommand}" AutomationProperties.Name="Refresh readable companion" />
+          </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="CompanionScroll">
+          <ScrollViewer.IsVisible>
+            <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+              <Binding Path="IsProductsArea" /><Binding Path="CompanionsOpen" />
+            </MultiBinding>
+          </ScrollViewer.IsVisible>
+          <StackPanel Margin="18,18,18,24" Spacing="10">
+            <TextBlock Classes="title screen-heading" Text="Readable companions" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+            <WrapPanel>
+
+              <Button Content="Refresh" Command="{Binding RefreshCompanionCommand}" AutomationProperties.Name="Refresh readable companion" />
+            </WrapPanel>
+            <TextBlock Text="{Binding CompanionMessage}" />
+            <StackPanel IsVisible="{Binding ShowCompanionCollections}" Spacing="6">
+              <ListBox Classes="in-page" ItemsSource="{Binding CompanionCollections}" SelectedItem="{Binding SelectedCompanionCollection}"
+                       AutomationProperties.Name="Readable collections">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionCollectionRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                  </Style>
+                </ListBox.Styles>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RemoteCompanionCollectionRow">
+                    <TextBlock Text="{Binding Name}" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <Button Content="Open collection" Command="{Binding OpenCompanionCollectionCommand}" AutomationProperties.Name="Open collection" />
+            </StackPanel>
+            <TextBlock Text="{Binding CompanionFreshness}" AutomationProperties.Name="Companion source and freshness" />
+            <StackPanel IsVisible="{Binding ShowCompanionItems}" Spacing="6">
+              <ListBox Classes="in-page" ItemsSource="{Binding CompanionItems}" SelectedItem="{Binding SelectedCompanionItem}"
+                       AutomationProperties.Name="Items on this page">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionItem">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                  </Style>
+                </ListBox.Styles>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RemoteCompanionItem">
+                    <TextBlock Text="{Binding Label}" AutomationProperties.Name="{Binding Label}" TextWrapping="Wrap" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <Button Content="Read selected item" Command="{Binding OpenCompanionItemCommand}" AutomationProperties.Name="Read selected item" />
+            </StackPanel>
+            <WrapPanel IsVisible="{Binding ShowCompanionPages}">
+              <Button Content="Previous page" Command="{Binding PreviousCompanionPageCommand}" AutomationProperties.Name="Previous page" />
+              <Button Content="Next page" Command="{Binding NextCompanionPageCommand}" AutomationProperties.Name="Next page" />
+            </WrapPanel>
+            <Button Content="Continue in Workbench" Command="{Binding ComposeCompanionHandoffCommand}"
+                    IsVisible="{Binding CanHandOffCompanion}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Prepare a desktop task for this exact companion" />
+            <SelectableTextBlock Text="{Binding CompanionText}" TextWrapping="Wrap" />
+          </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="NodesScroll" IsVisible="{Binding IsNodesArea}">
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="10" x:Name="NodePanel">
+              <TextBlock Classes="title screen-heading" Text="Nodes" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+              <TextBlock x:Name="ConnectionEstateName" Classes="heading" Text="{Binding Node.Estate, FallbackValue=''}" />
+              <TextBlock x:Name="HistoryText" Text="{Binding History}" AutomationProperties.Name="History checkpoints" />
+              <TextBlock Text="{Binding Node.State, StringFormat='Connection: {0}', FallbackValue=''}" />
+              <TextBlock Text="{Binding Node.Address, StringFormat='Address: {0}', FallbackValue=''}" />
+              <TextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" />
+              <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
+              <TextBlock Text="{Binding Node.Device, StringFormat='Device of this phone: {0}', FallbackValue=''}" />
+              <TextBlock x:Name="PresenceDevelopmentBuild" IsVisible="{Binding Node.PresenceDevelopmentBuild, FallbackValue=False}" Text="Presence key enrolled with the Android development signing key" />
+              <TextBlock Text="{Binding Node.Profiles, StringFormat='Profiles: {0}', FallbackValue=''}" />
+              <TextBlock Text="{Binding Node.PairedAt, StringFormat='Paired: {0}', FallbackValue=''}" />
+              <TextBlock Text="{Binding Node.LastCurrent, StringFormat='Last current: {0}', FallbackValue=''}" />
+              <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.NodesNote}" />
+              <TextBlock Text="{x:Static vm:RemoteViewModel.NodePath}" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Content="Reconnect" Command="{Binding RefreshCommand}" AutomationProperties.Name="Reconnect" AutomationProperties.HelpText="Recheck runtime identity and current access" />
+                <Button Content="Check workers" Command="{Binding CheckWorkersCommand}" AutomationProperties.Name="Check workers" AutomationProperties.HelpText="Read worker liveness for in-flight work as seen by this runtime" />
               </WrapPanel>
-              <TextBlock Text="{Binding CompanionMessage}" />
-              <StackPanel IsVisible="{Binding ShowCompanionCollections}" Spacing="6">
-                <ListBox ItemsSource="{Binding CompanionCollections}" SelectedItem="{Binding SelectedCompanionCollection}"
-                         AutomationProperties.Name="Readable collections">
-                  <ListBox.Styles>
-                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionCollectionRow">
-                      <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
-                    </Style>
-                  </ListBox.Styles>
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RemoteCompanionCollectionRow">
-                      <TextBlock Text="{Binding Name}" />
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
-                <Button Content="Open collection" Command="{Binding OpenCompanionCollectionCommand}" AutomationProperties.Name="Open collection" />
-              </StackPanel>
-              <TextBlock Text="{Binding CompanionFreshness}" AutomationProperties.Name="Companion source and freshness" />
-              <StackPanel IsVisible="{Binding ShowCompanionItems}" Spacing="6">
-                <ListBox ItemsSource="{Binding CompanionItems}" SelectedItem="{Binding SelectedCompanionItem}"
-                         AutomationProperties.Name="Items on this page">
-                  <ListBox.Styles>
-                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionItem">
-                      <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
-                    </Style>
-                  </ListBox.Styles>
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RemoteCompanionItem">
-                      <TextBlock Text="{Binding Label}" AutomationProperties.Name="{Binding Label}" TextWrapping="Wrap" />
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
-                <Button Content="Read selected item" Command="{Binding OpenCompanionItemCommand}" AutomationProperties.Name="Read selected item" />
-              </StackPanel>
-              <WrapPanel IsVisible="{Binding ShowCompanionPages}">
-                <Button Content="Previous page" Command="{Binding PreviousCompanionPageCommand}" AutomationProperties.Name="Previous page" />
-                <Button Content="Next page" Command="{Binding NextCompanionPageCommand}" AutomationProperties.Name="Next page" />
-              </WrapPanel>
-              <Button Content="Continue in Workbench" Command="{Binding ComposeCompanionHandoffCommand}"
-                      IsVisible="{Binding CanHandOffCompanion}" AutomationProperties.Name="Prepare a desktop task for this exact companion" />
-              <SelectableTextBlock Text="{Binding CompanionText}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding WorkersMessage}" AutomationProperties.Name="Worker observation availability and work impact" />
+              <ItemsControl ItemsSource="{Binding Workers}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RemoteWorkerNode">
+                    <Border Classes="card">
+                      <StackPanel Spacing="4">
+                        <SelectableTextBlock Text="{Binding Run}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding State}" />
+                        <TextBlock Text="{Binding Observation}" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
             </StackPanel>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-      <TabItem Header="Nodes" AutomationProperties.Name="Nodes">
-        <ScrollViewer ClipToBounds="True">
-          <StackPanel Margin="12" Spacing="6" x:Name="NodePanel">
-            <Grid ColumnDefinitions="*,Auto">
-              <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
-                        AutomationProperties.Name="Paired estate and account">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:RemoteEstate">
-                    <StackPanel>
-                      <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                      <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{Binding Detail}" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <Button Grid.Column="1" Margin="8,0,0,0" Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Pair with another estate" />
-            </Grid>
-            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
-            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{Binding ConnectionMessage}" />
-            <TextBlock Text="{Binding ObservationAge}" AutomationProperties.Name="Observation age" />
-            <TextBlock x:Name="HistoryText" Text="{Binding History}" TextWrapping="Wrap" AutomationProperties.Name="History checkpoints" />
-            <TextBlock Text="{Binding CacheMessage}" />
-            <TextBlock IsVisible="{Binding ObservationUnavailable}" Text="This estate has not been observed. Refresh to read it; an unavailable view says nothing about its work or attention." />
-            <Expander Header="Communication" AutomationProperties.Name="Read-only communication settings">
-              <StackPanel Spacing="6">
-                <TextBlock Text="{Binding Communication}" />
-                <TextBlock Text="{x:Static vm:RemoteViewModel.WorkLater}" />
-              </StackPanel>
-            </Expander>
-            <Expander Header="Preferences and access" AutomationProperties.Name="Notification preferences and phone access">
-              <StackPanel Spacing="8">
-                <TextBlock Text="Local-network notifications for this account" />
-                <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}"
-                          AutomationProperties.Name="Enable notifications for this account" />
-                <CheckBox Content="Show the category in Remote" IsChecked="{Binding ShowNotificationCategory, Mode=TwoWay}"
-                          IsEnabled="{Binding NotificationDeliveryEnabled}" AutomationProperties.Name="Show the notification category in Remote" />
-                <ItemsControl ItemsSource="{Binding NotificationCategories}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RemoteNotificationCategory">
-                      <CheckBox Content="{Binding Category}" IsChecked="{Binding Selected}" AutomationProperties.Name="{Binding Category}" />
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
-                <TextBlock Text="{Binding NotificationPermissionMessage}" AutomationProperties.LiveSetting="Polite" />
-                <TextBlock Classes="heading" Text="Your devices" />
-                <TextBlock Text="{Binding AccessDeviceMessage}" />
-                <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"
-                         IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
-                  <ListBox.Styles>
-                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteAccessDevice">
-                      <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
-                    </Style>
-                  </ListBox.Styles>
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RemoteAccessDevice">
-                      <StackPanel>
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                        <TextBlock Text="{Binding Standing}" />
-                        <TextBlock Classes="muted" Text="{Binding Id}" />
+        <ScrollViewer x:Name="PreferencesScroll" IsVisible="{Binding IsPreferencesArea}">
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="10">
+              <TextBlock Classes="muted small" Text="Preferences and access" />
+              <TextBlock Classes="title screen-heading" Text="Notifications" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Phone permission" />
+                  <TextBlock Text="{Binding NotificationPermissionStatus}" AutomationProperties.LiveSetting="Polite" />
+                  <Button Classes="primary" Content="Enable notifications" Command="{Binding EnableNotificationsCommand}" />
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Local-network notifications for this account" />
+                  <TextBlock x:Name="NotificationPrivacyLabel" Text="Notification privacy" />
+                  <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}"
+                            SelectedItem="{Binding NotificationPrivacy, Mode=TwoWay}" HorizontalAlignment="Stretch"
+                            AutomationProperties.LabeledBy="{Binding #NotificationPrivacyLabel}" />
+                  <TextBlock Classes="muted" Text="Private uses generic text. Show category adds the category in Remote. Open Remote to check the event under current access." />
+                  <TextBlock FontWeight="SemiBold" Text="Categories" />
+                  <ItemsControl ItemsSource="{Binding NotificationCategories}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RemoteNotificationCategory">
+                        <CheckBox Content="{Binding Category}" IsChecked="{Binding Selected}" AutomationProperties.Name="{Binding Category}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <Button Content="Save notification preferences" AutomationProperties.Name="Save notification preferences for this account" Command="{Binding SaveNotificationPreferencesCommand}" />
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="6">
+                  <TextBlock Classes="heading" Text="Notifications for the selected account" />
+                  <TextBlock Text="{Binding NotificationFeedMessage}" AutomationProperties.LiveSetting="Polite" />
+                  <ListBox Classes="in-page" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
+                    <ListBox.Styles>
+                      <Style Selector="ListBoxItem" x:DataType="vm:RemoteNotification">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Text}" />
+                      </Style>
+                    </ListBox.Styles>
+                    <ListBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RemoteNotification">
+                        <TextBlock Text="{Binding Text}" />
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                  <WrapPanel>
+                    <Button Content="Open notice" AutomationProperties.Name="Open notice" AutomationProperties.HelpText="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
+                    <Button Content="Dismiss on this phone" AutomationProperties.Name="Dismiss on this phone" AutomationProperties.HelpText="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+              <Expander Header="Communication" AutomationProperties.Name="Read-only communication settings">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="{Binding Communication}" />
+                  <TextBlock Text="{x:Static vm:RemoteViewModel.WorkLater}" />
+                </StackPanel>
+              </Expander>
+              <Expander Header="Preferences and access" AutomationProperties.Name="Preferences and access, your devices">
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="heading" Text="Your devices" />
+                  <TextBlock Text="{Binding AccessDeviceMessage}" />
+                  <ListBox Classes="in-page" ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}"
+                           IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
+                    <ListBox.Styles>
+                      <Style Selector="ListBoxItem" x:DataType="vm:RemoteAccessDevice">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                      </Style>
+                    </ListBox.Styles>
+                    <ListBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RemoteAccessDevice">
+                        <StackPanel>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                          <TextBlock Text="{Binding Standing}" />
+                          <TextBlock Classes="muted" Text="{Binding Id}" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                  <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
+                  <TextBlock x:Name="AccessChangeLabel" Text="Requested access change" />
+                  <TextBox AutomationProperties.LabeledBy="{Binding #AccessChangeLabel}" Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
+                           IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
+                           AutomationProperties.Name="Requested access change for the selected device" />
+                  <Button Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
+                          AutomationProperties.Name="Request an access change" AutomationProperties.HelpText="Send an access request to the estate administrator" />
+                  <TextBlock Text="{Binding AccessRequestMessage}" />
+                  <Button Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+                  <TextBlock Text="{Binding AccessMessage}" />
+                  <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Clear this phone before sharing it" AutomationProperties.HelpText="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+                  <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of this phone" AutomationProperties.HelpText="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+                </StackPanel>
+              </Expander>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="HandoffsScroll" IsVisible="{Binding IsHandoffsArea}">
+          <StackPanel>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
+            <StackPanel Margin="18,18,18,24" Spacing="10">
+              <TextBlock Classes="title screen-heading" Text="Handoffs" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+              <Button Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.Name="Refresh handoffs" AutomationProperties.HelpText="Read desktop tasks and observed Workbench openings" />
+              <TextBlock Text="{Binding HandoffFreshness}" />
+              <TextBlock Text="{Binding HandoffMessage}" />
+              <ItemsControl ItemsSource="{Binding Handoffs}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RemoteHandoffRow">
+                    <Border Classes="card">
+                      <StackPanel Spacing="4">
+                        <TextBlock FontWeight="SemiBold" Text="{Binding Task}" />
+                        <SelectableTextBlock Text="{Binding Context}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding State}" />
+                        <SelectableTextBlock Text="{Binding Draft}" TextWrapping="Wrap" />
                       </StackPanel>
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
-                <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
-                <TextBox Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
-                         IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
-                         AutomationProperties.Name="Requested access change for the selected device" />
-                <Button Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
-                        AutomationProperties.Name="Send an access request to the estate administrator" />
-                <TextBlock Text="{Binding AccessRequestMessage}" />
-                <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
-                <TextBlock Text="{Binding AccessMessage}" />
-                <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
-                <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
-              </StackPanel>
-            </Expander>
-            <Expander Header="Notifications" AutomationProperties.Name="Notifications for the selected account">
-              <StackPanel Spacing="6">
-                <TextBlock Text="{Binding NotificationMessage}" />
-                <ListBox MaxHeight="120" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
-                  <ListBox.Styles>
-                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteNotification">
-                      <Setter Property="AutomationProperties.Name" Value="{Binding Text}" />
-                    </Style>
-                  </ListBox.Styles>
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RemoteNotification">
-                      <TextBlock Text="{Binding Text}" />
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
-                <WrapPanel>
-                  <Button Content="Open notice" AutomationProperties.Name="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
-                  <Button Content="Dismiss on this phone" AutomationProperties.Name="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
-                </WrapPanel>
-              </StackPanel>
-            </Expander>
-            <TextBlock x:Name="ConnectionEstateName" Classes="heading" Text="{Binding Node.Estate, FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.State, StringFormat='Connection: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.Address, StringFormat='Address: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.Device, StringFormat='Device of this phone: {0}', FallbackValue=''}" />
-            <TextBlock x:Name="PresenceDevelopmentBuild" IsVisible="{Binding Node.PresenceDevelopmentBuild, FallbackValue=False}" Text="Presence key enrolled with the Android development signing key" />
-            <TextBlock Text="{Binding Node.Profiles, StringFormat='Profiles: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.PairedAt, StringFormat='Paired: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.LastCurrent, StringFormat='Last current: {0}', FallbackValue=''}" />
-            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.NodesNote}" />
-            <TextBlock Text="{x:Static vm:RemoteViewModel.NodePath}" />
-            <WrapPanel Orientation="Horizontal">
-              <Button Content="Reconnect" Command="{Binding RefreshCommand}" AutomationProperties.Name="Recheck runtime identity and current access" />
-              <Button Content="Check workers" Command="{Binding CheckWorkersCommand}" AutomationProperties.Name="Read worker liveness for in-flight work as seen by this runtime" />
-            </WrapPanel>
-            <TextBlock Text="{Binding WorkersMessage}" AutomationProperties.Name="Worker observation availability and work impact" />
-            <ItemsControl ItemsSource="{Binding Workers}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:RemoteWorkerNode">
-                  <Border Classes="card">
-                    <StackPanel Spacing="4">
-                      <SelectableTextBlock Text="{Binding Run}" TextWrapping="Wrap" />
-                      <TextBlock Text="{Binding State}" />
-                      <TextBlock Text="{Binding Observation}" />
-                    </StackPanel>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-      <TabItem Header="Handoffs" AutomationProperties.Name="Handoffs">
+      </Grid>
+    </Grid>
+
+    <Grid x:Name="NavigationDrawer" IsVisible="False" KeyboardNavigation.TabNavigation="Cycle"
+          AutomationProperties.Name="Remote sections">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="86*" MaxWidth="340" />
+        <ColumnDefinition Width="14*" />
+      </Grid.ColumnDefinitions>
+      <Border Grid.ColumnSpan="2" Background="{DynamicResource RemoteDrawerScrim}" PointerPressed="DismissDrawerBackdrop" />
+      <Border Background="{DynamicResource BrandSurfaceRaised}"
+              BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,1,0">
         <ScrollViewer>
-          <StackPanel Margin="12" Spacing="8">
-            <Button Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.Name="Read desktop tasks and observed Workbench openings" />
-            <TextBlock Text="{Binding HandoffFreshness}" />
-            <TextBlock Text="{Binding HandoffMessage}" />
-            <ItemsControl ItemsSource="{Binding Handoffs}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:RemoteHandoffRow">
-                  <Border Classes="card">
-                    <StackPanel Spacing="4">
-                      <TextBlock FontWeight="SemiBold" Text="{Binding Task}" />
-                      <SelectableTextBlock Text="{Binding Context}" TextWrapping="Wrap" />
-                      <TextBlock Text="{Binding State}" />
-                      <SelectableTextBlock Text="{Binding Draft}" TextWrapping="Wrap" />
-                    </StackPanel>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+          <StackPanel Margin="14,4,14,24" Spacing="12">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="heading" VerticalAlignment="Center" AutomationProperties.HeadingLevel="1" Text="Remote" />
+              <Button Grid.Column="1" x:Name="CloseMenuButton" Classes="icon-button" Click="CloseMenu" AutomationProperties.Name="Close menu">
+                <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Close}" />
+              </Button>
+            </Grid>
+            <Button Classes="nav-row drawer-home" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="OpenHome" IsEnabled="{Binding !Busy}"
+                    AutomationProperties.Name="{Binding Selected.Name, StringFormat='Home, {0}'}">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="SemiBold" Text="{Binding Selected.Name, FallbackValue=''}" />
+                <TextBlock Classes="muted" Text="{Binding Node.ActingAs, FallbackValue=''}" />
+              </StackPanel>
+            </Button>
+            <ListBox x:Name="DrawerAreas" Classes="in-page" ItemTemplate="{StaticResource AreaRow}"
+                     ItemsSource="{x:Static vm:RemoteIcons.Sections}" IsEnabled="{Binding !Busy}" SelectionChanged="DrawerSelected" Tapped="DrawerTapped"
+                     AutomationProperties.Name="Remote sections">
+              <ListBox.Styles>
+                <Style Selector="ListBoxItem" x:DataType="vm:RemoteSection">
+                  <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+              </ListBox.Styles>
+            </ListBox>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-    </TabControl>
+      </Border>
+    </Grid>
   </Grid>
 </UserControl>

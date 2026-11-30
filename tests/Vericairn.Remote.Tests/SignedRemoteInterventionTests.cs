@@ -3,6 +3,7 @@
 
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Workers;
@@ -42,13 +43,17 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
                 window.UpdateLayout();
 
                 RemoteIntervention intervention = Assert.IsType<RemoteIntervention>(model.Intervention);
-                var text = view.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible).Select(block => block.Text).ToArray();
-                Assert.Contains("Estate: " + model.Selected!.Name, text);
-                Assert.Contains("Acting as: " + model.Selected.Connection.PrincipalName + " at " + model.Selected.Connection.Address, text);
-                Assert.Contains("Work: " + model.WorkDetail!.Title, text);
-                string material = Assert.Single(text, value => value?.StartsWith(intervention.Operation + "\n", StringComparison.Ordinal) == true)!;
-                Assert.Contains(intervention.Revision, material, StringComparison.Ordinal);
-                Assert.Contains(intervention.Effect, material, StringComparison.Ordinal);
+                var text = view.GetControl<ScrollViewer>("InterventionScroll").GetVisualDescendants().Where(control => control.IsEffectivelyVisible)
+                    .Select(control => control switch { SelectableTextBlock selectable => selectable.Text, TextBlock block => block.Text, _ => null }).ToArray();
+                Assert.Contains(model.Selected!.Name, text);
+                Assert.Contains(model.Selected.Connection.PrincipalName + "\n" + model.Selected.Connection.Principal, text);
+                Assert.Contains(RuntimeIdentityScheme.Fingerprint(model.Selected.Connection.Identity), text);
+                Assert.Contains(model.WorkDetail!.Title, text);
+                Assert.Contains(intervention.Operation, text);
+                Assert.Contains(intervention.Revision, text);
+                Assert.Contains(intervention.DispatchState, text);
+                Assert.Contains(intervention.Effect, text);
+                Assert.Contains(model.InterventionUncertainty, text);
                 return true;
             }
             finally { window.Close(); }

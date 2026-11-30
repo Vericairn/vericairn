@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
+using System.Text.Json;
 using Avalonia;
-using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Objects;
 
 namespace Vericairn.Remote.Tests;
 
 public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
 {
+    private static readonly string[] Options = ["Change the limit.", "Keep the limit."];
     [Fact]
     public async Task ALongMultilineEstateNameFitsTheHeaderAndStaysReadableInConnectionDetails()
     {
@@ -28,23 +36,18 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
-                model.SelectedArea = 1;
                 window.Width = 360;
                 window.Height = 640;
-                window.UpdateLayout();
-                Dispatcher.UIThread.RunJobs();
-                window.UpdateLayout();
+                Settle(window);
 
-                var work = view.FindControl<ScrollViewer>("WorkScroll")!;
-                Assert.True(work.Viewport.Height > view.Bounds.Height / 2,
-                    $"Work has {work.Viewport.Height} of {view.Bounds.Height} dp.");
-                var header = view.FindControl<TextBlock>("HeaderEstateName")!;
-                Assert.Single(header.TextLayout.TextLines);
-                Assert.Equal(name, AutomationProperties.GetName(header));
+                var header = view.GetControl<TextBlock>("HeaderEstateName");
+                Assert.True(header.TextLayout.TextLines.Count > 1);
+                Assert.Equal(name, Peer(header).GetName());
+                AssertWrapped(header);
 
                 model.SelectedArea = 3;
-                window.UpdateLayout();
-                var details = view.FindControl<TextBlock>("ConnectionEstateName")!;
+                Settle(window);
+                var details = view.GetControl<TextBlock>("ConnectionEstateName");
                 Assert.True(details.IsEffectivelyVisible);
                 Assert.Equal(name, details.Text);
                 Assert.Contains(details.GetVisualAncestors(), ancestor => ancestor is ScrollViewer);
@@ -55,7 +58,7 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task WorkUsesTheScreenAndItsActionsScrollAboveTheTabStrip()
+    public async Task WorkHasOneBoundedScrollAndPreferencesContainTheSettings()
     {
         using TestEstate estate = RemoteFixtures.Seeded();
         using var connections = new FakeConnections(estate.Root);
@@ -68,39 +71,220 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                 model.SelectedArea = 1;
                 window.Width = 360;
                 window.Height = 640;
-                window.UpdateLayout();
-                Dispatcher.UIThread.RunJobs();
-                window.UpdateLayout();
-                var home = view.FindControl<TabControl>("Home")!;
-                var work = view.FindControl<ScrollViewer>("WorkScroll")!;
-                var workTab = Assert.IsType<TabItem>(home.SelectedItem);
-                double tabTop = workTab.TranslatePoint(default, view)!.Value.Y;
-                double workTop = work.TranslatePoint(default, view)!.Value.Y;
+                Settle(window);
+                Assert.Empty(view.GetVisualDescendants().OfType<TabControl>());
+                var work = view.GetControl<ScrollViewer>("WorkScroll");
+                Assert.DoesNotContain(work.GetVisualDescendants().OfType<ScrollViewer>(), scroll => scroll.IsEffectivelyVisible);
 
                 Assert.True(work.Viewport.Height > view.Bounds.Height / 2,
                     $"Work has {work.Viewport.Height} of {view.Bounds.Height} dp.");
-                Assert.True(workTop + work.Viewport.Height <= tabTop + 1);
                 var open = Assert.Single(work.GetVisualDescendants().OfType<Button>(),
-                    button => AutomationProperties.GetName(button) == "Open the selected work order");
+                    button => Equals(button.Content, "Open work"));
                 open.BringIntoView();
-                window.UpdateLayout();
-                Assert.True(open.TranslatePoint(default, view)!.Value.Y >= workTop - 1);
-                Assert.True(open.TranslatePoint(new Point(0, open.Bounds.Height), view)!.Value.Y <= tabTop + 1);
+                Settle(window);
+                AssertInViewport(open, work);
+                Assert.DoesNotContain(view.GetVisualDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, "Communication") && expander.IsEffectivelyVisible);
 
-                model.SelectedArea = 3;
-                window.UpdateLayout();
-                string[] headers = ["Communication", "Preferences and access", "Notifications"];
+                model.SelectedArea = 5;
+                Settle(window);
+                var preferences = view.GetControl<ScrollViewer>("PreferencesScroll");
+                Assert.Contains(preferences.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.IsEffectivelyVisible && text.Text == "Notifications" && Peer(text).GetHeadingLevel() >= 1);
+                string[] headers = ["Communication", "Preferences and access"];
                 foreach (string header in headers)
                 {
-                    var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                    var expander = Assert.Single(preferences.GetVisualDescendants().OfType<Expander>(),
                         expander => Equals(expander.Header, header));
                     Assert.True(expander.IsEffectivelyVisible);
-                    Assert.Contains(expander.GetVisualAncestors(), ancestor => ancestor is ScrollViewer);
+                    var toggle = Assert.Single(expander.GetVisualDescendants().OfType<ToggleButton>());
+                    Assert.True(toggle.Bounds.Width >= 48 && toggle.Bounds.Height >= 48);
                 }
 
                 return true;
             }
             finally { window.Close(); }
         });
+    }
+
+    [Theory]
+    [InlineData(412, 915, 1, false)]
+    [InlineData(412, 915, 2, false)]
+    [InlineData(393, 852, 1, false)]
+    [InlineData(393, 852, 2, false)]
+    [InlineData(412, 915, 1, true)]
+    [InlineData(412, 915, 2, true)]
+    [InlineData(393, 852, 1, true)]
+    [InlineData(393, 852, 2, true)]
+    public async Task TheDecisionColumnKeepsFullTextAndMinimumTouchTargets(double width, double height, double scale, bool dark)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        string evidence = "Observed " + new string('W', 140) + "\nRebuild from the original inputs.";
+        string digest = new FileObjectStore(Path.Combine(estate.Root, "objects")).Put(Encoding.UTF8.GetBytes(evidence));
+        RecordEnvelope result = RemoteDecisionSeed.Result(estate,
+            JsonSerializer.Serialize(new[] { new { summary = "Independent check", hash = digest } }));
+        RecordEnvelope ask = estate.Add("ask", estate.BuilderId, JsonSerializer.Serialize(new
+        {
+            to = estate.OperatorId, question = "Which limit should apply?", recommendation = "Keep the limit.",
+            consequence = "The work waits for this answer.", options = Options, state = "open",
+        }), result.Reference);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            RemoteDecisionSeed.Ready(model, "Keep the current limits while the independent check runs.");
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, scale);
+                window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+                window.Width = width;
+                window.Height = height;
+                Settle(window);
+
+                var scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                Assert.True(scroll.IsEffectivelyVisible);
+                Assert.InRange(scroll.Bounds.Height, height / 2, height);
+                Assert.Equal(0, scroll.ScrollBarMaximum.X);
+                var content = scroll.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(text => text.IsEffectivelyVisible && !string.IsNullOrWhiteSpace(text.Text)).ToArray();
+                Assert.Contains(content, text => text.Text!.Contains(ask.ComputedHash, StringComparison.Ordinal));
+                Assert.All(content.Where(text => text.Text!.Contains(ask.ComputedHash, StringComparison.Ordinal)),
+                    text => Assert.True(text.TextLayout.TextLines.Count > 1, text.Text));
+                var fullEvidence = Assert.Single(content.OfType<SelectableTextBlock>(), text => text.Text == evidence);
+                Assert.True(fullEvidence.TextLayout.TextLines.Count > 2);
+                var fullHash = Assert.Single(content.OfType<SelectableTextBlock>(), text => text.Text == digest);
+                Assert.True(fullHash.TextLayout.TextLines.Count > 1);
+                Assert.All(content, AssertWrapped);
+                AssertTouchTargets(scroll);
+
+                var sign = view.GetControl<Button>("SignDecision");
+                sign.BringIntoView();
+                Settle(window);
+                AssertInViewport(sign, scroll);
+                Assert.Equal(AutomationControlType.Button, Peer(sign).GetAutomationControlType());
+                Assert.Contains("Sign and submit", Peer(sign).GetName(), StringComparison.OrdinalIgnoreCase);
+                var review = Assert.Single(scroll.GetVisualDescendants().OfType<CheckBox>(), check => check.IsEffectivelyVisible);
+                Assert.Equal(AutomationControlType.CheckBox, Peer(review).GetAutomationControlType());
+                Assert.True(review.IsChecked);
+                return true;
+            }
+            finally
+            {
+                window.Close();
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 1);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ThePaletteMeetsContrastForTextAndMeaningfulControlIndicators(bool dark)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded();
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(() =>
+        {
+            ThemeVariant theme = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+            (string Foreground, string Background, double Minimum)[] pairs =
+            [
+                ("BrandText", "BrandSurface", 4.5),
+                ("BrandText", "BrandSurfaceRaised", 4.5),
+                ("BrandTextMuted", "BrandSurface", 4.5),
+                ("BrandTextMuted", "BrandSurfaceRaised", 4.5),
+                ("BrandText", "RemoteSelection", 4.5),
+                ("BrandAccentText", "BrandAccent", 4.5),
+                ("BrandAttention", "RemoteWarningSurface", 4.5),
+                ("BrandOutline", "BrandSurface", 3),
+                ("BrandOutline", "BrandSurfaceRaised", 3),
+                ("RemoteFocus", "BrandSurface", 3),
+                ("RemoteFocus", "BrandSurfaceRaised", 3),
+            ];
+            foreach ((string foreground, string background, double minimum) in pairs)
+            {
+                double ratio = Contrast(Brush(foreground), Brush(background));
+                Assert.True(ratio >= minimum, $"{theme} {foreground} on {background} contrasts {ratio:F2}:1; need {minimum}:1.");
+            }
+
+            (Window window, RemoteView view) = RemoteFixtures.Show(new RemoteViewModel(connections));
+            try
+            {
+                window.RequestedThemeVariant = theme;
+                Settle(window);
+                var address = view.GetControl<TextBox>("AddressBox");
+                Color placeholder = Assert.IsAssignableFrom<ISolidColorBrush>(address.PlaceholderForeground).Color;
+                Color fill = Assert.IsAssignableFrom<ISolidColorBrush>(address.Background).Color;
+                double ratio = Contrast(placeholder, fill);
+                Assert.True(ratio >= 4.5, $"{theme} address placeholder contrasts {ratio:F2}:1; need 4.5:1.");
+                return Task.FromResult(true);
+            }
+            finally { window.Close(); }
+
+            Color Brush(string key)
+            {
+                Assert.True(Application.Current!.TryGetResource(key, theme, out object? value), $"{theme} has no {key} brush.");
+                return Assert.IsAssignableFrom<ISolidColorBrush>(value).Color;
+            }
+        });
+    }
+
+    internal static void AssertTouchTargets(Visual root)
+    {
+        Control[] targets = root.GetVisualDescendants().OfType<Control>().Where(
+            control => control.IsEffectivelyVisible &&
+                       control is Button or CheckBox or ComboBox or ListBoxItem or TextBox &&
+                       !control.GetVisualAncestors().Any(ancestor => ancestor is ComboBox or TextBox or ScrollBar)).ToArray();
+        Assert.NotEmpty(targets);
+        Assert.All(targets, control => Assert.True(control.Bounds.Width >= 48 && control.Bounds.Height >= 48,
+            $"{control.GetType().Name} {Peer(control).GetName()} has {control.Bounds.Size} dp."));
+    }
+
+    internal static AutomationPeer Peer(Control control) =>
+        Assert.IsAssignableFrom<AutomationPeer>(ControlAutomationPeer.CreatePeerForElement(control));
+
+    internal static void Settle(Window window)
+    {
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+    }
+
+    internal static void AssertInViewport(Control control, ScrollViewer scroll)
+    {
+        double top = control.TranslatePoint(default, scroll)!.Value.Y;
+        Assert.True(top >= -1 && top + control.Bounds.Height <= scroll.Viewport.Height + 1,
+            $"{control.GetType().Name} {control.Name} at {top}–{top + control.Bounds.Height} dp in a {scroll.Viewport.Height} dp viewport.");
+    }
+
+    private static void AssertWrapped(TextBlock text)
+    {
+        string value = text.Text!;
+        Assert.Equal(TextTrimming.None, text.TextTrimming);
+        Assert.Equal(0, text.MaxLines);
+        Assert.True(text.TextLayout.TextLines.Sum(line => line.Length) >= value.Length, $"Text was lost from {value}");
+        Assert.All(text.TextLayout.TextLines, line => Assert.True(line.Width <= text.Bounds.Width + 1,
+            $"Line in {value} is {line.Width} dp in a {text.Bounds.Width} dp column."));
+        Assert.True(text.TextLayout.Height <= text.Bounds.Height + 1, $"Wrapped text was clipped in {value}");
+    }
+
+    private static double Contrast(Color foreground, Color background)
+    {
+        double a = Luminance(foreground);
+        double b = Luminance(background);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+    }
+
+    private static double Luminance(Color color)
+    {
+        Assert.Equal(byte.MaxValue, color.A);
+        return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+
+        static double Linear(byte channel)
+        {
+            double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+        }
     }
 }

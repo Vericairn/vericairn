@@ -2,14 +2,32 @@
 // Copyright (c) 2026 Jason Furr
 
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Vericairn.Presentation;
 
 namespace Vericairn.Remote;
 
 public partial class RemoteView
 {
+    private enum Page
+    {
+        None, Pairing, Home, Attention, Work, WorkDetail, Product, Companion, Nodes, Handoffs, Preferences,
+        Policy, Decision, Intervention, HandoffForm,
+    }
+
+    private sealed record Viewport(Vector Offset, Control? Origin);
+
     private TopLevel? navigationHost;
+    private Page page;
+    private readonly List<Page> routes = [];
+    private readonly Dictionary<Page, Viewport> suspendedViewports = [];
+    private Control? lastFocused;
+    private int routeChange;
 
     /// <inheritdoc />
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -17,6 +35,7 @@ public partial class RemoteView
         base.OnAttachedToVisualTree(e);
         navigationHost = TopLevel.GetTopLevel(this);
         if (navigationHost is not null) navigationHost.BackRequested += BackRequested;
+        UpdatePage();
     }
 
     /// <inheritdoc />
@@ -27,8 +46,207 @@ public partial class RemoteView
         base.OnDetachedFromVisualTree(e);
     }
 
+    private static Page CurrentPage(RemoteViewModel? current) => current switch
+    {
+        null => Page.None,
+        { Pairing: true } => Page.Pairing,
+        { HasHandoffForm: true } => Page.HandoffForm,
+        { HasDecisionReview: true } => Page.Decision,
+        { HasPolicyDetail: true } => Page.Policy,
+        { ShowInterventionReview: true } => Page.Intervention,
+        { IsAttentionArea: true } => Page.Attention,
+        { IsWorkArea: true, HasWorkDetail: true } => Page.WorkDetail,
+        { IsWorkArea: true } => Page.Work,
+        { IsProductsArea: true, CompanionsOpen: true } => Page.Companion,
+        { IsProductsArea: true } => Page.Product,
+        { IsNodesArea: true } => Page.Nodes,
+        { IsHandoffsArea: true } => Page.Handoffs,
+        { IsPreferencesArea: true } => Page.Preferences,
+        _ => Page.Home,
+    };
+
+    private ScrollViewer? ViewportFor(Page target) => target == Page.None
+        ? null
+        : this.FindControl<ScrollViewer>(target + "Scroll");
+
+    private void UpdatePage()
+    {
+        Page next = CurrentPage(model);
+        if (next == page) return;
+
+        if (ViewportFor(page) is { } previous)
+            suspendedViewports[page] = new(previous.Offset, lastFocused);
+
+        Viewport? returning = null;
+        int index = routes.IndexOf(next);
+        if (index >= 0)
+        {
+            suspendedViewports.TryGetValue(next, out returning);
+            for (int i = index + 1; i < routes.Count; i++)
+                suspendedViewports.Remove(routes[i]);
+            routes.RemoveRange(index + 1, routes.Count - index - 1);
+        }
+        else
+        {
+            routes.Add(next);
+        }
+
+        page = next;
+        lastFocused = null;
+        SetDrawerOpen(false, returnFocus: false);
+        UpdateBar();
+
+        int change = ++routeChange;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (change != routeChange || ViewportFor(next) is not { } scroll || !scroll.IsEffectivelyVisible)
+                return;
+
+            if (returning?.Origin is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } origin &&
+                scroll.IsVisualAncestorOf(origin))
+            {
+                origin.Focus();
+            }
+            else
+            {
+                scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
+                    heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1)?.Focus();
+            }
+            Vector offset = returning?.Offset ?? default;
+            scroll.Offset = offset;
+            // Focus can queue a bring-into-view request for a partially visible row.
+            // Restore the saved viewport after that request and its layout pass.
+            if (returning is not null)
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (change == routeChange) scroll.Offset = offset;
+                }, DispatcherPriority.Background);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void UpdateBar()
+    {
+        bool areaRoot = page is Page.Attention or Page.Work or Page.Product or Page.Nodes or Page.Handoffs;
+        bool backOnly = page is Page.WorkDetail or Page.Companion or Page.Policy or Page.Decision or Page.Intervention or Page.HandoffForm or Page.Preferences;
+        this.GetControl<Button>("MenuButton").IsVisible = areaRoot || page == Page.Home;
+        this.GetControl<Button>("BackButton").IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
+        this.GetControl<TextBlock>("PageTitle").Text = page switch
+        {
+            Page.WorkDetail => "Work",
+            Page.Companion => "Products",
+            Page.Policy => "Policy review",
+            Page.Decision => "Decision review",
+            Page.Intervention => "Work",
+            Page.HandoffForm => "Desktop handoff",
+            Page.Preferences => "Preferences",
+            _ => "Remote",
+        };
+    }
+
+    private void RememberFocus(object? sender, FocusChangedEventArgs args)
+    {
+        if (args.Source is Control control && ViewportFor(page)?.IsVisualAncestorOf(control) == true)
+            lastFocused = control;
+    }
+
     private void BackRequested(object? sender, RoutedEventArgs args)
     {
-        if (!args.Handled && model is not null) args.Handled = model.NavigateBack();
+        if (args.Handled) return;
+        if (DismissKeyboard())
+        {
+            args.Handled = true;
+            return;
+        }
+        if (SetDrawerOpen(false))
+        {
+            args.Handled = true;
+            return;
+        }
+        args.Handled = model?.NavigateBack() == true;
+    }
+
+    private void GoBack(object? sender, RoutedEventArgs args) => BackRequested(sender, args);
+    private void OpenMenu(object? sender, RoutedEventArgs args) => SetDrawerOpen(true);
+    private void CloseMenu(object? sender, RoutedEventArgs args) => SetDrawerOpen(false);
+    private void DismissDrawerBackdrop(object? sender, PointerPressedEventArgs args) => args.Handled = SetDrawerOpen(false);
+
+    private void EscapeDrawer(object? sender, KeyEventArgs args)
+    {
+        if (args.Key == Key.Escape && SetDrawerOpen(false)) args.Handled = true;
+    }
+
+    private bool SetDrawerOpen(bool open, bool returnFocus = true)
+    {
+        Grid drawer = this.GetControl<Grid>("NavigationDrawer");
+        if (drawer.IsVisible == open) return false;
+
+        if (open)
+            this.GetControl<ListBox>("DrawerAreas").SelectedIndex = model?.SelectedArea ?? -1;
+        drawer.IsVisible = open;
+        this.GetControl<Grid>("PageShell").IsEnabled = !open;
+        if (open || returnFocus)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (drawer.IsVisible != open) return;
+                this.GetControl<Button>(open ? "CloseMenuButton" : "MenuButton").Focus(NavigationMethod.Tab);
+            }, DispatcherPriority.Loaded);
+        return true;
+    }
+
+    private void DrawerSelected(object? sender, SelectionChangedEventArgs args)
+    {
+        if (sender is ListBox { SelectedItem: RemoteSection section } && this.GetControl<Grid>("NavigationDrawer").IsVisible)
+            SelectArea(section.Area);
+    }
+
+    private void DrawerTapped(object? sender, TappedEventArgs args)
+    {
+        if (args.Source is Visual source && source.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not null)
+            SetDrawerOpen(false);
+    }
+
+    private void OpenArea(object? sender, RoutedEventArgs args)
+    {
+        if (sender is Button { Content: RemoteSection section }) SelectArea(section.Area);
+    }
+
+    private void OpenHome(object? sender, RoutedEventArgs args) => SelectArea(RemoteViewModel.HomeArea);
+
+    private void SelectArea(int area)
+    {
+        if (model is not { Busy: false } selected) return;
+        SetDrawerOpen(false, returnFocus: area == selected.SelectedArea);
+        selected.SelectedArea = area;
+    }
+
+    private void OpenAttentionRow(object? sender, RoutedEventArgs args)
+    {
+        if (model is not { Busy: false } selected || sender is not Button { CommandParameter: AttentionItem item } button || !selected.Attention.Contains(item)) return;
+        selected.SelectedAttention = item;
+        lastFocused = button.FindAncestorOfType<ListBoxItem>() ?? (Control)button;
+        selected.OpenAttentionCommand.Execute(null);
+    }
+
+    private void AcknowledgeAttentionRow(object? sender, RoutedEventArgs args)
+    {
+        if (model is not { CanAcknowledgeNotices: true } selected || sender is not Button { CommandParameter: AttentionItem item } || !selected.Attention.Contains(item)) return;
+        selected.SelectedAttention = item;
+        selected.AcknowledgeCommand.Execute(null);
+    }
+
+    private void OpenWorkRow(object? sender, RoutedEventArgs args)
+    {
+        if (model is not { Busy: false } selected || sender is not Button { CommandParameter: WorkOrderRow item } button || !selected.Work.Contains(item)) return;
+        selected.SelectedWork = item;
+        lastFocused = button.FindAncestorOfType<ListBoxItem>() ?? (Control)button;
+        selected.OpenWorkCommand.Execute(null);
+    }
+
+    private void OpenAssignmentRow(object? sender, RoutedEventArgs args)
+    {
+        if (model is not { Busy: false } selected || sender is not Button { CommandParameter: AssignmentItem item } button || !selected.Assignments.Contains(item)) return;
+        selected.SelectedAssignment = item;
+        lastFocused = button.FindAncestorOfType<ListBoxItem>() ?? (Control)button;
+        selected.OpenAssignmentCommand.Execute(null);
     }
 }

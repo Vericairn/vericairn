@@ -24,12 +24,13 @@ public sealed class RemoteFlowTimingTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Assert.True(model.HasDue);
             Assert.Equal(expected, model.Due);
             Assert.Equal(("timed", "2099-01-01T09:00:00Z"), (Assert.Single(model.Due).Name, model.Due[0].At));
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Due times of runs", StringComparison.Ordinal) == true);
-            Assert.True(list.IsVisible);
+            Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Due, list.ItemsSource);
             window.Close();
             return true;

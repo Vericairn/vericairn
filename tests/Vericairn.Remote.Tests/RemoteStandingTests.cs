@@ -24,11 +24,12 @@ public sealed class RemoteStandingTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Assert.True(model.HasStanding);
             Assert.Equal(expected, model.Standing);
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Standing agents", StringComparison.Ordinal) == true);
-            Assert.True(list.IsVisible);
+            Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Standing, list.ItemsSource);
             window.Close();
             return true;

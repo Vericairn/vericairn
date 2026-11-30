@@ -25,6 +25,7 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, _) = RemoteFixtures.Show(model);
             try
             {
@@ -46,6 +47,8 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                     Assert.Equal(0, model.SelectedArea);
                 }
 
+                Assert.True(Back(window));
+                Assert.Equal(-1, model.SelectedArea);
                 Assert.False(Back(window));
                 Assert.Equal(calls, connections.ApiCalls);
                 return true;
@@ -76,7 +79,7 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task PhoneBackReturnsFromAddEstateAndOtherTabsBeforeLeavingHome()
+    public async Task PhoneBackReturnsFromAddEstateAndAnAreaBeforeLeavingHome()
     {
         using TestEstate estate = RemoteFixtures.Seeded();
         using var connections = new FakeConnections(estate.Root);
@@ -94,7 +97,7 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 Assert.False(model.Pairing);
                 Assert.Equal(1, model.SelectedArea);
                 Assert.True(Back(window));
-                Assert.Equal(0, model.SelectedArea);
+                Assert.Equal(-1, model.SelectedArea);
                 Assert.False(Back(window));
                 return true;
             }

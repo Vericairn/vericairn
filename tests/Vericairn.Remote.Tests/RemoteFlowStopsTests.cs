@@ -28,6 +28,7 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Assert.True(model.HasStops);
             Assert.Equal(expected, model.Stops);
@@ -37,9 +38,9 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
             Assert.DoesNotContain(run.AcceptCommandNow, stop.Detail, StringComparison.Ordinal);
             Assert.StartsWith("As of ", model.StopsAsOf, StringComparison.Ordinal);
 
-            // The list is shown on the phone's home, and nothing there acts on a stop.
+            // The list is shown in Attention, and nothing there acts on a stop.
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Stops of runs", StringComparison.Ordinal) == true);
-            Assert.True(list.IsVisible);
+            Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Stops, list.ItemsSource);
             window.Close();
             return true;
@@ -58,12 +59,13 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(),
                     control => Avalonia.Automation.AutomationProperties.GetName(control) == "Exposure stops");
-                Assert.True(list.IsVisible);
+                Assert.True(list.IsEffectivelyVisible);
                 ExposureStopView stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
                 Assert.Contains("operation.exposure", stop.Heading, StringComparison.Ordinal);
                 Assert.Contains($"operation {operation.Id} at {operation.ComputedHash}", stop.Detail, StringComparison.Ordinal);
@@ -76,7 +78,7 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
                 estate.Estate.Add(predecessor.Type, estate.Estate.BuilderId, body.ToJsonString(), supersedes: predecessor.Id);
 
                 await model.RefreshCommand.ExecuteAsync();
-                Assert.True(list.IsVisible);
+                Assert.True(list.IsEffectivelyVisible);
                 stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
                 Assert.Contains($"operator-request {request.Id} at {request.ComputedHash}", stop.Detail, StringComparison.Ordinal);
                 Assert.Equal(0, connections.SignedWrites);
@@ -106,12 +108,13 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(),
                     control => Avalonia.Automation.AutomationProperties.GetName(control) == "Exposure stops");
-                Assert.True(list.IsVisible);
+                Assert.True(list.IsEffectivelyVisible);
                 ExposureStopView stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
                 Assert.Contains("could not render", stop.Heading + " " + stop.Detail, StringComparison.OrdinalIgnoreCase);
                 Assert.Empty(list.GetLogicalDescendantsOfType<Button>());

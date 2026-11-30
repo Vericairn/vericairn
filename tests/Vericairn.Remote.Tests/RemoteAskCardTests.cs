@@ -27,6 +27,7 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
             Assert.Equal("Recommendation: Keep the limit.\nSubject: REMOTE-TEST", card.Why);
             Assert.Equal("decision needed", card.Kind);
 
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
@@ -35,7 +36,7 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
                 var row = Assert.IsType<ListBoxItem>(list.ContainerFromItem(card));
                 string?[] cardText = row.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
                 Assert.Equal(new[] { card.Subject, card.Why }, cardText.Take(2));
-                Assert.Equal(string.Join('\n', cardText), AutomationProperties.GetName(row));
+                Assert.Equal(card.AccessibleName, AutomationProperties.GetName(row));
             }
             finally
             {

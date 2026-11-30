@@ -186,7 +186,6 @@ public sealed partial class RemoteViewModel
         IsAsk && !DecisionStakes.Contains(DecisionStake, StringComparer.Ordinal) ? "Choose the decision's stake." :
         string.IsNullOrWhiteSpace(DecisionStatement) ? "Enter your own answer or acceptance statement; choosing an option copies its exact words." :
         DecisionStatement.Length > (IsAsk ? 2000 : 8000) ? "The complete statement exceeds this phone flow's record fields. Preserve it as a draft and decide on the desktop." :
-        !MaterialReviewed && DecisionReviewReset.Length > 0 ? DecisionReviewReset :
         !MaterialReviewed ? "Confirm the complete material and proposed record before signing." : "Eligible for phone review. Signing asks for your presence. The runtime rechecks the record, its basis and the presence key's authority before writing.";
     /// <summary>Exact proposed fields or the retained request body for an attempted original.</summary>
     public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(decision is { Attempted: true, Request: { } original }

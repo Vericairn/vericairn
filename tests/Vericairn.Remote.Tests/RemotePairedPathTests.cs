@@ -3,6 +3,7 @@
 
 using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
@@ -25,7 +26,9 @@ public sealed class RemotePairedPathTests(HeadlessFixture fixture) : IDisposable
             try
             {
                 await model.RefreshCommand.ExecuteAsync();
-                TextBlock status = view.FindControl<TextBlock>("StatusText")!;
+                RemotePhoneLayoutTests.Settle(window);
+                TextBlock status = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Name == "StatusText" && text.IsEffectivelyVisible);
                 Assert.Contains("current · direct", status.Text, StringComparison.Ordinal);
                 FakeConnections.CountingApi client = Assert.IsType<FakeConnections.CountingApi>(connections.ActiveClient, exactMatch: false);
 

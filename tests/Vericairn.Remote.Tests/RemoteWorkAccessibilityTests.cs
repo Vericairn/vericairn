@@ -22,8 +22,7 @@ public sealed class RemoteWorkAccessibilityTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
-                TabControl home = view.FindControl<TabControl>("Home")!;
-                home.SelectedItem = Assert.Single(home.Items.OfType<TabItem>(), tab => Equals(tab.Header, "Work"));
+                model.SelectedArea = 1;
                 window.UpdateLayout();
 
                 var work = Assert.Single(model.Work);
@@ -35,7 +34,9 @@ public sealed class RemoteWorkAccessibilityTests(HeadlessFixture fixture)
                 {
                     ListBox list = view.FindControl<ListBox>(listName)!;
                     var row = Assert.Single(list.GetVisualDescendants().OfType<ListBoxItem>());
-                    return ControlAutomationPeer.CreatePeerForElement(row)!.GetName();
+                    AutomationPeer peer = ControlAutomationPeer.CreatePeerForElement(row)!;
+                    Assert.Equal(AutomationControlType.ListItem, peer.GetAutomationControlType());
+                    return peer.GetName();
                 }
             }
             finally { window.Close(); }

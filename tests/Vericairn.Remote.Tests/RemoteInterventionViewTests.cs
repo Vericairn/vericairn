@@ -55,18 +55,17 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             try
             {
                 window.Height = 620;
-                TabControl home = view.FindControl<TabControl>("Home")!;
-                home.SelectedItem = Assert.Single(home.Items.OfType<TabItem>(), tab => Equals(tab.Header, "Work"));
                 Expander section = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), expander => Equals(expander.Header, "Intervene on a run"));
                 section.IsExpanded = true;
                 window.UpdateLayout();
-                view.FindControl<ScrollViewer>("WorkScroll")!.ScrollToEnd();
 
                 await model.ReviewPauseCommand.ExecuteAsync();
-                window.UpdateLayout();
+                RemotePhoneLayoutTests.Settle(window);
                 Assert.Contains(active.ComputedHash, model.Intervention!.Review, StringComparison.Ordinal);
 
-                Button action = Assert.Single(view.GetVisualDescendants().OfType<Button>(), candidate => Equals(candidate.Content, "Request reviewed action"));
+                Button action = view.GetControl<Button>("InterventionAction");
+                action.BringIntoView();
+                RemotePhoneLayoutTests.Settle(window);
                 Assert.True(action.IsEffectivelyEnabled);
                 Assert.True(action.IsEffectivelyVisible);
                 Point point = action.TranslatePoint(new Point(action.Bounds.Width / 2, action.Bounds.Height / 2), window)!.Value;

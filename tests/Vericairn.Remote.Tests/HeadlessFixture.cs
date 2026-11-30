@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Updates;
 using Vericairn.Remote;
 
 [assembly: AssemblyFixture(typeof(Vericairn.Remote.Tests.HeadlessFixture))]
@@ -15,9 +16,9 @@ namespace Vericairn.Remote.Tests;
 public static class TestApp
 {
     /// <summary>Called by the headless session.</summary>
-    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<RemoteApp>().UseHeadless(new AvaloniaHeadlessPlatformOptions
+    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<RemoteApp>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions
     {
-        UseHeadlessDrawing = true,
+        UseHeadlessDrawing = false,
         // Touch tests need the renderer's hit-test scene on the same dispatcher as layout.
         ShouldRenderOnUIThread = true,
     });
@@ -27,8 +28,11 @@ public static class TestApp
 public sealed class HeadlessFixture : IDisposable
 {
     /// <summary>Gives the test process its own Vericairn home before any test runs.</summary>
-    public HeadlessFixture() =>
+    public HeadlessFixture()
+    {
         Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, Directory.CreateTempSubdirectory("vericairn-remote-tests-home-").FullName);
+        new ReleaseUpdateStore().Configure(false);
+    }
 
     /// <summary>The session.</summary>
     public HeadlessUnitTestSession Session { get; } = HeadlessUnitTestSession.StartNew(typeof(TestApp));

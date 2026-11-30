@@ -103,6 +103,7 @@
     <Setter Property="Padding" Value="12,8" />
   </Style>
   <Style Selector="TextBox">
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource BrandTextMuted}" />
     <Setter Property="TextWrapping" Value="Wrap" />
     <Setter Property="SelectionBrush" Value="{DynamicResource BrandAccent}" />
     <Setter Property="SelectionForegroundBrush" Value="{DynamicResource BrandAccentText}" />
@@ -110,9 +111,13 @@
   <Style Selector="TextBox[AcceptsReturn=True]">
     <Setter Property="MaxHeight" Value="160" />
   </Style>
-  <Style Selector="TextBox /template/ TextBlock#PART_Watermark">
-    <Setter Property="Foreground" Value="{DynamicResource BrandTextMuted}" />
+  <Style Selector="TextBox /template/ TextBlock#PART_Placeholder[IsVisible=True],
+                   TextBox /template/ TextBlock#PART_FloatingPlaceholder[IsVisible=True]">
     <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="WrapPanel">
+    <Setter Property="ItemSpacing" Value="8" />
+    <Setter Property="LineSpacing" Value="8" />
   </Style>
   <Style Selector="CheckBox">
     <Setter Property="HorizontalAlignment" Value="Stretch" />

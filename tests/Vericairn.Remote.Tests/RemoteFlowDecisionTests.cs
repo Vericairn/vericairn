@@ -28,6 +28,7 @@ public sealed class RemoteFlowDecisionTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Assert.True(model.HasDecisions);
             Assert.Equal(expected.Select(d => d.Heading), model.Decisions.Select(d => d.Heading));
@@ -35,7 +36,7 @@ public sealed class RemoteFlowDecisionTests(HeadlessFixture fixture)
             Assert.Equal(("gate", "taken", "person"), (decision.Name, decision.State, decision.DecidedBy));
             Assert.StartsWith("The song is shelved.", decision.Detail, StringComparison.Ordinal);
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Decisions of runs", StringComparison.Ordinal) == true);
-            Assert.True(list.IsVisible);
+            Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Decisions, list.ItemsSource);
             window.Close();
             return true;

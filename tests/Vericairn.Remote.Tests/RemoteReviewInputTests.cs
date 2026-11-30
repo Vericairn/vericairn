@@ -79,13 +79,13 @@ public sealed class RemoteReviewInputTests(HeadlessFixture fixture)
             model.DecisionStake = "high";
 
             Assert.False(model.MaterialReviewed);
-            Assert.Contains("Changing the stake changed the proposed record", model.DecisionEligibility, StringComparison.Ordinal);
-            Assert.Contains("confirm", model.DecisionEligibility, StringComparison.Ordinal);
+            Assert.Contains("Changing the stake changed the proposed record", model.DecisionReviewReset, StringComparison.Ordinal);
+            Assert.Contains("confirm", model.DecisionReviewReset, StringComparison.Ordinal);
             Assert.False(model.SubmitDecisionCommand.CanExecute(null));
             Assert.Equal(0, connections.PreparedCalls);
             model.MaterialReviewed = true;
             Assert.True(model.SubmitDecisionCommand.CanExecute(null));
-            Assert.DoesNotContain("Changing the stake", model.DecisionEligibility, StringComparison.Ordinal);
+            Assert.Empty(model.DecisionReviewReset);
             return true;
         });
     }

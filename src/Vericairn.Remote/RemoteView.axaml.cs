@@ -3,6 +3,7 @@
 
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
+using Avalonia.Input;
 using Avalonia.Threading;
 using System.ComponentModel;
 
@@ -12,7 +13,7 @@ namespace Vericairn.Remote;
 public partial class RemoteView : UserControl
 {
     private RemoteViewModel? model;
-    private string? reviewedSubject;
+    private readonly Dictionary<string, string> announced = new(StringComparer.Ordinal);
 
     internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
 
@@ -21,11 +22,18 @@ public partial class RemoteView : UserControl
     {
         AvaloniaXamlLoader.Load(this);
         ConfigureKeyboardLayout();
+        AddHandler(GotFocusEvent, RememberFocus);
+        AddHandler(KeyDownEvent, EscapeDrawer, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         DataContextChanged += (_, _) =>
         {
             if (model is not null) model.PropertyChanged -= DetailChanged;
             model = DataContext as RemoteViewModel;
+            routes.Clear();
+            suspendedViewports.Clear();
+            announced.Clear();
+            page = Page.None;
             if (model is not null) model.PropertyChanged += DetailChanged;
+            UpdatePage();
         };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => (DataContext as RemoteViewModel)?.RefreshFreshness();
@@ -40,16 +48,32 @@ public partial class RemoteView : UserControl
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(RemoteViewModel.SigningStatus) && model?.SigningStatus is { Length: > 0 } status)
-            RemoteApp.AnnounceSigningStatus?.Invoke(status);
-        if (args.PropertyName == nameof(RemoteViewModel.WorkDetail))
-            Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("WorkScroll")!.Offset = default);
+        UpdatePage();
         if (args.PropertyName == nameof(RemoteViewModel.CompanionText))
-            Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("ProductScroll")!.Offset = default);
-        if (args.PropertyName == nameof(RemoteViewModel.Decision) && model?.Decision?.Review.Subject.Id is var subject && subject != reviewedSubject)
+            Dispatcher.UIThread.Post(() => ViewportFor(Page.Companion)!.Offset = default);
+
+        if (model is null || args.PropertyName is not { } property) return;
+        string? message = property switch
         {
-            reviewedSubject = subject;
-            Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("DecisionScroll")!.Offset = default);
+            nameof(RemoteViewModel.SigningStatus) => model.SigningStatus,
+            nameof(RemoteViewModel.DecisionReviewReset) when page == Page.Decision => model.DecisionReviewReset,
+            nameof(RemoteViewModel.ActStakeReviewMessage) when page == Page.Attention => model.ActStakeReviewMessage,
+            nameof(RemoteViewModel.AnswerStakeReviewMessage) when page == Page.Attention => model.AnswerStakeReviewMessage,
+            nameof(RemoteViewModel.ActMessage) when page == Page.Attention => model.ActMessage,
+            nameof(RemoteViewModel.AnswerMessage) when page == Page.Attention => model.AnswerMessage,
+            nameof(RemoteViewModel.DecisionMessage) when page == Page.Decision => model.DecisionMessage,
+            nameof(RemoteViewModel.PresenceMessage) when page == Page.Decision => model.PresenceMessage,
+            nameof(RemoteViewModel.DecisionStorageProblem) when page == Page.Decision => model.DecisionStorageProblem,
+            nameof(RemoteViewModel.InterventionMessage) when page == Page.Intervention => model.InterventionMessage,
+            nameof(RemoteViewModel.InterventionStorageProblem) when page == Page.Intervention => model.InterventionStorageProblem,
+            _ => null,
+        };
+        if (string.IsNullOrEmpty(message))
+            announced.Remove(property);
+        else if (announced.GetValueOrDefault(property) != message)
+        {
+            announced[property] = message;
+            RemoteApp.AnnounceSigningStatus?.Invoke(message);
         }
     }
 }

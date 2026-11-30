@@ -371,7 +371,7 @@ public sealed class RemoteDecisionTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             await RemoteDecisionSeed.Open(model, ask);
             Assert.True(view.FindControl<ScrollViewer>("DecisionScroll")!.IsVisible);
-            Assert.Equal(model.DecisionMaterial, view.FindControl<TextBlock>("DecisionMaterial")!.Text);
+            Assert.Equal(model.DecisionMaterialCards, view.FindControl<ItemsControl>("DecisionMaterial")!.Items.OfType<RemoteReviewMaterial>());
             Assert.False(view.FindControl<Button>("SignDecision")!.IsEffectivelyEnabled);
             model.DecisionStatement = "Please supply the missing comparison.";
             await model.RequestDecisionChangesCommand.ExecuteAsync();

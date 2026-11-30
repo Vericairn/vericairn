@@ -11,7 +11,6 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
-    private const string NotificationsBlocked = "Notifications are off. Allow notifications for Remote in Android Settings to receive alerts.";
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
     private static readonly TimeSpan QueuedRecheckDelay = TimeSpan.FromSeconds(2);
     private readonly IRemoteNotificationPresenter? presenter;
@@ -35,6 +34,9 @@ public sealed partial class RemoteViewModel
     private string notificationPermissionMessage = string.Empty;
     private string accessMessage = string.Empty;
     private bool confirmSignOut;
+
+    /// <summary>The privacy options available on this phone.</summary>
+    public static IReadOnlyList<string> NotificationPrivacyOptions { get; } = ["Off", "Private", "Show category"];
 
     /// <summary>The device's privacy setting being edited.</summary>
     public string NotificationPrivacy
@@ -86,14 +88,35 @@ public sealed partial class RemoteViewModel
     }
 
     /// <summary>What notification delivery or retrieval observed.</summary>
-    public string NotificationMessage { get => notificationMessage; private set => Set(ref notificationMessage, value); }
+    public string NotificationMessage
+    {
+        get => notificationMessage;
+        private set { if (Set(ref notificationMessage, value)) Raise(nameof(NotificationFeedMessage)); }
+    }
+
+    /// <summary>The delivery or retrieval outcome below the separate permission state.</summary>
+    public string NotificationFeedMessage => NotificationMessage == NotificationPermissionMessage ? "" : NotificationMessage;
 
     /// <summary>Why the phone cannot post alerts even though the account opted in.</summary>
     public string NotificationPermissionMessage
     {
         get => notificationPermissionMessage;
-        private set => Set(ref notificationPermissionMessage, value);
+        private set
+        {
+            if (!Set(ref notificationPermissionMessage, value)) return;
+            Raise(nameof(NotificationPermissionStatus));
+            Raise(nameof(NotificationFeedMessage));
+        }
     }
+
+    /// <summary>The permission state beside the enable action.</summary>
+    public string NotificationPermissionStatus => NotificationPermissionMessage.Length > 0 ? NotificationPermissionMessage
+        : presenter?.CanShow switch
+        {
+            false => "Permission required to show notifications on this phone.",
+            true => "This phone allows notifications.",
+            _ => "System notifications are unavailable on this device.",
+        };
 
     /// <summary>Device recovery and the sign-out outcome.</summary>
     public string AccessMessage
@@ -114,6 +137,9 @@ public sealed partial class RemoteViewModel
         set { if (Set(ref confirmSignOut, value)) NotifyNotificationCommands(); }
     }
 
+    /// <summary>Enables delivery for the selected categories and asks the platform for permission.</summary>
+    public AsyncCommand EnableNotificationsCommand { get; private set; } = null!;
+
     /// <summary>Keeps the edited settings and replaces the account's former subscription.</summary>
     public AsyncCommand SaveNotificationPreferencesCommand { get; private set; } = null!;
 
@@ -132,6 +158,11 @@ public sealed partial class RemoteViewModel
     private void InitializeNotificationCommands()
     {
         SaveNotificationPreferencesCommand = Command(SaveNotificationPreferencesAsync, () => !Busy && Selected is not null);
+        EnableNotificationsCommand = Command(() =>
+        {
+            NotificationDeliveryEnabled = true;
+            return SaveNotificationPreferencesAsync();
+        }, () => !Busy && Selected is not null && presenter is not null);
         OpenNotificationCommand = Command(OpenNotificationAsync, () => !Busy && SelectedNotification is not null);
         DismissNotificationCommand = Command(() =>
         {
@@ -150,6 +181,7 @@ public sealed partial class RemoteViewModel
     private void NotifyNotificationCommands()
     {
         SaveNotificationPreferencesCommand.NotifyCanExecuteChanged();
+        EnableNotificationsCommand.NotifyCanExecuteChanged();
         OpenNotificationCommand.NotifyCanExecuteChanged();
         DismissNotificationCommand.NotifyCanExecuteChanged();
         ReviewSignOutCommand.NotifyCanExecuteChanged();
@@ -271,16 +303,18 @@ public sealed partial class RemoteViewModel
 
     private bool CheckNotificationPermission()
     {
+        Raise(nameof(NotificationPermissionStatus));
         presenter?.ObserveNotificationPreferences(notificationPreferences.Privacy != "Off", notificationPreferences.Categories.Count);
-        if (NotificationDeliveryRequested && presenter?.CanShow == false)
+        if (NotificationDeliveryRequested && presenter is { CanShow: false })
         {
             StopNotifications();
-            NotificationPermissionMessage = NotificationMessage = NotificationsBlocked;
+            NotificationPermissionMessage = NotificationMessage = presenter.PermissionBlockedMessage;
             return false;
         }
 
+        string previousPermission = NotificationPermissionMessage;
         NotificationPermissionMessage = string.Empty;
-        if (NotificationMessage == NotificationsBlocked) NotificationMessage = string.Empty;
+        if (NotificationMessage == previousPermission) NotificationMessage = string.Empty;
         return true;
     }
 
@@ -900,7 +934,7 @@ public sealed partial class RemoteViewModel
         if (Selected == estate)
         {
             await RefreshAsync().ConfigureAwait(true);
-            if (Selected == estate && estate.Current) SelectedArea = 0;
+            if (Selected == estate && estate.Current) SelectedArea = AttentionArea;
         }
     }
 
