@@ -162,7 +162,7 @@ internal sealed partial class RunAdmissionService
                 exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckPreparedInstructions));
             else
                 CheckInstructions(model, resource, history, exposure, origins);
-            var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
+            var coverage = RepositoryCommitCoverage.Check(model, resource, history, review => origins.CanCut(review, history));
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)
                 exposure.Read("workspace commit history", source, unknown: true, unprobed: history.Head is null);
@@ -226,6 +226,9 @@ internal sealed partial class RunAdmissionService
             device => recordAccess.ReportedPresence(model, device), observeUnlaunchedWrites?.Invoke())
         {
             SettlementsSeenAtWrite = record => ReceiptFor(record)?.Settlements ?? [],
+            RenderedAtWrite = record => (ReceiptFor(record)?.RenderedDevice, ReceiptFor(record)?.RenderedHash),
+            RenderCutHash = (record, history) => CutRendering.Render(model, CutRendering.DraftOf(record), Providers.Workspace("git"),
+                session.Objects.Read, path => GeneratedDocumentVerification.ReadFile(session.Root, path), history)?.Hash,
             WrittenEvidence = record =>
             {
                 if (ReceiptFor(record) is { } receipt) return receipt.Evidence;

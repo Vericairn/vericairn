@@ -5,7 +5,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
-using Vericairn.Records.Signing;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -47,10 +47,21 @@ public sealed class MergeCoverageTests
         var range = new RepositoryReviewRange(Basis, Head, null, null);
         WorkspaceHistory incoming = history.CheckCommitHistory(f.Estate.Root, Head);
         string hash = Assert.IsType<string>(RepositoryCommitCoverage.RenderedHash(repository, range, incoming));
-        using var reviewer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null, holdKey: false);
+        RepositoryClones.Register(f.Estate.Estate.Id, repository.Id, f.Estate.Root);
+        using var reviewer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        string? displayed = null;
+        f.Service.RenderedCutReview = (device, rendering) =>
+        {
+            Assert.Equal(reviewer.Device, device);
+            displayed = rendering;
+            return true;
+        };
 
+        RecordWritten initial = Review(f, repository, hash);
+        Assert.NotNull(displayed);
+        Assert.Equal(ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(displayed)),
+            EstateModel.BodyString(f.Service.Session.Load().ById[initial.Id], "renderedHash"));
         history.Patch = "The exact patch as observed after the stale review.";
-        Review(f, repository, reviewer, hash);
         var retry = f.Merge with { Reconciliation = "Retry after reviewing the incoming commits." };
         ChangeResponse stale = f.Service.ChangesMerge(retry);
         Assert.Equal(stopped.Operation, stale.Operation);
@@ -59,7 +70,7 @@ public sealed class MergeCoverageTests
 
         string currentHash = Assert.IsType<string>(RepositoryCommitCoverage.RenderedHash(repository, range, incoming));
         Assert.NotEqual(hash, currentHash);
-        Review(f, repository, reviewer, currentHash);
+        Review(f, repository, currentHash);
         ChangeResponse allowed = f.Service.ChangesMerge(retry);
         Assert.Equal(1, f.Provider.Calls);
         Assert.NotEqual(stopped.Operation?.Id, allowed.Operation?.Id);
@@ -78,7 +89,7 @@ public sealed class MergeCoverageTests
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
-    private static void Review(Fixture f, RecordEnvelope repository, WritePresenceSigner reviewer, string hash)
+    private static RecordWritten Review(Fixture f, RecordEnvelope repository, string hash)
     {
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
@@ -89,13 +100,8 @@ public sealed class MergeCoverageTests
             range = new { @base = Basis, head = Head },
             renderedHash = hash,
         });
-        using var scope = f.Service.ForDeviceRequest(reviewer.Device, reviewer.PublicKey);
-        RecordPrepareResponse prepared = f.Service.PrepareRecord(new("review", f.Estate.OperatorId, body, $"resource:{repository.Id}:{repository.ComputedHash}"));
-        Assert.True(prepared.Ok, prepared.Problem?.Message);
-        RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
-        string signature = reviewer.Sign(RecordSigning.Digest(plan.Hash));
-        WriteOutcome written = f.Service.NewSignedRecord(new(plan.Plan, signature));
-        Assert.True(written.Ok, written.Problem?.Message);
+        WriteOutcome written = f.Service.NewRecord(new("review", f.Estate.OperatorId, body, $"resource:{repository.Id}:{repository.ComputedHash}"));
+        return RunEstate.Ok(written);
     }
 
     private sealed class MergeHistory : IWorkspaceProvider

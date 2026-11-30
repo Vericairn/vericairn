@@ -16,7 +16,7 @@ namespace Vericairn.Runtime.Workers;
 internal static class ExposureWriteReceipts
 {
     internal sealed record Receipt(long Stamp, IReadOnlyList<RecordReference> Settlements, IReadOnlyList<ExposureOrigins.Evidence> Evidence,
-        RecordReference? SupervisedExit = null);
+        RecordReference? SupervisedExit = null, string? RenderedDevice = null, string? RenderedHash = null);
 
     internal sealed class WriteFailure(string id, Exception? cause = null) : IOException(
         $"The exposure write receipt for record {id} could not be prepared. Restore writable, undamaged exposure-writes state in the runtime home before retrying.",

@@ -246,7 +246,11 @@ internal sealed class RunExposure
                 }
             }
 
-            foreach (RecordReference reference in References(record.Body)) Follow(reference);
+            foreach (RecordReference reference in References(record.Body))
+            {
+                if (origins.CuttingAdoption(reference, record) is { } adoption) Handoff(adoption);
+                else Follow(reference);
+            }
             foreach (RecordReference reference in flowEdges.Inputs(record, record.Id == assignment.Id ? goal : null)) Follow(reference);
             if (record.Type == "result")
             {

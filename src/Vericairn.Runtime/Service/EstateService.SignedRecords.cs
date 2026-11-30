@@ -106,6 +106,9 @@ public sealed partial class EstateService
         if (PlannedSignerRefusal(plan, signer.Identity) is { } mismatch)
             return WriteOutcome.Fail(mismatch);
 
+        if (PreparedCutProblem(model, plan, signer.Identity, request.RenderedHash) is { } cutProblem)
+            return WriteOutcome.Fail(cutProblem);
+
         if (string.IsNullOrEmpty(request.Signature) || !RecordSigning.Verify(signer.PublicKey, RecordSigning.Digest(plan.Hash), request.Signature))
             return Refuse($"The signature does not verify with device {signer.Identity}'s key over the prepared record; nothing was written.");
 
@@ -124,7 +127,17 @@ public sealed partial class EstateService
         if (plan.BatchReconciliation) return StoreReconciliationUnderLock(plan.Draft, signed);
 
         // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
-        WriteOutcome written = WriteLocked(plan.Draft, model, [signed]);
+        WriteOutcome written;
+        RenderedCut? previousCut = deviceRenderedCut.Value;
+        deviceRenderedCut.Value = request.RenderedHash is string shown ? new(signer.Identity, shown) : null;
+        try
+        {
+            written = WriteLocked(plan.Draft, model, [signed]);
+        }
+        finally
+        {
+            deviceRenderedCut.Value = previousCut;
+        }
         if (!written.Ok || ReadStopRecord(plan.Draft) is not { } stop) return written;
 
         // Publishing uses the same stop path, without waiting under this gate or asking a runtime-side signer to settle a run.

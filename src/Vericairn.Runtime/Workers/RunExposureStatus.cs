@@ -82,7 +82,7 @@ internal static class RunExposureStatus
                     && revision.Subject == opened.Subject && Authorized(model, origins, revision, addressed)) ?? opened;
             if (OperatorRequests.Closures(model, request).Any(close => close.Type == "operator-request-close"
                 && close.Subject == request.Reference && EstateModel.BodyString(close, "outcome") == "done"
-                && Authorized(model, origins, close, addressed)))
+                && Authorized(model, origins, close, addressed) && origins.CanCut(close)))
                 continue;
 
             JsonElement exposure = Child(operation.Body, "exposure");
@@ -129,7 +129,7 @@ internal static class RunExposureStatus
 
     private static bool Authorized(EstateModel model, ExposureOrigins origins, RecordEnvelope revision, string? addressed) =>
         revision.By == addressed && model.HasRoleAt(revision.By, Roles.Operator, revision) && HasNoErrors(model, revision)
-        && origins.CanCut(revision);
+        && origins.CanEstablishHumanOrigin(revision);
 
     // A fork or duplicate is a ledger finding, even when reported at the original's path. It cannot clear an authentic stop.
     private static bool ValidRoot(EstateModel model, RecordEnvelope record, bool subjectUnreadable = false)

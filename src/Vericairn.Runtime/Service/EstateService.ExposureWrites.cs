@@ -31,8 +31,13 @@ public sealed partial class EstateService
                 && ProgressExposure.LiveEvidence(session.Live, attempt, progress) is { Count: > 0 } inherited)
                 evidence = evidence.Concat(inherited).Distinct().ToArray();
             RecordReference? exit = recordAccess.SupervisedExit is { } observed && observed.Settlement == envelope.Id ? observed.Intent : null;
+            renderedCuts.TryGetValue(envelope, out RenderedCut? rendered);
+            if (rendered is not null && RenderCut(model, CutRendering.DraftOf(envelope))?.Hash != rendered.Hash)
+                throw new CutWriteRefusal(CutChanged().Message);
+            if (rendered is not null && envelope.Type == "operator-request-close" && evidence.Any(item => item.Reads))
+                throw new CutWriteRefusal("The signing key was reachable by an open reading run when the journal observed this close. Close it from a rendered phone or after the run is reconciled.");
             receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
-                new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit));
+                new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit, rendered?.Device, rendered?.Hash));
         }
         catch (ExposureWriteReceipts.WriteFailure) { throw; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Vericairn.Records.Canonical.CanonicalJsonException)

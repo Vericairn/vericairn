@@ -124,6 +124,7 @@ public static class PolicyAdoptionJourney
             JsonObject published = PolicyFixture.Body(prior); published["status"] = "published"; published["publishedAt"] = Stamp(Records.Estate.Clock); published["url"] = "https://example.invalid/prior-fixture";
             Records.Add("release", published, subject: prior.Subject, supersedes: prior.Id);
             Api.PolicyClock = Time;
+            Api.AuthoringClock = Time;
             provider = new JourneyProvider(Time);
             var providers = new ProviderRegistry();
             providers.Register(provider);
@@ -180,7 +181,8 @@ public static class PolicyAdoptionJourney
             changed["title"] = "A changed definition";
             Assert.NotEqual(prepared.DefinitionHash, Surface.Hash(new(PolicyFixture.Element(changed))).DefinitionHash);
             Assert.Equal(before, Model.Records.Count);
-            RecordEnvelope approval = Records.Approve(body);
+            RecordWritten writtenDecision = PolicyCutFixture.Approve(Records.Estate, Api, body, PolicyCutFixture.Decision(Records, body), Stamp(Time.Now));
+            RecordEnvelope approval = Model.ById[writtenDecision.Id];
             Assert.Equal(prepared.DefinitionHash, approval.Body.GetProperty("policies")[0].GetProperty("definitionHash").GetString());
             body["basis"] = new JsonArray(new JsonObject { ["decision"] = PolicyFixture.Ref(approval), ["requirement"] = "definition" });
             Assert.Equal(prepared, Surface.Hash(new(PolicyFixture.Element(body))));

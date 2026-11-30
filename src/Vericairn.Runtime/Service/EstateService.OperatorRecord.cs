@@ -177,7 +177,7 @@ public sealed partial class EstateService
                 {
                     if (existing.ComputedHash != checkpoint.Hash || existing.By != request.By || existing.Type != request.Type || existing.Signatures.Count == 0
                         || existing.Subject != subject || existing.Supersedes != request.Supersedes
-                        || CanonicalJson.Serialize(existing.Body) != CanonicalJson.Serialize(request.Body))
+                        || !MatchesAuthoredBody(existing, request.Body))
                         throw new ProviderRefusedException("The original signed record no longer matches this action; inspect it before continuing.");
                     written = new(existing.ExpectedPath, existing.Id, existing.ComputedHash);
                 }

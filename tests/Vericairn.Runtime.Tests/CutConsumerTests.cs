@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class CutConsumerTests
+{
+    private static readonly string UnverifiedRendering = ContentHash.Sha256("an earlier rendering"u8);
+
+    [Fact]
+    public void AnUnobservedRenderedReviewDoesNotSupplyAnAcceptanceBasis()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
+        SetAfterAdmission(fixture);
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope order = fixture.Estate.Load().OfType("work-order").Single();
+        RecordEnvelope review = fixture.Estate.Add("review", by, new JsonObject
+        {
+            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "Inspect the order.",
+            ["findings"] = new JsonArray(), ["renderedHash"] = UnverifiedRendering,
+        }.ToJsonString(), order.Reference, signer: signer);
+
+        WriteOutcome outcome = fixture.Service.NewRecord(new("acceptance", by, PolicyFixture.Element(new JsonObject
+        {
+            ["statement"] = "Accept on the basis of the passing review.", ["self"] = true, ["basis"] = new JsonArray(review.Id),
+        }), Subject(order)));
+
+        Assert.False(outcome.Ok);
+        Assert.Contains(outcome.Problem!.Findings, finding => finding.Code == "acceptance.cut-basis");
+    }
+
+    [Fact]
+    public void AnUnobservedRenderedDecisionLeavesItsAskWaitingOnThisRuntime()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
+        SetAfterAdmission(fixture);
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope ask = fixture.Estate.Add("ask", by, new JsonObject
+        {
+            ["to"] = by, ["question"] = "Adopt the suggested finding?", ["recommendation"] = "Adopt it.",
+            ["consequence"] = "The work waits.", ["state"] = "open",
+        }.ToJsonString());
+        JsonObject decision = Decision(fixture);
+        decision["answers"] = new JsonArray(ask.Id);
+        decision["renderedHash"] = UnverifiedRendering;
+        fixture.Estate.Add("decision", by, decision.ToJsonString(), signer: signer);
+
+        Assert.Contains(fixture.Service.OperatorAnswerCandidates(by).Items, item => item.Ask.Id == ask.Id);
+    }
+
+    [Fact]
+    public void AnUnobservedRenderedClosureLeavesItsRequestWaitingOnThisRuntime()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope order = fixture.Estate.Load().OfType("work-order").Single();
+        RecordWritten opened = RunEstate.Ok(fixture.Service.OperatorRequestWrite(new(by,
+            PolicyFixture.Element(ExposureStopFixture.Request(fixture.Estate)), Subject(order))));
+        RecordEnvelope request = fixture.Estate.Load().ById[opened.Id];
+        SetAfterAdmission(fixture);
+        fixture.Estate.Add("operator-request-close", by, new JsonObject
+        {
+            ["outcome"] = "done", ["renderedHash"] = UnverifiedRendering,
+        }.ToJsonString(), request.Reference, signer: signer);
+
+        Assert.Contains(request.Id, fixture.Service.OperatorRequests(by).Text, StringComparison.Ordinal);
+        Assert.Empty(OperatorRequests.Closures(fixture.Service.Session.Load(), request));
+    }
+
+    [Fact]
+    public void AClosureNoLongerCountsIfTheRenderedRequestFileBecomesUnavailable()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope order = fixture.Estate.Load().OfType("work-order").Single();
+        string hash = fixture.Service.Session.Objects.Put("Read the exact attached material."u8);
+        JsonObject request = ExposureStopFixture.Request(fixture.Estate);
+        request["content"] = new JsonArray(new JsonObject { ["kind"] = "file", ["hash"] = hash, ["name"] = "review.txt" });
+        RecordWritten opened = RunEstate.Ok(fixture.Service.OperatorRequestWrite(new(by, PolicyFixture.Element(request), Subject(order))));
+        using var presence = PolicyCutFixture.Desktop(fixture.Estate, fixture.Service);
+        fixture.Service.RenderedCutReview = (device, rendering) =>
+        {
+            Assert.Equal(presence.Device, device);
+            Assert.Contains("Read the exact attached material.", rendering, StringComparison.Ordinal);
+            return true;
+        };
+        RecordWritten closed = RunEstate.Ok(fixture.Service.OperatorRequestDone(opened.Id, new(by, opened.Hash)));
+        Assert.DoesNotContain(opened.Id, fixture.Service.OperatorRequests(by).Text, StringComparison.Ordinal);
+        Assert.NotNull(EstateModel.BodyString(fixture.Estate.Load().ById[closed.Id], "renderedHash"));
+
+        Assert.True(fixture.Service.Session.Objects.Remove(hash));
+
+        Assert.Contains(opened.Id, fixture.Service.OperatorRequests(by).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APortableClosureWithoutRenderingCannotRemoveAnExposureRequest()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = fixture.Estate.OperatorId;
+        RecordWritten operation = RunEstate.Ok(fixture.Service.NewRecord(new("operation", by, PolicyFixture.Element(ExposureStopFixture.Operation()))));
+        RecordWritten opened = RunEstate.Ok(fixture.Service.OperatorRequestWrite(new(by,
+            PolicyFixture.Element(ExposureStopFixture.Request(fixture.Estate)), $"operation:{operation.Id}:{operation.Hash}")));
+        WriteOutcome refused = fixture.Service.OperatorRequestDone(opened.Id, new(by, opened.Hash));
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "operator-request.cut-required");
+
+        RecordEnvelope request = fixture.Estate.Load().ById[opened.Id];
+        fixture.Estate.SetClock(request.AtTime);
+        fixture.Estate.Add("operator-request-close", by, """{"outcome":"done"}""", request.Reference,
+            signer: new StoreSigner(new FileKeyStore(fixture.Service.Session.Home), fixture.OperatorDevice));
+
+        Assert.Contains(opened.Id, fixture.Service.OperatorRequests(by).Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnobservedDecisionCannotApproveAnExactPolicyDefinition(bool claimsRendering)
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var policyFixture = new PolicyFixture();
+        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
+        SetAfterAdmission(fixture);
+        string by = fixture.Estate.OperatorId;
+        JsonObject definition = policyFixture.PolicyBody("cut-approval", duty: false);
+        definition["owner"] = by;
+        definition["startsAt"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(1));
+        JsonObject decision = Decision(fixture);
+        decision["policies"] = new JsonArray(new JsonObject
+        {
+            ["key"] = "definition", ["action"] = "declare", ["policy"] = "cut-approval", ["change"] = "Approve the exact policy.",
+            ["definitionHash"] = PolicyRequirements.DefinitionHash(PolicyFixture.Element(definition)),
+        });
+        if (claimsRendering) decision["renderedHash"] = UnverifiedRendering;
+        RecordEnvelope approval = fixture.Estate.Add("decision", by, decision.ToJsonString(), signer: signer);
+        fixture.Service.PolicyClock = new SteppedClock(approval.AtTime.AddSeconds(1));
+        definition["basis"] = new JsonArray(new JsonObject { ["decision"] = PolicyFixture.Ref(approval), ["requirement"] = "definition" });
+        var body = PolicyFixture.Element(definition);
+
+        WriteOutcome outcome = fixture.Service.PolicyDeclare(new(by, body, Policies.PolicyBasis.Hash(body)));
+
+        Assert.False(outcome.Ok);
+        Assert.Contains(outcome.Problem!.Findings, finding => finding.Code == "policy.cut-approval");
+    }
+
+    private static JsonObject Decision(RunEstate fixture) => new()
+    {
+        ["title"] = "Exact decision", ["statement"] = "Approve the stated change.", ["summary"] = "Scope the approval.",
+        ["synthesis"] = "The test decision accepts the stated material.",
+        ["effects"] = new JsonArray("Adopt the stated change."), ["affects"] = new JsonArray(),
+        ["decidedBy"] = fixture.Estate.OperatorId, ["decidedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock),
+        ["stake"] = "medium", ["notAuthorized"] = new JsonArray("Publication."),
+    };
+
+    private static string Subject(RecordEnvelope record) => $"{record.Type}:{record.Id}:{record.ComputedHash}";
+
+    private static void SetAfterAdmission(RunEstate fixture) =>
+        fixture.Estate.SetClock(fixture.Estate.Load().Records.Max(record => record.AtTime));
+}

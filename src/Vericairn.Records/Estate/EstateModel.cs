@@ -109,6 +109,13 @@ public sealed class EstateModel
     /// <summary>Reads an object of the estate by content hash, or null when it is not held: what checkpoint inventories are read through.</summary>
     internal Func<string, byte[]?>? ObjectReader { get; set; }
 
+    // The runtime verifies declared cuts against its own rendering and write receipts. A portable ledger
+    // judgment has no machine-local evidence and can still inspect the historical record and its signature.
+    internal Func<RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
+
+    internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>
+        VerifyRecordedCut?.Invoke(record, subject) != false;
+
     internal Authoring.AndroidKeyAttestation? AndroidAttestation { get; init; }
 
     /// <summary>

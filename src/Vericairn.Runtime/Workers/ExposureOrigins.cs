@@ -397,11 +397,34 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             : StringValues(Child(record.Body, "reconciliationBasis"));
     }
 
-    public bool CanCut(RecordEnvelope record)
+    internal Func<RecordEnvelope, (string? Device, string? Hash)>? RenderedAtWrite { get; init; }
+
+    internal Func<RecordEnvelope, WorkspaceHistory?, string?>? RenderCutHash { get; init; }
+
+    public bool CanCut(RecordEnvelope record) => CanCut(record, null);
+
+    internal bool CanCut(RecordEnvelope record, WorkspaceHistory? history) =>
+        CutRendering.IsCut(record) && (record.Type != "decision" || EstateModel.BodyString(record, "decidedBy") == record.By)
+        && EstateModel.BodyString(record, CutRendering.Field) is { } recorded
+        && RenderedAtWrite?.Invoke(record) is { Device: string device, Hash: string rendered } && rendered == recorded
+        && record.Signatures.Count == 1 && Identity(record.Signatures[0].Device) == device
+        && CanEstablishHumanOrigin(record) && RenderCutHash?.Invoke(record, history) == recorded
+        && (record.Type != "acceptance" || ReviewBasisStillCuts(record));
+
+    private bool ReviewBasisStillCuts(RecordEnvelope acceptance)
     {
-        return Observed(record) is not null && !Of(record).Any() && SignatureChecks.IsAuthentic(model, record)
-            && SignedWithHumanPresence(model, record, reportedPresence);
+        foreach (string id in StringValues(Child(acceptance.Body, "basis")))
+        {
+            if (!model.ById.TryGetValue(id, out RecordEnvelope? review) || review.Type != "review") return false;
+            if (EstateModel.BodyString(review, CutRendering.Field) is not null && (!model.IsCurrent(review) || !CanCut(review)))
+                return false;
+        }
+        return true;
     }
+
+    internal bool CanEstablishHumanOrigin(RecordEnvelope record) =>
+        Observed(record) is not null && !Of(record).Any() && SignatureChecks.IsAuthentic(model, record)
+        && SignedWithHumanPresence(model, record, reportedPresence);
 
     internal string? InstructionReviewProblem(RecordEnvelope review)
     {
@@ -430,10 +453,31 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence) =>
         reportedPresence is not null && SignatureChecks.SignedWithHumanPresence(model, record, reportedPresence);
 
-    public RecordEnvelope? Cut(RecordEnvelope input) =>
-        model.IsCurrent(input) ? model.About(input.Id, "review").FirstOrDefault(review => model.IsCurrent(review)
-            && review.Subject?.Hash == input.ComputedHash && EstateModel.BodyString(review, "outcome") == "pass"
-            && EstateModel.BodyString(review, "renderedHash") == input.ComputedHash && CanCut(review)) : null;
+    public RecordEnvelope? Cut(RecordEnvelope input)
+    {
+        if (!model.IsCurrent(input)) return null;
+        var judgments = model.About(input.Id, "review").Where(review => EstateModel.BodyString(review, "outcome") == "pass"
+                && !review.Body.TryGetProperty("range", out _) && !review.Body.TryGetProperty("files", out _))
+            .Concat(model.About(input.Id, "acceptance"));
+        if (input.Type == "ask")
+            judgments = judgments.Concat(model.DecisionsAnswering([input.Id]).Where(decision =>
+                decision.By == EstateModel.BodyString(input, "to") && decision.By == EstateModel.BodyString(decision, "decidedBy")));
+        return judgments.FirstOrDefault(judgment => model.IsCurrent(judgment)
+            && (judgment.Type == "decision" || judgment.Subject == input.Reference) && CanCut(judgment));
+    }
+
+    internal RecordEnvelope? CuttingAdoption(RecordReference possibility, RecordEnvelope order)
+    {
+        if (possibility.Type != "possibility" || order.Type != "work-order"
+            || !model.ById.TryGetValue(possibility.Id, out RecordEnvelope? source) || source.Type != "possibility"
+            || model.Latest(source) is not { Supersedes: string previous } adopted
+            || possibility.Hash is not null && (previous != source.Id || possibility.Hash != source.ComputedHash))
+            return null;
+
+        JsonElement target = Child(adopted.Body, "adoptedAs");
+        return Text(target, "type") == order.Type && Text(target, "id") == order.Id && Text(target, "hash") == order.ComputedHash
+            && CanCut(adopted) ? adopted : null;
+    }
 
     internal static bool Counted(JsonElement exposure, string kind) =>
         exposure.ValueKind != JsonValueKind.Object || Items(Child(exposure, "facts"))

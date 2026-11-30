@@ -1032,8 +1032,9 @@ public sealed partial class EstateService
         var introduced = history.Commits.ToHashSet(StringComparer.Ordinal);
         introduced.ExceptWith(targetCommits);
         if (introduced.Count == 0) return null;
+        ExposureOrigins origins = runAdmission.Origins(model);
         RepositoryCommitCoverage.Coverage coverage = RepositoryCommitCoverage.Check(model, claim.Configuration.Repository,
-            history, runAdmission.Origins(model).CanCut);
+            history, review => origins.CanCut(review, history));
         if (coverage.Problem is null && !coverage.Uncovered.Any(introduced.Contains)) return null;
 
         // The target may have advanced on a different line. Views that render a review need an ancestor of

@@ -568,7 +568,7 @@ public static class OpenApiDocument
         {
             responses["200"] = new JsonObject
             {
-                ["description"] = "RecordPrepareResponse: the plan, the record's id, time and hash, and its unsigned form, for the requesting device only; writes nothing.",
+                ["description"] = "RecordPrepareResponse: the plan, exact unsigned record, and for a cut the complete canonical rendering and its intended presence device. Preparing writes nothing.",
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/RecordPrepareResponse" } } },
             };
         }
@@ -1165,8 +1165,8 @@ public static class OpenApiDocument
             ["DesktopHandoffResponse"] = Object(("handoff", "object"), ("problem", "object")),
             ["HandoffPackage"] = Object(("hash", "string"), ("bytes", "integer"), ("payload", "object")),
             ["RecordPrepareResponse"] = Object(("ok", "boolean"), ("prepared", "object"), ("problem", "object")),
-            ["RecordPrepared"] = Object(("plan", "string"), ("id", "string"), ("at", "string"), ("hash", "string"), ("expiresAt", "string"), ("record", "object")),
-            ["SignedRecordRequest"] = Object(("plan", "string"), ("signature", "string"), ("device", "string")),
+            ["RecordPrepared"] = Object(("plan", "string"), ("id", "string"), ("at", "string"), ("hash", "string"), ("expiresAt", "string"), ("record", "object"), ("cutRendering", "object"), ("signingDevice", "string")),
+            ["SignedRecordRequest"] = Object(("plan", "string"), ("signature", "string"), ("device", "string"), ("renderedHash", "string")),
             ["NewRecordRequest"] = Object(("type", "string"), ("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("at", "string"), ("id", "string"), ("expected", "string"), ("signingDevice", "string"), ("fromRun", "boolean")),
             ["WorkNewRequest"] = workNewRequest,
             ["AssignRequest"] = Object(("workOrder", "string"), ("contributor", "string"), ("by", "string"), ("brief", "object"), ("note", "string"), ("prompt", "object"), ("repository", "string")),
@@ -1575,7 +1575,7 @@ public static class OpenApiDocument
         ("GET", "/v1/records") => "The current records of one type, oldest first.",
         ("POST", "/v1/records") => "Author a record; signed with the author's admitted device on the runtime's machine; rejected with findings when the estate would be invalid.",
         ("POST", "/v1/records/prepare") => "Prepare a record for the requesting device or an admitted presence device of the same principal named in signingDevice. The runtime fixes its id, time and form; writes nothing.",
-        ("POST", "/v1/records/signed") => "Write a prepared record with the requesting device's signature or that of an admitted presence device of the same principal named in device. When preparation named a signingDevice, the signature must be from that device. The runtime rechecks required presence before storing the record.",
+        ("POST", "/v1/records/signed") => "Write a prepared record with the requesting device's signature or that of an admitted presence device of the same principal named in device. When preparation named a signingDevice, the signature must be from that device. A cut acknowledges its exact renderedHash. The runtime rechecks required presence and the rendering before storing the record.",
         ("POST", "/v1/decisions/new") => "Record an operator answer with its words, answer time and exact changed design document pins.",
         ("GET", "/v1/decisions") => "Current decisions.",
         ("GET", "/v1/decisions/basis") => "The estate's current basis for an answer: the repository's head commit and the design documents changed since a base commit, or since the head. Reads the repository only; writes nothing.",

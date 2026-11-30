@@ -447,7 +447,8 @@ public sealed class RunExposureStatusTests
                 ? """{"outcome":"dismissed","reason":"The effect never goes out."}""" : """{"outcome":"done"}""");
             var close = new NewRecordRequest("operator-request-close", by, body, Subject(open));
             run.Service.PreparedClock = new SteppedClock(open.AtTime.AddSeconds(1));
-            if (closure == "file-key") RunEstate.Ok(run.Service.NewRecord(close));
+            if (closure == "file-key")
+                Assert.Contains(run.Service.NewRecord(close).Problem!.Findings, finding => finding.Code == "operator-request.cut-required");
             else if (closure == "unobserved-presence")
             {
                 run.Estate.SetClock(open.AtTime);
@@ -455,8 +456,12 @@ public sealed class RunExposureStatusTests
             }
             else
             {
-                if (closure == "open-reading-run") OpenLegacyRun(run);
-                presence.Write(run, close);
+                if (closure == "open-reading-run")
+                {
+                    OpenLegacyRun(run);
+                    Assert.Null(presence.Submit(run, close).Written);
+                }
+                else presence.Write(run, close);
             }
             AssertValid(run);
         }

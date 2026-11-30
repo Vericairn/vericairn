@@ -55,9 +55,7 @@ internal static class RepositoryCommitCoverage
                     continue;
             }
 
-            if (commits.IsSubsetOf(covered) || !cuts(review)
-                || EstateModel.BodyString(review, "renderedHash") is not string recorded
-                || RenderedHash(reviewedRepository, range, history) != recorded) continue;
+            if (commits.IsSubsetOf(covered) || !cuts(review)) continue;
             covered.UnionWith(commits);
             reviews.Add(review);
         }

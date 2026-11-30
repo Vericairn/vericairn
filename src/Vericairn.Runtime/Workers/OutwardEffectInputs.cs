@@ -103,7 +103,7 @@ internal sealed record OutwardEffectInputs
         {
             foreach (RecordEnvelope repository in repositories)
             {
-                RepositoryCommitCoverage.Coverage coverage = RepositoryCommitCoverage.Check(model, repository, history, origins.CanCut);
+                RepositoryCommitCoverage.Coverage coverage = RepositoryCommitCoverage.Check(model, repository, history, review => origins.CanCut(review, history));
                 if (coverage.Problem is not null) continue;
                 if (uncovered is null) uncovered = coverage.Uncovered.Where(carried.Contains).ToHashSet(StringComparer.Ordinal);
                 else uncovered.IntersectWith(coverage.Uncovered);

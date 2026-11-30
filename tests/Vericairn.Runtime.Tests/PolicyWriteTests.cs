@@ -67,6 +67,22 @@ public sealed class PolicyWriteTests
     }
 
     [Fact]
+    public void ApprovalCannotBeUsedAfterItsExactDefinitionIsUnavailable()
+    {
+        using var fixture = new Writer();
+        JsonObject definition = fixture.Fixture.PolicyBody();
+        definition["startsAt"] = RecordParser.FormatTimestamp(fixture.Clock.Now.AddMinutes(1));
+        definition["rules"]![0]!["parameters"]!["schedule"]!["firstDueAt"] = definition["startsAt"]!.DeepClone();
+        JsonElement body = fixture.Approve(definition);
+        Assert.True(fixture.Api.Session.Objects.Remove(Vericairn.Records.Types.PolicyRequirements.DefinitionHash(body)));
+
+        WriteOutcome refused = fixture.Api.PolicyDeclare(new(fixture.Operator, body, PolicyBasis.Hash(body)));
+
+        Assert.False(refused.Ok);
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "policy.cut-approval");
+    }
+
+    [Fact]
     public void ExceptionSourcesAreReevaluatedAndRevocationKeepsItsOriginalTarget()
     {
         using var fixture = new Writer();
@@ -173,7 +189,8 @@ public sealed class PolicyWriteTests
         }
         internal JsonElement Approve(JsonObject body)
         {
-            RecordEnvelope approval = Fixture.Approve(body);
+            RecordWritten written = PolicyCutFixture.Approve(Fixture.Estate, Api, body, PolicyCutFixture.Decision(Fixture, body));
+            RecordEnvelope approval = Model.ById[written.Id];
             body["basis"] = new JsonArray(new JsonObject { ["decision"] = PolicyFixture.Ref(approval), ["requirement"] = "definition" });
             return PolicyFixture.Element(body);
         }
