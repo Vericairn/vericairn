@@ -819,7 +819,8 @@ stand-in records through MCP and has no outward tool channels.
 
 The tier 2 archive agents variant checks that both agent previews refuse with `operation.exposure` and
 identify uncovered workspace commits. It takes `docs-set` as a person to reach the agent preview of
-`release-commit`. It also checks the exact typed paths and the refusal to activate with prose alone.
+`release-commit`, then completes that step as a person and checks withdrawal, the return to `docs-set`
+and estate validation. It also checks the exact typed paths and the refusal to activate with prose alone.
 
 The archive test's people variant starts with the previous published CLI. Its setup omits `--flow-path`
 from the goal proposal and, for 0.9.3, `--repository` from the work assignment. After the sponsor activates

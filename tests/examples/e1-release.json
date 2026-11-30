@@ -2608,7 +2608,113 @@
       },
       "driver": "process",
       "setup": true,
-      "endsVariant": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-route-commit-to-person",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "roster",
+        "--by",
+        "${operator}",
+        "--supersedes",
+        "${archiveAgentRoster}",
+        "--body",
+        "${scratch}/archive-people-roster.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-route-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "release-commit"
+        }
+      },
+      "capture": {
+        "archiveCommitAssignment": "/step/assignment/id"
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-attempt-release-commit",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "attempt",
+        "${archiveCommitAssignment}",
+        "--by",
+        "${operator}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Prepare the tally documentation outputs."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "archiveCommitAttempt": "/id"
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-finish-release-commit",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "result",
+        "${archiveCommitAttempt}",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/release-commit-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "files": {
+        "release-commit-result.json": {
+          "outcome": "completed",
+          "summary": "Prepared the frozen index at commit ${commit}.",
+          "outputs": [
+            {
+              "name": "frozen-index",
+              "hash": "${indexHash}",
+              "mediaType": "application/json"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Hand on the exact documentation outputs."
+        }
+      },
+      "driver": "process",
+      "setup": true,
       "variant": "agents"
     },
     {
