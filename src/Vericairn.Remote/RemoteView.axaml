@@ -213,6 +213,11 @@
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStops}" Text="Stops of runs: what waits on a person" />
               <TextBlock Classes="muted" IsVisible="{Binding HasStops}" Text="{Binding StopsAsOf}" TextWrapping="Wrap" />
               <ListBox ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:StopRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:StopRow">
                     <Border Classes="card">
@@ -235,6 +240,11 @@
               </ItemsControl>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasExposureStops}" Text="Exposure stops" />
               <ListBox ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:ExposureStopView">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:ExposureStopView">
                     <Border Classes="card">
@@ -248,6 +258,11 @@
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasPossibleTodos}" Text="Possible todos: optional requests, which hold nothing" />
               <ListBox ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:TodoRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:TodoRow">
                     <Border Classes="card">
@@ -264,6 +279,11 @@
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStanding}" Text="Standing agents: each one's state and next occurrence" />
               <ListBox ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:StandingRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:StandingRow">
                     <Border Classes="card">
@@ -277,6 +297,11 @@
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDue}" Text="Due times of runs: when each timed step is due" />
               <ListBox ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:DueRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:DueRow">
                     <Border Classes="card">
@@ -290,6 +315,11 @@
               </ListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDecisions}" Text="Decisions of runs: who decided what and why" />
               <ListBox ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:DecisionRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:DecisionRow">
                     <Border Classes="card">
@@ -350,6 +380,11 @@
               </Expander>
               <TextBlock FontWeight="SemiBold" Text="Local drafts and original submissions" />
               <ListBox ItemsSource="{Binding DecisionDrafts}" SelectedItem="{Binding SelectedDraft}" AutomationProperties.Name="Drafts and submissions for this exact phone connection">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="vm:RemoteDecisionDraft">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteDecisionDraft"><TextBlock Text="{Binding Label}" /></DataTemplate>
                 </ListBox.ItemTemplate>
@@ -367,6 +402,17 @@
             <StackPanel IsVisible="{Binding ShowWorkList}" Spacing="6">
               <TextBlock Classes="muted" IsVisible="{Binding WorkEmpty}" Text="No open work in the last observation." />
               <ListBox x:Name="WorkList" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:WorkOrderRow">
+                    <Setter Property="AutomationProperties.Name">
+                      <MultiBinding StringFormat="{}{0}&#10;{1}&#10;{2}">
+                        <Binding Path="Key" />
+                        <Binding Path="Title" />
+                        <Binding Path="StatusLabel" />
+                      </MultiBinding>
+                    </Setter>
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:WorkOrderRow">
                     <Border Classes="card">
@@ -381,6 +427,17 @@
               </ListBox>
               <Button Content="Open work" Command="{Binding OpenWorkCommand}" AutomationProperties.Name="Open the selected work order" />
               <ListBox x:Name="AssignmentList" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="vm:AssignmentItem">
+                    <Setter Property="AutomationProperties.Name">
+                      <MultiBinding StringFormat="Assignment of {0}&#10;{1}&#10;{2}">
+                        <Binding Path="Key" />
+                        <Binding Path="Contributor" />
+                        <Binding Path="State" />
+                      </MultiBinding>
+                    </Setter>
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:AssignmentItem">
                     <Border Classes="card">
@@ -416,6 +473,11 @@
                   <StackPanel Spacing="8">
                     <ComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
                               AutomationProperties.Name="Select the exact run to review" HorizontalAlignment="Stretch">
+                      <ComboBox.Styles>
+                        <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionTarget">
+                          <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                        </Style>
+                      </ComboBox.Styles>
                       <ComboBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:RemoteInterventionTarget">
                           <TextBlock Text="{Binding Label}" />
@@ -440,6 +502,11 @@
                 <TextBlock Text="{Binding InterventionStorageProblem}" />
                 <ComboBox ItemsSource="{Binding Interventions}" SelectedItem="{Binding SelectedIntervention}"
                           HorizontalAlignment="Stretch" AutomationProperties.Name="Select an original intervention request">
+                  <ComboBox.Styles>
+                    <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionReceipt">
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                    </Style>
+                  </ComboBox.Styles>
                   <ComboBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:RemoteInterventionReceipt">
                       <TextBlock Text="{Binding Label}" />
@@ -460,6 +527,11 @@
           <StackPanel Margin="12" Spacing="8">
             <StackPanel IsVisible="{Binding ShowProductList}" Spacing="8">
               <ListBox x:Name="ProductList" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}" AutomationProperties.Name="Products">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="vm:ProductItem">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:ProductItem">
                     <Border Classes="card">
@@ -484,6 +556,11 @@
               <StackPanel IsVisible="{Binding ShowCompanionCollections}" Spacing="6">
                 <ListBox ItemsSource="{Binding CompanionCollections}" SelectedItem="{Binding SelectedCompanionCollection}"
                          AutomationProperties.Name="Readable collections">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionCollectionRow">
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                    </Style>
+                  </ListBox.Styles>
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:RemoteCompanionCollectionRow">
                       <TextBlock Text="{Binding Name}" />
@@ -496,6 +573,11 @@
               <StackPanel IsVisible="{Binding ShowCompanionItems}" Spacing="6">
                 <ListBox ItemsSource="{Binding CompanionItems}" SelectedItem="{Binding SelectedCompanionItem}"
                          AutomationProperties.Name="Items on this page">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionItem">
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                    </Style>
+                  </ListBox.Styles>
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:RemoteCompanionItem">
                       <TextBlock Text="{Binding Label}" AutomationProperties.Name="{Binding Label}" TextWrapping="Wrap" />
@@ -564,6 +646,11 @@
                 <TextBlock Text="{Binding AccessDeviceMessage}" />
                 <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"
                          IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteAccessDevice">
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                    </Style>
+                  </ListBox.Styles>
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:RemoteAccessDevice">
                       <StackPanel>
@@ -591,6 +678,11 @@
               <StackPanel Spacing="6">
                 <TextBlock Text="{Binding NotificationMessage}" />
                 <ListBox MaxHeight="120" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem" x:DataType="vm:RemoteNotification">
+                      <Setter Property="AutomationProperties.Name" Value="{Binding Text}" />
+                    </Style>
+                  </ListBox.Styles>
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:RemoteNotification">
                       <TextBlock Text="{Binding Text}" />
