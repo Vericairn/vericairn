@@ -187,6 +187,58 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
         Assert.True(view.GetControl<ScrollViewer>("PreferencesScroll").IsEffectivelyVisible);
     }
 
+    [Fact]
+    public async Task PhonePermissionRequiresAtLeastOneSelectedCategory()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        connections.SaveNotificationPreferences(phone, new("Off", EventVocabulary.Categories));
+        var presenter = new TestPresenter { CanShow = false };
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await model.RefreshCommand.ExecuteAsync();
+                await OpenNotificationPreferencesAsync(window, view);
+                Button enablePhone = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                    button => Equals(button.Content, "Enable notifications") && button is not CheckBox);
+                foreach (string category in EventVocabulary.Categories)
+                    await TapControlAsync(window, NotificationCheckbox(view, category));
+
+                Assert.False(enablePhone.IsEffectivelyEnabled);
+                Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible &&
+                    text.Text == "Select at least one notification category to enable delivery.");
+                Assert.False(NotificationCheckbox(view, "Enable notifications").IsChecked);
+                Assert.Equal(0, presenter.Requests);
+                Assert.Equal("Off", connections.NotificationPreferences[phone.Id].Privacy);
+                Assert.Equal(EventVocabulary.Categories, connections.NotificationPreferences[phone.Id].Categories);
+
+                CheckBox optIn = NotificationCheckbox(view, "Enable notifications");
+                await TapControlAsync(window, optIn);
+                Assert.False(SavePreferencesButton(view).IsEffectivelyEnabled);
+                await TapControlAsync(window, optIn);
+                Assert.True(SavePreferencesButton(view).IsEffectivelyEnabled);
+
+                await TapControlAsync(window, NotificationCheckbox(view, "decision-needed"));
+                await TapControlAsync(window, enablePhone);
+                Assert.True(NotificationCheckbox(view, "Enable notifications").IsChecked);
+                Assert.Equal(1, presenter.Requests);
+                Assert.Equal("Private", connections.NotificationPreferences[phone.Id].Privacy);
+                Assert.Equal(["decision-needed"], connections.NotificationPreferences[phone.Id].Categories);
+                return true;
+            }
+            finally
+            {
+                model.Selected = null;
+                window.Close();
+            }
+        });
+    }
+
     private static CheckBox NotificationCheckbox(RemoteView view, string label) =>
         Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(), candidate => Equals(candidate.Content, label));
 

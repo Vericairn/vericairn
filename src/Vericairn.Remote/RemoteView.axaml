@@ -1079,6 +1079,8 @@
                 <StackPanel Spacing="8">
                   <vm:RemoteHeading Classes="heading" Text="Phone permission" />
                   <TextBlock Text="{Binding NotificationPermissionStatus}" AutomationProperties.LiveSetting="Polite" />
+                  <TextBlock TextWrapping="Wrap" IsVisible="{Binding NotificationCategorySelectionRequired}"
+                             Text="Select at least one notification category to enable delivery." />
                   <Button Classes="primary" Content="Enable notifications" Command="{Binding EnableNotificationsCommand}" />
                 </StackPanel>
               </Border>
@@ -1100,6 +1102,8 @@
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
+                  <TextBlock TextWrapping="Wrap" IsVisible="{Binding NotificationCategorySelectionRequired}"
+                             Text="Select at least one notification category to enable delivery." />
                   <Button Content="Save notification preferences" AutomationProperties.Name="Save notification preferences for this account" Command="{Binding SaveNotificationPreferencesCommand}" />
                 </StackPanel>
               </Border>

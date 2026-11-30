@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.ComponentModel;
 using System.Net;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
@@ -47,6 +48,7 @@ public sealed partial class RemoteViewModel
             if (!Set(ref notificationPrivacy, value)) return;
             Raise(nameof(NotificationDeliveryEnabled));
             Raise(nameof(ShowNotificationCategory));
+            SaveNotificationPreferencesCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -74,8 +76,19 @@ public sealed partial class RemoteViewModel
     public IReadOnlyList<RemoteNotificationCategory> NotificationCategories
     {
         get => notificationCategories;
-        private set => Set(ref notificationCategories, value);
+        private set
+        {
+            foreach (RemoteNotificationCategory category in notificationCategories)
+                category.PropertyChanged -= NotificationCategoryChanged;
+            Set(ref notificationCategories, value);
+            foreach (RemoteNotificationCategory category in value)
+                category.PropertyChanged += NotificationCategoryChanged;
+            UpdateNotificationCategorySelection();
+        }
     }
+
+    /// <summary>Whether the notification selection needs a category before it can enable delivery.</summary>
+    public bool NotificationCategorySelectionRequired => !NotificationCategories.Any(category => category.Selected);
 
     /// <summary>The private notifications for the current account.</summary>
     public IReadOnlyList<RemoteNotification> Notifications { get => notifications; private set => Set(ref notifications, value); }
@@ -159,12 +172,13 @@ public sealed partial class RemoteViewModel
 
     private void InitializeNotificationCommands()
     {
-        SaveNotificationPreferencesCommand = Command(SaveNotificationPreferencesAsync, () => !Busy && Selected is not null);
+        SaveNotificationPreferencesCommand = Command(SaveNotificationPreferencesAsync,
+            () => !Busy && Selected is not null && (!NotificationDeliveryEnabled || !NotificationCategorySelectionRequired));
         EnableNotificationsCommand = Command(() =>
         {
             NotificationDeliveryEnabled = true;
             return SaveNotificationPreferencesAsync();
-        }, () => !Busy && Selected is not null && presenter is not null);
+        }, () => !Busy && Selected is not null && presenter is not null && !NotificationCategorySelectionRequired);
         OpenNotificationCommand = Command(OpenNotificationAsync, () => !Busy && SelectedNotification is not null);
         DismissNotificationCommand = Command(() =>
         {
@@ -178,6 +192,19 @@ public sealed partial class RemoteViewModel
             return Task.CompletedTask;
         }, () => !Busy);
         SignOutCommand = Command(SignOutAsync, () => !Busy && SignOutReviewed && ConfirmSignOut);
+    }
+
+    private void NotificationCategoryChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(RemoteNotificationCategory.Selected))
+            UpdateNotificationCategorySelection();
+    }
+
+    private void UpdateNotificationCategorySelection()
+    {
+        Raise(nameof(NotificationCategorySelectionRequired));
+        EnableNotificationsCommand.NotifyCanExecuteChanged();
+        SaveNotificationPreferencesCommand.NotifyCanExecuteChanged();
     }
 
     private void NotifyNotificationCommands()
