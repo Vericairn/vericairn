@@ -112,6 +112,10 @@ public static class OperatorRequests
         var waitingReasons = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (RecordEnvelope request in InRequestOrder(model, model.Current("operator-request").Where(r => (to is null || EstateModel.BodyString(r, "to") == to) && !Closures(model, r).Any())))
         {
+            if (request.Subject is { Type: "operation" } pin && model.ById.GetValueOrDefault(pin.Id) is { } operation
+                && operation.Reference == pin && OutwardExposure.IsStop(operation)
+                && model.VerifyStoppedChangeCancellation?.Invoke(model.Latest(operation)) == true)
+                continue;
             if (InstructionReviewUpgrade.IsRequest(request))
             {
                 string? problem = InstructionReviewUpgrade.LocalClosureProblem(model, request);

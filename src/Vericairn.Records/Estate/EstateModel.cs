@@ -113,6 +113,8 @@ public sealed class EstateModel
     // judgment has no machine-local evidence and can still inspect the historical record and its signature.
     internal Func<RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
 
+    internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
+
     internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>
         VerifyRecordedCut?.Invoke(record, subject) != false;
 

@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
+using static Vericairn.Runtime.Tests.ChangesFlowTests;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class StoppedChangesTests
+{
+    [Theory]
+    [InlineData("change-push")]
+    [InlineData("change-open")]
+    [InlineData("change-merge")]
+    public void OnlyAnExactRenderedOperatorCloseLetsTheRuntimeResumeThePinnedChange(string action)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        string operatorId = f.Estate.OperatorId;
+        string agent = f.Estate.BuilderId;
+        if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        else if (action == "change-merge") f.SeedPull();
+        int pushes = f.Adapter.Pushes;
+        var opening = f.Open with { By = agent, Title = "Review the exact title", Body = "Review\nthe exact body." };
+        ChangeResponse stop = action switch
+        {
+            "change-push" => f.Service.ChangesPush(f.Push with { By = agent }),
+            "change-open" => f.Service.ChangesOpen(opening),
+            _ => f.Service.ChangesMerge(f.Merge with { By = agent }),
+        };
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        string operation = stop.Operation!.Id;
+        var resume = new ChangesObserveRequest(operation, operatorId) { Resume = true };
+        Assert.False(f.Service.ChangesObserve(resume).Ok);
+        Assert.Equal(pushes, f.Adapter.Pushes);
+        Assert.Equal(0, f.Provider.Calls);
+
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+        Assert.False(f.Service.ChangesObserve(resume with { By = agent }).Ok);
+        Assert.Equal(pushes, f.Adapter.Pushes);
+        Assert.Equal(0, f.Provider.Calls);
+
+        ChangeResponse result = f.Service.ChangesObserve(resume);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal("observed-success", result.Status);
+        Assert.Equal(Head, result.Head);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope recorded = model.ById[result.Operation!.Id];
+        Assert.Equal(operation, model.Chain(recorded)[0]);
+        Assert.Equal(operatorId, recorded.By);
+        Assert.Equal("stop", recorded.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Contains(recorded.Body.GetProperty("evidence").EnumerateArray(), evidence =>
+            evidence.GetProperty("summary").GetString()!.Contains("approved the exact stopped intent", StringComparison.Ordinal));
+        if (action == "change-push")
+            Assert.Equal(Basis + ".." + Head, recorded.Body.GetProperty("scan").GetProperty("range").GetString());
+        if (action == "change-open")
+        {
+            PullRequestObservation posted = Assert.IsType<PullRequestObservation>(f.Provider.Memory.Observe("Example/widget", result.PullRequest!));
+            Assert.Equal(opening.Title, posted.Title);
+            Assert.Equal(opening.Body, posted.Body);
+        }
+        if (action == "change-merge")
+        {
+            Assert.Equal(Head, f.Provider.MergedHead);
+            Assert.Equal(Merged, f.Provider.ObservedTarget);
+        }
+        Assert.False(f.Service.ChangesObserve(resume).Ok);
+        Assert.Equal(action == "change-push" ? pushes + 1 : pushes, f.Adapter.Pushes);
+        Assert.Equal(action == "change-push" ? 0 : 1, f.Provider.Calls);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void CancelingABlockedOpeningRecordsItsReasonWithoutDispatchOrApproval()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesOpen(f.Open with { By = f.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        string operation = stop.Operation!.Id;
+        const string reason = "Cancel the held opening without posting its text.";
+        Assert.False(f.Service.ChangesObserve(new(operation, f.Estate.BuilderId, reason)).Ok);
+        Assert.Equal(1, f.Service.OperatorRequests().Json.GetProperty("waiting").GetInt32());
+        ChangeResponse canceled = f.Service.ChangesObserve(new(operation, f.Estate.OperatorId, reason));
+
+        Assert.True(canceled.Ok, canceled.Message);
+        Assert.Equal("canceled", canceled.Status);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope record = model.ById[canceled.Operation!.Id];
+        Assert.Equal(operation, record.Supersedes);
+        Assert.Equal(reason, EstateModel.BodyString(record, "reconciliation"));
+        Assert.Equal(0, f.Service.OperatorRequests().Json.GetProperty("waiting").GetInt32());
+        Assert.Empty(f.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Null(EstateModel.BodyString(record, "dispatchedAt"));
+        Assert.False(f.Service.ChangesObserve(new ChangesObserveRequest(operation, f.Estate.OperatorId) { Resume = true }).Ok);
+        Assert.Equal("canceled", f.Service.ChangesOpen(f.Open).Status);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AResumedPushStillRefusesAnUnsuccessfulScanAndCanRetryBeforeDispatch()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        string operation = stop.Operation!.Id;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+        var resume = new ChangesObserveRequest(operation, f.Estate.OperatorId) { Resume = true };
+        f.Scanner.Result = new("scanner", "1.2.3", Basis + ".." + Head, "findings", 1);
+
+        ChangeResponse failed = f.Service.ChangesObserve(resume);
+
+        Assert.Equal("known-failure", failed.Status);
+        Assert.Contains("did not pass", failed.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        f.Scanner.Result = null;
+        ChangeResponse pushed = f.Service.ChangesObserve(resume);
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void AnOperatorCloseCannotSubstituteForTheMergeRangeReview()
+    {
+        using var f = new Fixture(rangeEvidence: false);
+        f.Grant();
+        f.SeedPull();
+        ChangeResponse stop = f.Service.ChangesMerge(f.Merge with { By = f.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        string operation = stop.Operation!.Id;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+
+        ChangeResponse refused = f.Service.ChangesObserve(new ChangesObserveRequest(operation, f.Estate.OperatorId) { Resume = true });
+
+        Assert.Equal("operation.range-review", refused.Problem?.Code);
+        Assert.Equal(0, f.Provider.Calls);
+    }
+
+    [Fact]
+    public void ASeparateExposureStopCanBeResumedWithoutRetryingItsOriginalPassingLine()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        f.Scanner.Result = new("scanner", "1.2.3", Basis + ".." + Head, "findings", 1);
+        ChangeResponse failed = f.Service.ChangesPush(f.Push);
+        Assert.Equal("known-failure", failed.Status);
+        f.Scanner.Result = null;
+        var retry = f.Push with { Reconciliation = "The earlier scan refused before dispatch." };
+        ChangeResponse stop = f.Service.ChangesPush(retry with { By = f.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        string operation = stop.Operation!.Id;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+
+        ChangeResponse resumption = f.Service.ChangesObserve(new ChangesObserveRequest(operation, f.Estate.OperatorId) { Resume = true });
+
+        Assert.True(resumption.Ok, resumption.Message);
+        EstateModel model = f.Service.Session.Load();
+        Assert.Equal(operation, model.Chain(model.ById[resumption.Operation!.Id])[0]);
+        Assert.Equal(failed.Operation!.Id, model.Latest(model.ById[failed.Operation.Id]).Id);
+        Assert.False(f.Service.ChangesPush(retry).Ok);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    private static void Approve(Fixture f, string stopped, WritePresenceSigner signer)
+    {
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope request = Assert.Single(model.Current("operator-request").Where(item => item.Subject?.Id == stopped));
+        f.Service.RenderedCutReview = (device, _) => device == signer.Device;
+        WriteOutcome closed = f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash));
+        Assert.True(closed.Ok, closed.Problem?.Message);
+        model = f.Service.Session.Load();
+        Assert.NotNull(EstateModel.BodyString(model.ById[closed.Written!.Id], "renderedHash"));
+    }
+}

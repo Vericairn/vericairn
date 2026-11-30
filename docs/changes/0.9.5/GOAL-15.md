@@ -107,3 +107,10 @@
 > A prepared rendered cut supplies `cutRendering`, `signingDevice` and the signed body's `renderedHash`.
 > Review the complete `cutRendering` on that device. The signed request echoes the reviewed `renderedHash`.
 > The runtime refuses an absent or mismatched acknowledgement and rechecks the exact material before recording.
+
+### In the checked repository operations section, after the description of observing an original operation
+
+> On `POST /v1/changes/observe`, set `resume` to true and send the stopped operation id and the addressed
+> operator's `by`. The runtime requires the operator's rendered, verified-presence close of the exact
+> request and rechecks the original intent at dispatch. Instead of resuming, supply `cancel` with a
+> reason to record a cancellation. A cancellation dispatches nothing.

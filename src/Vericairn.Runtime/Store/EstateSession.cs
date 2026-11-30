@@ -49,9 +49,12 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
 
-    private EstateModel AttachLocalCutVerification(EstateModel model)
+    internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
+
+    private EstateModel AttachLocalVerification(EstateModel model)
     {
         if (VerifyRecordedCut is { } verify) model.VerifyRecordedCut = (record, subject) => verify(model, record, subject);
+        if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
         return model;
     }
 
@@ -305,7 +308,7 @@ public sealed class EstateSession : IDisposable
     internal EstateModel Read()
     {
         using IDisposable pin = EstateFiles.Pin(Root);
-        return AttachLocalCutVerification(EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments));
+        return AttachLocalVerification(EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments));
     }
 
     /// <summary>
@@ -329,7 +332,7 @@ public sealed class EstateSession : IDisposable
 
     /// <summary>Loads and validates a given set of this estate's record files, with its objects.</summary>
     internal EstateModel LoadFiles(IReadOnlyList<RecordFile> files) =>
-        AttachLocalCutVerification(EstateLoader.Load(Root, files, null, objects: ObjectReader, context: Judgments));
+        AttachLocalVerification(EstateLoader.Load(Root, files, null, objects: ObjectReader, context: Judgments));
 
     /// <summary>A file set judged with every record's roles and grants read at its own time, for adoption's check alone (design/signed-history.md § 10).</summary>
     internal EstateModel LoadFilesAtRecordTime(IReadOnlyList<RecordFile> files) => EstateLoader.LoadAtRecordTime(Root, files, ObjectReader, Judgments);
@@ -498,7 +501,7 @@ public sealed class EstateSession : IDisposable
             loadedFiles = files;
         }
         ClientOperationActivity.Report(JudgingStage(files.Files.Count));
-        EstateModel model = AttachLocalCutVerification(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments));
+        EstateModel model = AttachLocalVerification(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments));
         Live.SetMeta("lastLoadedAt", RecordParser.FormatTimestamp(DateTimeOffset.UtcNow));
         if (keeping)
         {
@@ -537,7 +540,7 @@ public sealed class EstateSession : IDisposable
             }
 
             ClientOperationActivity.Report(JudgingStage(files.Files.Count));
-            return (AttachLocalCutVerification(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments)), files.Files);
+            return (AttachLocalVerification(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments)), files.Files);
         }
     }
 
@@ -550,7 +553,7 @@ public sealed class EstateSession : IDisposable
         IReadOnlyList<RecordFile> read = ReadFiles();
         loadedFiles = new LiveStore.FileSnapshot(read, read.ToDictionary(f => f.Path, StringComparer.Ordinal), 0);
         ClientOperationActivity.Report(JudgingStage(read.Count));
-        return (AttachLocalCutVerification(EstateLoader.Load(Root, read, null, objects: ObjectReader, context: Judgments)), read);
+        return (AttachLocalVerification(EstateLoader.Load(Root, read, null, objects: ObjectReader, context: Judgments)), read);
     }
 
     // The stages of a judgment as a client operation stopped at its request limit names them (FIX-152).

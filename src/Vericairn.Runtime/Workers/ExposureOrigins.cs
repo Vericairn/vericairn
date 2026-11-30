@@ -434,8 +434,10 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         return true;
     }
 
+    internal bool ObservedWithoutExposure(RecordEnvelope record) => Observed(record) is not null && !Of(record).Any();
+
     internal bool CanEstablishHumanOrigin(RecordEnvelope record) =>
-        Observed(record) is not null && !Of(record).Any() && SignatureChecks.IsAuthentic(model, record)
+        ObservedWithoutExposure(record) && SignatureChecks.IsAuthentic(model, record)
         && SignedWithHumanPresence(model, record, reportedPresence);
 
     internal string? InstructionReviewProblem(RecordEnvelope review)

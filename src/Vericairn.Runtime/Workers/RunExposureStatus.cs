@@ -70,6 +70,7 @@ internal static class RunExposureStatus
 
             string? addressed = EstateModel.BodyString(opened, "to");
             RecordEnvelope currentOperation = model.Latest(operation);
+            if (model.VerifyStoppedChangeCancellation?.Invoke(currentOperation) == true) continue;
             if (EstateModel.BodyString(currentOperation, "status") is not ("not-started" or "dispatched" or "uncertain")
                 && Authorized(model, origins, currentOperation, addressed))
                 continue;
