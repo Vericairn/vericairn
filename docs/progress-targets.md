@@ -184,8 +184,8 @@ Each refresh and comment is an outward effect. From 0.9.4, the runtime passes it
 text and contributing records to the outward-effect boundary before sending. The JSON response lists the
 contributing records as `carried`. In 0.9.5 the runtime records that exposure on the signed operation and holds
 a refresh or comment for a person when the effect holds private material and reads outside text. The
-provider receives no write on a stop. Use `--by <principal>` on refresh or follow to select the caller's
-signing identity. The principal needs an admitted local device and operator or local-engineering authority.
-Without `--by`, the command uses the sole eligible local signing principal. A command inside a launched run
-must name its acting principal.
+provider receives no write on a stop. The effect uses the authenticated caller. A local refresh or follow
+uses the sole principal whose admitted signing key the machine holds. Use `--by <principal>` to confirm that
+identity. A mismatched declaration or an ambiguous local identity refuses the effect. The principal also
+needs operator or local-engineering authority.
 [Holds, reads and sends](holds-reads-sends.md)

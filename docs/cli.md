@@ -1851,6 +1851,9 @@ carries nothing a disclosure rule holds. `refresh` exits 0 when the target is eq
 when an effect was stopped or not confirmed; `--json` writes `vericairn.progress-target-outcome/1`, naming every record the text
 carries. See [Progress targets](progress-targets.md).
 
+From 0.9.5 (GOAL-15), an effect from the local command uses the sole principal with an admitted signing
+key on the machine. Use `--by` to confirm that identity. A different or ambiguous identity refuses the effect.
+
 ```sh
 vericairn progress target set status --adapter github-discussions --setting repository=Example/example-estate --form private
 vericairn progress target refresh status --dry-run

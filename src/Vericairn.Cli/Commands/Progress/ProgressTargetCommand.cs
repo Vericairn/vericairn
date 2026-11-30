@@ -96,6 +96,6 @@ internal sealed class ProgressTargetCommand : Command
 
     private static Option<string?> Actor() => new("--by")
     {
-        Description = "Principal whose admitted local device signs each effect. Defaults to the sole principal with a local signer.",
+        Description = "Confirm the principal whose admitted local device signs each effect. Defaults to the sole principal with a local signer.",
     };
 }

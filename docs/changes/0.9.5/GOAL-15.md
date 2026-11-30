@@ -39,8 +39,9 @@
 ### In "12. Reading the estate", after the progress target refresh and follow example
 
 > From 0.9.5 (GOAL-15), progress target creation, replacement and comments record their exposure before
-> contacting the provider to make a change. The local command records the intent for the acting principal.
-> Use `--by` if more than one locally held admitted signing identity could act.
+> contacting the provider to make a change. The runtime attributes the effect to the authenticated
+> caller. The local command uses the sole principal with an admitted signing key on the machine.
+> If supplied, `--by` must match that principal.
 > If exposure stops the effect, the exact intent goes to the operator queue. A dry run still only locates the
 > target and composes the report.
 

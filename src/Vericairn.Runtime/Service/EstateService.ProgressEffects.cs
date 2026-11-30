@@ -19,10 +19,32 @@ public sealed partial class EstateService
 {
     internal string ResolveProgressEffectCaller(string? by)
     {
-        if (by is not null) return by;
-        string[] signers = ProgressEffectSigners().Distinct(StringComparer.Ordinal).Take(2).ToArray();
-        if (signers.Length == 1 && !RunEnvironment.IsRunProcess) return signers[0];
-        throw new InvalidOperationException("Name the acting principal with --by from a run or when there is no single local signer.");
+        lock (gate) return ResolveProgressEffectCaller(session.Load(), by);
+    }
+
+    private string ResolveProgressEffectCaller(EstateModel model, string? by)
+    {
+        string caller;
+        if (runMcpTicket.Value is string ticket)
+            caller = RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket)?.Binding.Principal
+                ?? throw new InvalidOperationException("The progress effect needs a current authenticated run binding.");
+        else if (requestDevice.Value is { Closed: false })
+        {
+            if (RequestDeviceRefusal(model) is { } denied) throw new InvalidOperationException(denied.Message);
+            caller = RequestPrincipal(model)!;
+        }
+        else
+        {
+            if (McpActive || RunEnvironment.IsRunProcess)
+                throw new InvalidOperationException("The progress effect needs an authenticated run or device.");
+            string[] signers = ProgressEffectSigners().Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            if (signers.Length != 1)
+                throw new InvalidOperationException("The progress effect needs an authenticated device or a sole admitted local signing principal.");
+            caller = signers[0];
+        }
+        if (by is not null && by != caller)
+            throw new InvalidOperationException("The declared principal does not match the authenticated progress effect caller.");
+        return caller;
     }
 
     private IEnumerable<string> ProgressEffectSigners() =>
@@ -60,6 +82,8 @@ public sealed partial class EstateService
             if (EnterWriteLock(out var writer) is { } conflict) return Refused(conflict);
             using var held = writer;
             EstateModel model = session.Load();
+            try { by = ResolveProgressEffectCaller(model, by); }
+            catch (InvalidOperationException refused) { return composed with { Action = "refused", Detail = refused.Message }; }
             if (model.CurrentEstate is not { } estate || model.RootOperator is not { } operatorId || !model.HasRole(operatorId, Roles.Operator))
                 return composed with { Action = "refused", Detail = "The progress effect needs a current estate charter and root operator." };
             if (!ProgressEffectSigners().Contains(by, StringComparer.Ordinal))

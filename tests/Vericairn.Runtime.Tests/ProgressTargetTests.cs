@@ -12,6 +12,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Progress;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -46,6 +47,9 @@ public sealed class ProgressTargetTests : IDisposable
 
     private ProgressTargetStore Store => new(directory);
 
+    private static EstateService.RequestDeviceScope AuthenticateDevice(RunEstate run, string device) =>
+        run.Service.ForDeviceRequest(device, EstateModel.BodyString(run.Estate.Load().ById[device], "publicKey")!);
+
     [Theory]
     [InlineData("create")]
     [InlineData("replace")]
@@ -74,7 +78,7 @@ public sealed class ProgressTargetTests : IDisposable
     }
 
     [Fact]
-    public void ProgressEffectsUseTheSelectedLocalCallerAndChargeItsSession()
+    public void ProgressEffectsUseTheAuthenticatedDevicePrincipalAndRejectOtherLocalSigners()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string by = run.Estate.BuilderId;
@@ -93,6 +97,18 @@ public sealed class ProgressTargetTests : IDisposable
             Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(by, effect, composed, send),
         };
         Assert.Throws<InvalidOperationException>(() => run.Service.ResolveProgressEffectCaller(null));
+        using var authenticated = AuthenticateDevice(run, run.BuilderDevice);
+        Assert.Equal(by, run.Service.ResolveProgressEffectCaller(null));
+        Assert.Throws<InvalidOperationException>(() => run.Service.ResolveProgressEffectCaller(op));
+        var mismatched = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(op, effect, composed, send),
+        };
+        ProgressOutcome refused = mismatched.Refresh("status");
+        Assert.Equal("refused", refused.Action);
+        Assert.Contains("does not match", refused.Detail, StringComparison.Ordinal);
+        Assert.Empty(run.Estate.Load().Current("operation"));
+        adapter.Calls.Clear();
         ProgressOutcome effect = runner.Refresh("status");
 
         Assert.True(effect.Action == "stopped", effect.Detail);
@@ -138,6 +154,7 @@ public sealed class ProgressTargetTests : IDisposable
     public void ProgressEffectsRecordPassOrAnExactOperatorStop(string action, bool reading)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var authenticated = AuthenticateDevice(run, run.OperatorDevice);
         Configure("private", refresh: ["none"], comment: ["record type=resource change=written"]);
         var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
         {
@@ -186,6 +203,7 @@ public sealed class ProgressTargetTests : IDisposable
     public void AProgressEffectChargesTheExactAskTextItCarries(string action, string form)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var authenticated = AuthenticateDevice(run, run.OperatorDevice);
         Configure(form, refresh: ["none"], comment: ["ask to=operator when=waiting"]);
         var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
         {

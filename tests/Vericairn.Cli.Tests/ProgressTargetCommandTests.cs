@@ -6,6 +6,7 @@ using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Progress;
 using Vericairn.Runtime.Providers;
 using Vericairn.Sdk;
@@ -28,16 +29,17 @@ public sealed class ProgressTargetCommandTests : IDisposable
     private readonly InMemoryTarget target = new();
     private readonly IProgressTargetAdapter? previous;
     private readonly string op;
+    private readonly string operatorDevice;
 
     public ProgressTargetCommandTests()
     {
         previous = ProviderRegistry.Current.Register(target);
         op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Progress journey.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
-        Admit(op, "Operator device");
+        operatorDevice = Admit(op, "Operator device");
     }
 
     [Fact]
-    public void ARefreshUsesTheNamedLocalDeviceWhenMoreThanOnePrincipalCanSign()
+    public void ARefreshRequiresAnIdentifiedLocalSignerEvenWhenTheCallerNamesAPrincipal()
     {
         string body = CliHarness.WriteJson(scratch, "caller.json", """{"kind":"human","name":"Operator on duty","roles":["operator"]}""");
         string caller = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", body).Id;
@@ -47,7 +49,11 @@ public sealed class ProgressTargetCommandTests : IDisposable
 
         CliHarness.Outcome ambiguous = CliHarness.Run("--estate", root, "progress", "target", "refresh", "status");
         Assert.Equal(2, ambiguous.Code);
+        CliHarness.Outcome named = CliHarness.Run("--estate", root, "progress", "target", "refresh", "status", "--by", caller);
+        Assert.Equal(2, named.Code);
+        Assert.Contains("sole admitted local signing principal", named.Err, StringComparison.Ordinal);
         Assert.Null(target.Body);
+        new FileKeyStore(VericairnHome.Path()).Remove(operatorDevice);
         JsonElement refreshed = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "status", "--by", caller).Json;
 
         Assert.Equal("created", refreshed.GetProperty("action").GetString());
