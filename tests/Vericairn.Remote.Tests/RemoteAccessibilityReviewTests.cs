@@ -75,4 +75,30 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
             finally { window.Close(); }
         });
     }
+
+    [Fact]
+    public async Task TheStakePickerUsesTheVisibleLabelAsItsAccessibleName()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            var model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                TextBlock label = Assert.Single(scroll.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == "How much rides on this decision");
+                var field = Assert.IsAssignableFrom<StackPanel>(label.Parent);
+                ComboBox picker = Assert.Single(field.Children.OfType<ComboBox>());
+                Assert.Same(label, AutomationProperties.GetLabeledBy(picker));
+                Assert.Equal(label.Text, Peer(picker).GetName());
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
 }

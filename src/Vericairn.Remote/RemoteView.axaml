@@ -316,9 +316,9 @@
                      IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Your exact statement, saved as a draft" />
           </StackPanel>
           <StackPanel IsVisible="{Binding IsAsk}" Spacing="6">
-            <TextBlock Text="How much rides on this decision" />
+            <TextBlock x:Name="DecisionStakeLabel" Text="How much rides on this decision" />
             <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding DecisionStake}"
-                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.Name="Decision stake" />
+                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.LabeledBy="{Binding #DecisionStakeLabel}" />
             <TextBlock Classes="muted" Text="Changing the stake updates the proposed record and clears your review confirmation." />
           </StackPanel>
           <Border Classes="card" IsVisible="{Binding IsAsk}">
