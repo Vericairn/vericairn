@@ -27,9 +27,8 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
 
     internal static bool IsCut(RecordEnvelope record) => record.Format >= 3 && IsCut(record.Type, record.Body, record.Supersedes);
 
-    internal static bool NeedsRepository(RecordDraft draft) => draft.Type == "review"
-        && (Property(draft.Body, "range").ValueKind != JsonValueKind.Undefined
-            || Property(draft.Body, "files").ValueKind != JsonValueKind.Undefined)
+    internal static bool NeedsDesktopRepositoryReview(RecordDraft draft) =>
+        draft.Type == "review" && Property(draft.Body, "range").ValueKind != JsonValueKind.Undefined
         || draft.Type == "decision" && Items(draft.Body, "changeSet", "pins").Any();
 
     internal static RecordDraft DraftOf(RecordEnvelope record) =>

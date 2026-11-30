@@ -62,8 +62,10 @@
 > to store the canonical definition that the decision's requirement names, then review the definition when signing.
 >
 > Remote shows complete supported text material for an eligible phone to review before its presence prompt.
-> Committed ranges and instruction files, document-changing decisions, and other payloads whose complete material
-> needs a reader are held for desktop review. The richer Remote readers are planned under DESIGN-70 and CODE-20.
+> Committed ranges, document-changing decisions, and other payloads whose complete material needs a reader are held
+> for desktop review. A verified phone can review committed instruction text through the prepared signing SDK.
+> The standalone Remote instruction-file workflow and richer readers remain planned under REMOTE-13, DESIGN-70
+> and CODE-20.
 
 ## docs/api-v1.md
 

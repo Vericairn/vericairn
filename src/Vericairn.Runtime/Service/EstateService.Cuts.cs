@@ -66,14 +66,12 @@ public sealed partial class EstateService
         JsonElement stated = CutRendering.Property(draft.Body, CutRendering.Field);
         bool explicitlyRequested = stated.ValueKind != JsonValueKind.Undefined;
         if (!CanCarryCut(model, draft) || !eligible && !explicitlyRequested) return (draft, null, null);
-        if (remote && CutRendering.NeedsRepository(draft))
+        if (remote && CutRendering.NeedsDesktopRepositoryReview(draft))
             return (draft, null, new("refused", "This cut needs repository material. Render and sign it on the runtime's Mac. Remote repository review is planned under DESIGN-70 and CODE-20.", []));
 
         CutRendering? rendering = RenderCut(model, draft);
         if (rendering is null)
-            return eligible || explicitlyRequested
-                ? (draft, null, new("refused", "The complete cut could not be rendered from its exact records, files or custody objects.", []))
-                : (draft, null, null);
+            return (draft, null, new("refused", "The complete cut could not be rendered from its exact records, files or custody objects.", []));
 
         if (explicitlyRequested && stated.ValueKind == JsonValueKind.String && stated.GetString() != rendering.Hash
             && !MatchesRangePreview(stated.GetString(), rendering))
