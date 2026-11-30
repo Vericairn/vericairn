@@ -94,6 +94,7 @@ public sealed partial class RemoteViewModel
         OpenAssignmentCommand = Command(() => OpenDetailAsync(SelectedAssignment!.Id, "assignment"), () => !Busy && SelectedAssignment is not null);
         BackToWorkCommand = Command(() =>
         {
+            workDetailReturnArea = WorkArea;
             if (Selected is { } estate) estate.DetailKey = null;
             WorkDetail = null;
             DetailMessage = string.Empty;
@@ -193,7 +194,7 @@ public sealed partial class RemoteViewModel
         if (!estate.Current || estate.Client is not { } api)
         {
             Show(estate);
-            if (WorkDetail is not null) SelectedArea = 1;
+            if (WorkDetail is not null) ShowWorkDetailArea();
             DetailMessage = WorkDetail is null ? "This detail was not cached. Reconnect and refresh to inspect it; nothing was sent." : "Showing the last cached detail. Nothing was sent.";
             return;
         }
@@ -242,7 +243,7 @@ public sealed partial class RemoteViewModel
             var details = new Dictionary<string, RemoteWorkDetail>(observation.Details, StringComparer.Ordinal) { [id] = detail };
             estate.Observation = observation with { Details = details };
             Keep(estate);
-            if (Selected == estate) { Show(estate); detailCurrent = true; SelectedArea = 1; RaiseDetailFreshness(); DetailMessage = "Work detail observed. Results and progress are claims to inspect."; }
+            if (Selected == estate) { Show(estate); detailCurrent = true; ShowWorkDetailArea(); RaiseDetailFreshness(); DetailMessage = "Work detail observed. Results and progress are claims to inspect."; }
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null || exception is NotSupportedException)
         {

@@ -107,7 +107,7 @@
 
     <ScrollViewer Grid.Row="1" x:Name="DecisionScroll" IsVisible="{Binding HasDecisionReview}">
       <StackPanel Margin="12" Spacing="10">
-        <Button Content="Back to home" Command="{Binding CloseDecisionCommand}" AutomationProperties.Name="Leave this review and retain the draft or original submission" />
+        <Button Content="Back" Command="{Binding CloseDecisionCommand}" AutomationProperties.Name="Leave this review and retain the draft or original submission" />
         <TextBlock Classes="heading" Text="Decision review" />
         <TextBlock Text="{Binding DecisionTarget}" AutomationProperties.Name="Decision estate, runtime, person and phone device" />
         <TextBlock Text="{Binding DecisionIdentity}" AutomationProperties.Name="Exact reviewed revision, hash and freshness" />

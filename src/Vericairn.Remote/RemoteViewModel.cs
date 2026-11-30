@@ -164,6 +164,7 @@ public sealed partial class RemoteViewModel : Observable
             RestoreDecisions();
             DecisionMessage = string.Empty;
             detailCurrent = false;
+            workDetailReturnArea = WorkArea;
             SelectedAttention = null;
             SelectedWork = null;
             SelectedAssignment = null;
