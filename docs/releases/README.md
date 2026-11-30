@@ -175,8 +175,9 @@ gives every current limit.
   refuses the upgraded estate, so every writer and clone moves to 0.8.0 or later together. The upgrade
   declares no policy or duty; the operator adopts them explicitly, as the
   [adoption guide](../policy-adoption.md) describes.
-- **Sources and guides.** Ordinary source builds retain `0.9.4-dev`. The maintained guides describe 0.9.4;
-  earlier release sets keep their original bytes.
+- **Sources and guides.** Ordinary builds from main carry the `0.9.4-dev` version. For published 0.9.4 behavior,
+  use the [frozen 0.9.4 set](0.9.4/README.md). The maintained guides also describe changes on main.
+  Earlier release sets keep their original bytes.
 - **Release checks.** Release checks reach only GitHub, ignore system proxies, are disabled with
   `vericairn updates configure --enabled false` and retain cached information when disabled. From 0.9.0 a
   check holds a command for at most its own two-second deadline and fails soft (FIX-73).
