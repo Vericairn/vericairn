@@ -591,6 +591,10 @@ internal sealed class GoalOperations(CommandContext context)
             if (!step.Ok)
             {
                 // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
+                if (step.Problem is { Code: "rejected", Findings.Count: > 0 } batch)
+                {
+                    return context.ReportOutcome(WriteOutcome.Fail(batch with { Message = step.Message }), json, runtimeProblem: true);
+                }
                 if (step.Run?.Problem is { Findings.Count: > 0 } rejected && step.ChangedDependencies is null)
                     return context.ReportOutcome(WriteOutcome.Fail(rejected), json, runtimeProblem: true);
                 if (step.Problem is { } stepProblem && (options.Check || step.ChangedDependencies is not null

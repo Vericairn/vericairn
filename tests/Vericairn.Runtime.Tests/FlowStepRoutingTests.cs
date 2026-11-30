@@ -5,9 +5,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -20,6 +22,49 @@ namespace Vericairn.Runtime.Tests;
 [Collection("home")]
 public class FlowStepRoutingTests
 {
+    [Fact]
+    public void APersonsFirstStepCanShareTheProposalAndActivationSecond()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        JsonObject body = Body(run, Setup(run, null), op);
+        body["roles"]!.AsArray()[0] = FlowFixture.Role("writer", op);
+
+        // The proposal and activation arrive from another process, as they do in consecutive CLI calls.
+        // Start beyond this process's last ULID, which earlier tests can move ahead of the wall clock.
+        DateTimeOffset second = DateTimeOffset.FromUnixTimeSeconds(Ulid.NewUlid().Timestamp.ToUnixTimeSeconds()).AddSeconds(10);
+        var clock = new SteppedClock(second.AddMilliseconds(200));
+        run.Service.AuthoringClock = clock;
+        run.Service.FlowClock = clock;
+        run.Service.PresenceHost = new PresenceSessionHost { Clock = clock };
+        var writer = new MonotonicUlidGenerator();
+        string at = RecordParser.FormatTimestamp(second);
+        RecordWritten proposal = RunEstate.Ok(run.Service.NewRecord(new("goal", op, JsonSerializer.SerializeToElement(body),
+            At: at, Id: writer.Next(second.AddMilliseconds(100)).Value)));
+        byte[] activationId = writer.Next(clock.GetUtcNow()).ToBytes();
+        // The activation and step share a millisecond. Make the activation sort last in that millisecond.
+        activationId.AsSpan(6).Fill(byte.MaxValue);
+        RecordWritten activation = RunEstate.Ok(run.Service.NewRecord(new("goal-status", op,
+            RunEstate.Json("""{"status":"active","note":"Activated by its sponsor."}"""), $"goal:{proposal.Id}:{proposal.Hash}",
+            At: at, Id: Ulid.FromBytes(activationId).Value)));
+
+        GoalStepResponse step = run.Service.GoalStep(proposal.Id, new GoalStepRequest(op, run.Resource));
+
+        Assert.True(step.Ok, $"{step.Message} {string.Join(" ", step.Problem?.Findings.Select(f => f.Code) ?? [])}");
+        Assert.Equal(("ask", "draft", "person"), (step.Outcome, step.Step, step.Route));
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope proposed = model.ById[proposal.Id];
+        RecordEnvelope activated = model.ById[activation.Id];
+        RecordEnvelope assigned = model.ById[step.Assignment!.Id];
+        RecordEnvelope asked = model.ById[step.Ask!.Id];
+        Assert.All(new[] { proposed, activated, assigned, asked }, record => Assert.Equal(at, record.At));
+        Assert.True(GoalRules.Before(proposed, activated));
+        Assert.True(GoalRules.Before(activated, assigned));
+        Assert.True(GoalRules.Before(assigned, asked));
+        Assert.Equal(assigned.Id, EstateModel.BodyString(asked, "assignment"));
+        Assert.Equal(0, run.Service.Check().Errors);
+    }
+
     [Fact]
     public void ARunMovesOneStepPerCommandRoutedByEachStepsRole()
     {
