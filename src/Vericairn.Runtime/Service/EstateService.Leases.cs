@@ -671,7 +671,7 @@ public sealed partial class EstateService
         }
 
         RecordEnvelope latest = model.Latest(record);
-        if (!global::Vericairn.Records.Estate.Asks.IsWaiting(global::Vericairn.Records.Estate.Asks.State(model, latest).State) || model.DecisionsAnswering(model.Chain(latest)).Any())
+        if (!global::Vericairn.Records.Estate.Asks.IsWaiting(global::Vericairn.Records.Estate.Asks.State(model, latest).State) || model.DecisionsAnswering(latest).Any())
         {
             return null;
         }

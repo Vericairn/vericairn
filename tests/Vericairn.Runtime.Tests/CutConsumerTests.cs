@@ -57,6 +57,7 @@ public sealed class CutConsumerTests
         fixture.Estate.Add("decision", by, decision.ToJsonString(), signer: signer);
 
         Assert.Contains(fixture.Service.OperatorAnswerCandidates(by).Items, item => item.Ask.Id == ask.Id);
+        Assert.Empty(fixture.Service.Session.Load().DecisionsAnswering(ask));
     }
 
     [Fact]

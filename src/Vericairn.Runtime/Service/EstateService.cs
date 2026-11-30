@@ -3960,9 +3960,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         List<string> held = [];
         bool unattended = requestDevice.Value is { RequireUnattendedSigner: true };
         bool? requiresVerifiedPresence = null;
+        bool preferCutSigner = RenderedCutReview is not null && bound is null && requestDevice.Value is not { Closed: false }
+            && mcpRequest.Value is not { Closed: false } && CanCarryCut(model, draft);
         List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By
             && (bound is null ? EstateModel.BodyString(d, "purpose") != "run" : model.Chain(d)[0] == bound.Device))
-            .OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
+            .OrderByDescending(d => preferCutSigner && CutDevice(d, remote: false))
+            .ThenBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
         foreach (string identity in devices.Where(d => !ProfilesOf(d).Contains("token", StringComparer.Ordinal) && SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
         {

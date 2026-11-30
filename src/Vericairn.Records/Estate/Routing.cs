@@ -561,7 +561,7 @@ public static partial class Routing
         }
 
         return EstateModel.BodyString(standing, "state") is "open" or "notified"
-            && !model.DecisionsAnswering(revisions).Any(d => before is null || GoalRules.Before(d, before));
+            && !model.DecisionsAnswering(standing).Any(d => before is null || GoalRules.Before(d, before));
     }
 
     [System.Text.RegularExpressions.GeneratedRegex(@"\ASession .+ (?:which holds|was given) assignment [0-9A-HJKMNP-TV-Z]{26} .+ Hand the step to another principal of its role\?\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Singleline)]

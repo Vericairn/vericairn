@@ -529,6 +529,11 @@ public sealed class EstateModel
         .SelectMany(id => decisionsByAnswer.Value[id]).DistinctBy(item => item.Position).OrderBy(item => item.Position)
         .Select(item => item.Record).Where(IsCurrent);
 
+    internal IEnumerable<RecordEnvelope> DecisionsAnswering(RecordEnvelope ask) =>
+        DecisionsAnswering(Chain(ask)).Where(decision => VerifyRecordedCut is null
+            || (BodyString(decision, "renderedHash") is null || AnswerIds(decision).Contains(ask.Id, StringComparer.Ordinal))
+            && RecordedCutCounts(decision, ask));
+
     /// <summary>
     /// The work orders that count of which a revision names one of <paramref name="ids"/> among its inputs, each revision once, in path
     /// order (FIX-136): read from an index of every work order's inputs built once per model, so finding a goal's work does not read every

@@ -1083,9 +1083,9 @@ internal static partial class StandingAgents
             return state == "answered" ? answers[0] : null;
         }
 
-        RecordEnvelope latest = model.Latest(ask);
-        return EstateModel.BodyString(latest, "state") == "withdrawn" ? null
-            : StandingOutputs.Counting(model, latest, model.DecisionsAnswering(model.Chain(latest)), before).Where(d => GoalRules.Before(d, before))
+        RecordEnvelope? standing = StandingOutputs.AsOf(model, StandingOutputs.FirstOf(model, ask), before);
+        return standing is null || EstateModel.BodyString(standing, "state") == "withdrawn" ? null
+            : StandingOutputs.Counting(model, standing, model.DecisionsAnswering(standing), before).Where(d => GoalRules.Before(d, before))
                 .OrderBy(d => d.At, StringComparer.Ordinal).ThenBy(d => d.Id, StringComparer.Ordinal).FirstOrDefault();
     }
 

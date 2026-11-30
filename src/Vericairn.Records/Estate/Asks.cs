@@ -66,10 +66,7 @@ public static class Asks
         }
 
         // From 0.9.4 (GOAL-08), a standing agent's decision about its own ask, or about the runtime's asks about it, answers nothing.
-        IReadOnlyList<string> chain = model.Chain(latest);
-        List<RecordEnvelope> answers = StandingOutputs.Counting(model, latest, model.DecisionsAnswering(chain))
-            .Where(decision => model.VerifyRecordedCut is null || (EstateModel.BodyString(decision, "renderedHash") is null
-                || AnswerPinsCurrentAsk(decision, latest)) && model.RecordedCutCounts(decision, latest))
+        List<RecordEnvelope> answers = StandingOutputs.Counting(model, latest, model.DecisionsAnswering(latest))
             .OrderBy(d => d.At, StringComparer.Ordinal).ThenBy(d => d.Id, StringComparer.Ordinal)
             .ToList();
         return (answers.Count > 0 ? "answered" : recorded, answers);
@@ -77,10 +74,6 @@ public static class Asks
 
     /// <summary>True when the state still waits on the principal the ask is put to.</summary>
     public static bool IsWaiting(string state) => Waiting.IndexOf(state) >= 0;
-
-    private static bool AnswerPinsCurrentAsk(RecordEnvelope decision, RecordEnvelope ask) =>
-        decision.Body.TryGetProperty("answers", out JsonElement answers) && answers.ValueKind == JsonValueKind.Array
-        && answers.EnumerateArray().Any(id => id.ValueKind == JsonValueKind.String && id.GetString() == ask.Id);
 
     /// <summary>
     /// What waits on each principal, or on the one named: every current ask still waiting on it, oldest first by the time its first

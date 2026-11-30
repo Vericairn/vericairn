@@ -34,8 +34,12 @@ public sealed partial class EstateService
             renderedCuts.TryGetValue(envelope, out RenderedCut? rendered);
             if (rendered is not null && RenderCut(model, CutRendering.DraftOf(envelope))?.Hash != rendered.Hash)
                 throw new CutWriteRefusal(CutChanged().Message);
-            if (rendered is not null && envelope.Type == "operator-request-close" && evidence.Any(item => item.Reads))
-                throw new CutWriteRefusal("The signing key was reachable by an open reading run when the journal observed this close. Close it from a rendered phone or after the run is reconciled.");
+            if (envelope.Type == "operator-request-close" && EstateModel.BodyString(envelope, CutRendering.Field) is not null)
+            {
+                if (rendered is null) throw new CutWriteRefusal("A rendered request close needs approval on the signing device.");
+                if (evidence.Any(item => item.Reads))
+                    throw new CutWriteRefusal("The journal observed this close while an open reading run could reach its signing key. Close it from a rendered phone or after the run is reconciled.");
+            }
             receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
                 new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit, rendered?.Device, rendered?.Hash));
         }

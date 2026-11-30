@@ -173,7 +173,7 @@ internal static partial class StandingOutputs
             bool counts = standing.Type switch
             {
                 "possibility" => Disposition(model, standing, before) == "open",
-                "ask" => !Counting(model, standing, model.DecisionsAnswering(model.Chain(standing)), before).Any(d => before is null || GoalRules.Before(d, before)),
+                "ask" => !Counting(model, standing, model.DecisionsAnswering(standing), before).Any(d => before is null || GoalRules.Before(d, before)),
                 "operator-request" => !OperatorRequests.Closures(model, standing).Any(c => before is null || GoalRules.Before(c, before)),
                 _ => false,
             };
