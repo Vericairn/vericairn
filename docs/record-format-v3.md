@@ -716,11 +716,13 @@ live store and the local write receipt. Run-bound writes match the exact record 
 device. A settlement with `sourcesObserved` is an outside original. Retained-source pins identify locally
 held text, and the signed source metadata and later read receipt are separate from its bytes in run custody.
 
-Generalized rendered cuts and automatic outward-effect exposure stops are **planned in GOAL-15**.
-In 0.9.5, `renderedHash` is accepted only with a repository `range` review. Instruction-file reviews
-use their exact `files` pins. Ordinary record reviews, acceptances, decisions, adopting possibilities
-and operator-request closures await the generalized rendered cut. The shipped public-estate push
-check and CODE-86's stop display are described in [Holds, reads and sends](holds-reads-sends.md).
+From GOAL-15, the runtime records `renderedHash` on a rendered review, acceptance, decision,
+adopting possibility revision or operator-request close. It hashes the canonical rendering of the
+judgment and its exact material, including committed instruction bytes for a `files` review and
+the patch for a `range` review. Every use as a cut verifies the rendering, the writing runtime's
+journal, the device that rendered and signed it, its presence requirement and its observed
+exposure. The optional field preserves signed records written before rendered cuts. The
+public-estate push check and stop display are described in [Holds, reads and sends](holds-reads-sends.md).
 
 ## Public retrieval for research runs (0.9.4)
 

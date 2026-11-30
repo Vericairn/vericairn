@@ -1077,9 +1077,10 @@ the estate launches and observes the run, and the command returns.
 commits even when later commits undo those changes. Omit `--base` for the repository's one baseline, which accepts
 its history at the head observed on this machine at registration or adoption by its remote and root. The command
 writes nothing. Its `--json` response includes the exact
-`subject`, `range` and `renderedHash` to use in a format-3 `records new review` with outcome `pass`. A review covers
-commits when the runtime observed its write, the exact rendering still matches, and a person's presence-backed
-signature counts as a cut. Earlier reviews without `range` cover no commits. A qualified clean edit run can cover the
+`subject`, `range` and the patch preview's `renderedHash` to use in a format-3 `records new review` with outcome
+`pass`. Use `vericairn --embedded` on the runtime's Mac to view the complete judgment before signing.
+The signed review stores the complete rendering's hash. It covers commits when the runtime observed its write,
+the exact rendering still matches and the same device signed it with the person's presence. Earlier reviews without `range` cover no commits. A qualified clean edit run can cover the
 exact commit created by the worker at settlement, when the runtime observes that settlement and the earlier checkout
 and scope audit satisfy the gate.
 

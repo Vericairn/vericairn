@@ -52,6 +52,19 @@
 > to make the preview more specific. The check signs, records and dispatches nothing. Activate the goal
 > and run a fresh `goal step --check` for a dispatch basis.
 
+### In "28. Operator records and checked changes", after the range review instructions
+
+> Use `vericairn --embedded` on the runtime's Mac for an interactive rendered cut. The command shows the exact
+> review, acceptance, decision, adoption or request outcome and its material before asking the admitted presence
+> key to sign. The runtime writes `renderedHash` and compares the rendering whenever the cut is used. It checks
+> its own journal for the device that reviewed and signed and for reading runs that could drive that key. A synced
+> record alone cannot clear exposure. For an exact policy approval, first use `policies hash --body <file> --retain`
+> to store the canonical definition that the decision's requirement names, then review the definition when signing.
+>
+> Remote shows complete supported text material for an eligible phone to review before its presence prompt.
+> Committed ranges and instruction files, document-changing decisions, and other payloads whose complete material
+> needs a reader are held for desktop review. The richer Remote readers are planned under DESIGN-70 and CODE-20.
+
 ## docs/api-v1.md
 
 ### After "Worker run observations", as a new section
@@ -62,3 +75,9 @@
 > `repository`, `branch`, `base` and `configuration` when known. Its response contains the input exposure and
 > step check reports for reachable draft steps. These previews have no dispatch basis. The operation signs,
 > records and dispatches nothing. SDK callers use `GoalProposeCheck` or `GoalProposeCheckAsync`.
+
+### In the prepared record signing section, after the signing device selection
+
+> A prepared rendered cut supplies `cutRendering`, `signingDevice` and the signed body's `renderedHash`.
+> Review the complete `cutRendering` on that device. The signed request echoes the reviewed `renderedHash`.
+> The runtime refuses an absent or mismatched acknowledgement and rechecks the exact material before recording.

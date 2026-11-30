@@ -49,6 +49,27 @@ public sealed class PolicyHashCommandsTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    [Fact]
+    public void RetainStoresTheExactDefinitionWithoutItsBasis()
+    {
+        using var fixture = new PolicyFixture();
+        JsonObject body = fixture.PolicyBody();
+        body["basis"] = new JsonArray();
+        string directory = CliHarness.TempDirectory("policy-hash-retain");
+        try
+        {
+            string path = CliHarness.WriteJson(directory, "body.json", body.ToJsonString());
+            string hash = CliHarness.Ok("--estate", fixture.Estate.Root, "policies", "hash", "--body", path, "--retain").Out.Trim();
+
+            using EstateService api = EstateService.Open(fixture.Estate.Root);
+            byte[] bytes = Assert.IsType<byte[]>(api.ObjectGet(hash));
+            Assert.Equal(hash, ContentHash.Sha256(bytes));
+            using JsonDocument retained = JsonDocument.Parse(bytes);
+            Assert.False(retained.RootElement.TryGetProperty("basis", out _));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Theory]
     [InlineData("{", "not valid JSON")]
     [InlineData("null", "prepared policy or duty body")]

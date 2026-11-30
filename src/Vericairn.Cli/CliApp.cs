@@ -88,7 +88,11 @@ internal static class CliApp
             }
             if (command.Action is SynchronousCommandLineAction action)
             {
-                command.SetAction(parseResult => context.Invoke(() => action.Invoke(parseResult)));
+                command.SetAction(parseResult =>
+                {
+                    context.UseEmbedded = parseResult.GetValue(context.EmbeddedOption);
+                    return context.Invoke(() => action.Invoke(parseResult));
+                });
             }
             foreach (Command child in command.Subcommands) Bind(child);
         }

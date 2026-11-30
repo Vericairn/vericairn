@@ -24,12 +24,15 @@ namespace Vericairn.Cli;
 /// </summary>
 internal sealed class CommandContext(TextWriter? output = null, TextWriter? error = null, CancellationToken cancellationToken = default)
 {
+    private static readonly JsonSerializerOptions CutDisplayJson = new() { WriteIndented = true };
     private ClientBoundary? boundary;
     private readonly HashSet<string> daemonWarnings = new(StringComparer.Ordinal);
     internal IEstateApi? BorrowedApi { get; init; }
     internal JsonElement? ReleaseNoticePin { get; set; }
 
     public bool UsingDaemon { get; private set; }
+
+    internal bool UseEmbedded { get; set; }
 
     // The daemon this invocation's estate operation used and the health it answered; null when the operation ran embedded.
     private (string Root, DaemonEndpoint Endpoint, HealthResponse Health)? served;
@@ -104,6 +107,12 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         Recursive = true,
     };
 
+    public Option<bool> EmbeddedOption { get; } = new("--embedded")
+    {
+        Description = "Run the operation in this command, for interactive review and signing on the runtime's Mac.",
+        Recursive = true,
+    };
+
     public Option<bool> JsonOption { get; } = new("--json")
     {
         Description = "Machine-readable output.",
@@ -158,7 +167,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             }
 
             served = null;
-            DaemonEndpoint? endpoint = DaemonHost.Discover(root);
+            DaemonEndpoint? endpoint = UseEmbedded ? null : DaemonHost.Discover(root);
             if (endpoint is not null)
             {
                 using var client = new VericairnClient(endpoint);
@@ -176,6 +185,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 : longLived ? EstateService.Open(root) : EstateService.OpenOneShot(root);
             // The command line hosts this runtime in its own process: the embedded profile, one of the two a presence session opens on.
             service.HostsEmbedded = true;
+            if (!readOnly && presence && !mcpServing && runMcpTicket is null && !Console.IsInputRedirected && !Console.IsErrorRedirected)
+                service.RenderedCutReview = ShowRenderedCut;
             UsingDaemon = false;
             // From 0.9.4 (FIX-152) the command's calls share one derivation of the repository checks, policy sections and progress.
             using IDisposable? binding = runMcpTicket is not null
@@ -199,6 +210,16 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         if (quiet) return operation(api);
         using PresenceDisplay display = PresenceDisplay.Start(api, Error);
         return operation(api);
+    }
+
+    private bool ShowRenderedCut(string device, string rendering)
+    {
+        using JsonDocument document = JsonDocument.Parse(rendering);
+        Error.WriteLine("Review the exact material for signing device " + device + ".");
+        Error.WriteLine(JsonSerializer.Serialize(document.RootElement, CutDisplayJson));
+        Error.WriteLine("Enter yes to continue to the presence prompt, or press Return to cancel.");
+        Error.Flush();
+        return string.Equals(Console.ReadLine(), "yes", StringComparison.Ordinal);
     }
 
     /// <summary>Runs an operation that only a running daemon serves, such as pairing; refused, with the way on, when none answers.</summary>
