@@ -1008,7 +1008,10 @@ public sealed partial class EstateService
             RecordEnvelope approval = RequireChangeStopApproval(model, stopped, claim.By);
             if (approval.Reference != claim.StopApproval?.Reference
                 || !KeepsStoppedTarget(stopped, EstateServiceValues.Element(intent["target"]!.AsObject())))
+            {
+                claim.Body["target"] = JsonNode.Parse(model.ById[claim.Written.Id].Body.GetProperty("target").GetRawText());
                 throw new ProviderRefusedException("The stopped change's approval or pinned target changed. Nothing was dispatched.");
+            }
             if (problem?.Code is "operation.exposure" or "operation.exposure-unknown") problem = null;
             if (problem is null)
                 claim.Body["evidence"]!.AsArray().Add(new JsonObject

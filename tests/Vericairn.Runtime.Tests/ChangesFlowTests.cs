@@ -272,7 +272,7 @@ public sealed class ChangesFlowTests
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
-    private sealed class ChangeHistory : IWorkspaceProvider
+    internal sealed class ChangeHistory : IWorkspaceProvider
     {
         public ProviderDescriptor Descriptor { get; } = new("test-history", IWorkspaceProvider.Contract, "implemented", [], []);
 
@@ -1174,6 +1174,7 @@ public sealed class ChangesFlowTests
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
         internal string? RemoteHead { get; set; }
+        internal string TargetHead { get; set; } = Basis;
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
@@ -1182,7 +1183,7 @@ public sealed class ChangesFlowTests
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
             BeforePrepare?.Invoke(); Preparations++; Recorded.Add(recorded);
-            return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, null, Basis);
+            return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, null, TargetHead);
         }
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
             throw new InvalidOperationException("The runtime pushes with the records' heads.");

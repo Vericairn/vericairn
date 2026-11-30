@@ -10,8 +10,96 @@ using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
 
+[CollectionDefinition("stopped change session", DisableParallelization = true)]
+public sealed class StoppedChangeSessionIsolation;
+
+[Collection("stopped change session")]
 public sealed class StoppedChangesTests
 {
+    [Theory]
+    [InlineData("MCP")]
+    [InlineData("run")]
+    public void AHumanOperatorsApprovedStopCannotResumeFromAnAgentSession(string session)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer);
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+
+        ChangeResponse refused;
+        if (session == "MCP")
+        {
+            using IDisposable mcp = f.Service.ForMcpRequest(principal: f.Estate.OperatorId);
+            refused = f.Service.ChangesObserve(resume);
+        }
+        else
+        {
+            const string variable = "VERICAIRN_RUN";
+            string? prior = Environment.GetEnvironmentVariable(variable);
+            Environment.SetEnvironmentVariable(variable, stop.Operation.Id);
+            try { refused = f.Service.ChangesObserve(resume); }
+            finally { Environment.SetEnvironmentVariable(variable, prior); }
+        }
+
+        Assert.False(refused.Ok);
+        Assert.Contains("outside an agent session", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Preparations);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.True(f.Service.ChangesObserve(resume).Ok);
+    }
+
+    [Fact]
+    public void TheOperatorCanResumeAPushStoppedByTheCommitItCarries()
+    {
+        using var f = new Fixture();
+        f.Service.Providers.Register(new ChangeHistory());
+        ChangeResponse stop = f.Service.ChangesPush(f.Push);
+        Assert.Equal("operation.exposure", stop.Problem?.Code);
+        RecordEnvelope stopped = f.Service.Session.Load().ById[stop.Operation!.Id];
+        Assert.Equal(f.Estate.OperatorId, stopped.By);
+        Assert.Contains(stopped.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(), fact =>
+            fact.GetProperty("kind").ValueEquals("reads") && fact.GetProperty("source").GetString()!.Contains(Head, StringComparison.Ordinal));
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stopped.Id, signer);
+
+        ChangeResponse resumed = f.Service.ChangesObserve(new ChangesObserveRequest(stopped.Id, f.Estate.OperatorId) { Resume = true });
+
+        Assert.True(resumed.Ok, resumed.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(stopped.Id, f.Service.Session.Load().Chain(f.Service.Session.Load().ById[resumed.Operation!.Id])[0]);
+    }
+
+    [Theory]
+    [InlineData("approval")]
+    [InlineData("target")]
+    public void ResumeRechecksApprovalAndTargetAfterThePushScan(string changed)
+    {
+        using var f = new Fixture();
+        f.Service.Providers.Register(new ChangeHistory());
+        ChangeResponse stop = f.Service.ChangesPush(f.Push);
+        Assert.Equal("operation.exposure", stop.Problem?.Code);
+        string operation = stop.Operation!.Id;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        RecordEnvelope approved = Approve(f, operation, signer);
+        if (changed == "approval")
+            f.Scanner.BeforeScan = () =>
+            {
+                File.Delete(Path.Combine(f.Estate.Root, approved.ExpectedPath));
+                Assert.NotEqual(approved.Reference, Approve(f, operation, signer).Reference);
+            };
+        else
+            f.Adapter.TargetHead = Merged;
+
+        ChangeResponse resumed = f.Service.ChangesObserve(new ChangesObserveRequest(operation, f.Estate.OperatorId) { Resume = true });
+
+        Assert.False(resumed.Ok);
+        Assert.Contains("approval or pinned target changed", resumed.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
     [Theory]
     [InlineData("change-push")]
     [InlineData("change-open")]
@@ -175,7 +263,7 @@ public sealed class StoppedChangesTests
         Assert.Equal(1, f.Adapter.Pushes);
     }
 
-    private static void Approve(Fixture f, string stopped, WritePresenceSigner signer)
+    private static RecordEnvelope Approve(Fixture f, string stopped, WritePresenceSigner signer)
     {
         EstateModel model = f.Service.Session.Load();
         RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject?.Id == stopped);
@@ -183,6 +271,8 @@ public sealed class StoppedChangesTests
         WriteOutcome closed = f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash));
         Assert.True(closed.Ok, closed.Problem?.Message);
         model = f.Service.Session.Load();
-        Assert.NotNull(EstateModel.BodyString(model.ById[closed.Written!.Id], "renderedHash"));
+        RecordEnvelope approval = model.ById[closed.Written!.Id];
+        Assert.NotNull(EstateModel.BodyString(approval, "renderedHash"));
+        return approval;
     }
 }
