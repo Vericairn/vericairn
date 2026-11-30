@@ -159,7 +159,7 @@ public static partial class NextEligible
     {
         string role = Routing.RoleOf(order);
         return RouteOf(model, goal, status, ledger, role, Routing.ReservedAction(role), assignments, Routing.AsksAbout(model, goal, order), runs, machine, null,
-            sessionExposure: Routing.SessionExposure(model, goal, order, Routing.StepRecords(model, Routing.Assignments(model, order))));
+            sessionExposure: Routing.SessionExposureWithOrigins(model, goal, order, Routing.StepRecords(model, Routing.Assignments(model, order)), machine.SessionRecordReads));
     }
 
     /// <summary>
@@ -256,7 +256,7 @@ public static partial class NextEligible
         {
             IReadOnlyList<string> budget = AgentRuns.StartRefusals(model, goal, assignment?.Id, Element(AgentRuns.CapFor(ledger))).Select(r => r.Message).ToList();
             IReadOnlyList<string> custody = machine.Custody(goal, agent.Principal);
-            RecordEnvelope? exception = custody.Count == 0 ? null : CustodyExceptions.InForce(model, goal, machine.Now);
+            RecordEnvelope? exception = custody.Count == 0 || !machine.AllowsCustodyException ? null : CustodyExceptions.InForce(model, goal, machine.Now);
             // From 0.9.4 (GOAL-11): through a live session the runtime launches nothing, so the custody guard over launches does not apply.
             return agent.Session is string session
                 ? new Route(role, reserved, source, evaluated, "agent", agent.Principal, null, assignment, latestAsk, null, budget, [], $"{reason}, through its live session {session}") { Session = session }

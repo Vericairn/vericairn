@@ -21,8 +21,7 @@ public sealed partial class EstateService
         if (RequestDeviceRefusal(model) is { } denied) return new(null, null, denied);
         try
         {
-            string file = GeneratedDocumentVerification.SafeFile(Root, request.Path);
-            byte[] before = File.ReadAllBytes(file);
+            byte[] before = GeneratedDocumentVerification.ReadFile(Root, request.Path);
             string beforeHash = ContentHash.Sha256(before);
             if (request.ConvertRevisions && draft.Supersedes is { } previous && EstateModel.BodyString(model.ById[previous], "hash") != beforeHash)
                 return new(null, null, new("conflict", "The whole-file pin no longer matches the document being converted.", []));
@@ -49,15 +48,15 @@ public sealed partial class EstateService
             JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
             byte[] authored = RevisionLines.AuthoredContent(after);
             body["hash"] = ContentHash.Sha256(authored); body["bytes"] = authored.LongLength;
-            (AuthoredRecord? pin, string? refusal) = AuthorLocked(draft with { Body = JsonSerializer.SerializeToElement(body) }, model);
-            if (pin is null) return new(null, null, new("refused", refusal!, []));
+            (AuthoredRecord? pin, Problem? refusal) = AuthorLocked(draft with { Body = JsonSerializer.SerializeToElement(body) }, model, scanContent: true);
+            if (pin is null) return new(null, null, refusal);
             EstateModel projected = LoadWith([pin]);
             if (!after.AsSpan().SequenceEqual(Render(projected, after)))
                 return new(null, null, new("refused", "The generated content depends on its own output hash or another unstable source; no pin or output was stored.", []));
             var stored = StoreTogetherLocked([pin], "Regenerate the document revision history and pin its authored content.", null, current =>
                 !RevisionLines.History(current, request.Path).Select(r => r.ComputedHash).SequenceEqual(history.Select(r => r.ComputedHash), StringComparer.Ordinal)
                 || declaration is not null && current.Latest(declaration).ComputedHash != declaration.ComputedHash
-                || ContentHash.Sha256(File.ReadAllBytes(file)) != beforeHash
+                || ContentHash.Sha256(GeneratedDocumentVerification.ReadFile(Root, request.Path)) != beforeHash
                     ? new("conflict", "The document, revision history or template declaration changed during preparation.", []) : null,
                 before.AsSpan().SequenceEqual(after) ? [] : [new(request.Path, beforeHash, [.. after])]);
             return new(stored.Written.SingleOrDefault(), stored.Written.Count == 0 ? null : RevisionLines.Ordinal(projected, pin.Envelope), stored.Problem);

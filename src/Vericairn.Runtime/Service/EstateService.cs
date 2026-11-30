@@ -50,14 +50,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         Reading.LocalCompanions.EnsureRegistered();
         this.session = session;
+        session.Written = ObserveMcpWrite;
         recordAccess = new EstateRecordAccess(gate, session,
             (draft, model) => WriteLocked(draft, model),
             (draft, model) => AuthorLocked(draft, model),
-            StoreTogetherLocked, LoadWith, RequestDeviceRefusal, CheckReleaseRecord, HeldSigner, WriteCheckpointLocked, HistoryObjections, presence, SignsWithPresence);
+            StoreTogetherLocked, LoadWith, RequestDeviceRefusal, CheckReleaseRecord, HeldSigner, WriteCheckpointLocked, HistoryObjections, presence, SignsWithPresence,
+            ReportedPresence);
         runAdmission = new RunAdmissionService(recordAccess, () => Providers, () => WorkerOptions,
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
-                BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent),
-            PreparePrompt);
+                BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
+            PreparePrompt, McpSessionWrites);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
@@ -101,7 +103,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     internal static EstateService Open(string root, WorkerOptions? workerOptions, string? home, bool oneShot, JudgmentContext? judgments)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        if (!File.Exists(Path.Combine(root, EstateLayout.ManifestPath)))
+        if (!EstateFiles.Exists(root, EstateLayout.ManifestPath))
         {
             throw new InvalidOperationException($"{Path.GetFullPath(root)} is not an estate root (no {EstateLayout.ManifestPath}).");
         }
@@ -146,38 +148,68 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <inheritdoc />
     public HealthResponse Health() =>
         // From 0.9.4 (FIX-152) without the gate: every field is set when the runtime opens, so health answers while another call judges.
-        new(ApiVersion.Current, ReportedVersion ?? Version, session.Manifest.Estate, session.Root, session.Profile, session.Manifest.RecordFormat, startedAt, Environment.ProcessId);
+        new(ApiVersion.Current, ReportedVersion ?? Version, session.Manifest.Estate, session.Root, session.Profile, session.Manifest.RecordFormat, startedAt, Environment.ProcessId)
+        { BoundRun = runMcpTicket.Value?[..26] };
 
     /// <inheritdoc />
-    public StatusResponse Status() => Status(null);
+    public StatusResponse Status() => Status(includeRunHistory: false);
+
+    /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) => Status(null, includeRunHistory);
 
     // The observer measures disjoint phases for the performance fixture without changing the response contract.
-    internal StatusResponse Status(Action<string, TimeSpan>? observe)
+    internal StatusResponse Status(Action<string, TimeSpan>? observe, bool includeRunHistory = false)
     {
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             using IDisposable stage = ClientOperationActivity.Stage("deriving status");
-            EstateModel model = MeasureStatus("load-and-validate", session.Load, observe);
+            EstateModel judged = MeasureStatus("load-and-validate", session.Load, observe);
+            EstateModel model = McpReadView(judged);
             PolicySections sections = SharedPolicySections(model, observe);
-            FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, ChecksWithBatches(model), sections), observe);
+            FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model), sections), observe);
+            IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
+            ExposureOrigins? origins = McpActive ? null : runAdmission.Origins(model);
+            RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRunIntervals())
+                .Select(RunExposureStatus.Summary).ToArray();
+            IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
+            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
+            var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device) && SignatureChecks.IsAdmitted(model, device))
+                .Select(device => new { id = model.Chain(device)[0], name = EstateModel.BodyString(device, "name") })
+                .OrderBy(device => device.id, StringComparer.Ordinal).ToArray();
             JsonObject json = MeasureStatus("status-json", () =>
             {
                 JsonObject result = JsonNode.Parse(EstateStatus.RenderJson(model, checks))!.AsObject();
                 AddPolicySections(result, sections);
+                result["agentRuns"] = JsonSerializer.SerializeToNode(exposures, ProtocolJson.Options);
+                result["readingRunsByMachine"] = JsonSerializer.SerializeToNode(reading, ProtocolJson.Options);
+                result["exposureStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
+                if (developmentBuilds.Length > 0) result["developmentBuildDevices"] = JsonSerializer.SerializeToNode(developmentBuilds, ProtocolJson.Options);
                 return result;
             }, observe);
-            // Status is portable: neither the progress projection nor the run projection may read local worker state, and nothing in its
-            // canonical JSON reads the clock: a run's operator requests are delivered as of the records' own time.
+            // The attention projection is record-derived and uses the records' own time. The reading-run projection above
+            // also uses this runtime's durable supervision evidence, so an unobserved terminal revision keeps its interval open.
             json["attention"] = MeasureStatus("attention", () => JsonSerializer.SerializeToNode(RequiredAttention(model,
                 () => new ProgressResponse(string.Empty, JsonSerializer.Deserialize<JsonElement>(ProgressReport.RenderJson(model, null)), model.Findings.HasErrors),
                 includeLocalObservations: false, requestsAt: FlowStops.RecordedTime(model)), ProtocolJson.Options), observe);
-            var adapters = AgentRuns.All(model).Where(r => r.Latest.Body.TryGetProperty("executionObserved", out JsonElement facts)
+            var adapters = runs.Where(r => r.Latest.Body.TryGetProperty("executionObserved", out JsonElement facts)
                 && facts.TryGetProperty("adapter", out _)).Select(r => new { run = r.Id, measurement = r.Latest.Body.GetProperty("executionObserved").GetProperty("adapter") }).ToArray();
             if (adapters.Length > 0) json["efficiencyAdapters"] = JsonSerializer.SerializeToNode(adapters, ProtocolJson.Options);
             string adapterText = adapters.Length == 0 ? string.Empty : "\nRecorded efficiency measurements:\n" + string.Join('\n', adapters.Select(a => "  run " + a.run + " " + AdapterPresentation.Describe(a.measurement))) + "\n";
-            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + adapterText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false) + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false) + "\nWhat waits on the operator\n" + OperatorDutyText(sections), Element(json), model.Findings.HasErrors || checks.HasErrors) { RequestedProgress = CurrentRequestedProgress(model) }, observe);
+            string developmentBuildText = developmentBuilds.Length == 0 ? string.Empty : "\nAndroid presence devices enrolled with the development signing key\n"
+                + string.Join('\n', developmentBuilds.Select(device => $"  {device.id}  {device.name}")) + "\n";
+            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(
+                EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + RunExposureStatus.Render(exposures, reading, stops)
+                + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
+                + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
+                + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
+                Element(json), model.Findings.HasErrors || checks.HasErrors)
+            {
+                RequestedProgress = CurrentRequestedProgress(model),
+                ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
+            }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
-            return journal is null ? status : status with { EventsCursor = EventsCursorLocked(model, null, new EventPass()) };
+            return journal is null ? status : status with { EventsCursor = EventsCursorLocked(judged, null, new EventPass()) };
         }
     }
 
@@ -209,11 +241,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
-            ProgressResponse progress = SharedProgress(model);
+            EstateModel judged = session.Load();
+            EstateModel model = McpReadView(judged);
+            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model)) : SharedProgress(model);
             JsonObject json = JsonNode.Parse(progress.Json.GetRawText())!.AsObject();
             json["attention"] = JsonSerializer.SerializeToNode(RequiredAttention(model, () => progress), ProtocolJson.Options);
-            return progress with { Json = Element(json), EventsCursor = EventsCursorLocked(model, null, new EventPass { Runs = true }) };
+            return progress with { Json = Element(json), EventsCursor = EventsCursorLocked(judged, null, new EventPass { Runs = true }) };
         }
     }
 
@@ -287,10 +320,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            using IDisposable pin = EstateFiles.Pin(session.Root);
+            EstateFiles.ValidateTree(session.Root);
+            EstateModel judged = session.Load();
+            EstateModel model = McpReadView(judged);
             PolicySections sections = ReadPolicySections(model);
             var all = new FindingList();
-            foreach (Finding finding in model.Findings.Concat(SectionChecks(model, ChecksWithBatches(model), sections)))
+            foreach (Finding finding in model.Findings.Concat(SectionChecks(model, McpChecks(judged, model), sections)))
             {
                 all.Add(finding);
             }
@@ -354,11 +390,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (!model.ById.TryGetValue(id, out RecordEnvelope? record))
+            if (!model.ById.TryGetValue(id, out RecordEnvelope? record) || !RunMcpCanRead(model, record))
             {
                 return null;
             }
 
+            if (McpWithholds(model, record) && !McpOwnWrite(model, record))
+                throw new McpExposureRefusal(McpOutsideRecord(record));
+            if (McpAccountPrivateRead(model, record) is { } exposure) throw new McpExposureRefusal(exposure);
             RecordFile? file = session.LoadedFile(record.ExpectedPath);
             using JsonDocument document = JsonDocument.Parse(file?.Bytes ?? []);
             return new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, ReportedCurrent(model, record), document.RootElement.Clone());
@@ -386,7 +425,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             EstateModel model = session.Load();
             var rows = new List<RecordResponse>();
-            foreach (RecordEnvelope record in ReportedCurrent(model, type).OrderBy(r => r.Id, StringComparer.Ordinal))
+            if (runMcpTicket.Value is string ticket && (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound
+                || RunMcpBinding.BriefOnly(bound.Run))) return rows;
+            foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => McpCanServe(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 using JsonDocument document = JsonDocument.Parse(session.LoadedFile(record.ExpectedPath)?.Bytes ?? []);
                 rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone()));
@@ -400,9 +441,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     public WriteOutcome NewRecord(NewRecordRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (SuppliesPairingEvidence(request.Type, request.Body)) return Refuse(PairingEvidenceOnly);
         if (RecordTypeRegistry.Find(request.Type) is null)
         {
             return Refuse($"Unknown record type '{request.Type}'.");
+        }
+
+        if (request.Type == RunStopRecord)
+        {
+            return Refuse("A reviewed run stop request must be prepared and signed by the person's device.");
         }
 
         if (!Ulid.IsValid(request.By))
@@ -490,6 +537,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
         }
 
+        if (draft.Type == "goal")
+        {
+            lock (gate)
+            {
+                EstateModel model = session.Load();
+                return WriteLocked(WithGoalInstanceNames(model, draft, request.FromRun), model);
+            }
+        }
+
         // From 0.9.3, a document revision written as a record, such as a summary-only correction, pins the bytes its file holds.
         if (request.Type == "document-revision" && DocumentRevisionContent(request.Body) is FindingList mismatch)
         {
@@ -511,10 +567,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         byte[] content;
         try
         {
-            string file = GeneratedDocumentVerification.SafeFile(session.Root, path);
-            if (!File.Exists(file)) return null;
-            content = File.ReadAllBytes(file);
+            using FileStream? file = GeneratedDocumentVerification.TryOpenFile(session.Root, path, missingForDirectory: true);
+            if (file is null) return null;
+            content = EstateFiles.ReadAllBytes(file);
             if (Text(body, "hashMode") == RevisionLines.HashMode) content = RevisionLines.AuthoredContent(content);
+        }
+        catch (EstatePathRefusedException error)
+        {
+            var refused = new FindingList();
+            refused.Error("document.pin-content", path, error.Message);
+            return refused;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -572,7 +634,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 profile = profile with { Unavailable = "The selected assignment does not belong to this work brief; its communication override is not applied." };
             }
 
-            return BriefLocked(model, files, order, fullSelectedScope: fullSelectedScope, maxBytes: maxBytes, profile: profile, searches: searches, principal: principal);
+            return BriefLocked(model, files, order, fullSelectedScope: fullSelectedScope, maxBytes: maxBytes, profile: profile, searches: searches, principal: principal, assigned: assignment);
         }
     }
 
@@ -589,6 +651,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return null;
             }
 
+            RefuseMcpWorkView(model, order);
+            model = McpReadView(model);
             JsonObject json = JsonNode.Parse(WorkView.RenderBriefJson(model, order))!.AsObject();
             List<RequestedProgress> progress = CurrentRequestedProgress(model, order);
             json["requestedProgress"] = JsonSerializer.SerializeToNode(progress, ProtocolJson.Options);
@@ -689,7 +753,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 if (Latest(model, request.Attempt, "attempt") is { } attempt && LatestProgressClaim(model, attempt) is { } claim)
                 {
                     JsonObject retained = JsonNode.Parse(body.GetRawText())!.AsObject();
-                    retained["progressClaim"] = ProgressContext(claim);
+                    retained["progressClaim"] = ProgressExposure.Retain(claim);
                     body = Element(retained);
                 }
             }
@@ -713,25 +777,71 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             EstateModel model = session.Load();
             IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
-            return model.Current("device").OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
+            RunMcpBinding? binding = null;
+            bool briefOnly = false;
+            if (runMcpTicket.Value is string ticket)
             {
-                RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
-                string principal = EstateModel.BodyString(device, "principal") ?? "?";
+                if (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound) return [];
+                binding = bound.Binding;
+                briefOnly = RunMcpBinding.BriefOnly(bound.Run);
+            }
+
+            return model.Current("device").Where(record => !briefOnly || model.Chain(record)[0] == binding!.Device)
+                .OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).Select(device =>
+            {
                 string identity = model.Chain(device)[0];
+                RunMcpBinding? own = binding?.Device == identity ? binding : null;
+                string principal = EstateModel.BodyString(device, "principal") ?? "?";
+                string? purpose = EstateModel.BodyString(device, "purpose");
+                bool visible = McpCanServe(model, device);
+                bool sessionDevice = mcpRequest.Value is { Closed: false, Run: null } request
+                    && principal == request.Principal && purpose != "run";
+                if (!visible && own is null && !sessionDevice) return null;
+
+                bool held = stores.Any(store => store.Has(identity));
+                // Local stdio also needs its ordinary held device to choose write tools. This is the result of
+                // the runtime's admission check, never a device record's prose or an alternative signing authority.
+                bool writeControl = own is not null || sessionDevice && held && SignatureChecks.IsAdmitted(model, device);
+                if (!visible)
+                    return writeControl ? new DeviceRow(identity, principal, null, null, null, null,
+                        "admitted", held, Purpose: purpose) : null;
+
+                RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
+                if (admission is not null && !McpCanServe(model, admission)) admission = null;
                 return new DeviceRow(
                     identity,
                     principal,
-                    model.CurrentPrincipal(principal) is RecordEnvelope p ? EstateModel.BodyString(p, "name") : null,
+                    model.CurrentPrincipal(principal) is RecordEnvelope p && McpCanServe(model, p) ? EstateModel.BodyString(p, "name") : null,
                     EstateModel.BodyString(device, "name"),
                     EstateModel.BodyString(device, "platform"),
                     EstateModel.BodyString(device, "custody"),
-                    admission is null ? "not admitted" : EstateModel.BodyString(admission, "status") ?? "?",
-                    stores.Any(s => s.Has(identity)),
-                    EstateModel.BodyString(device, "presence"),
-                    EstateModel.BodyString(device, "purpose"),
-                    ProfilesOf(device));
-            }).ToList();
+                    writeControl ? "admitted" : admission is null ? "not admitted" : EstateModel.BodyString(admission, "status") ?? "?",
+                    held,
+                    ReportedPresence(model, device),
+                    purpose,
+                    ProfilesOf(device))
+                {
+                    DevelopmentBuild = HasRecordedDevelopmentBuild(model, device) ? true : null,
+                };
+            }).OfType<DeviceRow>().ToList();
         }
+    }
+
+    // The marker describes the enrollment recorded by the admitting runtime. Signed evidence also identifies older enrollments
+    // that predate the explicit marker, without applying today's enrollment policy or changing the key's standing.
+    private static bool HasRecordedDevelopmentBuild(EstateModel model, RecordEnvelope device)
+    {
+        if (EstateModel.BodyString(device, "presenceVerification") != DeviceRecords.AndroidKeyAttestation) return false;
+        RecordEnvelope initial = model.ById[model.Chain(device)[0]];
+        bool marked = DeviceRecords.IsDevelopmentBuild(initial.Body);
+        return EstateModel.BodyString(initial, "presenceVerification") == DeviceRecords.AndroidKeyAttestation
+            && EstateModel.BodyString(device, "publicKey") == EstateModel.BodyString(initial, "publicKey")
+            && marked == DeviceRecords.IsDevelopmentBuild(device.Body)
+            && model.About(initial.Id, "admission").Any(admission => DevicePresence.TryRecordedAndroidEvidence(model, initial, admission, out JsonElement evidence)
+                && marked == DeviceRecords.IsDevelopmentBuild(evidence)
+                && (marked || evidence.TryGetProperty("signingDigests", out JsonElement digests) && digests.ValueKind == JsonValueKind.Array
+                    && digests.EnumerateArray().Any(digest => digest.ValueKind == JsonValueKind.String
+                        && digest.ValueEquals(AndroidAttestationApplication.DevelopmentSignerSha256))));
     }
 
     /// <inheritdoc />
@@ -741,6 +851,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (!Ulid.IsValid(request.Principal))
         {
             return Refuse("The principal must be a ULID.");
+        }
+
+        if (request.Profiles?.Contains("token", StringComparer.Ordinal) == true)
+        {
+            return Refuse("Token devices are made by an approved MCP authorization.");
         }
 
         lock (gate)
@@ -754,7 +869,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             long format = model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat;
-            bool person = model.CurrentPrincipal(request.Principal) is { } principal && EstateModel.BodyString(principal, "kind") == "human";
+            RecordEnvelope? principal = model.CurrentPrincipal(request.Principal);
+            string? kindOfPrincipal = principal is null ? null : EstateModel.BodyString(principal, "kind");
+            bool person = kindOfPrincipal == "human";
+            string purpose = request.Purpose ?? "signing";
+            if (purpose is not ("signing" or "run") || purpose == "run" &&
+                (format < 3 || kindOfPrincipal != "agent" || request.Profiles?.Any(profile => profile is not ("embedded" or "local-socket")) == true))
+                return Refuse("Run devices require a format-3 estate and an agent principal, with embedded or local-socket profiles.");
             IDeviceKeyStore store;
             bool presence;
             try
@@ -795,12 +916,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             IReadOnlyList<string> profiles = request.Profiles is { Count: > 0 } ? request.Profiles : ["embedded"];
-            JsonObject body = DeviceRecords.Body(request.Principal, request.Name, VericairnHome.Platform(), store.Kind, RecordSigning.EncodePublicKey(publicKey), profiles, format, presence ? "required" : "none");
+            JsonObject body = DeviceRecords.Body(request.Principal, request.Name, VericairnHome.Platform(), store.Kind, RecordSigning.EncodePublicKey(publicKey), profiles, format, presence ? "required" : "none", purpose);
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             WriteOutcome outcome = WriteLocked(new RecordDraft("device", request.Principal, document.RootElement, At: now, Id: id), model, [new StoreSigner(store, id)]);
             if (!outcome.Ok)
             {
                 store.Remove(id);
+            }
+            else
+            {
+                MachineDeviceInventory.Remember(id, person, presence, store.Kind);
             }
 
             return outcome;
@@ -881,6 +1006,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             body["publicKey"] = RecordSigning.EncodePublicKey(publicKey);
             body["custody"] = next.Kind;
             body["presence"] = presence ? "required" : "none";
+            body.Remove("presenceVerification");
+            body.Remove(DeviceRecords.DevelopmentBuildField);
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             WriteOutcome outcome = WriteLocked(new RecordDraft("device", EstateModel.BodyString(device!, "principal")!, document.RootElement, Supersedes: device!.Id, At: now, Id: revision), model, [new StoreSigner(current!, identity!), new StoreSigner(next, revision, identity!)]);
             if (!outcome.Ok)
@@ -894,6 +1021,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 current.Remove(identity!);
             }
+            bool person = model.CurrentPrincipal(EstateModel.BodyString(device!, "principal")!) is { } owner
+                && EstateModel.BodyString(owner, "kind") == "human";
+            MachineDeviceInventory.Remember(identity!, person, presence, next.Kind);
 
             return outcome;
         }
@@ -955,10 +1085,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
     }
 
+    /// <summary>Raised after this runtime records a successful revocation, so its relay can close a device's streams.</summary>
+    internal event Action<string>? DeviceAdmissionRevoked;
+
     /// <inheritdoc />
     public WriteOutcome DeviceRevoke(RevokeRequest request) => DeviceRevoke(request, null);
 
-    // A supplied time lets journeys put revocation after signed history without waiting for the next wall-clock second.
+    // A supplied clock reading lets journeys exercise the whole-second boundary deterministically.
     internal WriteOutcome DeviceRevoke(RevokeRequest request, DateTimeOffset? at)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -967,28 +1100,59 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refuse("The revoking principal must be a ULID.");
         }
 
+        WriteOutcome outcome;
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RecordEnvelope? device = Latest(model, request.Device, "device");
-            if (device is null)
+            // Other runtimes can also write this estate. Choose the signature cutoff and record the revocation under their shared lock.
+            outcome = UnderWriteLock(() =>
             {
-                return NotFound($"No device has id {request.Device}.");
-            }
+                EstateModel model = session.Load();
+                RecordEnvelope? device = Latest(model, request.Device, "device");
+                if (device is null)
+                {
+                    return NotFound($"No device has id {request.Device}.");
+                }
 
-            RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
-            if (admission is null || EstateModel.BodyString(admission, "status") != "admitted")
-            {
-                return Refuse($"Device {request.Device} has no current admission to revoke.");
-            }
+                RecordEnvelope? admission = SignatureChecks.AdmissionOf(model, device);
+                if (admission is null || EstateModel.BodyString(admission, "status") != "admitted")
+                {
+                    return Refuse($"Device {request.Device} has no current admission to revoke.");
+                }
 
-            DateTimeOffset revokedAt = at ?? DateTimeOffset.UtcNow;
-            var body = new JsonObject { ["principal"] = EstateModel.BodyString(device, "principal"), ["status"] = "revoked", ["note"] = request.Reason, ["revokedAt"] = RecordParser.FormatTimestamp(revokedAt) };
-            using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
-            var draft = new RecordDraft("admission", request.By, document.RootElement, device.Reference, admission.Id, At: revokedAt);
-            WriteOutcome outcome = request.Recovery is null ? WriteLocked(draft, model) : WriteWithRecovery(draft, model, request.Recovery, request.Passphrase);
-            return outcome.Written is null ? outcome : outcome with { RevocationReach = [ObserveRevocation("written")] };
+                DateTimeOffset now = at ?? DateTimeOffset.UtcNow;
+                string revokedAt = RecordParser.FormatTimestamp(now);
+                if (string.CompareOrdinal(revokedAt, admission.At) < 0) revokedAt = admission.At;
+                var deviceRevisions = model.Chain(device).ToHashSet(StringComparer.Ordinal);
+                // Only a record dated within the authoring tolerance of this clock can move the cutoff: no runtime writes one later,
+                // so a record placed with a later date stays after the revocation and its signature does not count.
+                DateTimeOffset latest = now + global::Vericairn.Records.History.SignedHistory.ClockTolerance;
+                RecordEnvelope? lastSigned = model.CountingRecords
+                    .Where(record => string.CompareOrdinal(record.At, revokedAt) >= 0 && record.AtTime <= latest &&
+                        record.Signatures.Any(signature => deviceRevisions.Contains(signature.Device)) && SignatureChecks.IsAuthentic(model, record))
+                    .MaxBy(record => record.At, StringComparer.Ordinal);
+                if (lastSigned is not null)
+                {
+                    // A timestamp has whole-second precision and the signature cutoff is inclusive. Current standing is withdrawn
+                    // as soon as the revocation is recorded, independently of this cutoff for checking historical signatures.
+                    if (lastSigned.AtTime > DateTimeOffset.MaxValue.AddSeconds(-1))
+                        return Refuse("The device signed a record at the last representable second. A later signature cutoff cannot be recorded.");
+                    revokedAt = RecordParser.FormatTimestamp(lastSigned.AtTime.AddSeconds(1));
+                }
+
+                var body = new JsonObject { ["principal"] = EstateModel.BodyString(device, "principal"), ["status"] = "revoked", ["note"] = request.Reason, ["revokedAt"] = revokedAt };
+                using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
+                var draft = new RecordDraft("admission", request.By, document.RootElement, device.Reference, admission.Id, At: now);
+                return request.Recovery is null ? WriteLocked(draft, model) : WriteWithRecovery(draft, model, request.Recovery, request.Passphrase);
+            }, WriteOutcome.Fail);
+            if (outcome.Written is not null) outcome = outcome with { RevocationReach = [ObserveRevocation("written")] };
         }
+
+        if (outcome.Ok)
+        {
+            DeviceAdmissionRevoked?.Invoke(request.Device);
+        }
+
+        return outcome;
     }
 
     /// <inheritdoc />
@@ -1128,7 +1292,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            return LivingDocuments.Derive(session.Load()).Select(d => new DocumentRow(
+            EstateModel model = McpReadView(session.Load());
+            return LivingDocuments.Derive(model).Select(d => new DocumentRow(
                 d.Path,
                 d.Repository,
                 d.Declaration.Id,
@@ -1205,13 +1370,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             IReadOnlyList<string> coveredPaths = LivingDocuments.CoveredTriggerPaths(declared);
             if (EstateModel.BodyString(declared, "repository") is null)
             {
-                string file = Path.Combine(session.Root, path.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(file))
-                {
+                if (EstateFiles.TryReadAllBytes(session.Root, path) is not byte[] held)
                     return Refuse($"{path} is not in the estate's working tree; a review reads the document it clears.");
-                }
 
-                bytes = File.ReadAllBytes(file);
+                bytes = held;
                 covered = coveredPaths.Count > 0 ? LivingDocuments.CoveredIdentity(session.Root, coveredPaths) : null;
             }
             else
@@ -1301,12 +1463,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel judged = session.Load();
+            EstateModel model = McpReadView(judged);
             using JsonDocument json = JsonDocument.Parse(global::Vericairn.Records.Estate.Asks.RenderJson(model, principal));
             // A device's cursor is its own principal's; on the local socket the user reads for the principal asked, when one is.
             return new AsksResponse(global::Vericairn.Records.Estate.Asks.RenderText(model, principal), json.RootElement.Clone())
             {
-                EventsCursor = EventsCursorLocked(model, RequestPrincipal(model) ?? (model.CurrentPrincipal(principal) is null ? null : principal), new EventPass { Asks = true }),
+                EventsCursor = EventsCursorLocked(judged, RequestPrincipal(judged) ?? (judged.CurrentPrincipal(principal) is null ? null : principal), new EventPass { Asks = true }),
             };
         }
     }
@@ -1316,7 +1479,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            return GoalView.Rows(session.Load()).Select(r => new GoalRow(r.Id, r.Hash, r.Title, r.Status, r.Sponsor, r.SponsorName)).ToList();
+            EstateModel model = McpReadView(session.Load());
+            return GoalView.Rows(model)
+                .Select(r => new GoalRow(r.Id, r.Hash, r.Title, r.Status, r.Sponsor, r.SponsorName)).ToList();
         }
     }
 
@@ -1326,20 +1491,29 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         lock (gate)
         {
-            EstateModel model = session.Load();
-            RecordEnvelope? goal = GoalView.Find(model, id);
+            EstateModel judged = session.Load();
+            RecordEnvelope? goal = GoalView.Find(judged, id);
             if (goal is null)
             {
                 return null;
             }
 
+            RefuseMcpView(judged, [goal]);
+            EstateModel model = McpReadView(judged);
             DateTimeOffset now = FlowClock.GetUtcNow();
             using JsonDocument json = JsonDocument.Parse(GoalView.RenderJson(model, goal, now));
             return new GoalResponse(GoalView.RenderText(model, goal, now), json.RootElement.Clone())
             {
-                EventsCursor = EventsCursorLocked(model, null, new EventPass { StepsOfGoal = model.Chain(goal)[0] }),
+                EventsCursor = EventsCursorLocked(judged, null, new EventPass { StepsOfGoal = judged.Chain(goal)[0] }),
+                ActiveStatusHash = json.RootElement.GetProperty("status").GetString() == "active" ? ActiveGoalStatusHash(model, goal) : null,
             };
         }
+    }
+
+    private static string? ActiveGoalStatusHash(EstateModel model, RecordEnvelope goal)
+    {
+        IReadOnlyList<RecordEnvelope> statuses = GoalRules.Statuses(model, goal);
+        return statuses.Count == 0 ? null : statuses[^1].ComputedHash;
     }
 
     /// <inheritdoc />
@@ -1367,18 +1541,25 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refuse(string.Join(" ", refusals.Select(r => r.Message)));
             }
 
-            var draft = new RecordDraft("goal", request.By, request.Body, null, request.Supersedes);
-            if (TJson.Object(TJson.Object(request.Body, "plan"), "flow").ValueKind == JsonValueKind.Object)
+            JsonElement body = request.Body;
+            JsonElement plan = TJson.Object(body, "plan");
+            if (TJson.Object(plan, "flow").ValueKind == JsonValueKind.Object || TJson.Object(plan, "standing").ValueKind == JsonValueKind.Object)
             {
                 // Derive against the unsigned goal before asking for any signature.
-                var candidate = new RecordEnvelope("goal", Ulid.NewUlid().Value, RecordParser.FormatTimestamp(FlowClock.GetUtcNow()),
-                    request.By, null, request.Supersedes, request.Body, string.Empty, string.Empty, [], model.Manifest?.RecordFormat ?? RecordFormats.Current);
-                if (FlowPathRefusal(model, candidate) is Problem paths)
+                string id = Ulid.NewUlid().Value;
+                string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
+                long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
+                RecordEnvelope Candidate(JsonElement value) =>
+                    new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
+
+                body = GoalInstanceNames(model, Candidate(body), request.FromRun);
+                if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
                 {
                     return WriteOutcome.Fail(paths);
                 }
             }
 
+            var draft = new RecordDraft("goal", request.By, body, null, request.Supersedes);
             return WriteLocked(draft, model);
         }
     }
@@ -1575,19 +1756,22 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return WriteLocked(accepting, model);
             }
 
+            if (LocalRecordPresenceRefusal(model, accepting) is Problem presenceRequired) return WriteOutcome.Fail(presenceRequired);
+
             // The closing and the acceptance are judged together and stored as one batch, both announced before the first presence prompt.
             var closingDraft = new RecordDraft("goal-status", request.By, JsonSerializer.SerializeToElement(closing.Body()), current.Reference);
-            using IDisposable counted = presence.Action("goal accept " + current.Id, SignsWithPresence(model, request.By) ? [DescribeRecord(closingDraft, model), DescribeRecord(accepting, model)] : null);
-            (AuthoredRecord? closed, string? refusal) = AuthorLocked(closingDraft, model);
+            using IDisposable counted = presence.Action("goal accept " + current.Id,
+                new[] { closingDraft, accepting }.Where(draft => SignsWithPresence(model, draft)).Select(draft => DescribeRecord(draft, model)));
+            (AuthoredRecord? closed, Problem? refusal) = AuthorLocked(closingDraft, model);
             if (closed is null)
             {
-                return Refuse(refusal!);
+                return WriteOutcome.Fail(refusal!);
             }
 
             (AuthoredRecord? accepted, refusal) = AuthorLocked(accepting, model);
             if (accepted is null)
             {
-                return Refuse(refusal!);
+                return WriteOutcome.Fail(refusal!);
             }
 
             (IReadOnlyList<RecordWritten> written, Problem? problem) = StoreTogetherLocked([closed, accepted], "Close a goal's run with its unsettled steps and accept the goal.", null);
@@ -1664,6 +1848,18 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             string status = GoalRules.Status(model, current);
+            if (request.ExpectedActiveStatusHash is { } expected &&
+                (action != "pause" || current.Id != goal || status != "active" ||
+                 ActiveGoalStatusHash(model, current) != expected))
+            {
+                return Refuse("The reviewed active goal status changed. Read it again before requesting a pause.");
+            }
+
+            if (request.ExpectedActiveStatusHash is not null && session.Manifest.RecordFormat < 3)
+            {
+                return WriteOutcome.Fail(new("unsupported", "A reviewed pause requires record format 3 to retain the active status it was reviewed against.", []));
+            }
+
             bool ended = status == "achieved" || GoalRules.Ended.IndexOf(status) >= 0;
             string? refusal = action switch
             {
@@ -1706,6 +1902,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 _ => ("abandoned", "Stopped by its sponsor."),
             };
             var body = new JsonObject { ["status"] = next, ["note"] = string.IsNullOrWhiteSpace(request.Note) ? note : request.Note };
+            if (request.ExpectedActiveStatusHash is { } activeStatus)
+                body["activeStatusHash"] = activeStatus;
             using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
             outcome = WriteLocked(new RecordDraft("goal-status", request.By, document.RootElement, current.Reference), model);
             // From 0.9.4 (GOAL-07; design/standing-agents.md § 5): a pause with stop-runs asks the goal's runs in flight to stop, and a standing
@@ -1764,7 +1962,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<ReleaseRow> Releases() => releaseCoordination.Releases();
+    public IReadOnlyList<ReleaseRow> Releases() => releaseCoordination.Releases(McpActive ? McpCanServe : null);
 
     /// <inheritdoc />
     IReadOnlyList<ProviderRow> IEstateApi.Providers() => ProviderRows();
@@ -1806,7 +2004,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <inheritdoc />
-    public ReleaseResponse ReleaseCheck(ReleaseSubmitRequest request) => releaseCoordination.ReleaseCheck(request);
+    public ReleaseResponse ReleaseCheck(ReleaseSubmitRequest request)
+    {
+        return releaseCoordination.ReleaseCheck(request, McpActive ? ReleaseCheckView : null);
+
+        EstateModel ReleaseCheckView(EstateModel judged, string product)
+        {
+            if (judged.ById.TryGetValue(product, out RecordEnvelope? selected) && selected.Type == "product")
+                RefuseMcpView(judged, [selected]);
+            return McpReadView(judged);
+        }
+    }
 
     /// <inheritdoc />
     public ReleaseResponse ReleaseSubmit(ReleaseSubmitRequest request) => releaseCoordination.ReleaseSubmit(request);
@@ -1844,8 +2052,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // migration; a member that differs in any other way was edited, stays as it is, and the estate check keeps reporting it.
             ImmutableArray<GeneratedMemberUpgrade> regenerated = GeneratedDocumentUpgrade.Prepare(model);
             // From 0.9.4 (FIX-145): whether the release pinned before reads the estate after, decided before anything is applied.
+            // A migration recorded before its manifest moved names the move this upgrade continues.
+            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
+            bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat, pending);
             UpgradeReadability readability = UpgradeReturns.Check(model, plan, EstateUpgrade.ManifestAfter(session.Manifest, plan),
                 [.. dependency is null ? Array.Empty<string>() : ["record:observation/vericairn-release"],
+                 .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
                 { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, null) };
@@ -1855,14 +2067,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             string manifestPath = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            // A migration recorded before its manifest moved names the move this upgrade continues; another release waits for it.
-            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
             if (pending is not null && (EstateModel.BodyString(pending, "toPin") != plan.ToPin || EstateModel.BodyString(pending, "release") != plan.Release.Id))
             {
                 return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
             }
 
-            if (plan.Migrations.Count == 0 && File.ReadAllBytes(manifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
+            if (plan.Migrations.Count == 0 && EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
             {
                 // Only an upgrade moves a manifest to a release, so a release pin that no migration record names was moved by a run
                 // that stopped before recording the move.
@@ -1911,19 +2121,36 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
             if (dependency is not null)
             {
-                (AuthoredRecord? signed, string? refusal) = AuthorLocked(new RecordDraft("observation", request.By, dependency.Envelope.Body,
+                (AuthoredRecord? signed, Problem? refusal) = AuthorLocked(new RecordDraft("observation", request.By, dependency.Envelope.Body,
                     dependency.Envelope.Subject, At: dependency.Envelope.AtTime, Id: dependency.Envelope.Id, Format: dependency.Envelope.Format), model);
-                if (signed is null) return (null, new Problem("refused", refusal!, []));
+                if (signed is null) return (null, refusal);
                 dependency = signed;
                 plan = EstateUpgrade.Plan(model, signed.Envelope, request.Line, request.Channel);
             }
 
             if (pending is not null)
             {
+                if (InstructionReviewUpgrade.Applies(plan.FromPin, plan.ToPin)
+                    && ExistingInstructionRequest(model, pending) is { } existing
+                    && !InstructionInventoryMatches(model, existing))
+                {
+                    string message = $"{InstructionInventoryMismatch(existing)} {InstructionInventoryRepair} Then rerun the upgrade.";
+                    return (null, new Problem("refused", message,
+                        [new("error", "operator-request.instructions", "operator-request", message)]));
+                }
+
                 // The steps' files and the migration record were written before the run stopped; only the manifest remains.
                 try
                 {
                     EnableUpgradeWrites();
+                    if (instructionRequestNeeded)
+                    {
+                        (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, pending);
+                        if (instruction is null) return (null, refusal);
+                        (IReadOnlyList<RecordWritten> recorded, Problem? problem) = StoreTogetherLocked([instruction],
+                            "Record the upgrade instruction-file review request.", null);
+                        if (recorded.Count == 0) return (null, problem);
+                    }
                     ReplaceManifest(manifestPath, EstateUpgrade.ManifestAfter(session.Manifest, plan));
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -1974,6 +2201,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             if (model.Manifest.FirstAuthority is null && plan.FirstAuthority is { } firstAuthority)
                 changes.Add($"{EstateLayout.ManifestPath} names admission {firstAuthority}, the root operator's first device admitting itself, as the estate's first authority");
             changes.AddRange(EstateUpgrade.Steps(plan).Select(step => $"{step.Name}: {step.Summary}"));
+            if (instructionRequestNeeded) changes.Add("One operator request records the repository instruction-file inventory for human review.");
             changes.AddRange(context.Staged.Keys.Order(StringComparer.Ordinal).Select(relative => $"{relative} written by the migrations"));
             changes.AddRange(regenerated.GroupBy(m => (m.Destination, m.Earlier, m.Current)).OrderBy(g => g.Key.Destination, StringComparer.Ordinal)
                 .ThenBy(g => g.Key.Earlier, StringComparer.Ordinal).Select(g => $"{g.Key.Destination}: {g.Count()} generated member{(g.Count() == 1 ? string.Empty : "s")} rewritten by {g.Key.Current}; each held exactly the bytes {g.Key.Earlier} wrote for the same sources"));
@@ -1984,14 +2212,24 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             using JsonDocument body = JsonDocument.Parse(EstateUpgrade.MigrationBody(plan, changes).ToJsonString());
             var migrationDraft = new RecordDraft("migration", request.By, body.RootElement,
                 Subject: VericairnReleaseObservation.Is(plan.Release) ? plan.Release.Reference : null, Format: Math.Min(plan.ToFormat, RecordFormats.Current));
-            (AuthoredRecord? migration, string? migrationRefusal) = AuthorLocked(migrationDraft, model);
+            (AuthoredRecord? migration, Problem? migrationRefusal) = AuthorLocked(migrationDraft, model);
             if (migration is null)
             {
                 UpgradeReturns.Discard(restore.Directory);
-                return (null, new Problem("refused", migrationRefusal!, []));
+                return (null, migrationRefusal);
             }
 
             AuthoredRecord[] proposed = dependency is null ? [migration] : [dependency, migration];
+            if (instructionRequestNeeded)
+            {
+                (AuthoredRecord? instruction, Problem? refusal) = InstructionRequest(model, migration.Envelope);
+                if (instruction is null)
+                {
+                    UpgradeReturns.Discard(restore.Directory);
+                    return (null, refusal);
+                }
+                proposed = [.. proposed, instruction];
+            }
             // In an estate that has adopted history checkpoints the upgrade writes one with trigger upgrade in the same batch, signed by the
             // device then writing (design/release-procedure.md § 7). A checkpoint that cannot be written never blocks the upgrade; the
             // response says why. Migrations that rewrite record files would change what it lists, so none is written with them.
@@ -2003,9 +2241,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 TriggeredCheckpoint? upgradeCheckpoint = null;
                 if (global::Vericairn.Records.History.SignedHistory.Adopted(model))
                 {
-                    (PreparedCheckpoint? checkpoint, string? skipped) = context.Staged.Keys.Any(k => k.StartsWith(EstateLayout.RecordsDirectory + "/", StringComparison.Ordinal))
-                        ? (null, "The migrations rewrite record files, so no history checkpoint was written with the upgrade; the next checkpoint witnesses them.")
+                    (PreparedCheckpoint? checkpoint, Problem? checkpointProblem) = context.Staged.Keys.Any(k => k.StartsWith(EstateLayout.RecordsDirectory + "/", StringComparison.Ordinal))
+                        ? (null, new Problem("refused", "The migrations rewrite record files, so no history checkpoint was written with the upgrade; the next checkpoint witnesses them.", []))
                         : CheckpointLocked(LoadWith(proposed), "upgrade", request.By);
+                    string? skipped = CheckpointSkip(checkpointProblem);
                     upgradePrepared = checkpoint;
                     if (checkpoint is not null && JudgeProposedLocked([.. proposed, checkpoint.Record]) is Problem refusedCheckpoint)
                     {
@@ -2030,7 +2269,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     foreach ((string relative, byte[] bytes) in context.Staged.OrderBy(s => s.Key, StringComparer.Ordinal))
                     {
                         string full = Path.Combine(session.Root, relative.Replace('/', Path.DirectorySeparatorChar));
-                        previousContents[relative] = File.Exists(full) ? File.ReadAllBytes(full) : null;
+                        previousContents[relative] = EstateFiles.TryReadAllBytes(session.Root, relative);
                         string? parent = Path.GetDirectoryName(full);
                         while (parent is not null && parent != session.Root && !Directory.Exists(parent))
                         {
@@ -2048,6 +2287,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 UpgradeStage?.Invoke("staged");
+                IReadOnlyList<RepositoryObservation> exposureBaselines = RepositoryHeadsAtExposureAdoption(model, plan);
                 // The migration record comes before the manifest: a run that stops between them leaves a record that says what to finish,
                 // never a moved manifest with nothing recording the move.
                 (IReadOnlyList<RecordWritten> written, Problem? storageProblem) = StoreTogetherLocked(proposed, "Pin a published Vericairn release and record its migration.", null, null,
@@ -2071,6 +2311,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
                 // The migration names the restore point, so it is kept from here, whatever stops the run before the manifest moves.
                 restoreKept = true;
+                foreach (RepositoryObservation baseline in exposureBaselines)
+                    RepositoryBaselines.Remember(session.Manifest.Estate, baseline);
+                if (instructionRequestNeeded && !written.Any(record => proposed.Any(proposal => proposal.Envelope.Id == record.Id
+                    && proposal.Envelope.Type == "operator-request")))
+                    return (null, new Problem("reconcile-required", "The migration was recorded but its instruction-file review request was not. Reconcile the interrupted batch and retry the upgrade.", []));
                 UpgradeStage?.Invoke("recorded");
                 try
                 {
@@ -2107,6 +2352,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         lock (gate)
         {
+            using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is Problem denied)
             {
@@ -2130,7 +2376,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = McpReadView(session.Load());
             using JsonDocument json = JsonDocument.Parse(DecisionView.RenderJson(model));
             return new DecisionsResponse(DecisionView.RenderList(model), json.RootElement.Clone());
         }
@@ -2144,6 +2390,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             EstateModel model = session.Load();
             RecordEnvelope? decision = DecisionView.Find(model, id);
+            if (decision is not null) RefuseMcpView(model, [decision]);
             return decision is null ? null : new DecisionResponse(DecisionView.Render(model, decision), decision.Body.Clone());
         }
     }
@@ -2356,7 +2603,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             EstateModel model = session.Load();
-            DateTimeOffset now = DateTimeOffset.UtcNow;
+            DateTimeOffset now = PairingAttestation.EnrollmentTime();
             RecordEnvelope? owner = model.CurrentPrincipal(principal);
             long format = Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current);
             return new PairingPlan(
@@ -2384,7 +2631,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
     /// <summary>
     /// Records a paired device and, from 0.9.0 (REMOTE-11), the presence device the same phone presented with it: a second key of the
-    /// same principal, stating presence required, with the same profiles, admitted under the same issuer's authority. Both devices'
+    /// same principal, with verified or declared presence, the same profiles and the same issuer's authority. Both devices'
     /// signatures are verified before anything is written; the four records are judged together and stored as one batch, so a refused
     /// presence device records neither. Without a presence device this is the pairing of one device, as before.
     /// </summary>
@@ -2405,6 +2652,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return (Refuse("The device presented no usable P-256 public key."), null, null, null);
         }
 
+        DateTimeOffset admittedAt = PairingAttestation.EnrollmentTime();
+        if (PairingPresenceRefusal(plan, device, admittedAt, out AndroidAttestationEvidence? evidence) is { } invalidPresence)
+        {
+            return (WriteOutcome.Fail(invalidPresence), null, null, null);
+        }
+
         lock (gate)
         {
             EstateModel model = session.Load();
@@ -2417,7 +2670,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             string hash;
             try
             {
-                JsonObject body = DeviceRecords.Body(plan.Principal, device.Name, device.Platform, device.Custody, device.PublicKey, profiles, plan.Format, device.Presence);
+                JsonObject body = PairedDeviceBody(plan, profiles, device, evidence);
                 draft = DeviceRecords.Draft(plan.Principal, plan.Record, ParseAt(plan.At) ?? DateTimeOffset.UtcNow, plan.Format, body);
                 hash = DeviceRecords.Hash(draft);
             }
@@ -2438,9 +2691,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (written, null, null, null);
             }
 
-            var admission = new JsonObject { ["principal"] = plan.Principal, ["status"] = "admitted", ["note"] = note };
+            JsonObject admission = PairedAdmissionBody(plan, note, evidence);
             using JsonDocument document = JsonDocument.Parse(admission.ToJsonString());
-            WriteOutcome admitted = WriteLocked(new RecordDraft("admission", issuer.Principal, document.RootElement, new RecordReference("device", plan.Record, written.Written!.Hash)), session.Load());
+            WriteOutcome admitted = WriteLocked(new RecordDraft("admission", issuer.Principal, document.RootElement,
+                new RecordReference("device", plan.Record, written.Written!.Hash), At: evidence is null ? null : admittedAt), session.Load());
             if (!admitted.Ok)
             {
                 session.Discard(RecordAuthor.Create(draft, [signer]));
@@ -2468,8 +2722,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refused("refused", "Each device presents a usable P-256 public key. Nothing was recorded.");
         if (string.Equals(device.PublicKey, presence.PublicKey, StringComparison.Ordinal))
             return Refused("refused", "The presence device is a second key; it never repeats the paired device's key. Nothing was recorded.");
-        if (presence.Presence != "required" || device.Presence == "required")
-            return Refused("refused", "The presence device states presence required, and the paired device that signs requests does not. Nothing was recorded.");
+        if (presence.Presence is not ("required" or "declared") || device.Presence is "required" or "declared")
+            return Refused("refused", "The presence device states a presence requirement and the paired device that signs requests does not. Nothing was recorded.");
+        DateTimeOffset admittedAt = PairingAttestation.EnrollmentTime();
+        if (PairingPresenceRefusal(plan, device, admittedAt, out _) is { } requestRefusal)
+            return (WriteOutcome.Fail(requestRefusal), null, null, null);
+        if (PairingPresenceRefusal(plan, presence, admittedAt, out AndroidAttestationEvidence? evidence) is { } presenceRefusal)
+            return (WriteOutcome.Fail(presenceRefusal), null, null, null);
 
         lock (gate)
         {
@@ -2487,9 +2746,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 DateTimeOffset at = ParseAt(plan.At) ?? DateTimeOffset.UtcNow;
                 draft = DeviceRecords.Draft(plan.Principal, plan.Record, at, plan.Format,
-                    DeviceRecords.Body(plan.Principal, device.Name, device.Platform, device.Custody, device.PublicKey, profiles, plan.Format, device.Presence));
+                    PairedDeviceBody(plan, profiles, device, null));
                 presenceDraft = DeviceRecords.Draft(plan.Principal, plan.PresenceRecord, at, plan.Format,
-                    DeviceRecords.Body(plan.Principal, presence.Name, presence.Platform, presence.Custody, presence.PublicKey, profiles, plan.Format, presence.Presence));
+                    PairedDeviceBody(plan, profiles, presence, evidence));
                 hash = DeviceRecords.Hash(draft);
                 presenceHash = DeviceRecords.Hash(presenceDraft);
             }
@@ -2498,7 +2757,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return Refused("refused", exception.Message);
             }
 
-            // Both keys prove possession before anything is written; the presence key's signature was made with its owner's presence.
+            // Both keys prove possession before anything is written. A signature alone does not prove presence.
             if (!RecordSigning.Verify(device.PublicKey, RecordSigning.Digest(hash), signature)
                 || !RecordSigning.Verify(presence.PublicKey, RecordSigning.Digest(presenceHash), presenceSignature))
             {
@@ -2506,18 +2765,20 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             var records = new List<AuthoredRecord>();
-            foreach ((RecordDraft deviceDraft, string deviceHash, string deviceSignature, string admissionNote) in new[]
+            foreach ((RecordDraft deviceDraft, string deviceHash, string deviceSignature, string admissionNote, AndroidAttestationEvidence? attestation) in new[]
             {
-                (draft, hash, signature, note),
-                (presenceDraft, presenceHash, presenceSignature, note + $" It is the presence device of device {plan.Record}, presented in the same exchange: a second key of that phone whose every signature needs its owner's presence, used to sign records."),
+                (draft, hash, signature, note, null),
+                (presenceDraft, presenceHash, presenceSignature, note + $" It is the presence device of device {plan.Record}, a second key presented for record signing in the same exchange.", evidence),
             })
             {
-                (AuthoredRecord? deviceRecord, string? deviceRefusal) = AuthorLocked(deviceDraft, model, [new PresignedSigner(deviceDraft.Id!, deviceHash, deviceSignature)]);
-                if (deviceRecord is null) return Refused("refused", deviceRefusal! + " Nothing was recorded.");
-                using JsonDocument admission = JsonDocument.Parse(new JsonObject { ["principal"] = plan.Principal, ["status"] = "admitted", ["note"] = admissionNote }.ToJsonString());
-                (AuthoredRecord? admitted, string? admissionRefusal) = AuthorLocked(new RecordDraft("admission", issuer.Principal, admission.RootElement.Clone(),
-                    new RecordReference("device", deviceDraft.Id!, deviceRecord.Envelope.ComputedHash)), model);
-                if (admitted is null) return Refused("refused", "Nothing was recorded: a device's admission was refused. " + admissionRefusal);
+                (AuthoredRecord? deviceRecord, Problem? deviceRefusal) = AuthorLocked(deviceDraft, model, [new PresignedSigner(deviceDraft.Id!, deviceHash, deviceSignature)]);
+                if (deviceRecord is null)
+                    return (WriteOutcome.Fail(deviceRefusal! with { Message = deviceRefusal.Message + " Nothing was recorded." }), null, null, null);
+                using JsonDocument admission = JsonDocument.Parse(PairedAdmissionBody(plan, admissionNote, attestation).ToJsonString());
+                (AuthoredRecord? admitted, Problem? admissionRefusal) = AuthorLocked(new RecordDraft("admission", issuer.Principal, admission.RootElement.Clone(),
+                    new RecordReference("device", deviceDraft.Id!, deviceRecord.Envelope.ComputedHash), At: attestation is null ? null : admittedAt), model);
+                if (admitted is null)
+                    return (WriteOutcome.Fail(admissionRefusal! with { Message = "Nothing was recorded: a device's admission was refused. " + admissionRefusal.Message }), null, null, null);
                 records.Add(deviceRecord);
                 records.Add(admitted);
             }
@@ -2716,6 +2977,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 : Refuse("A device-signed request is signed by its own device only; this write signs on the runtime's machine, and nothing was written.");
         }
 
+        if (RunMcpWriteProblem(current, draft, out _) is Problem scope) return WriteOutcome.Fail(scope);
         return WriteAuthoredLocked(draft, current, signers);
     }
 
@@ -2745,10 +3007,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return UnderWriteLock(() => StoreRemovalLocked(draft, signers), WriteOutcome.Fail);
         }
 
-        (AuthoredRecord? record, string? refusal) = AuthorLocked(draft, current, signers);
+        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, current, signers);
         if (record is null)
         {
-            return Refuse(refusal!);
+            return WriteOutcome.Fail(problem!);
         }
 
         // In an estate that has adopted, a revocation, key rotation or narrowing grant revision is stored after its closing, in the same
@@ -2785,7 +3047,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             if (SignatureChecks.FirstAuthority(session.Load(), root)?.Id != written.Id) return outcome;
             string path = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            byte[] bytes = File.ReadAllBytes(path);
+            byte[] bytes = EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath);
             byte[] named = EstateManifest.NamingFirstAuthority(bytes, written.Id);
             if (named.AsSpan().SequenceEqual(bytes)) return outcome;
             string temporary = path + ".naming";
@@ -2842,6 +3104,19 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
+        if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is Problem denied)
+            return WriteOutcome.Fail(denied);
+
+        if (record.Envelope is { Type: "goal", Signatures.Count: > 0 } goal && HasFlowInstanceNames(goal))
+        {
+            current = session.Load();
+            if (GoalInstanceNameStorageRefusal(current, goal) is Problem names) return WriteOutcome.Fail(names);
+        }
+
+        if (IsPerRunReconciliation(current, record.Envelope.Type, record.Envelope.By, record.Envelope.Body, record.Envelope.Supersedes)
+            && PerRunReconciliationSignerProblem(session.Load(), record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
+            return WriteOutcome.Fail(listed);
+
         if (JudgeProposedLocked([record]) is Problem rejected)
         {
             return WriteOutcome.Fail(rejected);
@@ -2860,7 +3135,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 GeneratedOutputStore.Validate(session.Root, generated.Changes);
                 outputJournal = BatchJournal.Begin(session, "Store the record and its generated companions.", null, [record], generated.Changes, generated.RetiredDirectories);
             }
-            session.Write(record);
+            StoreWithExposure(record, current);
             stored = true;
             if (outputJournal is not null)
             {
@@ -2874,6 +3149,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return new WriteOutcome(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash),
                     new Problem("reconcile-required", $"Record {record.Envelope.Id} was stored. Companion publication stopped; its batch journal retains the pending outputs. Reopen the estate or run docs regenerate to recover before retrying the change.", []));
             outputJournal?.Close();
+            if (exception is ExposureWriteReceipts.WriteFailure receipt) return Refuse(receipt.Message);
             return Refuse(outputJournal is null ? exception.Message : "The prepared record and companion batch could not be stored; no record was written.");
         }
 
@@ -2881,13 +3157,19 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Signs a record for its author, in the estate's format, without storing it; or says why it cannot be. Caller holds the gate.</summary>
-    private (AuthoredRecord? Record, string? Refusal) AuthorLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null)
+    private (AuthoredRecord? Record, Problem? Problem) AuthorLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null, bool scanContent = false) =>
+        AuthorCheckedLocked(draft, current, signers, scanContent);
+
+    private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
+        bool batchReconciliation = false)
     {
+        if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
+            return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
         // From 0.9.4 (FIX-159): every signature made on this machine, and every record prepared unsigned, passes here; none is made while
         // the estate leaves records unread.
         if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
         {
-            return (null, unread.Message);
+            return Refused(unread.Message);
         }
 
         // From 0.9.2 (MCP-03): under device signing nothing on this machine signs. A record authored without signers is a candidate
@@ -2900,50 +3182,37 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
             else if (signers.Any(s => s is not PresignedSigner presigned || presigned.DeviceId != requesting.Device || presigned.Hash != signing.Authorized))
             {
-                return (null, "A device-signed request is signed by its own device only; nothing on the runtime's machine signs its record.");
+                return Refused("A device-signed request is signed by its own device only; nothing on the runtime's machine signs its record.");
             }
         }
 
-        if (PromptWriteRefusal(draft, current) is string promptRefusal) return (null, promptRefusal);
+        if (PromptWriteRefusal(draft, current) is string promptRefusal) return Refused(promptRefusal);
         // From 0.9.4 (OPS-16): a decision naming an operator's act answers the current ask with the recommendation the act showed.
-        if (ActWriteRefusal(draft, current) is string actRefusal) return (null, actRefusal);
+        if (ActWriteRefusal(draft, current) is string actRefusal) return Refused(actRefusal);
         // From 0.9.4 (OPS-22): a request pins only files the estate's objects hold.
-        if (RequestFileRefusal(draft) is string fileRefusal) return (null, fileRefusal);
+        if (RequestFileRefusal(draft) is string fileRefusal) return Refused(fileRefusal);
         if (global::Vericairn.Records.Templates.TemplateRecords.AuthoringRefusal(current, draft.Type, draft.Body, draft.Subject, draft.By, draft.Supersedes) is { } templateRefusal)
-            return (null, templateRefusal);
+            return Refused(templateRefusal);
         if (CommunicationWriteRefusal(draft, current) is string communicationRefusal)
         {
-            return (null, communicationRefusal);
+            return Refused(communicationRefusal);
         }
 
         // From 0.9.4 (ID-11): only the step's current holder acts, whatever time its record states, and only a person hands a held step on.
         if ((DisplacedWriteRefusal(draft, current) ?? AssignmentTakesNothingRefusal(draft, current)) is string displacedRefusal)
         {
-            return (null, displacedRefusal);
+            return Refused(displacedRefusal);
         }
 
-        if (BlockedTermRefusal(draft, current) is string blockedRefusal) return (null, blockedRefusal);
+        if (BlockedTermRefusal(draft, current) is string blockedRefusal) return Refused(blockedRefusal);
         // A history checkpoint follows every head of this copy and lists exactly what no head witnesses (design/signed-history.md § 5).
         if (draft.Type == "history-checkpoint" && global::Vericairn.Records.History.SignedHistory.AuthoringRefusal(current, draft.Body) is string historyRefusal)
-            return (null, "Not written: " + historyRefusal);
+            return Refused("Not written: " + historyRefusal);
 
         bool acknowledgesGitDeletion = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
         if (acknowledgesGitDeletion && GitDeletionRefusal(current, draft.By, draft.Body, draft.Id ?? "") is { } gitRefusal)
-            return (null, "Not written: " + gitRefusal);
+            return Refused("Not written: " + gitRefusal);
 
-        if (signers is null)
-        {
-            string? refusal = ResolveSigner(current, draft, out IRecordSigner? signer);
-            if (refusal is not null)
-            {
-                return (null, refusal);
-            }
-
-            signers = signer is null ? [] : [signer];
-        }
-
-        if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
-            return (null, "Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
         // A record is written in its estate's format, never in one this build does not write.
         if (draft.Format is null)
@@ -2957,6 +3226,71 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             draft = draft with { At = predecessor.AtTime };
         }
 
+        if (signers is null || signers.Any(signer => signer is not PresignedSigner))
+            draft = WithPerRunReconciliationBasis(current, draft);
+
+        AuthoredRecord unsigned;
+        try
+        {
+            unsigned = RecordAuthor.Create(draft);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
+        {
+            return Refused(exception.Message);
+        }
+
+        // FIX-158: a single-record write checks its own bytes before signing. Batch writes scan the signed bytes under the
+        // write lock, where the refusal includes findings for every affected record.
+        if (CheckRecordBody(current, unsigned, scanContent) is Problem rejected)
+        {
+            if (rejected.Findings.Any(finding => finding.Code == "operator-request.instructions")
+                && InstructionClosureProblem(current, unsigned.Envelope) is string problem
+                && problem != InstructionReviewUpgrade.IncompleteMessage)
+                return (null, RefuseInstructionRequest(unsigned, problem));
+            return (null, rejected);
+        }
+
+        if (signers is null)
+        {
+            string? refusal = ResolveSigner(current, draft, out IRecordSigner? signer, out Problem? presenceRequired);
+            if (presenceRequired is not null)
+            {
+                return (null, presenceRequired);
+            }
+
+            if (refusal is not null)
+            {
+                return Refused(refusal);
+            }
+
+            if (signer is null && RevisesInstructionInventory(draft))
+                return (null, InstructionInventoryPresenceRefusal());
+
+            signers = signer is null ? [] : [signer];
+        }
+        else
+        {
+            foreach (IRecordSigner signer in signers)
+            {
+                if (RecordPresenceRefusal(current, draft, signer.DeviceId) is Problem presenceRequired)
+                    return (null, presenceRequired);
+            }
+        }
+
+        if (requestDevice.Value is { RequireUnattendedSigner: true } request
+            && signers.Any(signer => NeedsPresence(signer, draft, current)))
+        {
+            return Refused($"A request from device {request.Device} over the local network cannot ask the runtime's presence device to sign.");
+        }
+
+        if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
+            return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
+
+        if (signers.Count == 0) return (unsigned, null);
+        if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
+            return (null, listed);
+        draft = draft with { At = unsigned.Envelope.AtTime, Id = unsigned.Envelope.Id };
+
         // A signing failure is described by its kind and type, never by its message, which may name a path on this machine and reaches
         // refusals and a checkpoint's skip reason. The record's own refusals name its fields and values, and keep their message, as does
         // a presigned signature's, which is fixed text.
@@ -2965,21 +3299,52 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         List<IRecordSigner> watched = [.. signers.Select(s => s is PresignedSigner ? s : new WatchedSigner(s, this, signed, current))];
         try
         {
-            if (signers.Count > 0) BeforeSigningRecord?.Invoke();
+            BeforeSigningRecord?.Invoke();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {
-            return (null, SigningFailure(exception));
+            return Refused(SigningFailure(exception));
         }
 
         try
         {
-            return (RecordAuthor.Create(draft, watched), null);
+            AuthoredRecord authored = RecordAuthor.Create(draft, watched);
+            if (RevisesInstructionInventory(draft)
+                && !SignatureChecks.SignedWithHumanPresence(current, authored.Envelope, device => ReportedPresence(current, device)))
+                return (null, InstructionInventoryPresenceRefusal());
+
+            return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {
-            return (null, watched.Any(s => s is WatchedSigner { Failed: true }) ? SigningFailure(exception) : exception.Message);
+            return Refused(watched.Any(s => s is WatchedSigner { Failed: true }) ? SigningFailure(exception) : exception.Message);
         }
+
+        static (AuthoredRecord?, Problem?) Refused(string message) => (null, new Problem("refused", message, []));
+    }
+
+    private static Problem? CheckRecordBody(EstateModel model, AuthoredRecord record, bool scanContent)
+    {
+        var errors = new FindingList();
+        FindingList findings = EstateLoader.CheckRecordBody(model, record.Envelope,
+            scanContent ? record.RelativePath : null, scanContent ? record.Bytes : null);
+        foreach (Finding finding in findings.Where(f => f.Severity == Severity.Error))
+        {
+            errors.Add(finding);
+        }
+
+        // These two rules warn on stored records and reject a new one. Both depend only on the proposed record.
+        RecordEnvelope proposed = record.Envelope;
+        Finding? authoredWarning = proposed.Type switch
+        {
+            "decision" => DecisionType.RecordTimeFinding(EstateModel.BodyString(proposed, "decidedAt"), proposed.At, record.RelativePath),
+            "result" => ResultType.OutputSchemeFinding(proposed, record.RelativePath),
+            _ => null,
+        };
+        if (authoredWarning is not null) errors.Add(authoredWarning with { Severity = Severity.Error });
+        return errors.HasErrors
+            ? new Problem("rejected", $"Not written: the estate would be invalid with this record ({errors.Errors} {(errors.Errors == 1 ? "error" : "errors")}).", ToFindings(errors, "rejected").Findings)
+            : null;
     }
 
     /// <summary>
@@ -3036,9 +3401,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
         Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs)
     {
-        if (RequestDeviceRefusal(session.Load()) is Problem denied)
+        EstateModel current = session.Load();
+        if (RequestDeviceRefusal(current) is Problem denied)
         {
             return ([], denied);
+        }
+
+        foreach (AuthoredRecord record in records)
+        {
+            if (GoalInstanceNameStorageRefusal(current, record.Envelope) is Problem names) return ([], names);
+            if (PerRunReconciliationSignerProblem(current, record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
+                return ([], listed);
         }
 
         if (JudgeProposedLocked(records) is Problem rejected)
@@ -3046,7 +3419,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return ([], rejected);
         }
 
-        DocumentChangePlan generated = PrepareDocuments(session.Load(), records);
+        DocumentChangePlan generated = PrepareDocuments(current, records);
         if (generated.Status != DocumentGenerationStatus.Success)
             return ([], new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));
 
@@ -3077,7 +3450,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             try
             {
                 BeforeStoringTogether?.Invoke(record);
-                session.Write(record);
+                StoreWithExposure(record, current);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -3087,11 +3460,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     journal.Close();
                 }
 
+                if (exception is ExposureWriteReceipts.WriteFailure receipt)
+                    return (written, new Problem("refused", receipt.Message, []));
+
                 // Described by its kind and type, never by its message, which may name a path on this machine and reaches skip reasons.
                 return (written, new Problem("refused", $"Not written: {record.Envelope.Type} record {record.Envelope.Id} could not be stored ({FailureKind(exception)}).", []));
             }
 
             written.Add(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash));
+            if (written.Count < records.Count && record.Envelope.Type == "operation"
+                && EstateModel.BodyString(record.Envelope, "action") == "agent-run") current = session.Load();
         }
 
         try
@@ -3152,7 +3530,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         using IDisposable stage = ClientOperationActivity.Stage("running the repository checks (the working tree walk and the writing scan)");
         session.Judgments.CheckedRepository();
-        return EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
+        FindingList checks = EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
+        // Protected trees are a read boundary, including aliases with a different on-disk case.
+        if (checks.FirstOrDefault(f => f.Code == "layout.symlink" && EstateFiles.IsProtected(f.Location)) is { } linked)
+            throw new EstatePathRefusedException(linked.Location);
+        return checks;
     }
 
     /// <summary>
@@ -3273,6 +3655,18 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         try
         {
             BeforeValidatingRecords?.Invoke(records);
+            EstateModel? current = null;
+            foreach (RecordEnvelope record in records.Select(authored => authored.Envelope))
+            {
+                var draft = new RecordDraft(record.Type, record.By, record.Body, record.Subject, record.Supersedes);
+                if (!IsPresenceJudgment(draft)) continue;
+                current ??= session.Load();
+                foreach (string? signer in record.Signatures.Select(signature => signature.Device).DefaultIfEmpty())
+                {
+                    if (RecordPresenceRefusal(current, draft, signer) is Problem presenceRequired)
+                        return presenceRequired;
+                }
+            }
             EstateModel proposed = LoadWith(records);
             foreach (RecordEnvelope checkpoint in records.Select(record => record.Envelope)
                 .Where(record => record.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(record.Body)))
@@ -3287,9 +3681,34 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList relevant = Invalid(proposed, records);
             AttemptWaits(proposed, records, relevant);
             ConcurrentPathsStart(proposed, records, relevant);
+            foreach (AuthoredRecord record in records)
+            {
+                if (InstructionClosureProblem(proposed, record.Envelope) is not string problem) continue;
+                if (problem != InstructionReviewUpgrade.IncompleteMessage) return RefuseInstructionRequest(record, problem);
+                if (!relevant.HasErrors) relevant.Error("operator-request.instructions", record.RelativePath, problem);
+            }
+
+            if (!relevant.HasErrors)
+            {
+                foreach (AuthoredRecord record in records)
+                {
+                    if (record.Envelope.Supersedes is null && InstructionReviewUpgrade.IsRequest(record.Envelope)
+                        && InstructionReviewUpgrade.Content(record.Envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)
+                        && !InstructionInventoryMatches(proposed, record.Envelope))
+                        return RefuseInstructionRequest(record, $"{InstructionInventoryMismatch(record.Envelope)} Use the exact inventory from the registered clones, then retry the request.");
+                    if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
+                        && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
+                        relevant.Error("review.range-baseline", record.RelativePath,
+                            "A baseline names the exact head captured at repository registration or release adoption. Supply a base to review any other range.");
+                }
+            }
             return relevant.HasErrors
                 ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
                 : JudgePolicySources(records, proposed);
+        }
+        catch (EstatePathRefusedException refusal)
+        {
+            return new Problem("refused", "Not written: " + refusal.Message, []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
         {
@@ -3321,10 +3740,34 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// output no longer has the bytes it claims, a goal recorded impossible without its evaluator's verdict of impossible, and a flow decision that leaves out a record its rules read or whose rules do not hold with the states they name read now. Records not stored yet get the content checks a stored file gets, on their canonical
     /// bytes, since the checks of stored files cannot see them.
     /// </summary>
+    /// <summary>
+    /// Whether <paramref name="finding"/> is the signature of a device a revocation among <paramref name="records"/> revokes, on a record
+    /// dated beyond the authoring tolerance of this runtime's clock. No runtime writes such a record, so it never stops its device's
+    /// revocation: the revocation is stored and the record stays reported as <c>signature.revoked</c> for the operator to remove. The
+    /// clock, never the revocation's own stated time, decides, so a revocation stated in the past never voids a record honestly signed.
+    /// </summary>
+    internal static bool InvalidatedByRevocation(EstateModel model, IReadOnlyList<AuthoredRecord> records, Finding finding)
+    {
+        if (finding.Code != "signature.revoked") return false;
+        string path = finding.Location.Split('#')[0];
+        if (model.Records.FirstOrDefault(r => r.ExpectedPath == path) is not { } signed
+            || signed.AtTime <= DateTimeOffset.UtcNow + global::Vericairn.Records.History.SignedHistory.ClockTolerance) return false;
+        foreach (AuthoredRecord authored in records)
+        {
+            if (model.ById.GetValueOrDefault(authored.Envelope.Id) is not { Type: "admission" } revocation || EstateModel.BodyString(revocation, "status") != "revoked"
+                || revocation.Subject is not { } device || model.ById.GetValueOrDefault(device.Id) is not { } revoked) continue;
+            // Only the revoked device's own finding: a co-signer's revocation stands on its own.
+            string identity = model.Chain(revoked)[0];
+            if (finding.Message.StartsWith($"Device {identity} was revoked", StringComparison.Ordinal)) return true;
+        }
+
+        return false;
+    }
+
     private static FindingList Invalid(EstateModel model, IReadOnlyList<AuthoredRecord> records)
     {
         var relevant = new FindingList();
-        foreach (Finding finding in model.Findings.Where(f => f.Severity == Severity.Error))
+        foreach (Finding finding in model.Findings.Where(f => f.Severity == Severity.Error && !InvalidatedByRevocation(model, records, f)))
         {
             relevant.Add(finding);
         }
@@ -3337,6 +3780,26 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         foreach (Finding finding in EstateChecks.Run(model).Where(f => f.Severity == Severity.Error && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
         {
             relevant.Add(finding);
+        }
+
+        // A new record must be checked against the flow that governs it. Retained records keep unavailability as warnings.
+        foreach (Finding finding in model.Findings.Where(f => f.Code is FlowDefinition.UnavailableWithLinksCode or StandingAgents.UnavailableRoleCode
+            && records.Any(r => f.Location == r.RelativePath)))
+        {
+            relevant.Add(finding with { Severity = Severity.Error });
+        }
+
+        // Admission must check defaults against their exact template even if it was available when the draft was authored.
+        foreach (Finding finding in model.Findings.Where(f => f.Code == TemplateDefaultsType.UnavailableTemplateCode
+            && records.Any(r => r.Envelope.Type == "template-defaults" && f.Location == r.RelativePath)))
+        {
+            relevant.Add(finding with
+            {
+                Severity = Severity.Error,
+                Message = finding.Message == TemplateDefaultsType.RetainedDefaultsUnavailableMessage
+                    ? "The exact template is unavailable, so these defaults cannot be written."
+                    : finding.Message,
+            });
         }
 
         foreach (Finding finding in model.Findings.Where(f => f.Code == "result.output-changed" && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
@@ -3425,26 +3888,56 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Chooses the device that signs a record for its author on this machine, or explains why none can.</summary>
-    private string? ResolveSigner(EstateModel model, RecordDraft draft, out IRecordSigner? signer)
+    private string? ResolveSigner(EstateModel model, RecordDraft draft, out IRecordSigner? signer) =>
+        ResolveSigner(model, draft, out signer, out _);
+
+    private string? ResolveSigner(EstateModel model, RecordDraft draft, out IRecordSigner? signer, out Problem? presenceRefusal)
     {
         signer = null;
+        presenceRefusal = null;
         IReadOnlyList<IDeviceKeyStore> stores = HeldKeyStores();
-        bool requiresPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
-        List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By).OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
+        RunMcpBinding? bound = null;
+        if (runMcpTicket.Value is string ticket)
+        {
+            bound = RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket)?.Binding;
+            if (bound is null || bound.Principal != draft.By) return "The run MCP binding is invalid, settled or belongs to another principal.";
+        }
+
+        bool requiresGitPresence = draft.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(draft.Body);
+        bool revisesInventory = RevisesInstructionInventory(draft);
+        List<string> held = [];
+        bool unattended = requestDevice.Value is { RequireUnattendedSigner: true };
+        bool? requiresVerifiedPresence = null;
+        List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By
+            && (bound is null ? EstateModel.BodyString(d, "purpose") != "run" : model.Chain(d)[0] == bound.Device))
+            .OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
-        foreach (string identity in devices.Where(d => SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
+        foreach (string identity in devices.Where(d => !ProfilesOf(d).Contains("token", StringComparer.Ordinal) && SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
         {
             IDeviceKeyStore? store = stores.FirstOrDefault(s => s.Has(identity));
             if (store is not null)
             {
                 var candidate = new StoreSigner(store, identity);
-                if (requiresPresence && !NeedsPresence(candidate, draft, model)) continue;
+                if ((requiresGitPresence || revisesInventory) && !NeedsPresence(candidate, draft, model)) continue;
+                requiresVerifiedPresence ??= RequiresVerifiedPresence(model, draft, identity);
+                if (requiresVerifiedPresence.Value && (unattended || RequiresPersonAuthor(model, draft) || !IsVerifiedPresenceSigner(model, identity, draft.By)))
+                {
+                    held.Add(identity);
+                    continue;
+                }
                 signer = candidate;
                 return null;
             }
         }
 
-        if (requiresPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
+        if (requiresGitPresence) return "A Git deletion acknowledgment requires an admitted key of the root operator that checks presence on this machine.";
+        if (requiresVerifiedPresence ?? RequiresVerifiedPresence(model, draft, null))
+        {
+            presenceRefusal = LocalPresenceRefusal(model, draft, held);
+            return presenceRefusal.Message;
+        }
+        if (bound is not null) return "The bound run device is not available to sign this record.";
+        if (revisesInventory) return null;
 
         RecordEnvelope? estate = model.CurrentEstate;
         string? rootOperator = estate is null ? null : EstateModel.BodyString(estate, "operator");
@@ -3545,7 +4038,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Authors a record with no signature, for a device to sign or as a candidate the store refuses. Caller holds the gate.</summary>
-    private (AuthoredRecord? Record, string? Refusal) AuthorUnsignedLocked(RecordDraft draft, EstateModel current) => AuthorLocked(draft, current, []);
+    private (AuthoredRecord? Record, Problem? Problem) AuthorUnsignedLocked(RecordDraft draft, EstateModel current) => AuthorLocked(draft, current, []);
 
     /// <summary>A signature a device made elsewhere over the content hash of exactly this record; any other digest is refused.</summary>
     private sealed class PresignedSigner(string deviceId, string hash, string signature) : IRecordSigner
@@ -3586,4 +4079,10 @@ public sealed record PairingPlan(string Record, string At, long Format, string E
     /// principal is a person in an estate of record format 2 or later; null otherwise.
     /// </summary>
     public string? PresenceRecord { get; init; }
+
+    // Network pairing sets this from the challenge that tells the client which record to sign.
+    internal bool DevelopmentBuildRecords { get; init; } = true;
+
+    /// <summary>The runtime's per-exchange nonce, also used as the challenge for hardware key attestation.</summary>
+    public string RuntimeNonce { get; } = PairingProtocol.NewNonce();
 }

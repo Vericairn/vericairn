@@ -17,7 +17,7 @@ public sealed partial class RemoteViewModel
     /// <summary>The original policy notice and its independently dated inspection.</summary>
     public RemotePolicyDetail? PolicyDetail => policyDetail;
     /// <summary>Policy inspection replaces the home areas without opening a phone decision.</summary>
-    public bool HasPolicyDetail => ShowHome && policyDetail is not null;
+    public bool HasPolicyDetail => ShowHome && !HasHandoffForm && policyDetail is not null;
     /// <summary>Whether the inspection was refreshed, refused or retained as cached context.</summary>
     public string PolicyMessage { get => policyMessage; private set => Set(ref policyMessage, value); }
     /// <summary>The inspection's own age; home refresh never renews it.</summary>
@@ -69,6 +69,7 @@ public sealed partial class RemoteViewModel
         Raise(nameof(PolicyDetail)); Raise(nameof(HasPolicyDetail)); Raise(nameof(ShowAreas));
         Raise(nameof(PolicyFreshness)); Raise(nameof(PolicyAuthority)); Raise(nameof(PolicyHandoff)); Raise(nameof(PolicyDestination));
         NotifyPolicyCommands();
+        NotifyHandoffCommands();
     }
 
     private async Task OpenPolicyAsync(AttentionNotice notice)
@@ -84,7 +85,7 @@ public sealed partial class RemoteViewModel
 
     private async Task ReadPolicyAsync(AttentionNotice notice, bool handoff)
     {
-        if (Selected is not { Current: true, Client: { } api } estate || notice.Policy is not { } source) return;
+        if (Selected is not { Current: true, Client: not null } estate || notice.Policy is not { } source) return;
         Busy = true;
         policyCurrent = false;
         int epoch = policyEpoch;
@@ -95,9 +96,11 @@ public sealed partial class RemoteViewModel
             estate.Connection = connection.Connection;
             if (connection.State is not (ConnectionStates.Current or ConnectionStates.Partial))
             {
+                SetClient(estate, null);
                 estate.Current = false;
                 if (Selected == estate)
                 {
+                    SuspendNotifications();
                     Show(estate);
                     ShowNode(estate, connection.State, connection.Message);
                     if (epoch == policyEpoch)
@@ -106,6 +109,8 @@ public sealed partial class RemoteViewModel
                 return;
             }
             if (Selected != estate || epoch != policyEpoch) return;
+            IEstateApi api = OpenClient(estate);
+            ShowNode(estate, connection.State, connection.Message);
             string observedAt = Now;
             IReadOnlyList<string> authority = await api.PolicyAccessAsync(estate.Connection.Principal).ConfigureAwait(true);
             if (Selected != estate || epoch != policyEpoch) return;
@@ -149,6 +154,7 @@ public sealed partial class RemoteViewModel
             estate.Current = false;
             if (Selected == estate)
             {
+                if (estate.Client is null) SuspendNotifications();
                 Show(estate);
                 if (epoch == policyEpoch)
                     PolicyMessage = "Current policy, authority or handoff material is unavailable. Retained context is cached. Nothing was approved, written or queued.";

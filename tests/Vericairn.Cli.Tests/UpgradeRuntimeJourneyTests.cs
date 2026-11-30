@@ -359,6 +359,16 @@ public sealed class UpgradeRuntimeJourneyTests
         string publishedBody = candidateBody.Replace("\"status\":\"candidate\"", $"\"status\":\"published\",\"publishedAt\":\"{publishedAt}\",\"url\":\"https://example.invalid/releases/{version}\"", StringComparison.Ordinal);
         CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.Id}:{candidate.Hash}", "--body", CliHarness.WriteJson(scratch, "accept.json", $$"""{"statement":"Accepted release {{version}} from the recorded evidence.","basis":[],"self":false}"""));
         CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder, "--subject", $"product:{product}", "--supersedes", candidate.Id, "--body", CliHarness.WriteJson(scratch, "published.json", publishedBody));
+        if (Records.Estate.InstructionReviewUpgrade.Applies(null, "release " + version))
+        {
+            foreach (string principal in new[] { op, builder })
+            {
+                string device = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", principal,
+                    "--name", "Upgrade test device", "--custody", "file").Id;
+                CliHarness.Ok("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "The test key may sign.");
+            }
+        }
+
         return (op, builder);
     }
 
@@ -371,6 +381,7 @@ public sealed class UpgradeRuntimeJourneyTests
             info.ArgumentList.Add(argument);
         }
 
+        CliChildCustody.Isolate(info);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

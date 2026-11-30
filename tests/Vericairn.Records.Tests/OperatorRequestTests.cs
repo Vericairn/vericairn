@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Tests;
 
@@ -162,6 +163,53 @@ public sealed class OperatorRequestTests
         if (change == "duplicate") f.Add("operator-request-close", close, subject: request.Reference);
         if (change == "revision-after-close") f.Add("operator-request", draft, builder: true, subject: work.Reference, supersedes: request.Id);
         Assert.Contains(f.Estate.Load().Findings, finding => finding.Code == code);
+    }
+
+    [Fact]
+    public void OnlyTheAddressedOperatorClosesAnInstructionReviewUpgradeRequest()
+    {
+        using var f = new PolicyFixture();
+        string commit = new('c', 40);
+        RecordEnvelope repository = f.Estate.Add("resource", f.Estate.OperatorId,
+            $$"""{"kind":"repository","name":"Widget","role":"Local source.","location":{"rootCommit":"{{commit}}"},"visibility":"private"}""",
+            signer: f.OperatorSigner);
+        RecordEnvelope migration = f.Add("migration", new JsonObject
+        {
+            ["fromPin"] = f.Estate.Load().Manifest!.Describe(), ["toPin"] = "release 0.9.5",
+            ["fromFormat"] = 3, ["toFormat"] = 3, ["migrations"] = new JsonArray(), ["changes"] = new JsonArray(),
+        });
+        string instruction = InstructionReviewUpgrade.Text(new(repository.Reference,
+            new RepositoryInstructionReview("AGENTS.md", ContentHash.Sha256("Local instructions."u8), commit)));
+        JsonObject body = Body(f.Estate);
+        body["askedBy"] = f.Estate.OperatorId;
+        body["destination"] = InstructionReviewUpgrade.Destination;
+        body["content"] = new JsonArray(new JsonObject
+        {
+            ["kind"] = "text", ["text"] = instruction, ["hash"] = ContentHash.Sha256(Encoding.UTF8.GetBytes(instruction)),
+        });
+        RecordEnvelope request = f.Add("operator-request", body, subject: migration.Reference);
+
+        RecordEnvelope other = f.Estate.Add("principal", f.Estate.OperatorId,
+            """{"kind":"human","name":"Another operator","roles":["operator"]}""", signer: f.OperatorSigner);
+        var signer = f.AdmitSigner(other.Id);
+        JsonObject dismissal = new() { ["outcome"] = "dismissed", ["reason"] = "The migration request was reviewed." };
+        dismissal["operatorWords"] = Words(f.Estate);
+        RecordEnvelope unauthorized = f.Estate.Add("operator-request-close", other.Id, dismissal.ToJsonString(),
+            subject: request.Reference, signer: signer);
+        EstateModel model = f.Estate.Load();
+
+        Assert.True(model.Counts(unauthorized));
+        Assert.True(model.HasRoleAt(other.Id, Roles.Operator, unauthorized));
+        Assert.True(SignatureChecks.IsAuthentic(model, unauthorized));
+        Assert.Contains(model.Findings, finding => finding.Code == "operator-request.instructions" && finding.Location == unauthorized.ExpectedPath);
+        Assert.Empty(OperatorRequests.Closures(model, request));
+        Assert.Equal(request.Id, Assert.Single(OperatorRequests.Open(model)).Id);
+
+        dismissal.Remove("operatorWords");
+        RecordEnvelope authorized = f.Add("operator-request-close", dismissal, subject: request.Reference);
+        model = f.Estate.Load();
+        Assert.Equal(authorized.Id, Assert.Single(OperatorRequests.Closures(model, request)).Id);
+        Assert.Empty(OperatorRequests.Open(model));
     }
 
     [Theory]

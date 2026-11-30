@@ -4,6 +4,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
+using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
@@ -44,10 +45,18 @@ public sealed record AssignmentItem(string Key, string Contributor, string State
 }
 
 /// <summary>A product of the estate, as its record names it.</summary>
-public sealed record ProductItem(string Name, string Id);
+public sealed record ProductItem(string Name, string Id)
+{
+    /// <summary>The observed original product revision for desktop handoff.</summary>
+    public string? Hash { get; init; }
+}
 
 /// <summary>The runtime this phone reaches, as its connection and last check describe it.</summary>
-public sealed record NodeView(string Runtime, string Address, string Estate, string ActingAs, string Device, string Profiles, string PairedAt, string State, string Message, string LastCurrent);
+public sealed record NodeView(string Runtime, string Address, string Estate, string ActingAs, string Device, string Profiles, string PairedAt, string State, string Message, string LastCurrent)
+{
+    /// <summary>Whether the runtime recorded enrollment with the Android development signing key.</summary>
+    public bool PresenceDevelopmentBuild { get; init; }
+}
 
 /// <summary>
 /// Remote's shell: first use explains the companion role and pairs with an authorized estate; the home then shows the selected
@@ -66,6 +75,8 @@ public sealed partial class RemoteViewModel : Observable
     private string deviceName = "Remote";
     private string? pairingMessage;
     private string connectionState = string.Empty;
+    private string? connectionPath;
+    private IPairedConnectionPath? observedClient;
     private string connectionMessage = string.Empty;
     private string freshness = "not observed yet";
     private IReadOnlyList<AttentionItem> attention = [];
@@ -76,19 +87,26 @@ public sealed partial class RemoteViewModel : Observable
     private NodeView? node;
 
     /// <summary>Creates the shell over the phone's connections.</summary>
-    public RemoteViewModel(IRemoteConnections connections, TimeProvider? clock = null)
+    public RemoteViewModel(IRemoteConnections connections, TimeProvider? clock = null, IRemoteNotificationPresenter? presenter = null)
     {
         this.connections = connections ?? throw new ArgumentNullException(nameof(connections));
         this.clock = clock ?? TimeProvider.System;
+        this.presenter = presenter;
         PairCommand = Command(PairAsync, () => !Busy && CanPair);
         RefreshCommand = Command(RefreshAsync, () => !Busy && Selected is not null);
-        AddEstateCommand = Command(() => { Pairing = true; return Task.CompletedTask; }, () => !Busy);
+        AddEstateCommand = Command(() => { SetCompanionsOpen(false); Pairing = true; return Task.CompletedTask; }, () => !Busy);
         CancelPairingCommand = Command(() => { Pairing = false; return Task.CompletedTask; }, () => !Busy && Estates.Count > 0);
         InitializeDecisionCommands();
         InitializeAnswerCommands();
         InitializeActCommands();
         InitializeInspectionCommands();
         InitializePolicyCommands();
+        InitializeNotificationCommands();
+        InitializeDeviceAccessCommands();
+        InitializeInterventionCommands();
+        InitializeNodeCommands();
+        InitializeHandoffCommands();
+        InitializeCompanionCommands();
         foreach (RuntimeConnection connection in connections.List())
         {
             Estates.Add(Restore(connection));
@@ -99,6 +117,10 @@ public sealed partial class RemoteViewModel : Observable
         pairing = Estates.Count == 0;
         selected = Estates.FirstOrDefault();
         RestoreDecisions();
+        ChangeNotificationAccount();
+        ObserveNotificationClockChange();
+        RestoreInterventions();
+        RestorePendingHandoffMessage();
         Show(selected);
     }
 
@@ -121,6 +143,18 @@ public sealed partial class RemoteViewModel : Observable
         set
         {
             if (!Set(ref selected, value)) return;
+            ObserveClient(value?.Client);
+            if (value is not null) value.Current = false;
+            ChangeNotificationAccount();
+            ClearDeviceAccess();
+            SetCompanionsOpen(false);
+            cachedCollection = cachedItem = null;
+            SetHandoff(null);
+            RestorePendingHandoffMessage();
+            handoffsCurrent = false;
+            nodesCurrent = false;
+            SelectedProduct = null;
+            RestoreInterventions();
             SetDecision(null);
             SetPolicyDetail(null);
             SetAnswerChoices([], false);
@@ -143,7 +177,19 @@ public sealed partial class RemoteViewModel : Observable
     public bool Pairing
     {
         get => pairing;
-        set { if (Set(ref pairing, value)) { Raise(nameof(ShowHome)); Raise(nameof(ShowAreas)); Raise(nameof(HasDecisionReview)); Raise(nameof(HasPolicyDetail)); Raise(nameof(ObservationUnavailable)); CancelPairingCommand.NotifyCanExecuteChanged(); } }
+        set
+        {
+            if (!Set(ref pairing, value)) return;
+            if (value) StopNotifications();
+            else if (Selected is { } estate) StartNotifications(estate, null);
+            Raise(nameof(ShowHome));
+            Raise(nameof(ShowAreas));
+            Raise(nameof(HasHandoffForm));
+            Raise(nameof(HasDecisionReview));
+            Raise(nameof(HasPolicyDetail));
+            Raise(nameof(ObservationUnavailable));
+            CancelPairingCommand.NotifyCanExecuteChanged();
+        }
     }
 
     /// <summary>Whether the home is shown.</summary>
@@ -152,7 +198,7 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>Whether there is a home to return to from the pairing form.</summary>
     public bool HasEstates => Estates.Count > 0;
 
-    /// <summary>Whether a check or a pairing is in flight.</summary>
+    /// <summary>Whether a command holding Remote's shared operation lock is in flight.</summary>
     public bool Busy
     {
         get => busy;
@@ -167,6 +213,12 @@ public sealed partial class RemoteViewModel : Observable
             NotifyDecisionCommands();
             NotifyAnswerCommands();
             NotifyActCommands();
+            NotifyNotificationCommands();
+            RequestAccessChangeCommand.NotifyCanExecuteChanged();
+            NotifyInterventionCommands();
+            NotifyHandoffCommands();
+            NotifyCompanionCommands();
+            CheckWorkersCommand?.NotifyCanExecuteChanged();
         }
     }
 
@@ -202,7 +254,11 @@ public sealed partial class RemoteViewModel : Observable
     public string Freshness { get => freshness; private set { if (Set(ref freshness, value)) Raise(nameof(StatusLine)); } }
 
     /// <summary>The connection's state and the content's freshness, in one line.</summary>
-    public string StatusLine => $"Connection {ConnectionLabel} · {Freshness}";
+    public string StatusLine => $"Connection {ConnectionWithPath} · {Freshness}";
+
+    private string ConnectionWithPath => connectionPath is null ? ConnectionLabel : $"{ConnectionLabel} · {connectionPath}";
+
+    internal bool RelayRefreshDue => Selected?.Connection.RelayRefreshDue(clock.GetUtcNow()) == true;
 
     /// <summary>Attention, most urgent first, as the runtime's status derives it.</summary>
     public IReadOnlyList<AttentionItem> Attention { get => attention; private set { if (Set(ref attention, value)) Raise(nameof(AttentionEmpty)); } }
@@ -234,6 +290,30 @@ public sealed partial class RemoteViewModel : Observable
 
     /// <summary>True while a run in the last observation has a stop to show.</summary>
     public bool HasStops => Stops.Count > 0;
+
+    private IReadOnlyList<string> readingRuns = [];
+
+    /// <summary>Current observation's open reading intervals, grouped by installation.</summary>
+    public IReadOnlyList<string> ReadingRuns
+    {
+        get => readingRuns;
+        private set { if (Set(ref readingRuns, value)) Raise(nameof(HasReadingRuns)); }
+    }
+
+    /// <summary>Whether the runtime reported any open reading intervals.</summary>
+    public bool HasReadingRuns => ReadingRuns.Count > 0;
+
+    private IReadOnlyList<ExposureStopView> exposureStops = [];
+
+    /// <summary>The last observed outward effects stopped for exposure.</summary>
+    public IReadOnlyList<ExposureStopView> ExposureStops
+    {
+        get => exposureStops;
+        private set { if (Set(ref exposureStops, value)) Raise(nameof(HasExposureStops)); }
+    }
+
+    /// <summary>Whether the last observation contains an exposure stop.</summary>
+    public bool HasExposureStops => ExposureStops.Count > 0;
 
     /// <summary>
     /// From 0.9.4 (GOAL-07), the estate's standing agents from the last observation: each one's state, next occurrence, deferrals and
@@ -299,9 +379,6 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>What Nodes means, and does not.</summary>
     public static string NodesNote => "This is the runtime this phone reaches. A healthy connection here says nothing about workers running on other machines.";
 
-    /// <summary>Where to prepare the supported policy context and other desktop tasks.</summary>
-    public static string HandoffsLater => "Desktop task delivery and opening are not in Remote yet. Open a policy or duty subject in Attention to prepare its exact desktop context, then continue in Workbench. A context package grants no authority and opening it completes no work.";
-
     /// <summary>Pairs with a runtime.</summary>
     public AsyncCommand PairCommand { get; }
 
@@ -326,7 +403,8 @@ public sealed partial class RemoteViewModel : Observable
         {
             RuntimeConnection connection = await connections.PairAsync(Address.Trim(), Code.Trim(), DeviceName.Trim(), CancellationToken.None).ConfigureAwait(true);
             // The SDK replaces an earlier connection to the same estate; show what it keeps.
-            foreach (RemoteEstate earlier in Estates) (earlier.Client as IDisposable)?.Dispose();
+            StopNotifications();
+            foreach (RemoteEstate earlier in Estates) SetClient(earlier, null);
             Estates.Clear();
             foreach (RuntimeConnection kept in connections.List()) Estates.Add(Restore(kept));
             Code = string.Empty;
@@ -385,6 +463,12 @@ public sealed partial class RemoteViewModel : Observable
         if (Selected is not RemoteEstate estate) return;
         Busy = true;
         estate.Current = false;
+        AccessDevices = [];
+        SelectedAccessDevice = null;
+        AccessDeviceMessage = "Checking your devices.";
+        nodesCurrent = false;
+        handoffsCurrent = false;
+        SetIntervention(null);
         detailCurrent = false;
         policyCurrent = false;
         NotifyPolicy();
@@ -395,42 +479,80 @@ public sealed partial class RemoteViewModel : Observable
         AnswersReviewed = false;
         actCurrent = false;
         ActReviewed = false;
+        SetConnectionPath(null);
+        if (CompanionsOpen) ShowCompanion(null);
         ConnectionState = ConnectionStates.Connecting;
         ConnectionMessage = "Checking the runtime's identity and this phone's access.";
+        bool openingClient = false;
         try
         {
             ConnectionStatus status = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
             estate.Connection = status.Connection;
             if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
             {
-                estate.Client ??= connections.Connect(estate.Connection);
+                openingClient = true;
+                IEstateApi api = OpenClient(estate);
+                openingClient = false;
                 string observedAt = Now;
-                StatusResponse response = await estate.Client.StatusAsync(CancellationToken.None).ConfigureAwait(true);
-                IReadOnlyList<ProductItem> observedProducts = await ProductsAsync(estate.Client).ConfigureAwait(true);
-                AttentionResponse observedAttention = await estate.Client.AttentionGetAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
-                CommunicationProfile profile = await estate.Client.CommunicationAsync(estate.Connection.Principal, cancellationToken: CancellationToken.None).ConfigureAwait(true);
+                StatusResponse response = await api.StatusAsync(CancellationToken.None).ConfigureAwait(true);
+                IReadOnlyList<ProductItem> observedProducts = await ProductsAsync(api).ConfigureAwait(true);
+                AttentionResponse observedAttention = await api.AttentionGetAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
+                CommunicationProfile profile = await api.CommunicationAsync(estate.Connection.Principal, cancellationToken: CancellationToken.None).ConfigureAwait(true);
                 estate.Observation = new(response, observedAt, observedProducts, observedAttention, profile, estate.Observation?.Details ?? new Dictionary<string, RemoteWorkDetail>())
-                { PolicyDetails = estate.Observation?.PolicyDetails ?? new Dictionary<string, RemotePolicyDetail>() };
+                {
+                    PolicyDetails = estate.Observation?.PolicyDetails ?? new Dictionary<string, RemotePolicyDetail>(),
+                    WorkerRuns = estate.Observation?.WorkerRuns,
+                    WorkersAsOf = estate.Observation?.WorkersAsOf,
+                    DesktopHandoffs = estate.Observation?.DesktopHandoffs,
+                    HandoffsAsOf = estate.Observation?.HandoffsAsOf,
+                };
                 estate.Current = true;
                 Keep(estate);
+                StartNotifications(estate, observedAttention);
+                await ReadAccessDevicesAsync(estate).ConfigureAwait(true);
             }
+            else SetClient(estate, null);
             if (Selected == estate)
             {
                 Show(estate);
                 ShowNode(estate, status.State, status.Message);
+                if (!estate.Current)
+                {
+                    SuspendNotifications();
+                    AccessDeviceMessage = "Device standing is unavailable. Refresh when the runtime is reachable.";
+                }
             }
         }
-        catch (Exception exception) when (ClientFailure.FromException(exception) is not null || exception is NotSupportedException or JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (openingClient || ClientFailure.FromException(exception) is not null ||
+            exception is ObjectDisposedException or NotSupportedException or JsonException or IOException or UnauthorizedAccessException)
         {
             estate.Current = false;
             if (Selected == estate)
             {
+                SuspendNotifications();
+                AccessDeviceMessage = "Device standing is unavailable. Refresh when the runtime is reachable.";
                 Show(estate);
-                ShowNode(estate, ClientFailure.FromException(exception)?.Code == "refused" ? ConnectionStates.Denied : estate.Observation is null ? ConnectionStates.Unavailable : ConnectionStates.Cached,
-                    ClientFailure.FromException(exception)?.Message ?? "The runtime did not provide a complete readable observation. Update the runtime if needed and refresh.");
+                ClientFailure? failure = ClientFailure.FromException(exception);
+                bool clientUnavailable = openingClient || exception is ObjectDisposedException;
+                string state = clientUnavailable ? ConnectionStates.Unavailable :
+                    failure?.Code == "refused" ? ConnectionStates.Denied :
+                    estate.Observation is null || PathOf(estate) == ConnectionPaths.Relayed ? ConnectionStates.Unavailable : ConnectionStates.Cached;
+                string message = failure?.Message ?? (clientUnavailable ? "The runtime connection could not be opened. Refresh to try again." :
+                    "The runtime did not provide a complete readable observation. Update the runtime if needed and refresh.");
+                ShowNode(estate, state, message);
             }
         }
-        finally { Busy = false; }
+        finally
+        {
+            if (Selected == estate && !estate.Current)
+            {
+                if (CompanionsOpen) CompanionReadUnavailable();
+                else cachedCollection = cachedItem = null;
+            }
+            Busy = false;
+        }
+        if (Selected == estate && estate.Current && CompanionsOpen)
+            await ReadCompanionsAsync(companionRequest, refresh: true).ConfigureAwait(true);
         if (Selected == estate && estate.Current && decision is { Attempted: false } draft)
             await OpenDecisionAsync(draft.Review.Subject.Id).ConfigureAwait(true);
     }
@@ -457,6 +579,8 @@ public sealed partial class RemoteViewModel : Observable
         string? assignmentId = SelectedAssignment?.Id;
         Attention = observation?.Attention.Items.Select(item => AttentionItem.From(item) with
         {
+            Subject = item.Ask?.Question ?? item.Subject,
+            Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
         Work = view?.WorkOrders.Where(w => w.Status is not ("accepted" or "retired")).ToList() ?? [];
@@ -466,6 +590,8 @@ public sealed partial class RemoteViewModel : Observable
         SelectedAssignment = Assignments.FirstOrDefault(a => a.Id == assignmentId);
         Products = observation?.Products ?? [];
         Stops = view?.Stops ?? [];
+        ExposureStops = view?.ExposureStops ?? [];
+        ReadingRuns = view?.ReadingRuns ?? [];
         Standing = view?.Standing ?? [];
         PossibleTodos = view?.PossibleTodos ?? [];
         Due = view?.Due ?? [];
@@ -482,27 +608,108 @@ public sealed partial class RemoteViewModel : Observable
         if (estate is null)
         {
             Node = null;
+            SetConnectionPath(null);
             ConnectionState = string.Empty;
             ConnectionMessage = string.Empty;
         }
         else
         {
-            string state = estate.Current ? estate.Connection.Observed?.State ?? ConnectionStates.Current : observation is not null ? ConnectionStates.Cached :
-                estate.Connection.Observed?.State == ConnectionStates.Denied ? ConnectionStates.Denied : ConnectionStates.Unavailable;
+            ConnectionObservation? checkedPath = estate.Connection.Observed;
+            string state = estate.Current ? checkedPath?.State ?? ConnectionStates.Current
+                : checkedPath?.State == ConnectionStates.Denied ? ConnectionStates.Denied
+                : checkedPath is { State: ConnectionStates.Unavailable, Path: ConnectionPaths.Relayed } || observation is null
+                    ? ConnectionStates.Unavailable : ConnectionStates.Cached;
             ShowNode(estate, state, estate.Connection.Observed?.Message ?? string.Empty);
         }
+        ShowWorkers();
+        ShowHandoffs();
         NotifyInspectionCommands();
+    }
+
+    private static string DescribeAsk(AskAttentionPreview ask)
+    {
+        string text = "Recommendation: " + ask.Recommendation;
+        if (ask.Queued is int queued && queued > 0)
+            text += queued == 1 ? "\n1 more ask waits in the queue." : $"\n{queued} more asks wait in the queue.";
+        if (!string.IsNullOrWhiteSpace(ask.Subject))
+            text += "\nSubject: " + ask.Subject;
+        return text;
+    }
+
+    private void SetClient(RemoteEstate estate, IEstateApi? client)
+    {
+        IEstateApi? previous = estate.Client;
+        if (ReferenceEquals(previous, client)) return;
+        estate.Client = client;
+        if (Selected == estate)
+        {
+            ObserveClient(client);
+            if (client is null) StopNotifications();
+        }
+        DisposeReplacedClient(previous);
+    }
+
+    private IEstateApi OpenClient(RemoteEstate estate)
+    {
+        IEstateApi api;
+        try { api = connections.Connect(estate.Connection); }
+        catch
+        {
+            SetClient(estate, null);
+            throw;
+        }
+        SetClient(estate, api);
+        return api;
+    }
+
+    private void ObserveClient(IEstateApi? client)
+    {
+        if (observedClient is not null) observedClient.ConnectionPathChanged -= OnClientPathChanged;
+        observedClient = client as IPairedConnectionPath;
+        if (observedClient is not null) observedClient.ConnectionPathChanged += OnClientPathChanged;
+    }
+
+    private void OnClientPathChanged(object? sender, EventArgs args)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnClientPathChanged(sender, args));
+            return;
+        }
+
+        if (Selected is not { } estate || !ReferenceEquals(estate.Client, sender)) return;
+        SetConnectionPath(PathOf(estate));
+        if (Node is { } node) Node = node with { State = ConnectionWithPath };
+    }
+
+    private static string? PathOf(RemoteEstate estate) =>
+        (estate.Client as IPairedConnectionPath)?.ConnectionPath ?? estate.Connection.Observed?.Path;
+
+    private void SetConnectionPath(string? path)
+    {
+        if (Set(ref connectionPath, path)) Raise(nameof(StatusLine));
     }
 
     private void ShowNode(RemoteEstate estate, string state, string message)
     {
         RuntimeConnection c = estate.Connection;
+        SetConnectionPath(PathOf(estate));
         ConnectionState = state;
         ConnectionMessage = message;
         Node = new NodeView(
             RuntimeIdentityScheme.Fingerprint(c.Identity), c.Address, c.EstateName ?? c.Estate, c.PrincipalName ?? c.Principal, c.Device, string.Join(", ", c.Profiles), c.PairedAt,
-            ConnectionLabel, message, c.LastCurrent?.At ?? "never");
+            ConnectionWithPath, message, c.LastCurrent?.At ?? "never")
+        {
+            PresenceDevelopmentBuild = c.PresenceDevice is { } device
+                && (c.PresenceDevelopmentBuild == true || ObservedDevelopmentSigner(estate.Observation, device)),
+        };
     }
+
+    private static bool ObservedDevelopmentSigner(RemoteObservation? observation, string device) =>
+        observation?.Status.Json is { ValueKind: JsonValueKind.Object } status
+        && status.TryGetProperty("developmentBuildDevices", out JsonElement devices) && devices.ValueKind == JsonValueKind.Array
+        && devices.EnumerateArray().Any(row => row.ValueKind == JsonValueKind.Object
+            && row.TryGetProperty("id", out JsonElement id) && id.ValueKind == JsonValueKind.String && id.ValueEquals(device));
 
     private static async Task<IReadOnlyList<ProductItem>> ProductsAsync(IEstateApi api)
     {
@@ -512,7 +719,7 @@ public sealed partial class RemoteViewModel : Observable
             JsonElement body = product.Envelope.TryGetProperty("body", out JsonElement b) ? b : default;
             string? name = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
             string id = product.Envelope.TryGetProperty("id", out JsonElement i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "?" : "?";
-            items.Add(new ProductItem(name ?? id, id));
+            items.Add(new ProductItem(name ?? id, id) { Hash = product.Hash });
         }
 
         return items;

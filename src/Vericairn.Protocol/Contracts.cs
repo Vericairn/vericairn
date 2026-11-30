@@ -99,7 +99,12 @@ public sealed record WriteOutcome(RecordWritten? Written, Problem? Problem)
 /// <param name="RecordFormat">Record format.</param>
 /// <param name="StartedAt">When the daemon started.</param>
 /// <param name="ProcessId">Process id.</param>
-public sealed record HealthResponse(string Api, string Vericairn, string Estate, string Root, string Profile, long RecordFormat, string StartedAt, int ProcessId);
+public sealed record HealthResponse(string Api, string Vericairn, string Estate, string Root, string Profile, long RecordFormat, string StartedAt, int ProcessId)
+{
+    /// <summary>The run whose MCP binding this request authenticated, where supplied.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BoundRun { get; init; }
+}
 
 /// <summary>The estate's status: human text and canonical JSON. Compact attention derives from records alone; policy and writing sections identify their complete record and repository basis.</summary>
 /// <param name="Text">Rendered status.</param>
@@ -110,6 +115,10 @@ public sealed record StatusResponse(string Text, JsonElement Json, bool HasError
     /// <summary>Local requested progress beside liveness; separate from the portable record-derived Json and Text.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RequestedProgress>? RequestedProgress { get; init; }
+
+    /// <summary>Recent exposure refusals observed locally, separate from the canonical status document.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ExposureRefusalRow>? ExposureRefusals { get; init; }
 
     /// <summary>The event journal's position as of this read, sealed for the reader, so a stream from it leaves no gap (0.9.2); null when the runtime keeps no journal.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -160,7 +169,19 @@ public sealed record RecordResponse(string Path, string Id, string Type, string 
 /// <param name="At">Authoring time.</param>
 /// <param name="Id">Explicit id (root operator only).</param>
 /// <param name="Expected">Required for policy and placement authoring: the current predecessor or policy hash, or canonical body hash for a creation.</param>
-public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null);
+public sealed record NewRecordRequest(string Type, string By, JsonElement Body, string? Subject = null, string? Supersedes = null, string? At = null, string? Id = null, string? Expected = null)
+{
+    /// <summary>
+    /// Binds a prepared record to the intended signing device. When omitted, the requesting device is checked first and a person's
+    /// admitted verified alternate can sign an unbound plan when presence is required.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SigningDevice { get; init; }
+
+    /// <summary>Requests ordinal names for new goal instances when the caller is running inside an agent run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FromRun { get; init; }
+}
 
 /// <summary>A brief: everything a contributor needs, from the records alone.</summary>
 /// <param name="Markdown">Human form.</param>
@@ -270,10 +291,15 @@ public sealed record AmendRequest(string Assignment, string By, JsonElement Body
 /// <param name="Custody">Custody kind.</param>
 /// <param name="Admission">admitted, revoked or not admitted.</param>
 /// <param name="HeldHere">Whether this machine holds its key.</param>
-/// <param name="Presence">required or none: whether each signature needs the owner's presence (record format 2).</param>
+/// <param name="Presence">required, declared or none: whether each signature needs the owner's presence, or a paired key only claimed it (record format 2).</param>
 /// <param name="Purpose">signing or recovery (record format 2).</param>
 /// <param name="Profiles">The connectivity profiles the device is permitted, from 0.6.0.</param>
-public sealed record DeviceRow(string Id, string Principal, string? PrincipalName, string? Name, string? Platform, string? Custody, string Admission, bool HeldHere, string? Presence = null, string? Purpose = null, IReadOnlyList<string>? Profiles = null);
+public sealed record DeviceRow(string Id, string Principal, string? PrincipalName, string? Name, string? Platform, string? Custody, string Admission, bool HeldHere, string? Presence = null, string? Purpose = null, IReadOnlyList<string>? Profiles = null)
+{
+    /// <summary>True when this Android presence device was enrolled with the allowlisted development signer.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DevelopmentBuild { get; init; }
+}
 
 /// <summary>Create a device for a principal on the runtime's machine.</summary>
 /// <param name="Principal">Principal id.</param>
@@ -281,7 +307,11 @@ public sealed record DeviceRow(string Id, string Principal, string? PrincipalNam
 /// <param name="Custody">Custody: default (the strongest this machine offers), file, cng on Windows, secure-enclave on a Mac, or secret-service on Linux.</param>
 /// <param name="Profiles">Permitted profiles.</param>
 /// <param name="Presence">Whether every signature needs the owner's presence, where the custody enforces it; when omitted, a person's device needs it wherever its custody enforces it and an agent's or a service's never does.</param>
-public sealed record DeviceCreateRequest(string Principal, string Name, string? Custody = null, IReadOnlyList<string>? Profiles = null, bool? Presence = null);
+public sealed record DeviceCreateRequest(string Principal, string Name, string? Custody = null, IReadOnlyList<string>? Profiles = null, bool? Presence = null)
+{
+    /// <summary>Use run for an agent device restricted to bound worker MCP servers.</summary>
+    public string? Purpose { get; init; }
+}
 
 /// <summary>Admit a device.</summary>
 /// <param name="Device">Device id.</param>
@@ -397,6 +427,10 @@ public sealed record GoalResponse(string Text, JsonElement Json)
     /// <summary>The event journal's position as of this read, sealed for the reader, so a stream from it leaves no gap (0.9.2); null when the runtime keeps no journal.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? EventsCursor { get; init; }
+
+    /// <summary>The exact status record for an active goal, if the runtime supports a pinned transition.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActiveStatusHash { get; init; }
 }
 
 /// <summary>
@@ -456,9 +490,13 @@ public sealed record OverlapPreviewRequest(JsonElement Brief, string? Repository
 /// <param name="ContextPackage">Optional expected hash of the assembled run context; a mismatch refuses dispatch.</param>
 public sealed record GoalStepRequest(string By, string? Repository = null, IReadOnlyDictionary<string, string>? Settings = null, long? WallMinutes = null, string? Branch = null, string? Base = null, string? Configuration = null, JsonElement? Execution = null, JsonElement? Allocation = null, string? ContextPackage = null)
 {
-    /// <summary>Inspect the flow step's route and permitted paths without signing, recording, or starting work.</summary>
+    /// <summary>Inspect the next step's route, brief and exposure without signing, recording, or starting work.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Check { get; init; }
+
+    /// <summary>Optional basis from a prior check. A changed dependency refuses the step before any effect.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GoalStepBasis? Basis { get; init; }
 
     /// <summary>For an agent's step, up to five search queries whose top three new candidates each join the run's package as optional sources.</summary>
     public IReadOnlyList<string>? Search { get; init; }
@@ -478,6 +516,15 @@ public sealed record GoalStepRequest(string By, string? Repository = null, IRead
     public string? Now { get; init; }
 }
 
+/// <summary>The exact dependencies of a read-only goal step check.</summary>
+/// <param name="Roster">The roster revision hash, or the goal revision hash when the goal supplies the roster.</param>
+/// <param name="Grants">Applicable grants, keyed by record identity, with their revision hashes.</param>
+/// <param name="SourceRevisions">The step's input and routing dependencies, keyed by identity, with their hashes.</param>
+/// <param name="TargetHead">The resolved target commit; absent if the check could not establish a workspace head or the route requires no workspace.</param>
+/// <param name="Configuration">Hash of the effective configuration and requested choices; absent if the route requires no configuration.</param>
+public sealed record GoalStepBasis(string? Roster, IReadOnlyDictionary<string, string> Grants, IReadOnlyDictionary<string, string> SourceRevisions,
+    string? TargetHead, string? Configuration);
+
 /// <summary>What taking a goal's next step did: what was recorded and started, never more. A problem means nothing was dispatched.</summary>
 /// <param name="Goal">The goal's current revision.</param>
 /// <param name="Outcome">run (an agent's run started), ask (an ask recorded, with an assignment for a person), request (an operator request recorded for a run's reserved act, from 0.9.2), session (from 0.9.4, an assignment given to an agent's live session), or none (nothing to dispatch).</param>
@@ -495,6 +542,26 @@ public sealed record GoalStepResponse(string Goal, string Outcome, string Messag
     /// <summary>The flow assignment's permitted path patterns when the step is checked without recording it.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? PermittedChanges { get; init; }
+
+    /// <summary>The checked route's role, principal, launcher and session, as applicable.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Routing { get; init; }
+
+    /// <summary>The draft assignment brief, or the held brief the route would use, on a check.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Brief { get; init; }
+
+    /// <summary>The derived exposure facts, hand-offs, labels and verdict on a check.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Exposure { get; init; }
+
+    /// <summary>The dependencies of the check, or the fresh basis when a prior check's dependencies changed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GoalStepBasis? Basis { get; init; }
+
+    /// <summary>The name of each dependency whose current value differs from the supplied check basis.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ChangedDependencies { get; init; }
 
     /// <summary>For a run's reserved act, the operator request this call wrote, carrying the step's exact command; it grants nothing (0.9.2).</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -560,7 +627,12 @@ public sealed record AsksResponse(string Text, JsonElement Json)
 /// <param name="By">The proposing principal; for a revision, who decides for the goal it supersedes.</param>
 /// <param name="Body">The goal record's body: title, objective, completion, constraints, kind, sponsor, budget, plan and inputs, and optionally roster, roles and limits. limits.deadline is validated and recorded but not yet enforced; goal next and goal step hold a run of a flow at limits.consecutiveFailures, which is otherwise validated and recorded but not enforced, and a direct worker start is not held by it.</param>
 /// <param name="Supersedes">The goal this proposal revises, by the id of its current revision.</param>
-public sealed record GoalProposeRequest(string By, JsonElement Body, string? Supersedes = null);
+public sealed record GoalProposeRequest(string By, JsonElement Body, string? Supersedes = null)
+{
+    /// <summary>Requests ordinal names for new instances when the caller is running inside an agent run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FromRun { get; init; }
+}
 
 /// <summary>Activate, pause, resume or stop a goal.</summary>
 /// <param name="By">The principal acting: the goal's sponsor, or an operator for a goal an agent sponsors.</param>
@@ -573,6 +645,10 @@ public sealed record GoalActionRequest(string By, string? Note = null)
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool StopRuns { get; init; }
+
+    /// <summary>For a reviewed pause, require this active status on the exact goal revision before writing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedActiveStatusHash { get; init; }
 }
 
 /// <summary>Evaluate a goal: the runtime gives each record predicate its verdict, and the evaluator each evidence statement.</summary>
@@ -812,13 +888,27 @@ public sealed record RunStartRequest(string Assignment, string Launcher, string 
 /// <param name="Launcher">codex or claude-code.</param>
 /// <param name="By">A human operator or human holding qualify.</param>
 /// <param name="Settings">Local launcher settings, never stored in the qualification.</param>
-public sealed record HarnessQualifyRequest(string Launcher, string By, IReadOnlyDictionary<string, string>? Settings = null);
+public sealed record HarnessQualifyRequest(string Launcher, string By, IReadOnlyDictionary<string, string>? Settings = null)
+{
+    /// <summary>Refuse unless every required confinement channel was blocked by the installed harness.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequireConfinement { get; init; }
+}
 
 /// <summary>Ask a run to stop.</summary>
 /// <param name="By">The principal asking.</param>
 /// <param name="Reason">Why.</param>
 /// <param name="GraceSeconds">How long the harness has to stop once the stop is transmitted before its process tree is killed; the worker's default when omitted.</param>
-public sealed record RunStopRequest(string By, string? Reason = null, int? GraceSeconds = null);
+public sealed record RunStopRequest(string By, string? Reason = null, int? GraceSeconds = null)
+{
+    /// <summary>The operation revision required for a stop requested from a reviewed observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedOperationHash { get; init; }
+
+    /// <summary>The exact reason marking the earlier stop, when reviewed zero-grace containment follows a cancel.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStopReason { get; init; }
+}
 
 /// <summary>Settle an exited run from the worker's retained observation.</summary>
 /// <param name="By">A principal permitted to stop the run.</param>
@@ -840,6 +930,47 @@ public sealed record RunSettleRequest(string By)
 /// <param name="Operation">The settlement revision written.</param>
 /// <param name="Problem">Why no settlement was written.</param>
 public sealed record RunSettleResponse(string Run, string Status, string Message, bool Ok, RecordWritten? Operation = null, Problem? Problem = null);
+
+/// <summary>List settled open unconfined runs, or reconcile the complete list at its exact settlement pins.</summary>
+/// <param name="By">The person acting, or the root operator when omitted.</param>
+/// <param name="Settlements">Omit to preview. To reconcile, supply every exact settlement pin from that preview.</param>
+public sealed record RunReconcileRequest(string? By = null, IReadOnlyList<string>? Settlements = null)
+{
+    /// <summary>On a device-authenticated connection, prepare the pinned observation for this verified presence device.</summary>
+    public string? PresenceDevice { get; init; }
+}
+
+/// <summary>A settled, unconfined run with an open interval and its recorded exit observation.</summary>
+/// <param name="Run">The run's original id.</param>
+/// <param name="Status">The current terminal status.</param>
+/// <param name="Settlement">The exact operation revision pin.</param>
+/// <param name="ObservedAt">The time in the retained record's observation.</param>
+/// <param name="Observation">The settlement's recorded observation.</param>
+public sealed record RunReconcileItem(string Run, string Status, string Settlement, string? ObservedAt, string? Observation)
+{
+    /// <summary>The principal that wrote the exit observation.</summary>
+    public string? ObservedBy { get; init; }
+
+    /// <summary>The runtime's process-boundary liveness check for this entry.</summary>
+    public string? Liveness { get; init; }
+}
+
+/// <summary>The preview or batch reconciliation result.</summary>
+/// <param name="By">The principal selected.</param>
+/// <param name="Runs">The settled open runs in the preview or reconciled batch.</param>
+/// <param name="Written">The single reconciliation record, when written.</param>
+/// <param name="Problem">The reason the request was refused or could not finish.</param>
+public sealed record RunReconcileResponse(string? By, IReadOnlyList<RunReconcileItem> Runs, RecordWritten? Written = null, Problem? Problem = null)
+{
+    /// <summary>The number of open unconfined runs, including those whose process boundary could not be observed gone.</summary>
+    public int OpenRuns { get; init; }
+
+    /// <summary>The exact observation a paired presence device can sign through the signed-record route.</summary>
+    public RecordPrepared? Prepared { get; init; }
+
+    /// <summary>Whether the requested preview, preparation or write completed.</summary>
+    public bool Ok => Problem is null;
+}
 
 /// <summary>
 /// A stop's facts, each one present only once observed: requested, transmitted to the harness, acknowledged by it, escalated, and
@@ -935,9 +1066,25 @@ public sealed record RunSignal(string Code, string Severity, string At, string S
 /// <param name="ExecutionObserved">Reported execution facts, adapter byte measurements and unknowns; local observations while running, recorded facts at settlement.</param>
 public sealed record RunRow(string Run, string Identity, string Launcher, string? Agent, string? Assignment, string? Goal, string? Workspace, string Status, JsonElement Cap, JsonElement? Usage, JsonElement Charged, RunStop? Stop, string? Heartbeat, bool Observed, bool Generic, RunLiveness? Liveness = null, RunScope? Scope = null, IReadOnlyList<RunSignal>? Signals = null, JsonElement? Execution = null, JsonElement? ExecutionObserved = null)
 {
+    /// <summary>The recorded worker installation. Older intents do not name their machine.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Machine { get; init; }
+
     /// <summary>The agent's reporting status beside, never substituted for, worker liveness.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RequestedProgress? RequestedProgress { get; init; }
+
+    /// <summary>The exact operation revision at this run read, for a reviewed intervention.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OperationHash { get; init; }
+
+    /// <summary>The id of the operation revision with this hash.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OperationRevision { get; init; }
+
+    /// <summary>Pins for locally retained public retrieval originals, independent of access to their bytes.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RetainedSourcePins { get; init; }
 }
 
 /// <summary>One unit of a goal's ledger.</summary>
@@ -957,12 +1104,26 @@ public sealed record LedgerUnit(string Unit, long Budget, long Spent, long Remai
 /// <param name="Concurrency">How many may be in flight at once.</param>
 /// <param name="AttemptsPerStep">How many runs each step may have.</param>
 /// <param name="Fenced">Why a new run of it would not start now; empty when one would.</param>
-public sealed record LedgerRow(string Goal, string? Title, string Status, IReadOnlyList<LedgerUnit> Units, int InFlight, int Concurrency, int AttemptsPerStep, IReadOnlyList<string> Fenced);
+public sealed record LedgerRow(string Goal, string? Title, string Status, IReadOnlyList<LedgerUnit> Units, int InFlight, int Concurrency, int AttemptsPerStep, IReadOnlyList<string> Fenced)
+{
+    /// <summary>The same fences with stable refusal codes.</summary>
+    public IReadOnlyList<RunFence> Refusals { get; init; } = [];
+}
 
 /// <summary>The agent runs and the ledgers of the goals they are charged to.</summary>
 /// <param name="Runs">Every run, oldest first.</param>
 /// <param name="Goals">The ledger of every goal with a run or active now.</param>
-public sealed record RunsResponse(IReadOnlyList<RunRow> Runs, IReadOnlyList<LedgerRow> Goals);
+public sealed record RunsResponse(IReadOnlyList<RunRow> Runs, IReadOnlyList<LedgerRow> Goals)
+{
+    /// <summary>Open reading runs, grouped by the worker installation recorded at intent.</summary>
+    public IReadOnlyList<ReadingRunsRow> ReadingRunsByMachine { get; init; } = [];
+
+    /// <summary>Recorded outward effects waiting on an operator's review.</summary>
+    public IReadOnlyList<ExposureStopRow> ExposureStops { get; init; } = [];
+
+    /// <summary>Recent exposure refusals observed by the responding worker installation.</summary>
+    public IReadOnlyList<ExposureRefusalRow> ExposureRefusals { get; init; } = [];
+}
 
 /// <summary>Plan or apply an upgrade.</summary>
 /// <param name="Version">Target version.</param>

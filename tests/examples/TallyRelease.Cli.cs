@@ -12,6 +12,7 @@ using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Cli.Tests.ExampleJourneyRunner;
 
 namespace Vericairn.Cli.Tests;
@@ -34,7 +35,12 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         }, create: false, root, message),
         ["body-hash", var path] => BodyHash(path),
         ["launcher"] => PrepareLauncher(command),
-        ["goal", "step", ..] => RouteWorker(command),
+        ["devices", "create", "--principal", var person, "--name", var name, "--custody", "secure-enclave", "--presence"]
+            => TallyReleaseCustody.CreatePresenceDevice(command, person, name),
+        ["records", "new", "review", ..] => TallyReleaseCustody.WriteReview(command),
+        ["isolate-file-key", var device] => TallyReleaseCustody.IsolateFileKey(command, device),
+        ["return-file-key", var device] => TallyReleaseCustody.ReturnFileKey(command, device),
+        ["goal", "step", ..] => command.Executable is null ? RouteWorker(command) : invoke(command),
         ["provider", "uncertain"] => Uncertain(command),
         ["provider", "complete", var repository, var version, var commit] => Complete(command, repository, version, commit),
         ["provider", "delete", var repository, var tag] => Delete(command, repository, tag),
@@ -58,6 +64,8 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
             Git(root, "config", "core.autocrlf", "false");
             Git(root, "remote", "add", "origin", "https://github.com/Example/tally.git");
             File.WriteAllText(Path.Combine(releases, "documents.json"), "[\"install.md\"]\n");
+            if (command.Variant == "agents")
+                File.WriteAllText(Path.Combine(root, "AGENTS.md"), "Keep tally's documentation consistent with the release notes.\n");
         }
         string example = create ? "" : " For example, two plus three is five.";
         string guide = Path.Combine(guides, "install.md");
@@ -88,7 +96,6 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
     private static CliHarness.Outcome PrepareLauncher(ExampleCommand command) => Json(new
     {
         command = TallyDocumentationHarness.Setting(Path.Combine(command.Scratch, "tally-launch.jsonl")),
-        expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(2)),
     });
 
     private static CliHarness.Outcome RouteWorker(ExampleCommand command)
@@ -97,9 +104,24 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         runtime.FlowClock = command.Clock;
         var providers = new ProviderRegistry();
         Composition.Register(providers);
+        // This stand-in only exchanges tool calls with the local run-bound MCP server.
         providers.Register(new ReportedLauncher(providers.Launcher("codex")!));
         runtime.Providers = providers;
-        return CliHarness.RunWithApi(runtime, null, ["--estate", command.Estate, "--json", .. command.Arguments]);
+        TallyReleaseCustody.AddWorkerSigners(runtime, command);
+        string path = Path.Combine(command.Scratch, "tally-step-basis.json");
+        bool check = command.Arguments.Contains("--check");
+        string[] arguments = check ? command.Arguments : [.. command.Arguments, "--basis", path];
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(runtime, null, ["--estate", command.Estate, "--json", .. arguments]);
+        if (check && outcome.Code == 0)
+            File.WriteAllText(path, outcome.Json.GetProperty("step").GetProperty("basis").GetRawText());
+        if (!check && outcome.Code != 0 && !string.IsNullOrWhiteSpace(outcome.Out)
+            && JsonNode.Parse(outcome.Out)?["settled"]?["run"]?.GetValue<string>() is string run)
+        {
+            string log = new RunDirectory(command.Estate, run).OutputLog;
+            if (File.Exists(log))
+                return outcome with { Err = outcome.Err + "\n" + string.Join('\n', File.ReadLines(log).TakeLast(15)) };
+        }
+        return outcome;
     }
 
     private static CliHarness.Outcome ReadCandidate(ExampleCommand command, string principal, string candidate)

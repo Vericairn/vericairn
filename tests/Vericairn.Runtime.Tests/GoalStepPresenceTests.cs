@@ -75,17 +75,18 @@ public class GoalStepPresenceTests
     {
         using var run = new RunEstate(keepOperatorKey: true);
         RoutingServiceTests.Routed(run);
-        string op = run.Estate.OperatorId;
-        // The operator's key signs here, so the sponsor's custody exception lets the agent's run launch.
-        string hash = run.Service.Goal(run.Goal)!.Json.GetProperty("goal").GetProperty("hash").GetString()!;
-        string expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(1));
-        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("custody-exception", op, RunEstate.Json($$"""{"reason":"The test's agent runs while the operator's key is held here.","expires":"{{expires}}"}"""), $"goal:{run.Goal}:{hash}")));
+        // The stand-in custody can sign with the fixture key, while the worker's local key stores cannot.
+        string custodyHome = Path.Combine(run.Scratch, "presence-device");
+        string keyDirectory = Directory.CreateDirectory(Path.Combine(custodyHome, "keys")).FullName;
+        string key = run.OperatorDevice + ".p8";
+        File.Move(Path.Combine(VericairnHome.Path(), "keys", key), Path.Combine(keyDirectory, key));
+        Presence(run, custodyHome);
         GoalStepResponse first = GoalStepTests.Step(run, "first");
         Assert.True(first.Ok, first.Message);
         Assert.Equal("W-1", first.Step);
         run.Settled(first.Run!.Run);
         GoalStepTests.Done(run, run.Assignment);
-        (List<PresenceHelperStandIn> helpers, RecordingCustody custody) = Presence(run);
+        (List<PresenceHelperStandIn> helpers, RecordingCustody custody) = Presence(run, custodyHome);
 
         // W-2: routing's assignment, authored completely in advance, and the run's intent, authored by the worker after its preflight.
         GoalStepResponse second = GoalStepTests.Step(run, "second");
@@ -177,9 +178,9 @@ public class GoalStepPresenceTests
 
     // The operator's device needs presence, held by custody that records each check it asks; sessions open on the embedded profile, each
     // helper a stand-in that signs with the device's file key.
-    private static (List<PresenceHelperStandIn> Helpers, RecordingCustody Custody) Presence(RunEstate run)
+    private static (List<PresenceHelperStandIn> Helpers, RecordingCustody Custody) Presence(RunEstate run, string? home = null)
     {
-        var custody = new RecordingCustody(VericairnHome.Path());
+        var custody = new RecordingCustody(home ?? VericairnHome.Path());
         var helpers = new List<PresenceHelperStandIn>();
         run.Service.KeyStores = [custody];
         run.Service.PresenceRequired = device => device == run.OperatorDevice;

@@ -4,6 +4,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Vericairn.Records.Processes;
 
 namespace Vericairn.TestSupport;
 
@@ -66,7 +67,8 @@ internal sealed class MacFileNotifications : IDisposable
         if (files.ContainsKey(path)) return;
         // O_EVTONLY | O_NONBLOCK | O_CLOEXEC: no content is read, a fixture FIFO cannot
         // block registration, and no descriptor reaches a child process.
-        int descriptor = open(System.Text.Encoding.UTF8.GetBytes(path + "\0"), 0x8000 | 4 | 0x1000000);
+        UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+        int descriptor = open(System.Text.Encoding.UTF8.GetBytes(path + "\0"), UnixFileOpenFlags.MacEventOnly | flags.NonBlock | flags.CloseOnExec);
         if (descriptor < 0)
         {
             if (Marshal.GetLastPInvokeError() == 2) return; // An atomic replacement can remove the old path during enumeration.

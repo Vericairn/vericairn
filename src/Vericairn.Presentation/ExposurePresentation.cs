@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+
+namespace Vericairn.Presentation;
+
+/// <summary>The recorded or previewed exposure facts, with the origin of each fact and the reviewed hand-offs.</summary>
+internal static class ExposurePresentation
+{
+    internal static string Describe(JsonElement exposure)
+    {
+        if (exposure.ValueKind != JsonValueKind.Object) return "Exposure facts are unavailable for this run.";
+        var lines = new List<string>();
+        if (Text(exposure, "verdict") is { } verdict) lines.Add("Verdict · " + verdict);
+        JsonElement[] facts = Items(exposure, "facts").ToArray();
+        foreach ((string kind, string heading) in new[] { ("holds", "Holds"), ("reads", "Reads"), ("sends", "Sends") })
+        {
+            string[] values = facts.Where(fact => Text(fact, "kind") == kind)
+                .Select(fact => $"{Text(fact, "name")} ({Text(fact, "state")}{(Property(fact, "unprobed").ValueKind == JsonValueKind.True ? ", unprobed" : "")}) from {Text(fact, "source")}").ToArray();
+            string label = Property(Property(exposure, "factCounts"), kind) is { ValueKind: JsonValueKind.Number } count
+                && count.TryGetInt32(out int total) && total > values.Length ? $" ({total} facts, {values.Length} shown)" : string.Empty;
+            lines.Add($"{heading}{label}\n  {(values.Length == 0 ? "No facts reported" : string.Join("\n  ", values))}");
+        }
+
+        if (Property(exposure, "handoffs").ValueKind == JsonValueKind.Array)
+        {
+            string[] reviewed = Items(exposure, "handoffs").Select(Reference).OfType<string>().ToArray();
+            lines.Add("Hand-offs\n  " + (reviewed.Length == 0 ? "None relied on" : string.Join("\n  ", reviewed)));
+        }
+        foreach (JsonElement label in Items(exposure, "labels").Where(label => label.ValueKind == JsonValueKind.String))
+            lines.Add(label.GetString()!);
+        return string.Join("\n", lines);
+    }
+
+    internal static string? Reference(JsonElement reference) =>
+        Text(reference, "id") is { } id && Text(reference, "type") is { } type
+            ? $"{type} {id}{(Text(reference, "hash") is { } hash ? " at " + hash : "")}" : null;
+
+    internal static JsonElement Property(JsonElement parent, string name) =>
+        parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out JsonElement value) ? value : default;
+
+    internal static string? Text(JsonElement parent, string name) =>
+        Property(parent, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+
+    internal static JsonElement.ArrayEnumerator Items(JsonElement parent, string name) =>
+        Property(parent, name) is { ValueKind: JsonValueKind.Array } value ? value.EnumerateArray() : default;
+}
+
+/// <summary>A step's exposure preview or an agent run's recorded facts and audit signals.</summary>
+public sealed record RunCardRow(string Heading, string Detail)
+{
+    /// <summary>Reads the cards supplied by the runtime for the goal's steps and runs.</summary>
+    public static IReadOnlyList<RunCardRow> From(JsonElement next) => ExposurePresentation.Items(next, "runCards")
+        .Where(card => card.ValueKind == JsonValueKind.Object).Select(card =>
+        {
+            string step = ExposurePresentation.Text(card, "step") ?? "Unlinked step";
+            string state = ExposurePresentation.Text(card, "state") ?? "unknown";
+            string? run = ExposurePresentation.Text(card, "run");
+            string? title = ExposurePresentation.Text(card, "title");
+            string heading = run is null ? $"{step}{(title is null || title == step ? "" : " · " + title)} ({state})" : $"{step} · Run {run} ({state})";
+            string detail = ExposurePresentation.Describe(ExposurePresentation.Property(card, "exposure"));
+            if (ExposurePresentation.Text(card, "reason") is { Length: > 0 } reason) detail += "\n" + reason;
+            if (ExposurePresentation.Property(card, "openReading").ValueKind == JsonValueKind.True)
+                detail += "\nExposure interval open · " + (ExposurePresentation.Text(card, "machine") ?? "Machine unknown");
+            if (run is not null && state is "observed-success" or "known-failure" or "canceled")
+            {
+                string[] signals = ExposurePresentation.Items(card, "signals").Select(signal =>
+                    $"{ExposurePresentation.Text(signal, "code")} ({ExposurePresentation.Text(signal, "severity")}) at {ExposurePresentation.Text(signal, "at")}. {ExposurePresentation.Text(signal, "summary")}").ToArray();
+                detail += "\nAudit signals\n  " + (signals.Length == 0 ? "None recorded" : string.Join("\n  ", signals));
+            }
+            return new RunCardRow(heading, detail);
+        }).ToArray();
+}
+
+/// <summary>An outward effect waiting for a person to review its exposure.</summary>
+public sealed record ExposureStopView(string Heading, string Detail)
+{
+    internal static IReadOnlyList<ExposureStopView> From(JsonElement status) => ExposurePresentation.Items(status, "exposureStops")
+        .Select(stop =>
+        {
+            string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
+            string? request = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "request"));
+            if (operation is null || request is null)
+                return new ExposureStopView("Exposure stop could not render", "Refresh status or inspect the effect in the runtime.");
+            string heading = $"{ExposurePresentation.Text(stop, "action") ?? "Outward effect"} · {ExposurePresentation.Text(stop, "code") ?? "exposure stop"}";
+            string detail = $"{operation}\n{request}\n{ExposurePresentation.Text(stop, "reason")}\n"
+                + ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure"));
+            return new ExposureStopView(heading, detail);
+        }).ToArray();
+}

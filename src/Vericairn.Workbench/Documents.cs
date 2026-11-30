@@ -111,6 +111,12 @@ public sealed class GoalsWorkspace : Document
     /// <summary>The plan's steps with the principal each reaches.</summary>
     public ObservableCollection<StepRow> Steps { get; } = [];
 
+    /// <summary>Step previews and recorded agent runs for the selected goal.</summary>
+    public ObservableCollection<RunCardRow> RunCards { get; } = [];
+
+    /// <summary>Whether the runtime gave a run card for any step or agent run.</summary>
+    public bool HasRunCards => RunCards.Count > 0;
+
     /// <summary>Spend against the budget.</summary>
     public ObservableCollection<SpendRow> Spend { get; } = [];
 
@@ -194,6 +200,8 @@ public sealed class GoalsWorkspace : Document
     {
         Conditions.Clear();
         Steps.Clear();
+        RunCards.Clear();
+        Raise(nameof(HasRunCards));
         Spend.Clear();
         Asks.Clear();
         Evaluations.Clear();
@@ -222,6 +230,8 @@ public sealed class GoalsWorkspace : Document
             NextResponse? routed = await estate.GoalNextAsync(selectedId, cancellationToken).ConfigureAwait(true);
             if (selected?.Id != selectedId) return;
             view = GoalPresentation.From(goal?.Json ?? default, routed?.Json ?? default);
+            foreach (RunCardRow card in RunCardRow.From(routed?.Json ?? default)) RunCards.Add(card);
+            Raise(nameof(HasRunCards));
         }
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
@@ -872,6 +882,11 @@ public sealed class ComparisonDocument(string title, string leftTitle, string le
 /// <summary>The runtime workspace: the daemon's state and health, the install plan, and the consequential actions that follow the plan.</summary>
 public sealed class RuntimeDocument : Document
 {
+    private bool canManage = true;
+
+    /// <summary>Whether this client is on the runtime's machine.</summary>
+    public bool CanManage { get => canManage; set => Set(ref canManage, value); }
+
     private string label = string.Empty, where = string.Empty, health = "No daemon answers.", plan = string.Empty, output = string.Empty, acting = string.Empty;
     private bool planShown;
 

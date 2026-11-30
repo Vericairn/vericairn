@@ -3,7 +3,10 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Estate;
 
@@ -190,6 +193,13 @@ internal static class InstructionFileChecks
             return;
         }
 
+        RecordEnvelope[] openInventories = [.. model.Current("operator-request").Where(request =>
+            InstructionReviewUpgrade.IsRequest(request) && !OperatorRequests.Closures(model, request).Any())];
+        foreach (RecordEnvelope request in openInventories)
+            if (InstructionReviewUpgrade.LocalClosureProblem(model, request) == InstructionReviewUpgrade.WaitingForReceiptMessage)
+                findings.Warning(InstructionReviewUpgrade.WaitingForReceiptCode, $"operator-request:{request.Id}",
+                    InstructionReviewUpgrade.WaitingForReceiptMessage);
+
         IReadOnlyDictionary<string, string> clones;
         try
         {
@@ -214,23 +224,50 @@ internal static class InstructionFileChecks
                 continue;
             }
 
-            string[] names;
             try
             {
-                names = [.. Directory.EnumerateFileSystemEntries(clone)
-                    .Where(entry => EstateLayout.OwnerInstructionFiles.Contains(Path.GetFileName(entry), StringComparer.OrdinalIgnoreCase)
-                        && (new FileInfo(entry).LinkTarget is not null || !Directory.Exists(entry)))
-                    .Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
+                using IDisposable pin = EstateFiles.Pin(clone);
+                // An open inventory still needs local origin. A recorded closure can be read without its original receipts.
+                ILookup<string, string> reviews = RepositoryInstructionReview.Passing(model, resource, before: null,
+                    canCut: review => openInventories.Length > 0 ? RepositoryInstructionReview.PortableCut(model, review)
+                        : RepositoryInstructionReview.HasReviewForCheck(model, review))
+                    .ToLookup(item => item.File.Path, item => item.File.Hash, StringComparer.Ordinal);
+                foreach (string name in EstateFiles.RootNames(clone).Where(RepositoryInstructionReview.IsInstruction))
+                {
+                    if (IsOrdinaryDirectory(clone, name)) continue;
+                    if (reviews.Contains(name) && CurrentHash(clone, name) is string current && reviews[name].Contains(current, StringComparer.Ordinal))
+                        continue;
+                    string display = System.Text.Ascii.IsValid(name) ? name : JsonSerializer.Serialize(name);
+                    findings.Warning(RepositoryCode, $"resource:{chain[0]}/{display}", RepositoryMessage);
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                continue;
+                // An unreadable registration has no repository findings.
             }
+        }
+    }
 
-            foreach (string name in names)
-            {
-                findings.Warning(RepositoryCode, $"resource:{chain[0]}/{name}", RepositoryMessage);
-            }
+    private static bool IsOrdinaryDirectory(string root, string name)
+    {
+        try { return EstateFiles.EntryType(root, name) == RegularFileHandle.DirectoryMode; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    // Only a file named by a signed review is opened here. A link, special file or a read that cannot be bounded remains untrusted.
+    private static string? CurrentHash(string root, string name)
+    {
+        try
+        {
+            using FileStream? stream = EstateFiles.TryOpen(root, name, missingForDirectory: true, singleLink: true);
+            if (stream is null || stream.Length > 1048576) return null;
+            byte[] bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return stream.ReadByte() == -1 ? ContentHash.Sha256(bytes) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

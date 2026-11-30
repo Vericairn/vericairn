@@ -93,7 +93,14 @@ public static partial class FlowPosition
     /// <param name="Hash">Its exact hash now: a file's or a record's.</param>
     /// <param name="Pinned">The record the step's brief pinned for it; null when none did.</param>
     /// <param name="Change">How it changed after the step used it; null when it did not.</param>
-    public sealed record Input(string Name, string From, string Source, RecordEnvelope? Carrier, string? Hash, RecordReference? Pinned, string? Change);
+    public sealed record Input(string Name, string From, string Source, RecordEnvelope? Carrier, string? Hash, RecordReference? Pinned, string? Change)
+    {
+        /// <summary>The typed form this input receives in place of its carrier.</summary>
+        public string? Projection { get; init; }
+
+        /// <summary>The runtime's attributed, bounded projection; absent while its source cannot establish it.</summary>
+        public JsonObject? Projected { get; init; }
+    }
 
     /// <summary>A record predicate of a step, bound to the run, with its verdict.</summary>
     /// <param name="Predicate">The bound predicate.</param>
@@ -165,6 +172,12 @@ public static partial class FlowPosition
 
         /// <summary>The record its due time counts from, about which a missed step asks the sponsor.</summary>
         internal RecordEnvelope? From { get; init; }
+
+        /// <summary>The end of the first observed reminder window, which may close earlier than the flow's deadline.</summary>
+        internal DateTimeOffset? ReminderEnd { get; init; }
+
+        /// <summary>The time the basis became eligible for a reminder.</summary>
+        internal DateTimeOffset? ReminderReadyAt { get; init; }
 
         /// <summary>The reason a step not yet due is blocked, when it differs from the due time's own words.</summary>
         internal string? Blocking { get; init; }
@@ -276,6 +289,9 @@ public static partial class FlowPosition
         /// </summary>
         public StepDue? Due { get; init; }
 
+        /// <summary>The reminder window remains available for reconciliation after the step settles.</summary>
+        internal StepDue? ReminderDue { get; init; }
+
         /// <summary>
         /// For an optional step that is off, when it was skipped in the run's current shape (from 0.9.4, FIX-144): the operator's dismissal
         /// of its request, or the goal revision that turned it off, unless it was done or dismissed before that revision; null when it was
@@ -340,6 +356,9 @@ public static partial class FlowPosition
         /// queued; what routing counts before it lets one more reach a person.
         /// </summary>
         public IReadOnlyDictionary<string, int> Reaching { get; init; } = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        internal IReadOnlyDictionary<FlowRuns.StepRef, RecordEnvelope[]> TransitionInputs { get; init; } =
+            new Dictionary<FlowRuns.StepRef, RecordEnvelope[]>();
     }
 
     /// <summary>
@@ -373,7 +392,7 @@ public static partial class FlowPosition
     /// A run's position, with its stops delivered across every run (at most three reach one person at a time, design/cohesion-contract.md
     /// § 5) or, for that delivery itself, each run's stops before it.
     /// </summary>
-    internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver)
+    internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver, bool includeTransitionInputs = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -415,6 +434,7 @@ public static partial class FlowPosition
         List<StepInstance> derivedSteps = deriving.Ended();
         IReadOnlyList<StepInstance> steps = closing is null ? derivedSteps : Unsettle(derivedSteps, closing);
         var position = new Position(current, flow, null, configuration, work, steps) { RunAttention = closing is null ? deriving.RunAttention() : [], At = at, Closing = closing };
+        if (includeTransitionInputs) position = position with { TransitionInputs = deriving.TransitionInputs(steps) };
         position = position with { Stops = FlowStops.Of(model, position, at) };
         if (!deliver)
         {
@@ -620,7 +640,7 @@ public static partial class FlowPosition
             // earlier step, and enters a branch whose steps are otherwise off.
             foreach (FlowStep step in flow.Steps.Where(s => s.Kind == "work" && !configuration.Off.ContainsKey(s.Key)))
             {
-                foreach (string? item in step.Each is null ? [null] : FlowRuns.Items(goal, step.Each).Select(i => (string?)i))
+                foreach (string? item in step.Each is null ? [null] : FlowRuns.Items(model, goal, step.Each).Select(i => (string?)i))
                 {
                     if (FailureOf(step, item) is Failure failure)
                     {
@@ -705,7 +725,7 @@ public static partial class FlowPosition
         {
             foreach (FlowStep step in flow.Steps)
             {
-                IReadOnlyList<string> items = step.Each is null ? [] : FlowRuns.Items(goal, step.Each);
+                IReadOnlyList<string> items = step.Each is null ? [] : FlowRuns.Items(model, goal, step.Each);
                 if (step.Each is null)
                 {
                     Add(Derive(step, null));
@@ -728,6 +748,25 @@ public static partial class FlowPosition
         {
             Instances.Add(instance);
             derived[instance.Ref] = instance;
+        }
+
+        public Dictionary<FlowRuns.StepRef, RecordEnvelope[]> TransitionInputs(IReadOnlyList<StepInstance> steps)
+        {
+            var paths = steps.Where(step => step.Decision is { State: "taken", Record: not null })
+                .SelectMany(step => step.Decision!.Paths.Select(name => (Path: step.Step.Transition!.Path(name), Record: step.Decision.Record!)))
+                .Where(source => source.Path is { Ends: false }).ToArray();
+            var inputs = new Dictionary<FlowRuns.StepRef, RecordEnvelope[]>();
+            foreach (StepInstance step in steps)
+            {
+                string? branch = flow.BranchOf(step.Step.Key)?.Name;
+                RecordEnvelope[] records = paths.Where(source => source.Path!.Step == step.Step.Key
+                        || branch is not null && source.Path!.Branch == branch).Select(source => source.Record)
+                    .Concat(returns.Where(back => back.Decision is { Record: not null } && back.Target == step.Step.Key
+                        && (back.Every || back.Instance == step.Instance)).Select(back => back.Decision!.Record!))
+                    .DistinctBy(record => record.Id, StringComparer.Ordinal).ToArray();
+                if (records.Length > 0) inputs.Add(step.Ref, records);
+            }
+            return inputs;
         }
 
         /// <summary>
@@ -983,6 +1022,7 @@ public static partial class FlowPosition
             {
                 Attempts = attempts, AttemptsUsed = used, AttemptsAllowed = ledger.AttemptsPerStep, AskedSince = asked,
                 Due = instance.State is "done" or "off" ? null : due,
+                ReminderDue = due?.ReminderEnd is not null ? due : null,
                 Reasons = !decides && instance.State is not ("done" or "off") && due is { Missed: not null, Deadline: DateTimeOffset missedAt } && (due.Missed is "late" or "skip" || due.Answered || step.Reserved is not null)
                     ? [.. instance.Reasons, Late(due, missedAt)] : instance.Reasons,
             };
@@ -1103,7 +1143,7 @@ public static partial class FlowPosition
             {
                 if (missed == "skip" && !step.Required && !PolicyRequires(step))
                 {
-                    return Off(step, item, $"skipped: it missed its deadline at {Time(deadline)} ({due.Reason}), and its timing skips an optional step that misses it") with { SkippedAt = deadline };
+                    return Off(step, item, $"skipped: it missed its deadline at {Time(deadline)} ({due.Reason}), and its timing skips an optional step that misses it") with { SkippedAt = deadline, ReminderDue = due.ReminderEnd is not null ? due : null };
                 }
 
                 if (missed == "attention" && !due.Answered)
@@ -2173,6 +2213,9 @@ public static partial class FlowPosition
             {
                 Timing = timing.Describe(), Zone = zoneName, Deadline = deadline, Missed = missed, From = from, Blocking = blocking,
                 Answered = missed == "attention" && from is not null && Answered(from),
+                ReminderEnd = timing.RemindBefore is not null && ready is not null && dueAt is DateTimeOffset opening && deadline is DateTimeOffset end
+                    ? timing.FirstClose(opening, end, zone) ?? end : null,
+                ReminderReadyAt = ready?.At,
             };
         }
 
@@ -2324,7 +2367,7 @@ public static partial class FlowPosition
                 if (name.StartsWith("input.", StringComparison.Ordinal) && name.Split('.') is [_, string input, string part])
                 {
                     Input? handed = inputs.FirstOrDefault(i => i.Name == input);
-                    value = part == "id" ? handed?.Carrier?.Id : part == "hash" ? handed?.Hash : null;
+                    value = handed?.Projection is not null ? null : part == "id" ? handed?.Carrier?.Id : part == "hash" ? handed?.Hash : null;
                 }
                 else
                 {
@@ -3011,8 +3054,13 @@ public static partial class FlowPosition
                 return new Input(input.Name, "subject", "subject " + input.Field, record, record?.ComputedHash, null, null);
             }
 
-            Output? now = Producer(input, item)?.Outputs.FirstOrDefault(o => o.Name == input.Output);
-            return new Input(input.Name, "step", input.Step + " output " + input.Output, now?.Carrier, now?.Hash, null, null);
+            StepInstance? producer = Producer(input, item);
+            Output? now = producer?.Outputs.FirstOrDefault(o => o.Name == input.Output);
+            return new Input(input.Name, "step", input.Step + " output " + input.Output, now?.Carrier, now?.Hash, null, null)
+            {
+                Projection = input.Projection,
+                Projected = now is null ? null : FlowProjections.Of(input, producer, now.Carrier),
+            };
         }).ToList();
 
         /// <summary>The record that carries an input now: the subject field's record, or the producing step instance's output.</summary>
@@ -3070,7 +3118,11 @@ public static partial class FlowPosition
                     change = $"its input {input.Name} changed after use: {source} is now {now.Carrier.Type} {now.Carrier.Id} of {now.Carrier.At}, after the step was done at {Time(used)}";
                 }
 
-                inputs.Add(new Input(input.Name, "step", source, now?.Carrier, now?.Hash, pinned, change));
+                inputs.Add(new Input(input.Name, "step", source, now?.Carrier, now?.Hash, pinned, change)
+                {
+                    Projection = input.Projection,
+                    Projected = now is null ? null : FlowProjections.Of(input, producer, now.Carrier),
+                });
             }
 
             return inputs;
@@ -3511,8 +3563,9 @@ public static partial class FlowPosition
                 ["name"] = i.Name,
                 ["from"] = i.From,
                 ["source"] = i.Source,
-                ["hash"] = i.Hash,
-                ["carrier"] = Reference(i.Carrier),
+                ["hash"] = i.Projection is null ? i.Hash : null,
+                ["carrier"] = i.Projection is null ? Reference(i.Carrier) : null,
+                ["projection"] = i.Projected?.DeepClone(),
                 ["pinned"] = i.Pinned is null ? null : new JsonObject { ["type"] = i.Pinned.Type, ["id"] = i.Pinned.Id, ["hash"] = i.Pinned.Hash },
                 ["change"] = i.Change,
             }).ToArray()),

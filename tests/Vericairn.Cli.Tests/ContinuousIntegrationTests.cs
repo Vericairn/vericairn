@@ -47,6 +47,7 @@ public class ContinuousIntegrationTests
     [InlineData("ci.yml", "plan:", 10)]
     [InlineData("ci.yml", "workflow-policy:", 15)]
     [InlineData("ci.yml", "build-test:", 60)]
+    [InlineData("ci.yml", "dotnet-11:", 30)]
     [InlineData("ci.yml", "remote-ios:", 45)]
     [InlineData("ci.yml", "remote-android:", 45)]
     [InlineData("ci.yml", "docs-check:", 30)]
@@ -411,12 +412,40 @@ public class ContinuousIntegrationTests
             Assert.DoesNotContain("git checkout --", publish, StringComparison.Ordinal);
         }
         Assert.Contains("git diff --exit-code -- '*.lock.json'", package, StringComparison.Ordinal);
-        foreach (string project in new[] { "Vericairn.Cli", "Vericairn.Workbench" })
+        foreach (string project in new[] { "Vericairn.Cli", "Vericairn.Workbench", "Vericairn.Relay" })
         {
             using System.Text.Json.JsonDocument locks = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(RepositoryRoot(), "src", project, "packages.distributable.lock.json")));
             foreach (string rid in new[] { "linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64" })
                 Assert.True(locks.RootElement.GetProperty("dependencies").TryGetProperty("net10.0/" + rid, out _), $"{project} locks its {rid} graph.");
         }
+    }
+
+    [Fact]
+    public void TheRelayShipsInChecksummedArchivesForEverySupportedPlatform()
+    {
+        string root = RepositoryRoot();
+        const string project = "src/Vericairn.Relay/Vericairn.Relay.csproj";
+        Assert.Contains($"<Project Path=\"{project}\" />", Read(Path.Combine(root, "Vericairn.slnx")), StringComparison.Ordinal);
+
+        string workflows = Path.Combine(root, ".github", "workflows");
+        string package = Block(Read(Path.Combine(workflows, "package.yml")), "package:", 2);
+        Assert.Contains(project, Block(package, "- name: Restore the distributables (locked)", 6), StringComparison.Ordinal);
+        string relay = Block(package, "- name: Publish the relay distributables", 6);
+        Assert.Contains("linux-x64 linux-arm64 osx-x64 osx-arm64 win-x64 win-arm64", relay, StringComparison.Ordinal);
+        Assert.Contains($"dotnet publish {project} --no-restore", relay, StringComparison.Ordinal);
+        Assert.Contains("-p:VericairnDistributable=true -p:PublishSingleFile=true", relay, StringComparison.Ordinal);
+        Assert.Contains("dist/vericairn-relay-$VERSION-$rid.zip", relay, StringComparison.Ordinal);
+        Assert.Contains("dist/vericairn-relay-$VERSION-$rid.tar.gz", relay, StringComparison.Ordinal);
+
+        Assert.True(package.IndexOf(relay, StringComparison.Ordinal) < package.IndexOf("- name: Checksums and notes", StringComparison.Ordinal));
+        Assert.Contains("(cd dist && sha256sum -- * > SHA256SUMS)", package, StringComparison.Ordinal);
+        string draft = Block(Read(Path.Combine(workflows, "release.yml")), "- name: Create the draft release", 6);
+        foreach (string rid in new[] { "linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64" })
+        {
+            string extension = rid.StartsWith("win-", StringComparison.Ordinal) ? "zip" : "tar.gz";
+            Assert.Contains($"\"dist/vericairn-relay-$VERSION-{rid}.{extension}\"", draft, StringComparison.Ordinal);
+        }
+        Assert.Contains("src/Vericairn.Relay/packages.distributable.lock.json --runtime-packs", package, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -748,8 +777,8 @@ public class ContinuousIntegrationTests
         }
 
         // CI-12: the plan decides what each event runs, and every job's condition is one of the plan's: the full gate (both
-        // Remote builds and the packaging path), build-test (Linux for a pull request, every platform in the full gate) or the
-        // documentation check. The plan and the workflow policy run whenever the lookup does not skip the commit.
+        // Remote builds and the packaging path), build-test and .NET 11, or the documentation check. The plan and the
+        // workflow policy run whenever the lookup does not skip the commit.
         string ci = Read(Path.Combine(workflows, "ci.yml"));
         var conditions = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -759,6 +788,7 @@ public class ContinuousIntegrationTests
             ["remote-ios"] = FullGate,
             ["remote-android"] = FullGate,
             ["build-test"] = BuildGate,
+            ["dotnet-11"] = BuildGate,
             ["package"] = FullGate,
             ["docs-check"] = "\n    needs: [plan]\n    if: needs.plan.outputs.docs == 'true'\n",
             ["ci-gate"] = "\n    if: always()\n",
@@ -823,20 +853,20 @@ public class ContinuousIntegrationTests
         // The lookup must pass, and a push the queue tested passes with everything else skipped; no other event may skip.
         Assert.Contains("          expect queue-tested success\n", step, StringComparison.Ordinal);
         Assert.Contains("          if [ \"$skip\" = true ] && [ \"$EVENT\" = push ]; then\n", step, StringComparison.Ordinal);
-        Assert.Contains("for job in plan workflow-policy build-test remote-ios remote-android package docs-check; do expect \"$job\" skipped; done\n", step, StringComparison.Ordinal);
+        Assert.Contains("for job in plan workflow-policy build-test dotnet-11 remote-ios remote-android package docs-check; do expect \"$job\" skipped; done\n", step, StringComparison.Ordinal);
         Assert.Contains("          elif [ \"$skip\" = true ]; then\n", step, StringComparison.Ordinal);
         // Every other event but a pull request: the full gate whatever the plan says, each platform's shares exactly 1 to the
         // count the shard plan gives it.
         Assert.Contains("          elif [ \"$EVENT\" != pull_request ]; then\n", step, StringComparison.Ordinal);
-        Assert.Contains("for job in plan workflow-policy build-test remote-ios remote-android package; do expect \"$job\" success; done\n            expect docs-check skipped\n", step, StringComparison.Ordinal);
+        Assert.Contains("for job in plan workflow-policy build-test dotnet-11 remote-ios remote-android package; do expect \"$job\" success; done\n            expect docs-check skipped\n", step, StringComparison.Ordinal);
         Assert.Contains("            if [ \"$planned\" != \"true true false\" ]; then failed=1; fi\n", step, StringComparison.Ordinal);
         Assert.Contains("            for os in ubuntu-latest macos-latest windows-latest; do shares \"$os\"; done\n", step, StringComparison.Ordinal);
         Assert.Contains("[range(1; . + 1)] else \"unusable\" end' .github/test-shards.json) || wanted=unreadable\n", step, StringComparison.Ordinal);
         Assert.Contains("            if [ \"$actual\" != \"$wanted\" ]; then failed=1; fi\n", step, StringComparison.Ordinal);
-        // A pull request: the plan, the workflow policy and whichever of build-test and the documentation check it runs.
+        // A pull request: the plan, the workflow policy and either build-test plus .NET 11 or the documentation check.
         Assert.Contains("            expect plan success\n            expect workflow-policy success\n", step, StringComparison.Ordinal);
         Assert.Contains("on() { if [ \"$(output plan \"$1\")\" = true ]; then echo success; else echo skipped; fi; }\n", step, StringComparison.Ordinal);
-        Assert.Contains("            expect build-test \"$(on build)\"\n            expect docs-check \"$(on docs)\"\n", step, StringComparison.Ordinal);
+        Assert.Contains("            expect build-test \"$(on build)\"\n            expect dotnet-11 \"$(on build)\"\n            expect docs-check \"$(on docs)\"\n", step, StringComparison.Ordinal);
         Assert.Contains("for job in remote-ios remote-android package; do expect \"$job\" skipped; done\n", step, StringComparison.Ordinal);
         Assert.Contains("            if [ \"$(output plan build)\" = \"$(output plan docs)\" ]; then failed=1; fi\n", step, StringComparison.Ordinal);
         Assert.Contains("            if [ \"$(output plan build)\" = true ]; then shares ubuntu-latest; fi\n", step, StringComparison.Ordinal);

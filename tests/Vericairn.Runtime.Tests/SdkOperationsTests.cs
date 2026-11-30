@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
@@ -50,6 +51,34 @@ public sealed class SdkOperationsTests
         Assert.Null(client.Attempt(new("assignment", "contributor", "workspace", "note")));
         Assert.True((await Assert.ThrowsAsync<ClientUnavailableException>(() =>
             client.AttemptAsync(new("assignment", "contributor", "workspace", "note"), TestContext.Current.CancellationToken))).OutcomeUnknown);
+    }
+
+    [Fact]
+    public async Task ARemoteBacklogFrameCarriesCountsAndTheSafeResumeCursor()
+    {
+        const string frames = "id: held-cursor\nevent: remote-backlog\ndata: {\"ordinary\":7,\"breakthrough\":512}\n\nid: next-cursor\n\n";
+        using var client = Client((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(frames, Encoding.UTF8, EventVocabulary.StreamMediaType),
+            };
+            response.Headers.Add("Vericairn-Event-Delivery", "remote");
+            return Task.FromResult(response);
+        });
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TestTiming.HangTimeout);
+        await using IAsyncEnumerator<EventStreamItem> stream = client.WatchRemoteNotificationsAsync(null, "person", ["incident", "information"], deadline.Token)
+            .GetAsyncEnumerator(deadline.Token);
+
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("held-cursor", stream.Current.Cursor);
+        Assert.Equal(new RemoteNotificationBacklog(7, 512), stream.Current.NotificationBacklog);
+        Assert.Null(stream.Current.Event);
+        Assert.False(stream.Current.Reset);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("next-cursor", stream.Current.Cursor);
+        Assert.Null(stream.Current.NotificationBacklog);
     }
 
     [Fact]
@@ -208,7 +237,7 @@ public sealed class SdkOperationsTests
     public void EverySynchronousApiOperationHasATypedCancellableCounterpart()
     {
         MethodInfo[] synchronous = typeof(IEstateApi).GetMethods().Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(171, synchronous.Length);
+        Assert.Equal(178, synchronous.Length);
         // From 0.9.4 (ID-11) presence leases, each with its default and its cancellable counterpart.
         foreach (string name in new[] { nameof(IEstateApi.PresenceRegister), nameof(IEstateApi.PresenceHeartbeat), nameof(IEstateApi.PresenceRelease), nameof(IEstateApi.Presence) })
         {
@@ -293,6 +322,9 @@ public sealed class SdkOperationsTests
         foreach (string prompt in new[] { nameof(IEstateApi.Prompts), nameof(IEstateApi.PromptSave), nameof(IEstateApi.PromptPreference), nameof(IEstateApi.PromptCopy), nameof(IEstateApi.PromptUse) })
             Assert.Single(synchronous, method => method.Name == prompt);
         Assert.Single(synchronous, method => method.Name == nameof(IEstateApi.ReleaseCheck));
+        Assert.Single(synchronous, method => method.Name == nameof(IEstateApi.RunReconcile));
+        Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.RunReconcile))!.IsAbstract);
+        Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.RunReconcileAsync))!.IsAbstract);
         Assert.Single(synchronous, method => method.Name == nameof(IEstateApi.RunSettle));
         Assert.Single(synchronous, method => method.Name == nameof(IEstateApi.RunPrepare));
         Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.RunPrepare))!.IsAbstract);
@@ -330,7 +362,7 @@ public sealed class SdkOperationsTests
         }
 
         foreach (MethodInfo method in typeof(VericairnClient).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
-            .Where(method => !method.IsSpecialName && !method.Name.EndsWith("Async", StringComparison.Ordinal) && method.Name is not ("Dispose" or "Loopback" or "LocalNetwork")))
+            .Where(method => !method.IsSpecialName && !method.Name.EndsWith("Async", StringComparison.Ordinal) && method.Name is not ("Dispose" or "Loopback" or "LocalNetwork" or "ViaRelay")))
         {
             MethodInfo? counterpart = typeof(VericairnClient).GetMethod(method.Name + "Async", [.. method.GetParameters().Select(p => p.ParameterType), typeof(CancellationToken)]);
             Assert.NotNull(counterpart);

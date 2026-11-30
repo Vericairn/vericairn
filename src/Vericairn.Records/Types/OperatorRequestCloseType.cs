@@ -36,7 +36,7 @@ public sealed class OperatorRequestCloseType : IRecordType
         string? outcome = context.Body.Enum("outcome", true, "done", "dismissed");
         string? reason = context.Body.Text("reason", outcome == "dismissed");
         if (outcome == "dismissed" && reason is not null && string.IsNullOrWhiteSpace(reason))
-            context.Error("operator-request.reason", "A dismissal needs the operator's reason, not blank text.");
+            context.BodyError("operator-request.reason", "A dismissal needs the operator's reason, not blank text.");
         RecordEnvelope? request = context.Find(context.Record.Subject?.Id);
         context.Body.Text("link", outcome == "done" && request is not null && EstateModel.BodyString(request, "kind") == "publication", 2000);
         foreach (BodyReader evidence in context.Body.NestedArray("evidence", false, allowEmpty: false) ?? [])
@@ -55,7 +55,7 @@ public sealed class OperatorRequestCloseType : IRecordType
             string? statement = words.Text("statement", true, 20000);
             string? source = words.Text("source", true, 2000);
             if (statement is not null && string.IsNullOrWhiteSpace(statement) || source is not null && string.IsNullOrWhiteSpace(source))
-                context.Error("operator-request.words", "The operator's words and their citation cannot be blank.");
+                context.BodyError("operator-request.words", "The operator's words and their citation cannot be blank.");
             string? at = words.Timestamp("at", true);
             if (at is not null && (string.CompareOrdinal(at, context.Record.At) > 0 || request is not null && string.CompareOrdinal(at, request.At) < 0))
                 context.Error("operator-request.words", "The operator's words follow the exact request and precede their recording.");
@@ -65,6 +65,11 @@ public sealed class OperatorRequestCloseType : IRecordType
         if (!direct && (context.Principal(context.Record.By) is not { } agent || EstateModel.BodyString(agent, "kind") != "agent"))
             context.Error("operator-request.author", "Only the addressed operator or an agent citing that operator's words records a close.");
         OperatorRequestRules.Closure(context);
+        // The storing runtime checks observed origin. Readers can validate the operator's exact closure without its local receipts.
+        if (outcome == "done" && request is not null && InstructionReviewUpgrade.IsRequest(request)
+            && !InstructionReviewUpgrade.Settled(context.Model, request, context.Record,
+                review => RepositoryInstructionReview.HasReviewForCheck(context.Model, review)))
+            context.Error("operator-request.instructions", InstructionReviewUpgrade.IncompleteMessage);
     }
 }
 
@@ -76,13 +81,17 @@ internal static class OperatorRequestRules
         if (request is not { Type: "operator-request" } || context.Record.Subject != request.Reference || !context.Model.IsCurrent(request))
             context.Error("operator-request.target", "A close pins the current exact request revision.");
         if (context.Record.Supersedes is not null)
-            context.Error("operator-request.close-revision", "A request's outcome is retained; a closure cannot be superseded.");
+            context.BodyError("operator-request.close-revision", "A request's outcome is retained; a closure cannot be superseded.");
         if (request is not null)
         {
             if (string.CompareOrdinal(context.Record.At, request.At) < 0)
                 context.Error("operator-request.time", "A close follows its recorded request.");
             if (OperatorRequests.Closures(context.Model, request).Any(r => r.Id != context.Record.Id))
                 context.Error("operator-request.closed", "The request already has an outcome; a second close is refused.");
+            if (InstructionReviewUpgrade.IsRequest(request)
+                && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(request, "to")
+                    || !GoalRules.IsPerson(context.Model, context.Record.By) || !context.HasRole(context.Record.By, Roles.Operator)))
+                context.Error("operator-request.instructions", "The addressed operator closes the upgrade instruction request directly.");
             // From 0.9.4 (GOAL-08): a standing agent's publication request is closed by an operator who is a person, directly.
             if (request.Type == "operator-request")
                 StandingOutputs.ValidateClosure(context, request);

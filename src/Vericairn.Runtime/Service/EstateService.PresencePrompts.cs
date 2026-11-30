@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
@@ -56,12 +57,11 @@ public sealed partial class EstateService
     }
 
     /// <summary>Whether the device this machine signs a principal's records with asks for its owner's presence at each signature.</summary>
-    private bool SignsWithPresence(EstateModel model, string by)
-    {
-        using JsonDocument probe = JsonDocument.Parse("{}");
-        var draft = new RecordDraft("operation", by, probe.RootElement);
-        return ResolveSigner(model, draft, out IRecordSigner? signer) is null && signer is not null && NeedsPresence(signer, draft, model);
-    }
+    private bool SignsWithPresence(EstateModel model, string by) =>
+        SignsWithPresence(model, new RecordDraft("operation", by, default));
+
+    private bool SignsWithPresence(EstateModel model, RecordDraft draft) =>
+        ResolveSigner(model, draft, out IRecordSigner? signer) is null && signer is not null && NeedsPresence(signer, draft, model);
 
     /// <summary>
     /// The signatures a single write asks presence for, in the order they are made: the record by each of its signers that needs it,
@@ -173,6 +173,10 @@ public sealed partial class EstateService
                 "withdrawn" => "withdraws the release candidate",
                 _ => "records the release candidate for your acceptance",
             }),
+            "observation" when BodyText(body, "kind") == ObservationType.RunReconciliation
+                && body.TryGetProperty("facts", out JsonElement facts) && facts.ValueKind == JsonValueKind.Object
+                && facts.TryGetProperty("settlements", out JsonElement settlements) && settlements.ValueKind == JsonValueKind.Array =>
+                ReconciliationPresence(settlements.GetArrayLength()),
             "document-revision" => PinSignature(BodyText(body, "path") ?? "the document"),
             "history-checkpoint" when HistoryCheckpointType.GitRemovals(body, draft.Id ?? "", out _) is { Count: > 0 } deletions =>
                 new("history-checkpoint", deletions[0].Id, deletions.Count == 1
@@ -189,6 +193,10 @@ public sealed partial class EstateService
             _ => new(draft.Type, BodyText(body, "key") ?? subject ?? draft.Supersedes ?? "new", $"records {revision} {draft.Type}"),
         };
     }
+
+    private static PresenceSignature ReconciliationPresence(int count) =>
+        new("observation", "run reconciliation",
+            $"reconciles {count.ToString(CultureInfo.InvariantCulture)} settled unconfined {(count == 1 ? "run" : "runs")} at their exact settlement hashes");
 
     // What a subject is called: a result or work order by its work order's key, a release by its version, anything else by type and id.
     private static string SubjectKey(EstateModel model, RecordReference subject)

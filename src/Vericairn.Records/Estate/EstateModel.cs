@@ -88,6 +88,9 @@ public sealed class EstateModel
     /// <summary>From 0.9.4 (FIX-156): every record of <see cref="UnreadableLines"/>, in path order within each line.</summary>
     internal IEnumerable<RecordEnvelope> Unreadable => unreadableLines.SelectMany(line => line);
 
+    /// <summary>Unreadable records that occupy their expected paths. These can provide evidence of an unresolved stop.</summary>
+    internal IReadOnlyList<RecordEnvelope> UnreadableAtExpectedPaths { get; init; } = [];
+
     /// <summary>From 0.9.4 (FIX-156): whether an identifier is that of a record left out of this model as unreadable.</summary>
     internal bool IsUnreadable(string? id) => id is not null && unreadableIds.Contains(id);
 
@@ -105,6 +108,8 @@ public sealed class EstateModel
 
     /// <summary>Reads an object of the estate by content hash, or null when it is not held: what checkpoint inventories are read through.</summary>
     internal Func<string, byte[]?>? ObjectReader { get; set; }
+
+    internal Authoring.AndroidKeyAttestation? AndroidAttestation { get; init; }
 
     /// <summary>
     /// From 0.9.4 (FIX-148): the loader's use of the signature tables while it judged this model, naming the tables and the context its

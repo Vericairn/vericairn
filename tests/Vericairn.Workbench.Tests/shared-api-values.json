@@ -1,6 +1,7 @@
 {
   "Vericairn.Mcp.McpServer.SupportedProtocolVersions": [
     "2025-06-18",
+    "2025-11-25",
     "2025-03-26",
     "2024-11-05"
   ],
@@ -403,6 +404,7 @@
   ],
   "Vericairn.Records.Types.DeviceType.Presences": [
     "required",
+    "declared",
     "none"
   ],
   "Vericairn.Records.Types.DeviceType.Profiles": [
@@ -410,11 +412,13 @@
     "local-socket",
     "loopback",
     "local-network",
-    "relay"
+    "relay",
+    "token"
   ],
   "Vericairn.Records.Types.DeviceType.Purposes": [
     "signing",
-    "recovery"
+    "recovery",
+    "run"
   ],
   "Vericairn.Records.Types.DocumentReviewType.CheckOutcomes": [
     "passed",
@@ -514,7 +518,8 @@
     "vericairn-release",
     "operator-request",
     "security-triage",
-    "flow-decision"
+    "flow-decision",
+    "run-reconciliation"
   ],
   "Vericairn.Records.Types.OperationType.Statuses": [
     "not-started",

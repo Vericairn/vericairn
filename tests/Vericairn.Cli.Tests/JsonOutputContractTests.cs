@@ -112,7 +112,7 @@ public sealed class JsonOutputContractTests : IDisposable
         CliHarness.Outcome json = CliHarness.Ok("--estate", root, "--json", "doctor");
         using JsonDocument document = JsonDocument.Parse(json.Out);
         JsonElement result = document.RootElement;
-        string[] probes = ["version", "runtime", "git", "dotnet", "estate", "custody", "enclave", "helper", "presence", "records", "search", "daemon"];
+        string[] probes = ["version", "runtime", "git", "dotnet", "estate", "custody", "enclave", "helper", "presence", "records", "search", "daemon", "claudeCode"];
         Assert.Equal(probes.Append("stateWarnings").Order(StringComparer.Ordinal), result.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         foreach (string name in probes)
         {
@@ -299,6 +299,7 @@ public sealed class JsonOutputContractTests : IDisposable
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in args) info.ArgumentList.Add(argument);
         info.Environment["PATH"] = path;
+        CliChildCustody.Isolate(info);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

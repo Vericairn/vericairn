@@ -27,7 +27,7 @@ public class RemotePairingJourneyTests
         remote.Code = harness.Issue(harness.Estate.BuilderId).Code;
         remote.DeviceName = "Phone";
         Assert.True(remote.PairCommand.CanExecute(null));
-        await remote.PairCommand.ExecuteAsync();
+        await remote.PairCommand.ExecuteWithinJourneyAsync();
 
         Assert.False(remote.Pairing, remote.PairingMessage);
         RemoteEstate estate = Assert.Single(remote.Estates);
@@ -46,7 +46,7 @@ public class RemotePairingJourneyTests
 
         // A runtime that stops leaves the last observation shown as cached, with its time; the device stays admitted.
         await harness.Host.StopAsync();
-        await remote.RefreshCommand.ExecuteAsync();
+        await remote.RefreshCommand.ExecuteWithinJourneyAsync();
         Assert.Equal(ConnectionStates.Cached, remote.ConnectionState);
         Assert.StartsWith("cached from ", remote.Freshness, StringComparison.Ordinal);
         Assert.Equal("cached; freshness shown", remote.ConnectionLabel);
@@ -62,7 +62,7 @@ public class RemotePairingJourneyTests
         _ = harness.Issue(harness.Estate.BuilderId);
         remote.Address = harness.Address;
         remote.Code = "AAAA-AAAA-AAAA-AAAA";
-        await remote.PairCommand.ExecuteAsync();
+        await remote.PairCommand.ExecuteWithinJourneyAsync();
 
         Assert.True(remote.Pairing);
         Assert.Empty(remote.Estates);

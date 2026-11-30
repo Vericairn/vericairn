@@ -15,16 +15,21 @@ namespace Vericairn.Runtime.Store;
 /// </summary>
 public sealed class LiveStore : IDisposable
 {
+    private readonly object connectionSync = new();
     private readonly SqliteConnection connection;
     private readonly SqliteReadSnapshot? readSnapshot;
     private readonly string? profile;
     private FileSnapshot? snapshot;
     private long snapshotVersion;
+    private long filesRead;
     // Numbers every snapshot taken in this process, so a snapshot's number says which records it holds whichever store took it.
     private static long snapshots;
 
     // Deterministic work counters for first-screen regression tests, independent of machine timing.
-    internal long FilesRead { get; private set; }
+    internal long FilesRead
+    {
+        get { lock (connectionSync) return filesRead; }
+    }
 
     /// <summary>Opens (creating when needed) the live store database.</summary>
     public LiveStore(string databasePath) : this(databasePath, false) { }
@@ -65,13 +70,16 @@ public sealed class LiveStore : IDisposable
     public string Path { get; }
 
     /// <summary>A metadata value, or null.</summary>
-    public string? Meta(string key) => Guard(() =>
+    public string? Meta(string key) => Guard(() => ReadMeta(key, null));
+
+    private string? ReadMeta(string key, SqliteTransaction? transaction)
     {
         using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT value FROM meta WHERE key = $key;";
         command.Parameters.AddWithValue("$key", key);
         return command.ExecuteScalar() as string;
-    });
+    }
 
     /// <summary>Every metadata key that starts with the prefix, in key order.</summary>
     internal IReadOnlyList<string> MetaKeys(string prefix) => Guard(() =>
@@ -86,14 +94,26 @@ public sealed class LiveStore : IDisposable
     });
 
     /// <summary>Sets a metadata value.</summary>
-    public void SetMeta(string key, string value) => Guard(() =>
+    public void SetMeta(string key, string value) => Guard(() => WriteMeta(key, value, null));
+
+    /// <summary>Updates one metadata value without losing a concurrent process's update.</summary>
+    internal void UpdateMeta(string key, Func<string?, string> update) => Guard(() =>
+    {
+        using SqliteTransaction transaction = connection.BeginTransaction();
+        int affected = WriteMeta(key, update(ReadMeta(key, transaction)), transaction);
+        transaction.Commit();
+        return affected;
+    });
+
+    private int WriteMeta(string key, string value, SqliteTransaction? transaction)
     {
         using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "INSERT INTO meta (key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
         command.Parameters.AddWithValue("$key", key);
         command.Parameters.AddWithValue("$value", value);
         return command.ExecuteNonQuery();
-    });
+    }
 
     /// <summary>Every record file held, in path order.</summary>
     public IReadOnlyList<RecordFile> Files() => Guard(() =>
@@ -105,7 +125,7 @@ public sealed class LiveStore : IDisposable
         while (reader.Read())
         {
             files.Add(new RecordFile(reader.GetString(0), (byte[])reader[1]));
-            FilesRead++;
+            filesRead++;
         }
 
         return (IReadOnlyList<RecordFile>)files;
@@ -159,24 +179,22 @@ public sealed class LiveStore : IDisposable
             command.Parameters.AddWithValue("$size", bytes.LongLength);
             command.Parameters.AddWithValue("$mtime", mtime);
             command.Parameters.AddWithValue("$bytes", bytes);
-            return command.ExecuteNonQuery();
+            int written = command.ExecuteNonQuery();
+            snapshot = null;
+            return written;
         });
-        snapshot = null;
     }
 
     /// <summary>Removes a record file; true when it was held.</summary>
-    public bool Remove(string path)
+    public bool Remove(string path) => Guard(() =>
     {
-        bool removed = Guard(() =>
-        {
-            using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "DELETE FROM files WHERE path = $path;";
-            command.Parameters.AddWithValue("$path", path);
-            return command.ExecuteNonQuery() > 0;
-        });
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM files WHERE path = $path;";
+        command.Parameters.AddWithValue("$path", path);
+        bool removed = command.ExecuteNonQuery() > 0;
         if (removed) { snapshot = null; }
         return removed;
-    }
+    });
 
     /// <summary>
     /// Brings the store in line with the records directory of a repository: new and changed files are read, deleted files
@@ -191,17 +209,6 @@ public sealed class LiveStore : IDisposable
 
     private int Sync(string root)
     {
-        string recordsRoot = System.IO.Path.Combine(root, EstateLayout.RecordsDirectory);
-        var onDisk = new Dictionary<string, (long Size, long Mtime, string Full)>(StringComparer.Ordinal);
-        if (Directory.Exists(recordsRoot))
-        {
-            foreach (string file in Directory.EnumerateFiles(recordsRoot, "*", SearchOption.AllDirectories))
-            {
-                var info = new FileInfo(file);
-                onDisk[EstateLayout.Relative(root, file)] = (info.Length, info.LastWriteTimeUtc.Ticks, file);
-            }
-        }
-
         var held = new Dictionary<string, (long Size, long Mtime)>(StringComparer.Ordinal);
         using (SqliteCommand select = connection.CreateCommand())
         {
@@ -215,18 +222,20 @@ public sealed class LiveStore : IDisposable
 
         int read = 0;
         using SqliteTransaction transaction = connection.BeginTransaction();
-        foreach ((string path, (long size, long mtime, string full)) in onDisk)
+        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, file) =>
         {
-            if (held.TryGetValue(path, out (long Size, long Mtime) entry) && entry.Size == size && entry.Mtime == mtime)
+            long size = file.Length;
+            long mtime = File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks;
+            if (held.Remove(path, out (long Size, long Mtime) entry) && entry.Size == size && entry.Mtime == mtime)
             {
-                continue;
+                return;
             }
 
-            Put(path, File.ReadAllBytes(full), mtime);
+            Put(path, EstateFiles.ReadAllBytes(file), mtime);
             read++;
-        }
+        });
 
-        foreach (string path in held.Keys.Where(p => !onDisk.ContainsKey(p)))
+        foreach (string path in held.Keys)
         {
             Remove(path);
         }
@@ -238,15 +247,22 @@ public sealed class LiveStore : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        connection.Dispose();
-        readSnapshot?.Dispose();
+        lock (connectionSync)
+        {
+            connection.Dispose();
+            readSnapshot?.Dispose();
+        }
     }
 
     // A SQLite failure, such as a malformed database, leaves the store as a bounded diagnostic, never an unhandled exception.
     private T Guard<T>(Func<T> operation)
     {
-        try { return operation(); }
-        catch (SqliteException exception) { throw LiveStoreException.From(Path, profile, exception); }
+        // Keep a whole operation on this connection together, including a sync's transaction and snapshot invalidation.
+        lock (connectionSync)
+        {
+            try { return operation(); }
+            catch (SqliteException exception) { throw LiveStoreException.From(Path, profile, exception); }
+        }
     }
 
     private void Execute(string sql)

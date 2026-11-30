@@ -78,6 +78,9 @@ public sealed partial class EstateService
                     objections.Add(new("error", "layout.size", "release-intent", $"The signed intent would be {signedBytes:N0} bytes, exceeding the {EstateLayout.MaxFileBytes:N0}-byte record limit."));
             }
             EstateModel proposed = session.LoadFiles(session.ReadFiles().Append(new RecordFile(proposal.RelativePath, proposal.Bytes)).ToArray());
+            // The dry run judges the whole proposal, then applies the same visibility to findings and companion generation as its input view.
+            if (mcpRequest.Value is { Closed: false } mcp && ReferenceEquals(mcp.ReadView, model))
+                proposed = McpReadView(proposed);
             // Only this unsigned in-memory proposal's missing signature is accounted for by the availability check above.
             // Signature findings on every existing record remain objections. No unsigned proposal can reach WriteLocked.
             objections.AddRange(Invalid(proposed, [proposal]).Where(f => !(f.Code == "signature.required" && f.Location == proposal.RelativePath))

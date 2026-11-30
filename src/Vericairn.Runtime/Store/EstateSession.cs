@@ -11,6 +11,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Objects;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Store;
 
@@ -22,6 +23,8 @@ namespace Vericairn.Runtime.Store;
 /// </summary>
 public sealed class EstateSession : IDisposable
 {
+    // Serializes loads and their shared file and parse caches. Writers can still drop a judgment while a load is judging.
+    private readonly object loadSync = new();
     private readonly RecordParseCache parseCache = new();
     private bool readOnly;
     private LiveStore.FileSnapshot? loadedFiles;
@@ -38,14 +41,20 @@ public sealed class EstateSession : IDisposable
     private long generation;
     private readonly object keptSync = new();
 
-    internal long ParsedFiles => parseCache.ParsedFiles;
+    internal long ParsedFiles
+    {
+        get { lock (loadSync) return parseCache.ParsedFiles; }
+    }
     internal bool IsReadOnly => readOnly;
 
     /// <summary>The Vericairn home this session keeps its machine-local state under.</summary>
     internal string Home => home;
 
     // The response envelope must come from the very bytes whose model was just judged, not a second full store read/sync.
-    internal RecordFile? LoadedFile(string path) => loadedFiles?.ByPath.GetValueOrDefault(path);
+    internal RecordFile? LoadedFile(string path)
+    {
+        lock (loadSync) return loadedFiles?.ByPath.GetValueOrDefault(path);
+    }
 
     private EstateSession(string root, EstateManifest manifest, LiveStore live, IObjectStore objects, JudgmentContext? judgments)
     {
@@ -72,11 +81,14 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal bool KeepsJudgment
     {
-        get => keepsJudgment;
+        get { lock (keptSync) return keepsJudgment; }
         set
         {
-            keepsJudgment = value;
-            if (!value) Drop();
+            lock (keptSync)
+            {
+                keepsJudgment = value;
+                if (!value) Drop();
+            }
         }
     }
 
@@ -93,11 +105,6 @@ public sealed class EstateSession : IDisposable
             generation++;
             kept = null;
         }
-    }
-
-    private long Generation()
-    {
-        lock (keptSync) return generation;
     }
 
     /// <summary>Repository root (repository-synced) or estate directory holding the manifest (local-only).</summary>
@@ -254,7 +261,11 @@ public sealed class EstateSession : IDisposable
         string databasePath = EstateLocations.LiveStorePath(root, manifest.Estate, manifest.Profile, home);
         // The home and every directory down to the live store's are owner-only whichever process opens the estate first, a daemon or a
         // command without one. A read-only opening creates and changes nothing here.
-        if (!readOnly) OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(databasePath)!, home);
+        if (!readOnly)
+        {
+            MachineDeviceInventory.RegisterHome(home);
+            OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(databasePath)!, home);
+        }
         // The writer lock is taken before the store opens, so no session opens a cache while it is being rebuilt.
         FileStream? writerLock = readOnly ? null : LiveStoreRecovery.ShareWriterLock(databasePath);
         LiveStore? live = null;
@@ -283,7 +294,11 @@ public sealed class EstateSession : IDisposable
     // Submission checks read the canonical source without refreshing or touching the live cache.
     internal IReadOnlyList<RecordFile> ReadFiles() => Profile == "repository-synced" ? EstateLoader.EnumerateRecordFiles(Root) : Live.Files();
 
-    internal EstateModel Read() => EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments);
+    internal EstateModel Read()
+    {
+        using IDisposable pin = EstateFiles.Pin(Root);
+        return EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments);
+    }
 
     /// <summary>
     /// The estate's objects by content hash, for reading history checkpoint inventories: null when an object is absent, unreadable or not
@@ -317,21 +332,25 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal (EstateModel Model, IReadOnlyDictionary<string, RecordFile> Files) LoadIdentities()
     {
-        if (readOnly)
+        lock (loadSync)
         {
-            IReadOnlyList<RecordFile> files = ReadFiles();
-            return (EstateLoader.LoadIdentities(Root, files, null, Judgments), files.ToDictionary(f => f.Path, StringComparer.Ordinal));
-        }
+            using IDisposable pin = EstateFiles.Pin(Root);
+            if (readOnly)
+            {
+                IReadOnlyList<RecordFile> files = ReadFiles();
+                return (EstateLoader.LoadIdentities(Root, files, null, Judgments), files.ToDictionary(f => f.Path, StringComparer.Ordinal));
+            }
 
-        if (Profile == "repository-synced") Live.SyncFromDirectory(Root);
-        LiveStore.FileSnapshot snapshot = Live.Snapshot();
-        if (!ReferenceEquals(snapshot, loadedFiles))
-        {
-            parseCache.Retain(snapshot.ByPath);
-            loadedFiles = snapshot;
-        }
+            if (Profile == "repository-synced") Live.SyncFromDirectory(Root);
+            LiveStore.FileSnapshot snapshot = Live.Snapshot();
+            if (!ReferenceEquals(snapshot, loadedFiles))
+            {
+                parseCache.Retain(snapshot.ByPath);
+                loadedFiles = snapshot;
+            }
 
-        return (EstateLoader.LoadIdentities(Root, snapshot.Files, parseCache, Judgments), snapshot.ByPath);
+            return (EstateLoader.LoadIdentities(Root, snapshot.Files, parseCache, Judgments), snapshot.ByPath);
+        }
     }
 
     /// <summary>
@@ -340,14 +359,18 @@ public sealed class EstateSession : IDisposable
     /// connection's commit replace, so the caller holds the lock this session is used under; under the repository-synced profile it is
     /// <see cref="TreeStamp"/>. Neither refreshes the live cache or its metadata.
     /// </summary>
-    internal CanonicalStamp Stamp() => Profile == "repository-synced" ? TreeStamp() : new(Live.Snapshot().Generation, string.Empty, FileStamp(ManifestPath));
+    internal CanonicalStamp Stamp() => Profile == "repository-synced" ? TreeStamp() : new(Live.Snapshot().Generation, string.Empty, FileStamp(Root, EstateLayout.ManifestPath));
 
     /// <summary>
     /// The repository-synced profile's stamp, taken from the working tree alone, so without the live store or its lock: every record
     /// file's path, size and modification time, as the live store's sync compares them, and the manifest's. A tree changing while it is
     /// stamped gives a stamp equal to no other.
     /// </summary>
-    internal CanonicalStamp TreeStamp() => new(0, FilesStamp(Path.Combine(Root, EstateLayout.RecordsDirectory)), FileStamp(ManifestPath));
+    internal CanonicalStamp TreeStamp()
+    {
+        using IDisposable pin = EstateFiles.Pin(Root);
+        return new(0, FilesStamp(Root), FileStamp(Root, EstateLayout.ManifestPath));
+    }
 
     /// <summary>The canonical record files as they are now, read as <see cref="Read"/> reads them; the caller holds this session's lock.</summary>
     internal IReadOnlyList<RecordFile> CanonicalFiles() => Profile == "repository-synced" ? EstateLoader.EnumerateRecordFiles(Root) : Live.Snapshot().Files;
@@ -355,24 +378,20 @@ public sealed class EstateSession : IDisposable
     /// <summary>What <see cref="Stamp"/> gives: the live store's snapshot generation, or a digest of the record files, and the manifest's size and time.</summary>
     internal readonly record struct CanonicalStamp(long Snapshot, string Files, string Manifest);
 
-    private string ManifestPath => Path.Combine(Root, EstateLayout.ManifestPath);
-
-    private static string FileStamp(string path)
+    private static string FileStamp(string root, string path)
     {
-        var file = new FileInfo(path);
-        return file.Exists ? file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + file.LastWriteTimeUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) : "absent";
+        using FileStream? file = EstateFiles.TryOpen(root, path);
+        return file is null ? "absent" : file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":"
+            + File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static string FilesStamp(string directory)
+    private static string FilesStamp(string root)
     {
         try
         {
-            if (!Directory.Exists(directory)) return "absent";
             var files = new List<(string Path, long Length, long Written)>();
-            foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories))
-            {
-                files.Add((file.FullName, file.Length, file.LastWriteTimeUtc.Ticks));
-            }
+            EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, file) =>
+                files.Add((path, file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks)));
 
             files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -388,7 +407,7 @@ public sealed class EstateSession : IDisposable
 
             return Convert.ToHexStringLower(digest.GetHashAndReset());
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             // A file removed or replaced while the tree was walked: the records are changing, so this stamp matches nothing.
             return "changing:" + Guid.NewGuid().ToString("N");
@@ -415,14 +434,26 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal (EstateModel Model, IReadOnlyList<RecordFile> Files) LoadWithFiles()
     {
+        lock (loadSync) return LoadWithFilesLocked();
+    }
+
+    private (EstateModel Model, IReadOnlyList<RecordFile> Files) LoadWithFilesLocked()
+    {
+        using IDisposable pin = EstateFiles.Pin(Root);
         Loads++;
         if (readOnly) return ReadOnlyJudgment();
 
         // Read before the lock is asked of: a writer that takes the lock after this raises the generation once it holds it, so either
         // this load finds the lock held or its keeping finds the generation changed.
-        long started = Generation();
+        long started;
+        bool keeping;
+        lock (keptSync)
+        {
+            started = generation;
+            keeping = keepsJudgment;
+        }
         // The lock is asked of this session itself, so a load under it is fresh from any caller (design/performance.md § 3.2).
-        bool keeping = keepsJudgment && writeLock?.Entered != true;
+        keeping = keeping && writeLock?.Entered != true;
         CanonicalStamp stamp = default;
         if (keeping)
         {
@@ -482,19 +513,23 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal (EstateModel Model, IReadOnlyList<RecordFile> Files) JudgeAfresh()
     {
-        if (readOnly) return ReadOnlyJudgment();
-        using IDisposable stage = ClientOperationActivity.Stage(ReadingStage);
-        if (Profile == "repository-synced") Live.SyncFromDirectory(Root);
-        LiveStore.FileSnapshot files = Live.Snapshot();
-        if (!ReferenceEquals(files, loadedFiles))
+        lock (loadSync)
         {
-            parseCache.Retain(files.ByPath);
-            loadedFiles = files;
-            Drop();
-        }
+            using IDisposable pin = EstateFiles.Pin(Root);
+            if (readOnly) return ReadOnlyJudgment();
+            using IDisposable stage = ClientOperationActivity.Stage(ReadingStage);
+            if (Profile == "repository-synced") Live.SyncFromDirectory(Root);
+            LiveStore.FileSnapshot files = Live.Snapshot();
+            if (!ReferenceEquals(files, loadedFiles))
+            {
+                parseCache.Retain(files.ByPath);
+                loadedFiles = files;
+                Drop();
+            }
 
-        ClientOperationActivity.Report(JudgingStage(files.Files.Count));
-        return (EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments), files.Files);
+            ClientOperationActivity.Report(JudgingStage(files.Files.Count));
+            return (EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments), files.Files);
+        }
     }
 
     // From 0.9.5 (FIX-171) a read-only load keeps the files it judged, as a writable one does, so a read of a record's bytes
@@ -573,7 +608,7 @@ public sealed class EstateSession : IDisposable
             Live.Put(record.RelativePath, record.Bytes);
         }
 
-        Written?.Invoke(record.Envelope.Id);
+        Written?.Invoke(record.Envelope);
         return record.RelativePath;
     }
 
@@ -583,8 +618,8 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal long Writes { get; private set; }
 
-    /// <summary>Told the id of each record this session stores, once it is stored: what the event journal calls written here (0.9.2).</summary>
-    internal Action<string>? Written { get; set; }
+    /// <summary>Told each exact record this session stores, once it is stored: what the event journal calls written here (0.9.2).</summary>
+    internal Action<RecordEnvelope>? Written { get; set; }
 
     /// <summary>Removes a record that was just written and turned out to make the estate invalid.</summary>
     public void Discard(AuthoredRecord record)
@@ -611,7 +646,7 @@ public sealed class EstateSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(record);
         return Profile == "repository-synced"
-            ? File.Exists(Path.Combine(Root, record.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
+            ? EstateFiles.Exists(Root, record.RelativePath)
             : Live.Has(record.RelativePath);
     }
 

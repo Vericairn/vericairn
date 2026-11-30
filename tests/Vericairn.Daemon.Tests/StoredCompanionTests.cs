@@ -28,6 +28,9 @@ public sealed class StoredCompanionTests
 
     public StoredCompanionTests() => DaemonTestHome.Ensure();
 
+    private static Task<CompanionWriteFixture> StartFixture(bool daemon) => CompanionWriteFixture.StartAsync(daemon,
+        root => DaemonTestHome.StartAsync(root, loopback: false, cancellationToken: TestContext.Current.CancellationToken));
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -35,7 +38,7 @@ public sealed class StoredCompanionTests
     [InlineData(true, true)]
     public async Task EmbeddedAndDaemonSdkKeepTheStoredRecordAndItsReconciliation(bool daemon, bool asynchronous)
     {
-        await using var fixture = await CompanionWriteFixture.StartAsync(daemon);
+        await using var fixture = await StartFixture(daemon);
         RecordWritten assignment = fixture.Assign();
         fixture.DeclareCompanions("attempt");
         fixture.InterruptPublication();
@@ -53,7 +56,7 @@ public sealed class StoredCompanionTests
     [InlineData(true)]
     public async Task HttpConfirmsStorageAndKeepsTheExistingStatusesForGenuineRefusals(bool daemon)
     {
-        await using var fixture = await CompanionWriteFixture.StartAsync(daemon);
+        await using var fixture = await StartFixture(daemon);
         RecordWritten assignment = fixture.Assign();
         fixture.DeclareCompanions("attempt");
         using HttpClient http = daemon ? LocalHttp(fixture.Endpoint)
@@ -102,7 +105,7 @@ public sealed class StoredCompanionTests
     [InlineData(true)]
     public async Task EmbeddedAndDaemonMcpKeepTheReceiptAndRecoveryInTheirExistingShape(bool daemon)
     {
-        await using var fixture = await CompanionWriteFixture.StartAsync(daemon);
+        await using var fixture = await StartFixture(daemon);
         RecordWritten assignment = fixture.Assign();
         fixture.DeclareCompanions("attempt");
         var registry = new ToolRegistry(fixture.Api, fixture.Author);

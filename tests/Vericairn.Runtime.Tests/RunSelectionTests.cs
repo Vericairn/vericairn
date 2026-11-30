@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -48,4 +49,35 @@ public class RunSelectionTests
         Assert.Throws<ProviderRefusedException>(() => RunSelection.Resolve(Configuration, Capabilities with { Scopes = ["launcher"] }, [], RunEstate.Json("""{"model":"model-b"}"""), RunEstate.Json("{}")));
     }
 
+    [Theory]
+    [InlineData("standard", "edit", "edit")]
+    [InlineData("read-only", "retrieval", "read-only")]
+    [InlineData("edit", "retrieval", "read-only")]
+    [InlineData("retrieval", "edit", "read-only")]
+    public void ToolRestrictionsIntersectAndBriefReachCannotBeWidened(string first, string second, string expected)
+    {
+        RunPolicySource[] sources =
+        [
+            new("roster", "builder", RunEstate.Json($$$"""{"restrictions":{"toolSet":"{{{first}}}","recordReach":"brief"}}""")),
+            new("assignment", "assignment", RunEstate.Json($$$"""{"restrictions":{"toolSet":"{{{second}}}","recordReach":"estate"}}""")),
+        ];
+        JsonObject selected = RunSelection.Resolve(Configuration, Capabilities, sources, null, RunEstate.Json("{}"));
+        Assert.Equal(expected, selected["toolSet"]!.GetValue<string>());
+        Assert.Equal("brief", selected["recordReach"]!.GetValue<string>());
+    }
+    [Theory]
+    [InlineData("read-only", false, false)]
+    [InlineData("edit", true, false)]
+    [InlineData("retrieval", false, true)]
+    public void NativeClaudeInventoryRemovesTheShellFromRestrictedToolSets(string toolSet, bool edits, bool retrieves)
+    {
+        var empty = new Dictionary<string, string>();
+        var context = new LaunchContext("workspace", "condition", "brief", "config", [], empty, empty, empty,
+            Execution: RunEstate.Json($$"""{"toolSet":"{{toolSet}}"}"""));
+        string[] tools = ClaudeCodeInventory.ToolsFor(context).Split(',');
+        Assert.Contains("Read", tools);
+        Assert.DoesNotContain("Bash", tools);
+        Assert.Equal(edits, tools.Contains("Write", StringComparer.Ordinal) && tools.Contains("Edit", StringComparer.Ordinal));
+        Assert.Equal(retrieves, tools.Contains("WebFetch", StringComparer.Ordinal) && tools.Contains("WebSearch", StringComparer.Ordinal));
+    }
 }

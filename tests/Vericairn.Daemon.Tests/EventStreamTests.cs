@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -24,6 +25,23 @@ public sealed class EventStreamTests
     private const string Resource = """{"kind":"repository","name":"Widget","role":"source","location":{"github":"Example/widget"},"visibility":"private"}""";
 
     public EventStreamTests() => DaemonTestHome.Ensure();
+
+    [Fact]
+    public async Task KeepAlivesDoNotExtendTheNextEventDeadline()
+    {
+        await using var follower = new EventFollower(KeepAlives);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            follower.NextEventAsync(timeout: TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        static async IAsyncEnumerable<EventStreamItem> KeepAlives([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                yield return new EventStreamItem("keep-alive", null, false);
+                await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
+            }
+        }
+    }
 
     [Fact]
     public async Task ARecordWrittenThroughTheRuntimeReachesAStreamWithinSeconds()
@@ -290,6 +308,37 @@ public sealed class EventStreamTests
     }
 
     [Fact]
+    public async Task RemoteDeliveryUsesTheSignedLocalNetworkRecipientAndSelectedCategories()
+    {
+        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
+        RuntimeConnection paired = harness.Pair(harness.Estate.OperatorId);
+        using VericairnClient phone = VericairnClient.LocalNetwork(paired, harness.Signer(paired));
+
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using (IAsyncEnumerator<EventStreamItem> wrongPrincipal = phone.WatchRemoteNotificationsAsync(
+            null, harness.Estate.BuilderId, ["failed-check"], cancellationToken).GetAsyncEnumerator(cancellationToken))
+        {
+            ClientRefusedException refusal = await Assert.ThrowsAsync<ClientRefusedException>(() => wrongPrincipal.MoveNextAsync().AsTask());
+            Assert.Equal(HttpStatusCode.Unauthorized, refusal.StatusCode);
+        }
+
+        string? cursor = phone.AttentionGet(paired.Principal).EventsCursor;
+        Assert.NotNull(cursor);
+        await using var follower = new EventFollower(token => phone.WatchRemoteNotificationsAsync(cursor, paired.Principal, ["failed-check"], token));
+        EventStreamItem opening = await follower.NextAsync();
+        Assert.Null(opening.Event);
+        Assert.Equal("local-network", opening.NotificationPath);
+        string failedCheck = AttentionApiTests.SeedFailure(harness.Estate);
+        EventEnvelope delivered = await follower.NextEventAsync();
+        Assert.Equal((paired.Principal, "failed-check", failedCheck), (delivered.To, delivered.Category, delivered.Subject.Id));
+        Assert.Equal(delivered.Key, phone.EventGet(delivered.Key, paired.Principal)?.Key);
+
+        WriteOutcome revoked = harness.Socket.DeviceRevoke(new RevokeRequest(paired.Device, harness.Estate.OperatorId, "The phone was lost."));
+        Assert.True(revoked.Ok, revoked.Problem?.Message);
+        Assert.Equal(HttpStatusCode.Unauthorized, Assert.Throws<HttpRequestException>(() => phone.EventGet(delivered.Key, paired.Principal)).StatusCode);
+    }
+
+    [Fact]
     public async Task StreamsAuthenticateAsTheirProfileAndCloseWhenTheDeviceIsRevoked()
     {
         await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
@@ -501,7 +550,7 @@ public sealed class EventStreamTests
         Assert.Contains("text/event-stream", get.GetProperty("responses").GetProperty("200").GetProperty("content").GetRawText(), StringComparison.Ordinal);
         Assert.Contains("never authority", get.GetProperty("responses").GetProperty("200").GetProperty("description").GetString(), StringComparison.Ordinal);
         string[] parameters = [.. get.GetProperty("parameters").EnumerateArray().Select(p => p.GetProperty("name").GetString()!)];
-        Assert.Equal(["after", "Last-Event-ID", "principal", "wait", "kind", "type", "subject", "to", "category"], parameters);
+        Assert.Equal(["after", "Last-Event-ID", "principal", "wait", "delivery", "kind", "type", "subject", "to", "category"], parameters);
         JsonElement schemas = api.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(EventVocabulary.Format, schemas.GetProperty("EventEnvelope").GetProperty("properties").GetProperty("format").GetProperty("enum")[0].GetString());
         Assert.True(schemas.GetProperty("AttentionResponse").GetProperty("properties").TryGetProperty("eventsCursor", out _));
@@ -589,11 +638,13 @@ internal sealed class EventFollower : IAsyncDisposable
         return await items.Reader.ReadAsync(guard.Token);
     }
 
-    public async Task<EventEnvelope> NextEventAsync(Func<EventEnvelope, bool>? match = null)
+    public async Task<EventEnvelope> NextEventAsync(Func<EventEnvelope, bool>? match = null, TimeSpan? timeout = null)
     {
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        guard.CancelAfter(timeout ?? TestTiming.HangTimeout);
         while (true)
         {
-            EventStreamItem item = await NextAsync();
+            EventStreamItem item = await items.Reader.ReadAsync(guard.Token);
             if (item.Event is EventEnvelope envelope && (match is null || match(envelope)))
             {
                 return envelope;

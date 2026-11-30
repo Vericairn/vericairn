@@ -136,6 +136,121 @@ public sealed class EventJournalTests : IDisposable
     }
 
     [Fact]
+    public async Task RemoteHistoryReadsAtMost1024EntriesBeforeAllowingTheNextJournalWrite()
+    {
+        using var estate = new TestEstate();
+        using EstateService service = EstateService.Open(estate.Root);
+        service.EnableEvents(Path.Combine(directory, "service"));
+        using EventJournal journal = EventJournal.Open(Path_, capacity: 2_050);
+        Assert.Null(EventMatcher.Create(new EventFilter(Categories: ["incident"]), out EventMatcher? matcher));
+        var notice = new PendingEvent("key", "attention", "raised", new("notice", "subject"), [], estate.OperatorId, "incident", true, []);
+        journal.Commit("2026-11-07T12:00:00Z", Enumerable.Repeat(notice, 2_050).ToArray(), [], [], [], []);
+        var subscription = new EventSubscription(service, journal, estate.OperatorId, null, null, null, matcher!, 0, false);
+
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        var processingPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        int inspected = 0;
+        service.EventReadRule = (_, _) =>
+        {
+            if (++inspected == 1)
+            {
+                processingPage.SetResult();
+                Assert.True(resume.Wait(TestTiming.HangTimeout, cancellation));
+            }
+            return true;
+        };
+
+        Task<EventBatch> read = Task.Run(subscription.ReadForRemoteDelivery, cancellation);
+        try
+        {
+            await processingPage.Task.WaitAsync(TestTiming.HangTimeout, cancellation);
+            // Prune beyond the first possible page while the reader is processing it. It must reach the next read,
+            // see that part of its interval is gone, and reset without exposing any of the partially read events.
+            journal.Commit("2026-11-07T12:00:01Z", Enumerable.Repeat(notice, 1_025).ToArray(), [], [], [], []);
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        EventBatch batch = await read.WaitAsync(TestTiming.HangTimeout, cancellation);
+        Assert.InRange(inspected, 1, 1_024);
+        Assert.True(batch.Reset);
+        Assert.Empty(batch.Events);
+        Assert.True(journal.TryOpen(subscription.Cursor, estate.OperatorId, out long position));
+        Assert.Equal(journal.Head, position);
+    }
+
+    [Theory]
+    [InlineData(256, 0)]
+    [InlineData(257, 257)]
+    public void ConnectedRemoteCatchUpStartsOnlyBeyondAReadablePage(int readable, int historical)
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        service.EnableEvents(Path.Combine(directory, "service"));
+        using EventJournal journal = EventJournal.Open(Path_);
+        Assert.Null(EventMatcher.Create(new EventFilter(Categories: ["incident"]), out EventMatcher? matcher));
+        var subscription = new EventSubscription(service, journal, estate.OperatorId, null, null, null, matcher!, journal.Head, false);
+
+        var notice = new PendingEvent("key", "attention", "raised", new("notice", "subject"), [], estate.OperatorId, "incident", true, []);
+        PendingEvent[] entries = [
+            // The first 256 readable events end one journal page. The extra readable event spans a second one.
+            .. Enumerable.Repeat(notice with { To = estate.BuilderId }, 384),
+            .. Enumerable.Repeat(notice with { Category = "information" }, 384),
+            .. Enumerable.Repeat(notice, readable),
+        ];
+        journal.Commit("2026-11-07T12:00:00Z", entries, [], [], [], []);
+
+        EventBatch batch = subscription.ReadForRemoteDelivery();
+        Assert.Null(batch.Refusal);
+        Assert.Equal(readable, batch.Events.Count(e => e.Category == "incident"));
+        Assert.Equal(historical, batch.Events.Take(batch.RemoteCatchUpCount).Count(e => e.Category == "incident"));
+        Assert.All(batch.Events, e => Assert.Equal(estate.OperatorId, e.To));
+
+        journal.Commit("2026-11-07T12:00:01Z", [notice], [], [], [], []);
+        EventBatch live = subscription.ReadForRemoteDelivery();
+        Assert.Single(live.Events);
+        Assert.Equal(0, live.RemoteCatchUpCount);
+    }
+
+    [Fact]
+    public void RemoteDecisionFilterTurnsAnAskClosingIntoAClearingOfTheWaitingNotice()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        service.EnableEvents(directory);
+        var (subscription, problem) = service.OpenEvents(null,
+            new EventFilter(Kinds: ["ask"], Categories: ["decision-needed"]), estate.OperatorId);
+        Assert.Null(problem);
+        Assert.NotNull(subscription);
+        using var listening = subscription.Listen();
+        string body = JsonSerializer.Serialize(new
+        {
+            to = estate.OperatorId, question = "Continue?", recommendation = "Review first.",
+            consequence = "The work waits.", state = "open",
+        });
+        var ask = estate.Add("ask", estate.BuilderId, body);
+        service.DeriveEvents();
+        EventEnvelope waiting = Assert.Single(subscription.ReadForRemoteDelivery().Events);
+        Assert.Equal(("raised", "decision-needed", ask.Id), (waiting.Change, waiting.Category, waiting.Subject.Id));
+
+        string beforeClosing = subscription.Cursor;
+        var withdrawn = System.Text.Json.Nodes.JsonNode.Parse(body)!.AsObject();
+        withdrawn["state"] = "withdrawn";
+        var closing = estate.Add("ask", estate.BuilderId, withdrawn.ToJsonString(), supersedes: ask.Id);
+        service.DeriveEvents();
+
+        EventEnvelope raw = Assert.Single(service.Events(after: beforeClosing, filter: new EventFilter(Kinds: ["ask"]),
+            principal: estate.OperatorId).Events);
+        Assert.Equal(("changed", null, closing.Id), (raw.Change, raw.Category, raw.Subject.Id));
+        EventEnvelope clearing = Assert.Single(subscription.ReadForRemoteDelivery().Events);
+        Assert.Equal(("cleared", "decision-needed", ask.Id), (clearing.Change, clearing.Category, clearing.Subject.Id));
+        Assert.Equal(RemoteNoticeIdentity.Of(waiting), RemoteNoticeIdentity.Of(clearing));
+    }
+
+    [Fact]
     public void TheFirstPassObservesSilentlyAndARegistrationRaisesItsPrincipalsItemsOnce()
     {
         using var estate = new TestEstate(3);

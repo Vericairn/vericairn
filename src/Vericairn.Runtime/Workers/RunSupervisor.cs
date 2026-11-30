@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 
@@ -45,6 +46,7 @@ public sealed class RunSupervisor
     public const string AcknowledgmentLine = """{"vericairn":"stop-acknowledged"}""";
 
     private const long OutputLimit = 16L * 1024 * 1024;
+    private readonly string? confinementQualification;
     private readonly object gate = new();
     private readonly ContainedProcess process;
     private readonly IAgentLauncher launcher;
@@ -79,14 +81,16 @@ public sealed class RunSupervisor
     private readonly Func<RunSignal, string?>? signalAttention;
     private long? failedStateWriteHeartbeat;
     private readonly HashSet<string> retrievalTools;
-    private readonly HashSet<string> invokedSources = new(StringComparer.Ordinal);
-    private readonly HashSet<string> pendingSources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> sourceResults = new(StringComparer.Ordinal);
+    private long sourceInvocations;
 
     private RunSupervisor(ContainedProcess process, IAgentLauncher launcher, RunDirectory directory, WorkerOptions options, RunObservedState state, DateTimeOffset launchedAt, long wallMinutes, long? tokenCap, RunLimits? limits, TimeSpan stallLimit, Func<RunLiveness, string?>? attention, string workspace, IReadOnlyList<string> permitted, RunWatchSettings watchSettings, decimal? historyRate, Func<RunSignal, string?>? signalAttention, JsonElement? execution, IReadOnlyDictionary<string, string> environment)
     {
         this.process = process;
         this.launcher = launcher;
         this.directory = directory;
+        confinementQualification = execution is JsonElement selection
+            ? RunExposure.Text(RunExposure.Child(selection, "confinement"), "record") : null;
         this.options = options;
         this.state = state;
         this.wallMinutes = wallMinutes;
@@ -96,7 +100,7 @@ public sealed class RunSupervisor
         this.workspace = workspace;
         this.permitted = permitted;
         this.environment = environment;
-        watch = new RunWatch(watchSettings, tokenCap, historyRate, execution);
+        watch = new RunWatch(watchSettings, tokenCap, historyRate, execution, ContainsProvision);
         retrievalTools = RunSources.Tools(execution);
         this.signalAttention = signalAttention;
         state.Liveness = new RunLiveness((int)stallLimit.TotalSeconds, RecordParser.FormatTimestamp(launchedAt));
@@ -184,9 +188,11 @@ public sealed class RunSupervisor
         {
             Run = run,
             Supervisor = Environment.ProcessId,
+            SupervisorStartedUtcTicks = RunProcesses.StartedUtcTicks(Environment.ProcessId),
             HeartbeatSeconds = options.Heartbeat.TotalSeconds,
             MinuteTicks = options.Minute.Ticks,
             ProcessId = process.Id,
+            ProcessStartedUtcTicks = RunProcesses.StartedUtcTicks(process.Id),
             LaunchedAt = RecordParser.FormatTimestamp(launchedAt),
             Heartbeat = RecordParser.FormatTimestamp(launchedAt),
         };
@@ -198,7 +204,7 @@ public sealed class RunSupervisor
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
         {
             process.Detach();
-            throw new RunLaunchException(launchedAt, exception);
+            throw new RunLaunchException(launchedAt, exception, process.WhenClosed);
         }
     }
 
@@ -208,6 +214,7 @@ public sealed class RunSupervisor
     /// </summary>
     public RunOutcome? Supervise(CancellationToken abandon)
     {
+        using var outputGuard = ClaudeOutputSecrets.Protect(options.SetupToken);
         try
         {
             return Observe(abandon);
@@ -300,9 +307,13 @@ public sealed class RunSupervisor
                         Begin(new StopRequest(RecordParser.FormatTimestamp(now), "worker", "the reported currency reached its operational threshold below the reserved cap"));
                     }
                 }
-                else if (transmitted is not null && options.Clock.GetElapsedTime(transmittedTick) >= grace)
+                else
                 {
-                    Escalate(now);
+                    ApplyContainment(now);
+                    if (transmitted is not null && options.Clock.GetElapsedTime(transmittedTick) >= grace)
+                    {
+                        Escalate(now);
+                    }
                 }
 
                 Save();
@@ -346,12 +357,13 @@ public sealed class RunSupervisor
     }
 
     // Retain settlement-only audits as well as the exit, before any estate write can fail.
-    internal void RetainSettlement(RunOutcome outcome, RunScope scope, bool prepared = false)
+    internal void RetainSettlement(RunOutcome outcome, RunScope scope, WorkspaceCommits? commits = null, bool prepared = false)
     {
         lock (gate)
         {
             state.Outcome = outcome;
             state.Scope = scope;
+            state.Commits = commits;
             state.SettlementPrepared = prepared;
             state.Signals = [.. outcome.Signals ?? []];
             Save();
@@ -426,6 +438,24 @@ public sealed class RunSupervisor
         state.Stop = state.Stop with { TransmittedAt = RecordParser.FormatTimestamp(transmitted.Value), Transmission = transmission.ToString() };
     }
 
+    private void ApplyContainment(DateTimeOffset now)
+    {
+        if (grace == TimeSpan.Zero || state.Stop is not { Reason: string previous, EscalatedAt: null }) return;
+        StopRequest? containment;
+        try { containment = directory.ReadContainment(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // The original stop remains in force. A failed read cannot postpone its escalation.
+            return;
+        }
+        if (containment is not { GraceSeconds: 0 } || containment.SupersedesReason != previous) return;
+
+        grace = TimeSpan.Zero;
+        state.Stop = new RunStop(containment.RequestedAt, containment.RequestedBy, containment.Reason,
+            TransmittedAt: RecordParser.FormatTimestamp(now),
+            Transmission: "the worker applied the zero-grace containment request to the earlier stop");
+    }
+
     private StopRequest? ReadStopOrContain(DateTimeOffset now)
     {
         try
@@ -472,11 +502,20 @@ public sealed class RunSupervisor
 
     private void Pump(StreamReader reader, bool errors)
     {
+        using var outputGuard = ClaudeOutputSecrets.Protect(options.SetupToken);
+        var redactor = launcher.Launcher == "claude-code" ? new SecretShapes.OutputRedactor(containsProvision: ContainsProvision) : null;
         try
         {
             while (reader.ReadLine() is string line)
             {
-                Log(errors ? "[stderr] " + line : line);
+                if (redactor is null)
+                {
+                    LogLine(RedactHarnessText(line));
+                }
+                else
+                {
+                    foreach ((string safe, _) in redactor.Push(line)) LogLine(safe);
+                }
                 if (errors)
                 {
                     continue;
@@ -498,9 +537,12 @@ public sealed class RunSupervisor
                 HarnessSignal? signal = null;
                 try
                 {
+                    // Inspect the original structure and command semantics. Only sanitized text leaves observation.
                     signal = launcher.Read(line);
+                    bool? redacted = null;
                     foreach (HarnessAction action in launcher.ReadActions(line))
                     {
+                        bool redactFingerprint = redacted ??= RedactHarnessText(line) != line;
                         lock (gate)
                         {
                             if (CommandAudit.TryFingerprint(action) is string fingerprint)
@@ -524,15 +566,15 @@ public sealed class RunSupervisor
                             foreach (RunSignal observation in CommandAudit.Inspect(action, workspace, permitted, environment, options.BeforeCredentialCheck))
                             {
                                 if (retrieving && observation.Code == "network" && observation.Severity == "warning") continue;
-                                AddSignal(observation);
+                                AddSignal(redactFingerprint ? observation with { Fingerprint = null } : observation);
                             }
 
                             foreach (RunSignal observation in watch.Action(action))
                             {
-                                AddSignal(observation);
+                                AddSignal(redactFingerprint ? observation with { Fingerprint = null } : observation);
                             }
 
-                            if (retrieving && invokedSources.Add(action.Id))
+                            if (retrieving)
                             {
                                 DateTimeOffset now = options.Clock.GetUtcNow();
                                 if (RunSources.Address(action) is string address && !RetrievalAdmission.PublicAddress(address))
@@ -540,8 +582,11 @@ public sealed class RunSupervisor
                                     AddSignal(new RunSignal("network", "critical", RecordParser.FormatTimestamp(now), "A web tool was asked for an address that is not public (this machine, a private, link-local or local-only host, user information, or a scheme other than http or https); the address stays in the run's custody."));
                                 }
 
-                                pendingSources.Add(action.Id);
-                                if (!RunSources.Invoked(directory, action, now)) SourcesIncomplete();
+                                string source = (++sourceInvocations).ToString(CultureInfo.InvariantCulture);
+                                // The harness can reuse its id; log each invocation, but do not attribute an ambiguous result.
+                                bool unique = sourceResults.TryAdd(action.Id, source);
+                                if (!unique) sourceResults[action.Id] = null;
+                                if (!RunSources.Invoked(directory, action, source, now, RedactHarnessText) || !unique) SourcesIncomplete();
                             }
                         }
                     }
@@ -550,7 +595,12 @@ public sealed class RunSupervisor
                     {
                         lock (gate)
                         {
-                            if (pendingSources.Remove(result.Id) && !RunSources.Retrieved(directory, result, options.Clock.GetUtcNow())) SourcesIncomplete();
+                            if (sourceResults.GetValueOrDefault(result.Id) is string source)
+                            {
+                                sourceResults[result.Id] = null;
+                                var retained = result with { Id = source, Content = RedactHarnessText(result.Content) };
+                                if (!RunSources.Retrieved(directory, retained, options.Clock.GetUtcNow())) SourcesIncomplete();
+                            }
                         }
                     }
                     if (launcher.ReadExecution(line) is HarnessExecution reported)
@@ -650,13 +700,27 @@ public sealed class RunSupervisor
         {
             // Output closure proves no exit; the whole launch boundary must be observed exited.
         }
+        finally
+        {
+            if (redactor is not null)
+                foreach ((string safe, _) in redactor.Complete()) LogLine(safe);
+        }
+
+        void LogLine(string safe) => Log(errors ? "[stderr] " + safe : safe);
     }
+
+    private bool ContainsProvision(string text) => options.SetupToken?.ContainsFragment(text) == true
+        || ClaudeOutputSecrets.ContainsActiveFragment(text, except: options.SetupToken);
+
+    private string RedactHarnessText(string text) => launcher.Launcher == "claude-code"
+        ? SecretShapes.RedactOutput(text, containsProvision: ContainsProvision)
+        : ContainsProvision(text) ? "<secret>" : text;
 
     // A source the worker could not retain or log leaves the run's sources incomplete, which settlement records.
     private void SourcesIncomplete()
     {
         RunSources.MarkIncomplete(directory);
-        AddSignal(new RunSignal("audit-unverified", "warning", RecordParser.FormatTimestamp(options.Clock.GetUtcNow()), "The worker could not retain a retrieved source in the run's custody; the run's recorded sources are incomplete."));
+        AddSignal(new RunSignal("audit-unverified", "warning", RecordParser.FormatTimestamp(options.Clock.GetUtcNow()), "The worker could not log, retain or attribute a retrieved source in the run's custody; the run's recorded sources are incomplete."));
     }
 
     private void Log(string line)
@@ -682,6 +746,12 @@ public sealed class RunSupervisor
 
     private void AddSignal(RunSignal signal)
     {
+        if (confinementQualification is not null && HarnessConfinement.IsCriticalObservation(signal.Code))
+        {
+            HarnessConfinement.MarkUnverified(directory.Estate, confinementQualification);
+            signal = signal with { Severity = "critical" };
+        }
+
         if (state.Signals.All(s => s.Code != signal.Code || s.Severity != signal.Severity))
         {
             state.Signals.Add(signal);

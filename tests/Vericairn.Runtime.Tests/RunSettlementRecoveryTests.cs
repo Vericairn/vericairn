@@ -228,13 +228,11 @@ public sealed class RunSettlementRecoveryTests
     public void RecoveryUsesStopAuthorityAndRefusesUnknownRuns()
     {
         using var run = new RunEstate(keepOperatorKey: true);
-        string goalHash = run.Service.Goal(run.Goal)!.Json.GetProperty("goal").GetProperty("hash").GetString()!;
-        string expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(1));
-        RunEstate.Ok(run.Service.NewRecord(new("custody-exception", run.Estate.OperatorId,
-            RunEstate.Json($$"""{"reason":"Exercise settlement with a revocable requesting device and a stand-in.","expires":"{{expires}}"}"""),
-            $"goal:{run.Goal}:{goalHash}")));
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
         run.Service.BeforeValidatingRecords = RefuseSettlement;
-        RunResponse started = run.Start("generic", "generic", run.Report("settlement-authority"));
+        RunResponse started;
+        try { started = run.Start("generic", "generic", run.Report("settlement-authority")); }
+        finally { restore(); }
         Assert.True(started.Ok, started.Message);
         _ = Failed(run, started.Run);
         run.Service.BeforeValidatingRecords = null;

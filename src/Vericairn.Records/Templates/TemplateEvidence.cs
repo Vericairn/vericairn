@@ -26,14 +26,19 @@ public sealed record TemplateSectionState(string Id, string State, bool Required
 /// <summary>Exact source selection for sections; never retrieves external references or reads outside the declared repository.</summary>
 internal static class TemplateEvidence
 {
-    internal static byte[]? Document(EstateModel model, RecordEnvelope declaration, string? commit, string? path = null)
+    internal static byte[]? Document(EstateModel model, RecordEnvelope declaration, string? commit, string? path = null,
+        FindingList? linkFindings = null)
     {
         path ??= EstateModel.BodyString(declaration, "path");
         if (path is null) return null;
         if (EstateModel.BodyString(declaration, "repository") is null)
         {
-            string file = GeneratedDocumentVerification.SafeFile(model.Root, path);
-            return File.Exists(file) ? File.ReadAllBytes(file) : null;
+            if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
+                throw new InvalidOperationException("An output path is not a safe document destination.");
+            if (model.Root.Length == 0) return null;
+            try { return EstateFiles.TryReadAllBytes(model.Root, path, exactCase: true, missingForDirectory: true); }
+            catch (EstatePathRefusedException refused) when (linkFindings is not null && EstateFiles.ReportInCloneLoadLink(model.Root, refused, linkFindings))
+            { return null; }
         }
         IDocumentSource? source = DocumentSources.Find(EstateModel.BodyString(declaration, "source"));
         commit ??= source?.Head(model, declaration);
@@ -88,7 +93,7 @@ internal static class TemplateEvidence
                     if (kind == "external") identity = TJson.Text(source, "reference") + " at " + identity;
                 }
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or DecoderFallbackException)
+            catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or DecoderFallbackException)
             { content = null; }
             byte[] payload = content is null ? [] : Encoding.UTF8.GetBytes(content);
             results.Add(new(id, kind, identity, ContentHash.Sha256(payload), payload.LongLength, content, content is null ? "unavailable" : "available", references));

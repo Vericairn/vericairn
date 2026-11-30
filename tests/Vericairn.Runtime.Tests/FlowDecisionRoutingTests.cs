@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
 
 namespace Vericairn.Runtime.Tests;
@@ -19,6 +22,191 @@ namespace Vericairn.Runtime.Tests;
 [Collection("home")]
 public class FlowDecisionRoutingTests
 {
+    [Theory]
+    [InlineData("none", "result.decision")]
+    [InlineData("inside", "result.decision")]
+    [InlineData("definition", "flow.template-link")]
+    [InlineData("outside", "refused")]
+    [InlineData("outside-at-admission", "refused")]
+    public void AnExclusiveDecisionCannotBeStoredBesideATemplateLink(string linkTarget, string expected)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string goal = FlowStepRoutingTests.Run(run, Gate(), body => Roles(body, op, op));
+        GoalStepResponse drafting = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
+        Assert.True(drafting.Ok, drafting.Message);
+        FlowStepRoutingTests.Done(run, drafting.Assignment!.Id, ("lyrics", FlowFixture.Hash('a'), null), op);
+        GoalStepResponse asked = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
+        Assert.True(asked.Ok, asked.Message);
+        string attempt = RunEstate.Ok(run.Service.Attempt(new AttemptRequest(asked.Assignment!.Id, op, "the run's decision", "Decide."))).Id;
+        int before = EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count;
+        var request = new ResultRequest(attempt, op, RunEstate.Json("""
+            {"outcome":"completed","summary":"Decided.","outputs":[],"evidence":[],"checks":[],
+             "limitations":[],"unresolvedEffects":[],"nextStep":"none",
+             "decision":{"paths":["ship","drop"],"reasons":"Both paths.","evidence":[]}}
+            """));
+
+        using var outside = new TestEstate();
+        outside.WriteFile("note.txt", "External fixture contents.");
+        run.Estate.WriteFile("docs/note.txt", "An estate note.");
+        const string path = "docs/templates/zz.json";
+        string link = Path.Combine(run.Estate.Root, path);
+        string refused = $"Refusing estate path \"{path}\": symbolic links and reparse points are not permitted.";
+        switch (linkTarget)
+        {
+            case "inside":
+                Link(link, "../note.txt");
+                break;
+            case "definition":
+                link = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(link)!));
+                File.Move(link, Path.Combine(run.Estate.Root, "docs", "retained.json"));
+                Link(link, "../retained.json");
+                break;
+            case "outside":
+                Link(link, Path.Combine(outside.Root, "note.txt"));
+                Assert.Equal(refused, Assert.Throws<EstatePathRefusedException>(() => run.Service.Result(request)).Message);
+                Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+                File.Delete(link);
+                // Once the load can proceed, the same submission still fails the transition rule.
+                expected = "result.decision";
+                break;
+            case "outside-at-admission":
+                run.Service.BeforeValidatingRecords = _ => Link(link, Path.Combine(outside.Root, "note.txt"));
+                break;
+        }
+
+        WriteOutcome written;
+        try
+        {
+            written = run.Service.Result(request);
+        }
+        finally
+        {
+            // Disposal reloads the estate to remove the fixture's device keys.
+            if (linkTarget == "outside-at-admission") File.Delete(link);
+        }
+        Assert.False(written.Ok, "The invalid decision was stored.");
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+        if (expected == "refused")
+        {
+            Assert.Equal(expected, written.Problem!.Code);
+            Assert.Equal("Not written: " + refused, written.Problem.Message);
+            Assert.Empty(written.Problem.Findings);
+        }
+        else
+        {
+            Assert.Equal("rejected", written.Problem!.Code);
+            FindingDto finding = Assert.Single(written.Problem.Findings, f => f.Code == expected);
+            string message = linkTarget == "definition" ? "docs/templates/" + Path.GetFileName(link) : "takes one path";
+            Assert.Contains(message, finding.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("goal-status", "goal-status.unsettled")]
+    [InlineData("assignment", "assignment.step")]
+    [InlineData("operator-request", "operator-request.flow-step")]
+    [InlineData("observation", "observation.flow-decision")]
+    public void AFlowDependentRecordCannotBeWrittenWhenItsDefinitionIsLinked(string type, string ruleCode)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string id = FlowStepRoutingTests.Run(run, Gate(), body => Roles(body, op, op));
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope goal = model.ById[id];
+        RecordEnvelope order = FlowRuns.Work(model, goal)!;
+        string subject = type is "assignment" or "operator-request"
+            ? $"work-order:{order.Id}:{order.ComputedHash}"
+            : $"goal:{id}:{goal.ComputedHash}";
+        JsonElement body = type switch
+        {
+            "goal-status" => RunEstate.Json("""
+                {"status":"closed","note":"Close the run.","unsettled":[{"key":"nosuchstep","reason":"Deferred."}]}
+                """),
+            "assignment" => JsonSerializer.SerializeToElement(FlowFixture.AssignmentBody("nosuchstep", op, repository: run.Resource)),
+            "operator-request" => JsonSerializer.SerializeToElement(StepRequest(op, id)),
+            _ => JsonSerializer.SerializeToElement(new JsonObject
+            {
+                ["kind"] = FlowDecisions.ObservationKind,
+                ["asOf"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+                ["summary"] = "Rule seven selected the path.",
+                ["limitations"] = new JsonArray(),
+                ["facts"] = new JsonObject { ["step"] = "gate", ["rule"] = "7", ["paths"] = new JsonArray("ship"), ["read"] = new JsonArray() },
+            }),
+        };
+        var request = new NewRecordRequest(type, op, body, Subject: subject);
+        WriteOutcome invalid = run.Service.NewRecord(request);
+        Assert.False(invalid.Ok);
+        Assert.Contains(invalid.Problem!.Findings, f => f.Code == ruleCode);
+
+        TemplatePin pin = FlowRuns.Pin(goal)!;
+        string template = TemplateFixture.TemplatePath(pin.Id, pin.Version);
+        TemplateFixture.MakeUnavailable(run.Estate, template, "linked");
+        AssertLinkedDefinitionRefusal(run, template, () => run.Service.NewRecord(request));
+    }
+
+    [Fact]
+    public void ARunGoalCannotBeWrittenWhenItsDefinitionIsLinkedAtAdmission()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string id = FlowStepRoutingTests.Run(run, Gate(), body => Roles(body, op, op));
+        RecordEnvelope goal = run.Estate.Load().ById[id];
+        TemplatePin pin = FlowRuns.Pin(goal)!;
+        string template = TemplateFixture.TemplatePath(pin.Id, pin.Version);
+        JsonObject body = JsonNode.Parse(goal.Body.GetRawText())!.AsObject();
+        body["title"] = "Revise the gate run";
+        var request = new GoalProposeRequest(op, JsonSerializer.SerializeToElement(body), Supersedes: id);
+
+        AssertLinkedDefinitionRefusal(run, template, () => run.Service.GoalPropose(request),
+            () => TemplateFixture.MakeUnavailable(run.Estate, template, "linked"));
+    }
+
+    private static JsonObject StepRequest(string op, string goal)
+    {
+        const string command = "vericairn goal";
+        return new JsonObject
+        {
+            ["to"] = op, ["askedBy"] = op, ["action"] = "Carry a reserved step.", ["why"] = "The step is next.",
+            ["recommendation"] = "Run the command yourself.", ["consequence"] = "The step waits.",
+            ["kind"] = "action", ["destination"] = "the step's reserved act",
+            ["content"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "command", ["text"] = command, ["hash"] = ContentHash.Sha256(Encoding.UTF8.GetBytes(command)),
+            }),
+            ["flowStep"] = new JsonObject { ["goal"] = goal, ["key"] = "nosuchstep" },
+        };
+    }
+
+    private static void AssertLinkedDefinitionRefusal(RunEstate run, string template, Func<WriteOutcome> write, Action? beforeValidation = null)
+    {
+        int before = EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count;
+        string? path = null;
+        run.Service.BeforeValidatingRecords = records =>
+        {
+            path = Assert.Single(records).RelativePath;
+            beforeValidation?.Invoke();
+        };
+
+        WriteOutcome refused = write();
+        Assert.False(refused.Ok, "The write was admitted despite the unavailable flow.");
+        Assert.Equal("rejected", refused.Problem!.Code);
+        FindingDto finding = Assert.Single(refused.Problem.Findings, f => f.Code == "flow.template-link");
+        Assert.Equal((path, "error"), (finding.Location, finding.Severity));
+        Assert.Contains(template, finding.Message, StringComparison.Ordinal);
+        Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
+    }
+
+    private static void Link(string path, string target)
+    {
+        try { File.CreateSymbolicLink(path, target); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a file symlink needs Windows Developer Mode or the symbolic-link privilege.");
+        }
+    }
+
     [Fact]
     public void GoalStepAsksThePersonInTheRoleAndGoalDecideRecordsTheirDecisionBeforeGoalStepTakesThePath()
     {
@@ -60,6 +248,10 @@ public class FlowDecisionRoutingTests
         Assert.Equal(lyrics.Hash, result.Body.GetProperty("decision").GetProperty("evidence")[0].GetProperty("hash").GetString());
         JsonElement gate = Step(run, goal, "gate");
         Assert.Equal(("done", "taken", "person"), (gate.GetProperty("state").GetString(), gate.GetProperty("decision").GetProperty("state").GetString(), gate.GetProperty("decision").GetProperty("decidedBy").GetString()));
+
+        GoalStepResponse preview = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource) { Check = true });
+        Assert.Equal("release", preview.Step);
+        Assert.Contains(result.ComputedHash, preview.Exposure!.Value.GetRawText(), StringComparison.Ordinal);
 
         // goal step takes the path chosen; the path not chosen ends nothing, and a second decision is refused.
         GoalStepResponse next = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));

@@ -12,6 +12,10 @@ format. Exact content hashes, signed outcomes, agent citations and carry-over
 links are described in [Operator requests](operator-requests.md). Existing record
 bytes and their validation remain unchanged; no format migration is needed.
 
+From 0.9.5, devices and admissions in formats 2 and 3 can carry
+[Android presence evidence](record-format-v2.md#android-presence-evidence-095). This addition needs no format migration.
+Readers need 0.9.5 before the estate writes the new presence fields or values.
+
 Record format 3 adds attributable policy definitions, bounded exceptions and recurring-duty evidence. It is
 the POLICY-01 record and migration contract for 0.8.0. A manifest at format 3 makes a
 format-2 reader refuse the estate before opening a writable runtime. Each older record retains its original
@@ -634,6 +638,90 @@ machine on a release that reads them; a format-2 estate refuses them. `records
 describe harness-qualification` and `records describe operation` include these
 contracts.
 
+## Holds, reads and sends (0.9.5)
+
+These additions keep the existing record types and format number. The [holds, reads and sends guide](holds-reads-sends.md)
+explains their use in admission and review.
+
+| Record | Additive contract |
+| --- | --- |
+| `operation` (agent-run intent) | `target.machine` is the worker's opaque installation id when known. Immutable `execution.exposure` carries `facts`, `handoffs`, `listedDevices`, `machineDevices`, `workspaceBase`, `runDevice`, `labels` and a `pass` verdict. Each fact has `kind` (`holds`, `reads` or `sends`), `name`, `source`, `state` (`present`, `unknown` or `absent`) and a required Boolean `unprobed`. Hand-offs are exact record references. The workspace base is the admitted Git commit. A preview writes no intent. |
+| `operation` (agent-run scope and settlement) | Intent can carry `execution.toolSet`, `recordReach`, Boolean `triage` and `confinement: {record, hash}` pinning the exact qualification. `commits: {base, head}` records the audited checkout range on a dispatched run's observed success or known failure. Both hashes use the same Git object format and the base matches the admitted checkout. A terminal revision, including `canceled`, can also carry `writtenObserved` and the `outside-read` and `private-read` signals. |
+| `observation` (run reconciliation) | Kind `run-reconciliation` pins the estate charter. `facts.settlements` lists distinct exact terminal revisions with exit observations, in `operation:<id>@<hash>` form. The runtime writes `facts.processesGone: true` and any `facts.priorClosures` as exact pins. One person's admitted signature with verified presence covers the complete batch. |
+| `operation` (individual agent-run reconciliation) | A superseding terminal revision gives the person's exit evidence in `reconciliation`. The runtime can add `reconciliationBasis`, exact pins of prior closures. The admitted person's verified-presence device must be unlisted by every open unconfined reading run. |
+| `review` of a repository resource (commit range) | `range` names exact `base` and `head`. The one baseline for a repository origin and root omits `base`, supplies `root` and supplies an HTTPS `remote` matching the canonical origin for a repository with one. `renderedHash` pins the runtime's canonical rendering, including the patch for an ordinary range and the repository identity and head for a baseline. Coverage requires a passing verdict, a qualifying signature and clean origin observed by the runtime. |
+| `review` of a repository resource (instruction files) | `files` holds one to 128 exact pins with the repository-relative `path`, SHA-256 byte `hash` and Git `commit`. Folded paths must be unique. A passing review pins the current resource revision. The labels are `operator`, `self` for an operator who authored any revision of that resource, or `independent-person` for a human who is neither an operator nor an author of any revision. `independent-person` is reserved for instruction reviews without a commit range. A review also carrying a range must use a label valid for both. |
+| `assignment` and flow template | `brief.credentials` pins exact `credential-reference` revisions as `{type, id, hash}`. A template input from a prior step output may declare `projection` as `path`, `outcome`, `disposition` or `measure`. Only `measure` declares `measures`, one to eight distinct `field` names with inclusive integer `min` and `max` bounds. A review step needs its original. A projected assignment input stores `{name, projection}` in `step.inputs` instead of a record pin. The runtime derives the projected values for the receiving step without copying the original's free text or establishing access to the original. |
+| `credential-reference` and `device` | `access` is `read` or `write`. Missing access counts as a potential send with unknown evidence at admission. A device's `purpose: "run"` is for an agent's MCP run binding. The admitted device and the active binding are both required to use the run identity. Provider read-only tokens are **planned in ID-18 for 0.9.6**. |
+| Execution policy and `harness-qualification` | `restrictions.toolSet` takes `standard`, `read-only`, `edit` or `retrieval`. `restrictions.recordReach` takes `estate` or `brief`. The worker applies the intersection of inherited restrictions. `confinement` records `platform`, `reads`, `writes`, `sockets`, `cli`, `network` and the platform's `keyCustody` channels as `blocked`, `reachable` or `unknown`. Its `probeDigest` binds those outcomes, any `observedEvidence` and any diagnostic `limitation` to the exact launcher, version and probe identities. In 0.9.5 this is diagnostic for all shipped launchers. Confinement redesign is **planned in RUN-10**. |
+| `operator-request` (instruction-review upgrade) | The action request pins the introducing `migration` and addresses the root operator. Its `content` lists exact resource, commit, path and byte hashes, or names unavailable repository inventories. The migration author signs the first request, including an empty inventory or one recovered on resumption. An inventory revision needs the migration author's admitted signature with verified presence. The addressed operator closes the exact request once the current committed inventory matches by path and content and all pins have passing reviews. |
+| `operation` and `operator-request` (outward exposure stop) | A format-3 outward-effect intent can carry top-level `exposure: {verdict, facts, code?}`. `verdict` is `pass` or `stop`. A stop has facts and requires `operation.exposure` or `operation.exposure-unknown` as its code. Facts use the admission fact shape with optional `unprobed`. A revision carrying exposure must preserve its predecessor's value. An exposure-stop request pins the exact stopped operation intent as its subject. CODE-86 can display these records in 0.9.5. |
+
+`listedDevices` names device identities within reach of an unconfined reading run. `machineDevices`
+preserves the intent's inventory in case the qualification is later invalidated. `runDevice` names
+the bound agent device when present. `execution.exposure.priorReconciliations` can pin earlier
+batch or individual reconciliations to establish their order relative to the new intent.
+
+`writtenObserved: {count, records, complete?}` counts distinct writes verified against the bound server's
+receipts. `records` carries the first 1,000 distinct verified references at most, as `{type, id, hash}`.
+The count includes verified writes beyond the retained prefix. `complete: false` marks a read or
+verification failure in the log. The runtime can retain a verified prefix from an incomplete log.
+
+Records written before these additions keep their original format. An earlier format-3 reader can refuse
+an unfamiliar field or value, including the new signal codes. Upgrade participating readers before writing
+the additions. `records describe <type>` reports the installed registry.
+
+Commit coverage is derived independently of settlement. The one baseline accepts the repository's
+history through its observed initial head. A later range covers ancestors of its head excluding the
+base and its ancestors. Exact worker observations can cover individual worker-created commits from a
+qualified clean edit run. Older runs without verified commit observations establish no clean commit
+coverage, and older reviews without a range establish no range coverage.
+
+A reading interval can close at worker settlement only with the local evidence of supervised exit and an
+authentic terminal revision bearing the intent's supervising signatures. Listed devices and the run device
+cannot supply that settlement proof. The pinned confinement must verify blocked key custody and either
+blocked local sockets and CLI or absent same-user file reach attributed to that qualification.
+No shipped launcher can qualify for automatic closure in 0.9.5. Revocation can reopen the interval
+from intent and restore the machine inventory.
+
+For an unconfined reading interval, an admitted person's verified-presence device must be unlisted by
+every open unconfined reading run. Before preparing or signing a batch, the runtime checks that the
+worker-recorded process boundaries are gone on this machine. It compares process ids and start times
+when both are available. Legacy state can match by process id with a launch-time check for reuse.
+Eligible terminal revisions can have another author. A person can instead confirm an exit and sign an
+individual reconciliation. See the [reconciliation procedure](holds-reads-sends.md) for the supported
+signing paths.
+
+A valid signed batch closes the exact pinned runs for readers without the worker's local exit receipts
+or write stamps. Exact prior-closure pins let later intents or reconciliations carry the ordering evidence.
+An unresolved device listing can overlap a closure. An unreconciled legacy run without an exposure record
+has unknown device reach and can affect any signing device.
+
+The runtime accepts verified Android presence signatures on instruction-file reviews and run
+reconciliations through the SDK. Verification relies on the pairing evidence in the device and its
+signed admission. Declared phone presence is insufficient. Remote in 0.9.5 offers neither operation.
+Phone support for both is **planned in REMOTE-13**. Run admission checks the instruction review's
+clean local origin, the prepared bytes and the reviewed commit's ancestry.
+Closing the upgrade request checks clean local origin and the current committed instruction paths and
+bytes. A later commit or branch with identical instruction content can still close it. After closure,
+readers can validate the signed outcome and the exact signed reviews without those local receipts.
+
+The runtime gives new `each` list entries ordinal names such as `item-1` on MCP and run-originated
+goal writes and on other goal writes judged outside-derived, including a person's write with a
+device listed by an open reading run. New names are slugs of at most 24 characters. Stored names
+of up to 100 characters remain readable, may be retained on revisions and keep their step bindings.
+
+The runtime derives outside-derived provenance. A session's local MCP write attribution lives in the
+live store and the local write receipt. Run-bound writes match the exact record reference and signing
+device. A settlement with `sourcesObserved` is an outside original. Retained-source pins identify locally
+held text, and the signed source metadata and later read receipt are separate from its bytes in run custody.
+
+Generalized rendered cuts and automatic outward-effect exposure stops are **planned in GOAL-15**.
+In 0.9.5, `renderedHash` is accepted only with a repository `range` review. Instruction-file reviews
+use their exact `files` pins. Ordinary record reviews, acceptances, decisions, adopting possibilities
+and operator-request closures await the generalized rendered cut. The shipped public-estate push
+check and CODE-86's stop display are described in [Holds, reads and sends](holds-reads-sends.md).
+
 ## Public retrieval for research runs (0.9.4)
 
 RUN-04 adds one optional field to an assignment's `brief`, one to an `agent-run`
@@ -853,6 +941,47 @@ wrote it, so a refused mark holds nothing back; a revision back to required alwa
 by the estate's objects is the runtime's to check when it writes the request. A reader before 0.9.4 refuses a request carrying
 `optional`, since a request admits no other member, so an estate marks requests optional only after every writer upgrades. See
 [operator requests](operator-requests.md#optional-requests-possible-todos-094).
+
+## Reviewed run stops (0.9.5)
+
+REMOTE-04 adds one record type within format 3, `run-stop-request`: a person's signed request to cancel or contain an exact
+run. The worker's observations of the stop are separate facts.
+
+| Field | Contract |
+| --- | --- |
+| `run` | Required ULID: the run's original operation id. |
+| `operation` | Required: `cancel`, with the runtime's normal grace, or `contain`, with no additional grace. |
+| `requestId` | Required: the reviewing device's request identity, 32 lowercase hexadecimal digits, not all zero. |
+| `reason` | Required, at most 512 characters, nonblank with no surrounding whitespace: the reason the run's stop observations carry. |
+| `expectedStopReason` | Optional, for `contain` only, at most 512 characters and nonempty: the earlier stop's reason, which the containment tightens; it differs from `reason`. |
+
+Its subject is the run's operation with its hash. It must be an in-flight revision (`not-started`, `dispatched` or `uncertain`)
+of the run the record names. Validation refuses each of these, with its code:
+
+- any other field;
+- a request identity outside its form (`run-stop-request.identity`);
+- a blank or padded reason (`run-stop-request.reason`);
+- an `expectedStopReason` on a cancellation, or one equal to `reason` (`run-stop-request.containment`);
+- a record that supersedes another (`run-stop-request.supersession`);
+- an author who is not a person (`run-stop-request.person`);
+- a subject that is not an in-flight revision of the named run (`run-stop-request.run`).
+
+A text longer than its limit, an empty one, or an identity of the wrong length is also reported as `body.length`, by the
+shared body reader. A record of this type that states a format earlier than 3 is refused as `record.type-format`, in any
+estate; a format-3 record in a format-2 estate is `record.format-ahead`.
+
+When it writes the record, the runtime also refuses:
+
+- a second record from the same person with the same run, operation and request identity;
+- a stop of a run that has ended;
+- a subject that is no longer the run's latest operation revision;
+- a person who may not stop the run;
+- a containment whose `expectedStopReason` no longer matches the earlier stop: there is none, it has another reason, it
+  already allows no grace, the run has exited, or escalation or containment has begun. When the earlier stop cannot be read, the answer is
+  `unavailable`.
+
+Readers before 0.9.5 refuse the type (`record.unknown-type`). Upgrade every reader of an estate before a phone signs an
+intervention in it.
 
 ## Identifiers more than one record carries (0.9.4)
 

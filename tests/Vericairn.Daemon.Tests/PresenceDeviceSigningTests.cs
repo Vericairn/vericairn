@@ -26,8 +26,8 @@ public class PresenceDeviceSigningTests
         CancellationToken token = TestContext.Current.CancellationToken;
         string person = harness.Estate.Add("principal", harness.Estate.OperatorId, """{"kind":"human","name":"Phone Person","roles":["contributor"]}""").Id;
         string stranger = harness.Estate.Add("principal", harness.Estate.OperatorId, """{"kind":"human","name":"Other Person","roles":["contributor"]}""").Id;
-        var presence = new PresenceKeyStandIn(harness.DeviceHome);
-        var strangerPresence = new PresenceKeyStandIn(Path.Combine(harness.DeviceHome, "stranger"));
+        var presence = harness.AndroidPresence();
+        var strangerPresence = harness.AndroidPresence(Path.Combine(harness.DeviceHome, "stranger"));
         RuntimeConnection phone = harness.Connections.Add(harness.Address, harness.Issue(person).Code, new PairingOptions("Phone") { PresenceKeyStore = presence });
         RuntimeConnection laptop = harness.Pair(person, "Laptop");
         RuntimeConnection strangerPhone = harness.Connections.Add(harness.Address, harness.Issue(stranger).Code, new PairingOptions("Other phone") { PresenceKeyStore = strangerPresence });
@@ -37,7 +37,7 @@ public class PresenceDeviceSigningTests
         {
             RecordPrepared plan = (await client.PrepareRecordAsync(Request(person, "PRESENCE-UNATTENDED"), token)).Prepared!;
             WriteOutcome unattended = await client.NewSignedRecordAsync(new SignedRecordRequest(plan.Plan, Sign(harness.DeviceKeys, laptop.Device, plan.Hash)) { Device = laptop.Device }, token);
-            Assert.Equal("refused", unattended.Problem?.Code);
+            Assert.Equal("presence-required", unattended.Problem?.Code);
             Assert.Contains("presence", unattended.Problem!.Message, StringComparison.Ordinal);
             WriteOutcome spent = await client.NewSignedRecordAsync(new SignedRecordRequest(plan.Plan, Sign(presence, phone.PresenceDevice!, plan.Hash)) { Device = phone.PresenceDevice }, token);
             Assert.Contains("No prepared record waits", spent.Problem!.Message, StringComparison.Ordinal);
@@ -79,7 +79,7 @@ public class PresenceDeviceSigningTests
         await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
         CancellationToken token = TestContext.Current.CancellationToken;
         string person = harness.Estate.Add("principal", harness.Estate.OperatorId, """{"kind":"human","name":"Phone Person","roles":["contributor"]}""").Id;
-        var presence = new PresenceKeyStandIn(harness.DeviceHome);
+        var presence = harness.AndroidPresence();
         RuntimeConnection phone = harness.Connections.Add(harness.Address, harness.Issue(person).Code, new PairingOptions("Phone") { PresenceKeyStore = presence });
         using VericairnClient client = harness.Connections.Connect(phone);
 

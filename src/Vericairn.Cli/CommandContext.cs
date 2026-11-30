@@ -3,6 +3,7 @@
 
 using System.CommandLine;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Daemon;
@@ -10,6 +11,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Sdk;
@@ -47,6 +49,10 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
         try { return invocation.Invoke(action); }
+        catch (IOException exception) when (exception is EstatePathRefusedException or RegularFileHandle.RootOpenException)
+        {
+            return Fail(exception.Message);
+        }
         finally { boundary = null; }
     }
 
@@ -129,7 +135,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     /// this command hosts itself is one-shot, judging the estate once for the command, unless <paramref name="longLived"/> says the
     /// command serves calls until it is stopped (mcp serve, a worker run in the foreground), whose runtime judges at every call.
     /// </summary>
-    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived)
+    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived,
+        string? runMcpTicket = null, bool mcpServing = false, string? mcpPrincipal = null)
     {
         try
         {
@@ -143,6 +150,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             if (BorrowedApi is not null)
             {
                 if (BorrowedApi is VericairnClient borrowedClient) _ = IsAlive(borrowedClient);
+                using IDisposable? borrowedBinding = runMcpTicket is not null
+                    ? (BorrowedApi as EstateService)?.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
+                    : mcpServing ? (BorrowedApi as EstateService)?.ForMcpRequest(principal: mcpPrincipal) : null;
                 using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command();
                 return Showing(new CancellationBoundApi(BorrowedApi, CancellationToken), operation, readOnly || !presence);
             }
@@ -154,8 +164,10 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 using var client = new VericairnClient(endpoint);
                 if (IsAlive(client))
                 {
+                    if (mcpServing && runMcpTicket is null) client.EnableMcpScope(mcpPrincipal);
                     UsingDaemon = true;
                     served = (root, endpoint, lastHealth!);
+                    if (runMcpTicket is not null) client.SetRunMcpBinding(Runtime.Workers.RunMcpBinding.Header, runMcpTicket);
                     return Showing(new CancellationBoundApi(client, CancellationToken), operation, readOnly || !presence);
                 }
             }
@@ -166,6 +178,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             service.HostsEmbedded = true;
             UsingDaemon = false;
             // From 0.9.4 (FIX-152) the command's calls share one derivation of the repository checks, policy sections and progress.
+            using IDisposable? binding = runMcpTicket is not null
+                ? service.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
+                : mcpServing ? service.ForMcpRequest(principal: mcpPrincipal) : null;
             using IDisposable command = service.Command();
             return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
         }
@@ -212,6 +227,20 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     }
 
     /// <summary>A bare records directory without a manifest is still validated from its files; no live state is involved.</summary>
+    // Pin across startup, the operation and its reads of the response for check, status and export.
+    public int WithPinnedRoot(string root, Func<int> operation)
+    {
+        try
+        {
+            using IDisposable pin = EstateFiles.Pin(root);
+            return operation();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            return Fail(exception.Message);
+        }
+    }
+
     public int WithFiles(string root, Func<EstateModel, int> operation)
     {
         try
@@ -285,6 +314,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             else Error.WriteLine(problem.Message);
             return ReportFindings(new FindingsResponse("rejected", problem.Findings.Count(f => f.Severity == "error"), problem.Findings.Count(f => f.Severity == "warning"), problem.Findings), json);
         }
+
+        if (json && problem.Code == "presence-required")
+            Output.WriteLine(JsonSerializer.Serialize(new { ok = false, problem }, ProtocolJson.Options));
 
         return runtimeProblem ? Runtime(problem.Message) : Fail(problem.Message);
 
@@ -374,6 +406,32 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         return Failed;
     }
 
+    internal string ReadHidden(string prompt, int maxLength = int.MaxValue, Func<ConsoleKeyInfo>? readKey = null)
+    {
+        Error.Write(prompt);
+        Error.Flush();
+        readKey ??= static () => Console.ReadKey(intercept: true);
+        var text = new StringBuilder();
+        int excess = 0;
+        while (true)
+        {
+            ConsoleKeyInfo key = readKey();
+            if (key.Key == ConsoleKey.Enter) break;
+            if (key.Key == ConsoleKey.Backspace)
+            {
+                if (excess > 0) excess--;
+                else text.Length = Math.Max(0, text.Length - 1);
+            }
+            else if (!char.IsControl(key.KeyChar))
+            {
+                if (text.Length < maxLength) text.Append(key.KeyChar);
+                else if (excess < int.MaxValue) excess++;
+            }
+        }
+        Error.WriteLine();
+        return excess == 0 ? text.ToString() : "";
+    }
+
     public static EstateModel LoadCopy(string root)
     {
         if (!IsEstate(root))
@@ -388,7 +446,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     public static string VersionText() =>
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
-    public static bool IsEstate(string root) => File.Exists(Path.Combine(root, EstateLayout.ManifestPath));
+    public static bool IsEstate(string root) => EstateFiles.Exists(root, EstateLayout.ManifestPath);
 
     public static string NotAnEstate(string root) => $"{Path.GetFullPath(root)} is not an estate root (no {EstateLayout.ManifestPath}).";
 

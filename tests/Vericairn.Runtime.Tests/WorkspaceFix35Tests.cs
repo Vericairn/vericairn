@@ -102,6 +102,39 @@ public class WorkspaceFix35Tests
     }
 
     [Theory]
+    [InlineData("report:1.txt")]
+    [InlineData("back\\slash.txt")]
+    public void SettlementRetainsPermittedWorkWithUnixNamesInIgnoredOutput(string name)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The output names use Unix filename characters.");
+        using var run = new RunEstate();
+        IgnoreOutput(run);
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        PreparedWorkspace workspace = provider.PrepareClean(run.Clone, "work/output", null, Path.Combine(run.Scratch, "workspace"), run.Scratch);
+        WorkspaceSnapshot before = provider.Capture(workspace);
+        Assert.Null(before.Problem);
+        string output = Directory.CreateDirectory(Path.Combine(workspace.Path, "artifacts", "bin")).FullName;
+        File.WriteAllText(Path.Combine(output, name), "build output");
+        string cache = Directory.CreateDirectory(Path.Combine(output, "cache-" + name)).FullName;
+        File.WriteAllText(Path.Combine(cache, "output.txt"), "nested build output");
+        Directory.CreateDirectory(Path.Combine(workspace.Path, "widget"));
+        File.WriteAllText(Path.Combine(workspace.Path, "widget", "permitted.txt"), "permitted work");
+        RunEstate.Git(workspace.Path, "add", "widget/permitted.txt");
+        RunEstate.Git(workspace.Path, "commit", "-q", "-m", "Merge the permitted work");
+        string head = RunEstate.Git(workspace.Path, "rev-parse", "HEAD");
+        string[] permitted = ["widget/**"];
+
+        RunScope scope = provider.CheckScope(workspace, before, permitted);
+
+        Assert.Null(scope.Problem);
+        Assert.Empty(scope.Outside);
+        Assert.Equal(1, scope.Changed);
+        Assert.Null(provider.RetainForReview(workspace));
+        Assert.Equal(head, RunEstate.Git(run.Clone, "rev-parse", "refs/heads/" + workspace.Branch));
+        Assert.Equal("widget/permitted.txt", RunEstate.Git(run.Clone, "diff", "--name-only", workspace.Commit, head));
+    }
+
+    [Theory]
     [InlineData("artifacts/inner")]
     [InlineData("artifacts/deep/inner")]
     [InlineData("widget/inner")]

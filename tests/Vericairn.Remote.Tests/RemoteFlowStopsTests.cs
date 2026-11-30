@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
 
@@ -42,6 +45,90 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
             return true;
         });
     }
+
+    [Theory]
+    [InlineData("request")]
+    [InlineData("operation")]
+    public async Task RuntimeExposureStopReachesRemoteWithoutOfferingACut(string supersession)
+    {
+        using var estate = new FlowFixture();
+        (RecordEnvelope operation, RecordEnvelope request) = ExposureStopFixture.Record(estate.Policies);
+        using var connections = new FakeConnections(estate.Estate.Root);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(),
+                    control => Avalonia.Automation.AutomationProperties.GetName(control) == "Exposure stops");
+                Assert.True(list.IsVisible);
+                ExposureStopView stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
+                Assert.Contains("operation.exposure", stop.Heading, StringComparison.Ordinal);
+                Assert.Contains($"operation {operation.Id} at {operation.ComputedHash}", stop.Detail, StringComparison.Ordinal);
+                Assert.Contains($"operator-request {request.Id} at {request.ComputedHash}", stop.Detail, StringComparison.Ordinal);
+                Assert.Contains("uncovered workspace commits (present) from fixture repository", stop.Detail, StringComparison.Ordinal);
+                Assert.Empty(list.GetLogicalDescendantsOfType<Button>());
+                RecordEnvelope predecessor = supersession == "request" ? request : operation;
+                JsonObject body = PolicyFixture.Body(predecessor);
+                if (supersession == "operation") body["status"] = "canceled";
+                estate.Estate.Add(predecessor.Type, estate.Estate.BuilderId, body.ToJsonString(), supersedes: predecessor.Id);
+
+                await model.RefreshCommand.ExecuteAsync();
+                Assert.True(list.IsVisible);
+                stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
+                Assert.Contains($"operator-request {request.Id} at {request.ComputedHash}", stop.Detail, StringComparison.Ordinal);
+                Assert.Equal(0, connections.SignedWrites);
+            }
+            finally
+            {
+                window.Close();
+            }
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task RemoteReportsAnExposureStopItCannotRender()
+    {
+        using var estate = new FlowFixture();
+        using var connections = new FakeConnections(estate.Estate.Root)
+        {
+            RewriteStatus = status =>
+            {
+                JsonObject json = JsonNode.Parse(status.Json.GetRawText())!.AsObject();
+                json["exposureStops"] = new JsonArray(new JsonObject { ["action"] = "push", ["code"] = "operation.exposure" });
+                return status with { Json = JsonSerializer.SerializeToElement(json, ProtocolJson.Options) };
+            },
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(),
+                    control => Avalonia.Automation.AutomationProperties.GetName(control) == "Exposure stops");
+                Assert.True(list.IsVisible);
+                ExposureStopView stop = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
+                Assert.Contains("could not render", stop.Heading + " " + stop.Detail, StringComparison.OrdinalIgnoreCase);
+                Assert.Empty(list.GetLogicalDescendantsOfType<Button>());
+
+                connections.RewriteStatus = null;
+                await model.RefreshCommand.ExecuteAsync();
+                Assert.False(list.IsVisible);
+                Assert.Equal(0, connections.SignedWrites);
+            }
+            finally
+            {
+                window.Close();
+            }
+            return true;
+        });
+    }
+
 }
 
 internal static class LogicalTree

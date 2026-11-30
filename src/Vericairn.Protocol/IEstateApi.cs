@@ -72,8 +72,11 @@ public partial interface IEstateApi
     WriteOutcome CommunicationDelegate(CommunicationDelegateRequest request) =>
         WriteOutcome.Fail(new Problem("unsupported", "This API implementation does not support communication delegation.", []));
 
-    /// <summary>Current status as human text and canonical JSON, identical on every machine for the same records. Attention is derived from records alone.</summary>
+    /// <summary>Current status as human text and canonical JSON. Attention is derived from records alone. Run exposure intervals and stops also use this runtime's local evidence.</summary>
     StatusResponse Status();
+
+    /// <summary>Status, optionally including exposure summaries for closed run intervals.</summary>
+    StatusResponse Status(bool includeRunHistory) => Status();
 
     /// <summary>Record that a person explicitly observed this estate's status; ordinary reads never advance this timestamp.</summary>
     WriteOutcome ObserveEstate(EstateObserveRequest request);
@@ -228,6 +231,9 @@ public partial interface IEstateApi
     /// </summary>
     NextResponse? GoalNext(string goal);
 
+    /// <summary>Inspect one step or exact run's exposure, paging its complete facts.</summary>
+    NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) => GoalNext(goal);
+
     /// <summary>
     /// From 0.9.4: a standing agent's occurrences as of an explicit UTC time, the runtime's clock when none is given, by the id of any of
     /// the goal's revisions; null when no goal has that id. Read-only.
@@ -315,6 +321,10 @@ public partial interface IEstateApi
 
     /// <summary>Ask a run to stop, and report what was observed: requested, transmitted, acknowledged, escalated and contained, each only once observed.</summary>
     RunStopResponse RunStop(string run, RunStopRequest request);
+
+    /// <summary>List or reconcile the exact batch of settled but still-open reading runs.</summary>
+    RunReconcileResponse RunReconcile(RunReconcileRequest request) =>
+        new(request.By, [], Problem: new("unsupported", "This API does not support batch run reconciliation.", []));
 
     /// <summary>Settle an exited run from retained local observations, with the same authority as stopping it.</summary>
     RunSettleResponse RunSettle(string run, RunSettleRequest request) => new(run, "none", "This API implementation does not support run settlement recovery.", false,

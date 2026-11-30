@@ -35,7 +35,7 @@ public class RoutingServiceTests
 
         // The operator's key is held here without presence: the custody guard says so on the agent's route, which it does not change.
         string custody = Assert.Single(fresh.GetProperty("custody").GetProperty("refusals").EnumerateArray()).GetString()!;
-        Assert.StartsWith($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator ({run.Estate.OperatorId}), an operator", custody, StringComparison.Ordinal);
+        Assert.StartsWith($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator ({run.Estate.OperatorId}), a person of this estate", custody, StringComparison.Ordinal);
         Assert.Contains("custody here: an unattended run is refused: Device ", next.Text, StringComparison.Ordinal);
         new FileKeyStore(VericairnHome.Path()).Remove(run.OperatorDevice);
         Assert.Empty(Step(run.Service.GoalNext(run.Goal)!, "W-2").GetProperty("route").GetProperty("custody").GetProperty("refusals").EnumerateArray());

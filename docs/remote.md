@@ -1,12 +1,13 @@
 # Remote
 
-Remote is Vericairn's phone companion for iOS and Android: a client of an estate's runtime on your local network, never a host
+Remote is Vericairn's phone companion for iOS and Android: a client of an estate's runtime over your local network or its configured relay, never a host
 of one and never a separate estate. It uses the same presentation, state language and SDK as Workbench.
 
 This guide describes Remote's pairing, attention, work, decision and policy views, added in 0.9.0 with REMOTE-01 to REMOTE-03
 and POLICY-05, with the estate's history line and the stops of its runs from 0.9.2, the presence key that alone signs a
 decision on the phone (REMOTE-11), from 0.9.4 answering asks with their recommendations in one act (OPS-16), and signing every ready item in one reviewed act (OPS-24). It is a **developer build**: it is not in an app
-store, and no real-device qualification is recorded for it.
+store, and no real-device qualification is recorded for it. From 0.9.5 (REMOTE-04), Remote can request interventions, inspect
+worker observations and prepare desktop tasks for Workbench.
 
 ## What this build does
 
@@ -24,6 +25,15 @@ store, and no real-device qualification is recorded for it.
     them, the operator's next reserved step among them, as canonical status gives them, as of the estate's newest record and
     without its command, which a live read shows. Remote carries none of them out;
     a reserved act stays the operator's ([stops](operator-guide.md#stops-and-their-surfaces-092)).
+    From 0.9.5 (CODE-86), Attention also shows the open reading intervals by worker installation and
+    recorded exposure stops from the latest status observation. Each stop gives the operation and operator
+    request by exact reference, its reason and any available exposure facts. Remote explains when it cannot
+    render a stop. If either record line is unreadable, reconcile the line before reviewing a close or
+    terminal operation revision. Clearing a readable stop requires the addressed operator's authentic
+    signature with verified presence and a clean origin observed by the runtime. Generalized stop approval
+    is **planned in GOAL-15**. The runtime accepts verified Android presence signatures on instruction-file
+    reviews and run reconciliations through the SDK. Remote in 0.9.5 offers neither action. Phone support
+    for both is **planned in REMOTE-13**. [Exposure views](holds-reads-sends.md)
     From 0.9.4 (OPS-22), below them, the possible todos: the optional operator requests status shows in their own section, each
     with its recommendation, destination, guide and the commands that fetch its kit and close it on a machine with the estate; they
     hold nothing, and Remote closes none of them in this build.
@@ -38,11 +48,11 @@ store, and no real-device qualification is recorded for it.
     ([goals](operator-guide.md#17-goals-predicates-and-evaluation)).
   - **Work:** work orders that are not accepted or retired, and assignments that are not accepted. Open either to inspect
     the goal, admitted scope, attempts, results, runs and requested progress; **Back to work** returns to the list.
-  - **Products:** the estate's products.
-  - **Nodes:** the runtime this phone reaches: its identity, address, who the phone acts as, the phone's device and the last
-    time a check was current. A healthy connection here says nothing about workers running on other machines.
-  - **Handoffs:** policy and duty context can be prepared from their Attention detail. Desktop task delivery and opening remain
-    in Workbench; preparing a package does not establish that a desktop opened it.
+  - **Products:** the estate's products, desktop tasks for a selected revision and [readable companions](#readable-companions).
+  - **Nodes:** the runtime's direct connection, identity, address, current access and last successful check. **Check workers**
+    reads how that runtime sees each in-flight run and shows the last heartbeat when available.
+  - **Handoffs:** desktop tasks prepared for the acting person, with separate observations of preparation, Workbench opening
+    and subject state.
 
 Every area, input and command has a screen-reader name; states are words, never colour alone; long text wraps rather
 than truncating; and text follows the phone's text-size setting (Dynamic Type on iOS, font size on Android) as Remote
@@ -70,6 +80,69 @@ historical context is labeled, including when the current work view does not est
 freshness and a preview using the same presentation as Workbench. These settings remain read-only in this step;
 clarifications to running attempts arrive with PROMPT-02, planned for 0.9.5.
 
+## Interventions and nodes
+
+In **Work**, open an order or assignment with a run, expand **Intervene on a run** and select the run. Review the precise target,
+operation and expected effect. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
+authorized person can resume the goal. **Cancel** asks the run's worker to terminate it with the runtime's configured grace
+period. **Containment** requests the same run's launch boundary with no added grace before escalation. You can review
+containment of a run whose earlier Remote cancel is still in progress. The review pins that earlier cancel.
+
+**Request reviewed action** reads the target again. The runtime prepares the exact record and checks the reviewed active
+goal status or run operation revision when the phone submits its signature. The phone signs with your admitted presence
+key. If signing or submission is refused, the app explains why. Inspect the current state and use **Continue in Workbench**
+to prepare a desktop handoff if the intervention is still needed.
+
+The phone keeps the original request after signing and before submission, including across restarts. The result shows the
+recorded pause or the worker's observed request, transmission, harness acknowledgment, escalation and containment.
+If the outcome is pending or uncertain, select the original under **Intervention requests** and choose **Reconcile request**.
+Remote looks for the signed record on the runtime. A stop record confirms receipt, and the worker observations show its effect.
+If the runtime holds no record, Remote shows **not-delivered** and lets you review the current target again. A retry of the same
+review keeps the original request identity. Refused, failed and superseded requests also allow a fresh review.
+
+In **Nodes**, **Reconnect** checks the pinned runtime identity and this phone's current access. **Check workers** reads a
+separately dated view of the work in flight, with every heartbeat and stop observation that runtime can supply. A current
+connection and an unavailable worker observation can appear together. Cached worker facts keep the time they were read.
+
+## Readable companions
+
+From 0.9.5 (READ-05), choose **Readable companions** in **Products**. Select a permitted collection and choose **Open
+collection** to read the **Estate manifest** or browse a list of current record revisions at the runtime's selected snapshot.
+Each record row shows a title, record type, the end of the revision ID and the start of its hash. Select a row and choose
+**Read selected item** to open that exact revision.
+The reader shows the source basis, currentness at observation and audience. Both readers use the same runtime generator
+as Workbench. See [Readable companion contracts](readable-companions.md).
+
+Remote keeps the last collection page and the last item page in memory. Before reusing a page, Remote asks the runtime
+to confirm current access and match the saved source and generator basis. A reused page says **Cached** and shows its
+original observation time and age. Choose **Refresh** to request a fresh rendition. If the phone is offline or its access
+has been revoked, the reader reports that the companion is unavailable and hides its text, item rows and source details.
+A refused or unavailable read or home refresh discards both cached pages.
+
+If the runtime confirms access to the exact item but its rendition is unavailable, choose **Continue in Workbench** to
+prepare a [desktop task](#desktop-tasks) for the pinned revision. Workbench checks access and availability again when you
+open the task in **From Remote**.
+
+When a record collection has no page metadata, Remote still shows its text. If the runtime reports a version older than
+0.9.5, Remote says item navigation requires a newer runtime. Otherwise it says the generator reports no pages.
+
+## Desktop tasks
+
+From a work detail, decision or product choose **Continue in Workbench**. From a policy condition choose **Send task to
+Workbench**. Review the exact subject and edit the next task, reason and optional draft. **Prepare for Workbench** retains
+that context and its evidence references for your principal on the paired runtime. An offline draft is never queued. If the
+response is lost, **Refresh handoffs** checks for the original task. After going Back or restarting Remote, composing for
+the same subject restores the original task, draft and request identity. **Check original preparation** uses that identity.
+
+In Workbench on the serving runtime's machine, use **Hand-over and resume** as the same principal and open the task from
+**From Remote**. Check the pinned revision and evidence, plus any missing originals or newer subject state, before
+continuing. On the phone, **Refresh handoffs** reads the opening time and the independently observed subject state. The
+prepared context grants no authority. The runtime records your admitted phone's device identity when it prepares the task.
+Workbench uses your selected admitted device to record the first opening on the runtime's machine. For tasks prepared
+before the runtime recorded device origin, the preparing device is shown as unavailable. A task expires after 30 days, and the
+runtime keeps up to 32 tasks per person. **Remove selected handoff** in Workbench removes the retained task and its
+opening information.
+
 ## Decisions and acceptances
 
 The review identifies the estate, runtime, person and phone device, followed by the exact subject revision and hash.
@@ -86,6 +159,12 @@ software pin for it. When the runtime cannot supply the basis (no repository it 
 documents changed since the head, the review says so and the answer is decided on the desktop, which pins the documents. The
 runtime checks the stated basis again when it prepares the record and when it writes it, so an answer prepared before the
 head moved is refused rather than recorded on a stale basis. The answer pins the exact ask id, hash and answer time.
+
+From 0.9.5 (FIX-186), Remote uses the runtime's clock to date its decisions, answers, acceptances and acts. On a current
+connection, if the phone's clock differs from the runtime's by more than ten minutes, Remote shows the difference and stops
+before signing. Larger clock differences can also make the connection's TLS credential appear too early or expired. If the
+phone can identify a time mismatch, Remote shows an estimate from the available clock and credential information. A refusal
+without usable time information can still show the usual connection or pairing message.
 
 A result or candidate review includes its complete recorded fields, reviews of that exact subject, verification records
 and evidence summaries. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
@@ -106,10 +185,11 @@ record's identity, and only then sends the signature. A change at either check l
 draft beside the new revision; another review is required. A declined or failed presence prompt signs and sends nothing, and
 your words stay a draft for another review.
 
-Only the presence key signs a decision or an acceptance. The phone's request key, which signs every request without asking,
-never does. A phone without a presence key for the estate cannot sign a decision: the review says so and offers **Add presence
-key**, described under [Pairing a phone](#pairing-a-phone). The runtime records the presence key's signature, and its local-network
-write ledger names the request device that sent it.
+Remote prepares these records with the phone's request key and submits them with its separate presence key. From 0.9.5,
+the runtime accepts that second signature only from a device whose presence requirement it recognizes as `required`.
+The recorded signature names the presence device, and the local-network write ledger names the request device that sent it.
+See [Keys and custody](#keys-and-custody) for what an older pairing or an iPhone can still do. A phone without a presence key
+can use **Add presence key** as described under [Pairing a phone](#pairing-a-phone).
 
 **Defer** acknowledges only the original notice's attention state. It answers or accepts nothing. **Request changes** explains
 the desktop route; this phone flow has no suitable change-request record and sends no substitute. Preparing handoffs for these
@@ -124,17 +204,17 @@ stays unanswered. Every ask starts selected; clear any you do not answer this wa
 it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing.
 
 Before the first signature Remote reads the asks again, and the act refuses whole, signing and sending nothing, if any selected
-ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act, with `decidedAt`
-the act's time, signed by the phone's presence key, which asks for Face ID, Touch ID, a fingerprint or the device passcode at
-each signature, as every phone signature does: a phone keeps one presence check per decision. Each decision is prepared by the
-runtime, checked against the request and the ask as shown immediately before the presence key asks and again before its
-signature leaves, and written as its own record; the runtime checks the ask and recommendation again when it writes. A change
-during the act stops it before the next signature: the decisions already written stand as answers of the act, the message says
-how many of how many were written, and an ask once answered is never answered again, so nothing is answered twice. Each decision's
+ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act. Every decision
+in the act has the same `decidedAt`, taken from the runtime's clock. The phone's presence key asks for Face ID, Touch ID, a
+fingerprint or the device passcode at each signature, and a phone keeps one presence check per decision. Each decision is
+prepared by the runtime, checked against the request and the ask as shown immediately before the presence key asks and again
+before its signature leaves, and written as its own record. The runtime checks the ask and recommendation again when it
+writes, so nothing is answered twice. A change during the act stops it before the next signature. The decisions already
+written stand as answers of the act, and the message says how many of how many were written. Each decision's
 `act.count`, and its synthesis, say how many asks the act set out to answer, the ones you chose before its first signature; after a
 stop, fewer decisions name the act than its count, and those that do are the ones written. The act's
 outcome is shown until the app closes; unlike a single decision's draft it is not kept in app storage, and the asks the act
-answered no longer wait on you. A phone without its presence key signs no act.
+answered no longer wait on you. The act uses the same presence device and runtime verification as a single decision.
 
 ## Ready items in one reviewed act (0.9.4)
 
@@ -194,7 +274,7 @@ with their original finding, owner and basis. Acknowledgment neither completes t
 It lasts while the condition is unchanged: a newer basis from unrelated records keeps it, while a changed verdict,
 disposition, evidence, exception, completion or linked ask returns the notice as unacknowledged.
 
-Policy inspection offers **Refresh policy** and **Prepare desktop handoff**. Both recheck the connection and read current policy
+Policy inspection offers **Refresh policy** and **Read context package**. Both recheck the connection and read current policy
 authority and basis. The handoff reads the existing complete context package, then checks the policy basis and authority again;
 if either changed during preparation, that package is discarded and another refresh is needed. The original subject, hash,
 rule and occurrence stay explicit beside any newer history. The desktop route identifies the estate and runtime, exact policy
@@ -213,6 +293,8 @@ The app keeps the last successful home observation and each work detail you open
 connection, estate, runtime identity, principal and device. The cache includes attention, work, products and communication
 settings, policy attention, opened policy histories and prepared policy context. It contains no pairing code or signing key.
 Clearing the app's cached observations removes those local copies; it changes no record, acknowledgment or running work on the runtime.
+
+The [readable companion cache](#readable-companions) lives in memory and requires a runtime check before a page can be reused.
 
 When the runtime cannot be reached, the retained view is labeled **cached**, with its observation time and age. Its age continues
 to advance without sending requests. A detail that was never opened says it was not cached. Restored observations start cached;
@@ -253,10 +335,11 @@ On the phone, enter the runtime's address, the code and a name for the phone, th
 Remote may use the local network. The runtime proves its identity and its knowledge of the code; the phone creates its request
 key and, where its custody can require presence, its presence key, and the phone asks for your presence once, so the presence
 key can sign its own device record. The runtime records both devices for the same person and profiles, and admits both under
-the authority of the administrator who issued the code; the presence device's record states presence required, and its admission
-names the request device it pairs with. If the runtime refuses either device, it records neither. If the phone cannot make the
-presence key (an iPhone without a passcode, an Android phone without a secure lock screen) or you decline the prompt, the phone
-pairs with its request key alone and can add the presence key later. The connection pins the runtime's identity.
+the authority of the administrator who issued the code. The presence device's record says whether the runtime verified the
+requirement, and its admission names the request device it pairs with. If the runtime refuses either device, it records neither.
+If the phone cannot make the presence key (an iPhone without a passcode, an Android phone without a secure lock screen) or you
+decline the prompt, the phone pairs with its request key alone. A 0.9.5 runtime offers Remote 0.9.0 through 0.9.4 only a request
+key, even if the phone has a secure lock screen. The connection pins the runtime's identity.
 
 From 0.9.5 (FIX-164), Remote pairs on Android. Before, it closed when **Pair** was tapped: .NET's TLS on Android ends the
 process when it is given the local network's list of cipher suites, so an Android phone now offers none, the runtime chooses
@@ -265,30 +348,71 @@ key or the presence key, could sign on Android either, which would have ended ev
 fails says why on the form, as does a code that is not one; an error Remote does not expect is shown on the form, or under the
 connection line on the home, and Remote stays open.
 
-A phone paired before it had a presence key, or one whose runtime did not offer one, adds it later: open a decision, and under
-**Add presence key** enter a new code the administrator issued for the same person with the same command. The runtime must
+A phone paired without a presence key can add one with an updated client. Open a decision and under **Add presence key**
+enter a new code the administrator issued for the same person with the same command. The runtime must
 prove the same identity and name the same estate and person before the phone makes the key; it then records and admits the
 presence key as one more device of yours, under that code's authority. A code for anyone else is refused, and nothing is
 recorded.
 
 ## Keys and custody
 
-A paired phone holds two keys, each recorded as its own device of the same person. Neither leaves the phone, and each device
-record says how its key is held and whether it needs its owner's presence:
+A paired phone holds a request key and, where supported, a presence key. Each key stays on the phone, with its own device
+record for the same person describing custody and presence.
 
 | Where | Request key | Presence key |
 | --- | --- | --- |
-| iPhone or iPad | `ios-secure-enclave`, presence `none`: generated in the Secure Enclave, usable only on that device while it is unlocked, never exported or backed up. | `ios-secure-enclave`, presence `required`: generated in the Secure Enclave with user presence, so every signature needs Face ID, Touch ID or the device passcode; it exists only while the device has a passcode. |
-| Android 11 or later | `android-keystore`, presence `none`: generated in Android Keystore, never exported, hardware-backed where the device provides it. | `android-keystore`, presence `required`: generated with per-use authentication, so every signature needs a strong biometric or the device credential; it exists only while the device has a secure lock screen. |
+| iPhone or iPad | `ios-secure-enclave`, presence `none`. The key stays on its device and is available while it is unlocked. | `ios-secure-enclave`, presence `declared`. Remote configures Face ID, Touch ID or the device passcode for every signature. The runtime cannot verify those access controls. |
+| Android 11 or later | `android-keystore`, presence `none`. The key stays in Android Keystore, hardware-backed where the device provides it. | `android-keystore`, presence `required` and `presenceVerification: android-key-attestation` after verification. New enrollments require an approved Remote signer and an OS security patch no older than 12 months. An enrollment with the approved development signing key adds `developmentBuild: true`. The hardware requires an authentication token for each signature. |
 | Android 8 to 10 | As above. | None: per-use authentication with the device credential needs Android 11, so the phone signs no decision. |
 | iOS simulator | `file-owner-only`, presence `none`: the simulator has no Secure Enclave, so the key is an owner-only file in the app's storage. | None: an owner-only file cannot require presence, so a simulator build claims none and signs no decision. |
 
-The request key signs every request to the runtime, and its connection certificates, without asking for anything. The presence
-key signs only records, and only after you confirm your presence; the phone's keystore enforces that, not Remote. Exactly the
-presence keys of iPhones and iPads and of Android 11 or later phones enforce presence; the request keys, the simulator and older
-Android phones do not, and their records say so. A presence key's device record is the phone's own statement, which the runtime
-cannot verify: presence on a real iPhone or Android phone is recorded as qualified only when a platform qualification observes
-it on a device. Simulator and CI builds observe no prompt.
+The request key signs requests and connection certificates without prompting. Starting in 0.9.5 (REMOTE-12), the runtime
+verifies Android presence keys during pairing. It validates the certificate chain with Google's pinned attestation root keys
+and certificate status list. It matches the leaf public key and the exchange's fresh challenge, and checks for hardware-backed
+per-use authentication, a locked bootloader and verified boot. It checks the `com.vericairn.remote` package name and
+the OS version and patch metadata reported by the platform.
+
+From 0.9.5 (FIX-183), every signing certificate in the Android attestation for a new presence key must match one of
+two SHA-256 fingerprints shipped by the runtime.
+
+- Vericairn Remote release certificate, `sha256:e9c29327ae070e48dc78ff5708c8abf51745365cc462e676596c66f4f2a3af9a`
+- Approved Android debug certificate, `sha256:c945e31c969021d7843298af7db187719760a66704431ad387d0344b3a2c2155`
+
+A release changes the allowlist by updating these public certificate fingerprints in `AndroidAttestationApplication.cs`
+and shipping the updated runtime. Use an updated Remote client when enrolling an app signed with the development key so
+the client can sign the device record with `developmentBuild: true`. The signed admission evidence carries the same
+marker. Status, `vericairn devices list` and Remote identify the development signing key on new enrollments.
+
+At enrollment, the OS patch must be at least as recent as the UTC date 12 calendar months before the runtime's
+current date. The attestation reports a month (`YYYYMM`), so the runtime uses the first day of that month.
+`pairing.attestation-signer` identifies an unapproved certificate or a client signed with the development key that does
+not support the marker. `pairing.attestation-patch` reports an older OS patch and names the phone's patch month. Earlier
+verified enrollments keep their status under the existing evidence and revocation checks. The runtime can identify the
+development signing key on those enrollments from the certificate digests in the signed evidence, so the same displays
+can show the marker.
+
+A failed check refuses the pairing. The estate keeps the verification method on the device record and typed evidence,
+including the certificate chain, in the administrator's signed admission. The runtime rechecks that evidence and revocation
+status when it lists devices and before a different device signs a prepared record. If the runtime cannot obtain a fresh
+certificate status list, it does not report or authorize verified presence. A status-list request goes from the runtime to
+Google without a phone or estate identifier.
+
+On iOS, App Attest can establish app integrity and bind data to an app assertion. Apple provides no attestation for the
+per-use access controls of the separate Secure Enclave signing key Remote uses, so the runtime reports the key as `declared`.
+The runtime reports previously paired Android and iOS presence keys without verification the same way, and any device a
+pairing admitted that states another presence custody: before 0.9.5 a pairing took the stated custody on the device's word.
+Re-enroll such a device at the desk if it needs to sign as a presence device. Both kinds of phone
+can still use their admitted request keys for authorized requests. The API continues to accept a requesting device's
+signature on its own prepared record when that write is otherwise authorized. Remote uses a separate presence device for
+decisions, acceptances and reviewed acts, which the runtime refuses for a `declared` key. A locally held `declared` key may
+still prompt you before the runtime refuses the submission. Complete the review and sign on the desktop in Workbench or
+use an eligible Android pairing. Simulator and CI builds observe no phone prompt.
+
+To replace an older Android pairing, update Remote, obtain a new pairing code for the same principal and choose **Add**
+on the Remote home screen. Enter the same runtime address and the new code, then choose **Pair**. The new connection replaces
+the saved connection for that estate and principal. Confirm the new presence device is listed as `required` on the runtime,
+then revoke the two old device ids. Check drafts tied to the old connection before replacing it. On an iPhone or iPad,
+use the desktop signing route and keep the phone's request key for continued access.
 
 Remote's connections are excluded from backups: a replacement phone pairs again instead of inheriting access. To retire a lost
 phone, revoke both of its devices with `vericairn devices revoke <device>`. That erases no estate history. Enrolling a new
@@ -314,5 +438,10 @@ your own Apple signing; Remote is not distributed through the App Store or Googl
 
 - No real-device qualification is recorded; simulator and CI builds prove neither, including the presence prompt on iPhone and
   Android.
-- Remote reaches a runtime only on the same local network; the relay that would reach it from elsewhere is a design.
+- Pair on the runtime's local network. With a relay configured, Remote tries that local address first and uses the
+  relay when that address does not reach the paired runtime. The path Remote's client takes appears beside the connection state
+  on Home and Nodes. A successful check over either authenticated path renews a 24-hour ticket once eight hours have passed since
+  issue. If the ticket expires while the phone is disconnected, return to the runtime's local network to renew it.
+- A device paired without the relay profile must pair again on the runtime's local network to use the relay. Revocation closes
+  the device's relay path. A revoked device away from the runtime's local network sees **unavailable**.
 - The shared libraries are not trim-safe yet, so the phone apps trim only the platform's own assemblies.

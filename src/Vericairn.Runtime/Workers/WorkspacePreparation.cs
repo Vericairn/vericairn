@@ -37,6 +37,28 @@ internal sealed class WorkspacePreparation
     /// <summary>The workspace as it was prepared: its directory, the commit it was at, and its inventory then.</summary>
     internal sealed record Checkpoint(string Workspace, string Commit, WorkspaceSnapshot Snapshot);
 
+    /// <summary>Holds preparation of this workspace through its run's intent, even across runtime processes.</summary>
+    internal FileStream? TryLock()
+    {
+        try
+        {
+            RefuseLinks();
+            string directory = Path.GetDirectoryName(Location)!;
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(directory);
+            else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            string path = Location + ".lock";
+            if (new FileInfo(path).LinkTarget is not null) return null;
+            var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            // Keep the empty file so every process uses the same inode to acquire the lock.
+            return new FileStream(path, options);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>The checkpoint, or null when there is none. One that is linked, shared, unreadable or altered refuses.</summary>
     internal Checkpoint? Read()
     {
@@ -114,6 +136,12 @@ internal sealed class WorkspacePreparation
         if (Link(workspace.Path, reference) is string link)
             throw new ProviderRefusedException($"The workspace at '{workspace.Path}' holds a symbolic link or reparse point at '{link}' {since}, and the agent starts in a workspace without new links. Install dependencies without links (npm, for example, with --no-bin-links).");
 
+        CheckScope(provider, workspace, commit, reference, permitted, since);
+    }
+
+    /// <summary>Checks permitted changes after setup, once the prepared instruction audit has checked its links.</summary>
+    internal static void CheckScope(IWorkspaceProvider provider, PreparedWorkspace workspace, string commit, WorkspaceSnapshot reference, IReadOnlyList<string> permitted, string since)
+    {
         // The provider compares from the reference's commit, so commits made since count as changes too.
         RunScope scope = provider.CheckScope(workspace with { Commit = commit }, reference, permitted);
         if (scope.Problem is not null)

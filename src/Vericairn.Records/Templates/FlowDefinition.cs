@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Templates;
 
@@ -42,7 +45,17 @@ public sealed record FlowFailure(string Route, string? Branch, string? Step)
 /// <param name="Field">For a subject input, the subject field.</param>
 /// <param name="Step">For a step input, the producing step's key.</param>
 /// <param name="Output">For a step input, the producing step's output name.</param>
-public sealed record FlowInput(string Name, string From, string? Field, string? Step, string? Output);
+public sealed record FlowInput(string Name, string From, string? Field, string? Step, string? Output)
+{
+    /// <summary>The typed projection this input receives in place of the producing record.</summary>
+    public string? Projection { get; init; }
+
+    /// <summary>The declared fields and numeric bounds for a measure projection.</summary>
+    public IReadOnlyList<FlowMeasure> Measures { get; init; } = [];
+}
+
+/// <summary>A declared integer field and its inclusive bounds in a measure projection.</summary>
+public sealed record FlowMeasure(string Field, long Minimum, long Maximum);
 
 /// <summary>A review an item takes before its step closes: its independence and, when named, the role whose principal reviews it.</summary>
 /// <param name="Independence">none, self, independent, other-harness or person.</param>
@@ -290,7 +303,54 @@ public sealed class FlowDefinition
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(pin);
-        return Resolve(TemplateCatalog.Resolve(model, pin), p => TemplateCatalog.Resolve(model, p));
+        return Resolve(model, pin, new FindingList());
+    }
+
+    private static FlowDefinition Resolve(EstateModel model, TemplatePin pin, FindingList links)
+    {
+        TemplateDefinition[] definitions = TemplateCatalog.All(model, includeRetired: true, links);
+        return Resolve(Exact(pin), Exact);
+
+        TemplateDefinition Exact(TemplatePin requested) => TemplateCatalog.ResolveRetained(requested, definitions, links);
+    }
+
+    internal const string UnavailableWithLinksCode = "flow.template-link";
+
+    private sealed record Resolution(FlowDefinition? Flow, string? Unavailable, FindingList Links, bool UnresolvedWithLinks);
+
+    // A loaded model reads each exact flow once, including every base and any skipped template paths.
+    private static readonly ConditionalWeakTable<EstateModel, Dictionary<TemplatePin, Resolution>> Resolved = [];
+
+    internal static (FlowDefinition? Flow, string? Unavailable) ResolveForGoal(EstateModel model, TemplatePin pin, ValidationContext? context)
+    {
+        Dictionary<TemplatePin, Resolution> flows = Resolved.GetValue(model, _ => []);
+        Resolution resolution;
+        lock (flows)
+        {
+            if (!flows.TryGetValue(pin, out resolution!))
+            {
+                var links = new FindingList();
+                try
+                {
+                    resolution = new(Resolve(model, pin, links), null, links, false);
+                }
+                catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+                {
+                    resolution = new(null, $"flow {pin.Id} {pin.Version} at {pin.Hash} does not resolve here: {error.Message}", links, error is TemplateLinksUnavailableException);
+                }
+
+                flows.Add(pin, resolution);
+            }
+        }
+
+        if (context is not null)
+        {
+            TemplateCatalog.ReportLinks(resolution.Links, context.Findings);
+            if (resolution.UnresolvedWithLinks)
+                context.Warning(UnavailableWithLinksCode, $"The {resolution.Unavailable} Its rules could not be checked for this record.");
+        }
+
+        return (resolution.Flow, resolution.Unavailable);
     }
 
     /// <summary>Resolves a flow's content with every base it extends, read through a resolver of exact pins.</summary>
@@ -686,7 +746,12 @@ public sealed class FlowDefinition
     {
         List<string> after = TJson.Object(content, "after").ValueKind == JsonValueKind.Array ? TJson.Strings(content, "after").ToList() : previous is null ? [] : [previous];
         List<FlowTrap> traps = TJson.Array(content, "traps").Select(t => new FlowTrap(TJson.Text(t, "name")!, TJson.Text(t, "summary")!, TJson.Array(t, "holds").ToList(), TJson.Text(t, "check"))).ToList();
-        List<FlowInput> inputs = TJson.Array(content, "inputs").Select(i => new FlowInput(TJson.Text(i, "name")!, TJson.Text(i, "from")!, TJson.Text(i, "field"), TJson.Text(i, "step"), TJson.Text(i, "output"))).ToList();
+        List<FlowInput> inputs = TJson.Array(content, "inputs").Select(i => new FlowInput(TJson.Text(i, "name")!, TJson.Text(i, "from")!, TJson.Text(i, "field"), TJson.Text(i, "step"), TJson.Text(i, "output"))
+        {
+            Projection = TJson.Text(i, "projection"),
+            Measures = TJson.Array(i, "measures").Select(measure => new FlowMeasure(
+                TJson.Text(measure, "field")!, measure.GetProperty("min").GetInt64(), measure.GetProperty("max").GetInt64())).ToArray(),
+        }).ToList();
         List<FlowOutput> outputs = TJson.Array(content, "outputs").Select(o => new FlowOutput(TJson.Text(o, "name")!, TJson.Text(o, "kind")!, TJson.Text(o, "mediaType"), TJson.Text(o, "recordType"), TJson.Text(o, "recordKind"),
             !TJson.Flag(o, "optional"), TJson.Text(o, "default") != "off",
             TJson.Object(o, "provenance") is { ValueKind: JsonValueKind.Object } p

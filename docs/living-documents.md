@@ -431,3 +431,33 @@ The API provides `GET /v1/documents/pass/{version}?product=<id or slug>` and
 pins. Both return typed responses, including problems; SDK callers use `DocumentPass`
 and `DocumentPassAssign`, or their cancellable asynchronous counterparts. See
 [API compatibility](api-compatibility-0.8.4.md#publication-documentation-pass-docs-12).
+
+## Holds, reads and sends (0.9.5)
+
+Before freezing the release's guides, check the operator procedure and the format-3 additions
+against the resolved build and the independently reviewed journeys.
+[Operator procedure](holds-reads-sends.md) · [Format-3 additions](record-format-v3.md#holds-reads-and-sends-095)
+
+- Compare the CLI, Workbench and Remote views. Follow a refused launch check to its fact and remedy.
+  Compare the bounded run card with an exact step check. Compare the local reading intervals and exposure
+  stops with the signed records. Keep inaccessible or unreadable evidence visible as such.
+- Check both exact MCP reads and derived views. A withheld document is identified by its revision record
+  and the listed pin retrieves that record where permitted. Confirm that a withheld selected source leaves
+  the selection incomplete, and that the serving runtime accounts for an allowed bound read.
+- Check one exact repository baseline, later range reviews and the conditions for a worker-observed clean
+  commit. Check that the instruction inventory's close follows the approved paths and bytes across unrelated
+  commits, and that a changed inventory requires a verified-presence revision.
+- Check that ordinary settlement leaves an unconfined reading interval open. Check the liveness-based batch
+  and the separate individual signing path. Check that the runtime accepts verified Android presence
+  signatures through the SDK for both reconciliation and instruction-file reviews. Remote in 0.9.5
+  offers neither. Phone support for both is **planned in REMOTE-13**. The shipped reconciliation
+  procedure uses a locally enrolled presence device on the runtime's Mac with the Secure Enclave helper.
+- Label launcher confinement diagnostic in 0.9.5 and RUN-10's redesign planned. Label the generalized
+  outward-effect stop and rendered individual-record cuts planned under GOAL-15, and read-only triage
+  tokens planned in 0.9.6 under ID-18.
+
+After publication, use `vericairn docs pass 0.9.5` to see the declared documents still due for that
+release. For each one, review the exact revised bytes and run its declared checks. Record the outcome
+with `docs review <path>` under the declaration's required independence, then inspect `docs living`
+to verify the clearance. An ordinary living-document review keeps the guide current. It does not
+supply a repository baseline or a cutting review for an exposed run.

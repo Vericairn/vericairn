@@ -70,7 +70,9 @@ public sealed partial class EstateService
         List<string> missing = [];
         if (!subjectPinned) missing.Add("its exact subject, pinned as " + subjectType + ":<id>:<hash>");
         if (string.IsNullOrEmpty(expected)) missing.Add("the expected hash of " + expecting + " (--expected; expected over the API and MCP)");
-        if (ResolveSigner(model, draft, out IRecordSigner? signer) is not null || signer is null) missing.Add("an admitted device of principal " + draft.By + " whose key this runtime holds");
+        string? refusal = ResolveSigner(model, draft, out IRecordSigner? signer, out Problem? presenceRequired);
+        if (presenceRequired is not null && missing.Count == 0) return WriteOutcome.Fail(presenceRequired);
+        if (presenceRequired is null && (refusal is not null || signer is null)) missing.Add("an admitted device of principal " + draft.By + " whose key this runtime holds");
         if (missing.Count == 0) return null;
         string needs = missing.Count == 1 ? missing[0] : string.Join(", ", missing.Take(missing.Count - 1)) + " and " + missing[^1];
         return Refuse(what + " needs " + needs + "." + hint + " Nothing was written.");

@@ -6,7 +6,9 @@ using System.CommandLine;
 using System.CommandLine.Help;
 using Vericairn.Cli;
 using Vericairn.DocsTool;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 
 namespace Vericairn.Cli.Tests;
@@ -18,6 +20,56 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public class DocsTests
 {
+    [Theory]
+    [InlineData("required-attention.md")]
+    [InlineData("cli.md")]
+    [InlineData("observers.md")]
+    public void StatusGuidesDescribeMachineLocalExposure(string name)
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        string guide = File.ReadAllText(Path.Combine(root, "docs", name));
+        Assert.Contains("machine-local exposure", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("identical on every machine", string.Join(' ', guide.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)),
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("operator-guide.md", "A custody exception leaves the launch guard in force.")]
+    [InlineData("install.md", "A custody exception leaves the launch guard in force.")]
+    [InlineData("api-v1.md", "even with a custody exception", "POST /v1/runs")]
+    [InlineData("api-v1.md", "even with a custody exception", "POST /v1/goals/{id}/step")]
+    [InlineData("software.md", "the custody guard, which remains in force with a custody exception")]
+    public void LaunchGuidesKeepTheCustodyGuardInForce(string file, string rule, string? route = null)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Vericairn.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string guide = File.ReadAllText(Path.Combine(root.FullName, "docs", file));
+        if (route is not null)
+            guide = Assert.Single(guide.Split('\n'), line => line.StartsWith($"| `{route}` |", StringComparison.Ordinal));
+        Assert.Contains(rule, guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExactBuildCompanionSourcesMatchTheEmbeddedResources()
+    {
+        var assembly = typeof(SoftwareCompanions).Assembly;
+        string[] embedded = assembly.GetManifestResourceNames()
+            .Where(name => name.StartsWith("companion-source/", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal).ToArray();
+        SortedDictionary<string, string> exactSources = ReferenceSet.ExactBuildCompanionSources();
+        Assert.Equal(embedded, exactSources.Keys);
+        foreach (string name in embedded)
+        {
+            using Stream source = assembly.GetManifestResourceStream(name)!;
+            using var bytes = new MemoryStream();
+            source.CopyTo(bytes);
+            Assert.Equal(ContentHash.Sha256(bytes.ToArray()), exactSources[name]);
+        }
+    }
+
     [Fact]
     public void GeneratedReferencesIncludePublicationPassSelectionAssignmentAndPatchOutput()
     {

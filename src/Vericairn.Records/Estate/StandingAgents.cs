@@ -3,7 +3,6 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Canonical;
@@ -179,44 +178,31 @@ internal static partial class StandingAgents
         return Routing.GoalsOf(model, order, before).FirstOrDefault(IsStanding);
     }
 
-    /// <summary>Each loaded model's resolved standing flows, by exact pin.</summary>
-    private static readonly ConditionalWeakTable<EstateModel, Dictionary<TemplatePin, (FlowDefinition? Flow, string? Unavailable)>> Resolved = [];
-
     /// <summary>The flow a standing plan names, resolved with its bases, or why it cannot be here; a reader without it shows the goal and dispatches none of it.</summary>
-    public static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal)
+    public static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal) =>
+        Resolve(model, goal, null);
+
+    internal static (FlowDefinition? Flow, string? Unavailable) Resolve(EstateModel model, RecordEnvelope goal, ValidationContext? context)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
-        if (Pin(goal) is not TemplatePin pin)
+        return Pin(goal) is TemplatePin pin
+            ? FlowDefinition.ResolveForGoal(model, pin, context)
+            : (null, "the goal's plan names no standing flow");
+    }
+
+    internal const string UnavailableRoleCode = "standing.flow-unavailable";
+
+    internal static string? RoleForValidation(ValidationContext context, RecordEnvelope goal)
+    {
+        (FlowDefinition? flow, string? unavailable) = Resolve(context.Model, goal, context);
+        if (flow is null)
         {
-            return (null, "the goal's plan names no standing flow");
+            context.Warning(UnavailableRoleCode, $"Standing agent {goal.Id}'s {unavailable}. Its role could not be checked for this record.");
+            return null;
         }
 
-        Dictionary<TemplatePin, (FlowDefinition? Flow, string? Unavailable)> flows = Resolved.GetValue(model, _ => []);
-        lock (flows)
-        {
-            if (flows.TryGetValue(pin, out (FlowDefinition? Flow, string? Unavailable) known))
-            {
-                return known;
-            }
-        }
-
-        (FlowDefinition? Flow, string? Unavailable) resolved;
-        try
-        {
-            resolved = (FlowDefinition.Resolve(model, pin), null);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-        {
-            resolved = (null, $"flow {pin.Id} {pin.Version} at {pin.Hash} does not resolve here: {error.Message}");
-        }
-
-        lock (flows)
-        {
-            flows[pin] = resolved;
-        }
-
-        return resolved;
+        return WorkStep(flow)?.Role;
     }
 
     /// <summary>
@@ -1323,9 +1309,9 @@ internal static partial class StandingAgents
     /// Why a standing agent may not be activated (§§ 5 and 10): its until time has passed, or another active standing agent of the same
     /// role carries the same subject, so one subject never has two agents of one role.
     /// </summary>
-    public static IReadOnlyList<(string Code, string Message)> ActivationRefusals(EstateModel model, RecordEnvelope goal, RecordEnvelope? record)
+    public static IReadOnlyList<(string Code, string Message)> ActivationRefusals(ValidationContext context, RecordEnvelope goal)
     {
-        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(goal);
         if (!IsStanding(goal))
         {
@@ -1333,18 +1319,20 @@ internal static partial class StandingAgents
         }
 
         var refusals = new List<(string Code, string Message)>();
-        DateTimeOffset at = record?.AtTime ?? DateTimeOffset.UtcNow;
+        EstateModel model = context.Model;
+        RecordEnvelope record = context.Record;
+        DateTimeOffset at = record.AtTime;
         if (Until(goal) is { } until && at >= until)
         {
             refusals.Add(("goal-status.standing", $"The standing agent's until time {RecordParser.FormatTimestamp(until)} has passed: a renewal is a goal revision with a later until time, activated again."));
         }
 
         string identity = model.ById.ContainsKey(goal.Id) ? model.Chain(model.Latest(goal))[0] : goal.Id;
-        string? role = Resolve(model, goal).Flow is FlowDefinition flow && WorkStep(flow) is FlowStep step ? step.Role : null;
+        string? role = RoleForValidation(context, goal);
         string subject = CanonicalJson.Serialize(TJson.Object(Plan(goal), "subject"));
         foreach (RecordEnvelope other in model.Current("goal").Where(g => IsStanding(g) && model.Chain(g)[0] != identity))
         {
-            RecordEnvelope? revision = record is null ? other : AgentRuns.GoalAt(model, other.Id, record);
+            RecordEnvelope? revision = AgentRuns.GoalAt(model, other.Id, record);
             if (revision is null || GoalRules.Status(model, revision, record) != "active" || CanonicalJson.Serialize(TJson.Object(Plan(revision), "subject")) != subject)
             {
                 continue;
@@ -1352,7 +1340,7 @@ internal static partial class StandingAgents
 
             TemplatePin? mine = Pin(goal);
             TemplatePin? theirs = Pin(revision);
-            string? otherRole = Resolve(model, revision).Flow is FlowDefinition otherFlow && WorkStep(otherFlow) is FlowStep otherStep ? otherStep.Role : null;
+            string? otherRole = RoleForValidation(context, revision);
             if ((mine is not null && theirs is not null && mine.Id == theirs.Id) || (role is not null && role == otherRole))
             {
                 refusals.Add(("goal-status.standing", $"Standing agent {revision.Id} ({EstateModel.BodyString(revision, "title")}) of the same role is active over the same subject: one subject has one agent of a role, so stop or pause it first."));
@@ -1387,6 +1375,7 @@ internal static partial class StandingAgents
         standing.Hash("runsOn", false);
         standing.Number("awaitingReview", false, 1, 100);
         StandingOutputs.ValidateCaps(standing.Nested("outputs", false));
+        FlowPermissions.Validate(standing);
         standing.NoOtherKeys();
         if (kind != "stewardship")
         {
@@ -1431,7 +1420,7 @@ internal static partial class StandingAgents
             return;
         }
 
-        (FlowDefinition? resolved, string? unavailable) = Resolve(context.Model, context.Record);
+        (FlowDefinition? resolved, string? unavailable) = Resolve(context.Model, context.Record, context);
         if (resolved is null)
         {
             context.Warning("standing.unavailable", $"The standing agent's {unavailable}. The goal is shown, and none of its occurrences is dispatched on this machine.");
@@ -1457,13 +1446,13 @@ internal static partial class StandingAgents
             subject.Allow(bound.Name);
             if (!resolved.SubjectFields.ContainsKey(bound.Name))
             {
-                subject.Error("standing.subject", bound.Name, $"Flow {resolved.Pin.Id}'s subject has no field '{bound.Name}'.");
+                subject.RelationshipError("standing.subject", bound.Name, $"Flow {resolved.Pin.Id}'s subject has no field '{bound.Name}'.");
             }
         }
 
         foreach ((string name, string type) in resolved.SubjectFields)
         {
-            FlowRuns.Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"));
+            FlowRuns.Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"), Plan);
         }
 
         foreach (JsonElement role in TJson.Array(context.Record.Body, "roles"))
@@ -1530,7 +1519,7 @@ internal static partial class StandingAgents
             case "duty":
                 if (trigger.Ulid("policy", true) is string policy && context.Find(policy) is not { Type: "estate-policy" })
                 {
-                    trigger.Error("standing.trigger", "policy", $"'policy' names {policy}, which is not an estate policy of this estate.");
+                    trigger.RelationshipError("standing.trigger", "policy", $"'policy' names {policy}, which is not an estate policy of this estate.");
                 }
 
                 trigger.Text("rule", true, 100);
@@ -1717,7 +1706,7 @@ internal static partial class StandingAgents
                 {
                     context.Error("assignment.occurrence", $"The event's record is not a {type} record of trigger {trigger.Key}'s filters, at its exact hash, recorded after the trigger was activated and before this assignment.");
                 }
-                else if (named!.By is string author && (OwnAuthors(context.Model, goal, Routing.Assignments(context.Model, FlowRuns.Work(context.Model, goal)!).Where(a => KeyOf(a) is not null).ToList(), Resolve(context.Model, goal).Flow is FlowDefinition flow ? WorkStep(flow) : null).Contains(author)
+                else if (named!.By is string author && (OwnAuthors(context.Model, goal, Routing.Assignments(context.Model, FlowRuns.Work(context.Model, goal)!).Where(a => KeyOf(a) is not null).ToList(), Resolve(context.Model, goal, context).Flow is FlowDefinition flow ? WorkStep(flow) : null).Contains(author)
                     || !Admitted(context.Model, named, [.. TJson.Strings(trigger.Declaration, "roles")])))
                 {
                     // Who counts as the agent's own, and which agents' records trigger it, are read as the records stand: the write boundary refuses

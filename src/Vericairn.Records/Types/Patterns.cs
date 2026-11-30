@@ -32,6 +32,9 @@ public static partial class Patterns
     /// <summary>A 40-character lower-case hex git commit id.</summary>
     public static Regex Commit => CommitRegex();
 
+    /// <summary>A lower-case Git SHA-1 or SHA-256 commit id.</summary>
+    public static Regex GitObjectId => GitObjectIdRegex();
+
     /// <summary>A currency unit: three upper-case letters, as ISO 4217 writes them.</summary>
     public static Regex CurrencyUnit => CurrencyUnitRegex();
 
@@ -70,6 +73,9 @@ public static partial class Patterns
 
     [GeneratedRegex(@"^[a-z0-9]+(\.[a-z0-9-]+)*/[a-z0-9]+(-[a-z0-9]+)*$")]
     private static partial Regex ContributionRegex();
+
+    [GeneratedRegex(@"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z")]
+    private static partial Regex GitObjectIdRegex();
 
     [GeneratedRegex("^[0-9a-f]{40}$")]
     private static partial Regex CommitRegex();

@@ -391,7 +391,7 @@ public static partial class FlowDecisions
             evidence.NoOtherKeys();
             if (type is not null && context.RequireReference("decision.evidence", id, type) is RecordEnvelope pinned && pinned.ComputedHash != hash)
             {
-                evidence.Error("result.decision", "hash", "The evidence does not have the recorded content hash.");
+                evidence.RelationshipError("result.decision", "hash", "The evidence does not have the recorded content hash.");
             }
         }
 
@@ -412,7 +412,7 @@ public static partial class FlowDecisions
             return;
         }
 
-        if (FlowRuns.Resolve(context.Model, run).Flow is not FlowDefinition flow)
+        if (FlowRuns.Resolve(context.Model, run, context).Flow is not FlowDefinition flow)
         {
             return;
         }
@@ -537,7 +537,7 @@ public static partial class FlowDecisions
             }
             else if (context.Find(reference.Id) is not RecordEnvelope found || found.Type != reference.Type || found.ComputedHash != reference.Hash)
             {
-                facts.Error("observation.flow-decision", "read", $"{reference.Type} {reference.Id} at {reference.Hash} is not a record of this estate at that hash.");
+                facts.RelationshipError("observation.flow-decision", "read", $"{reference.Type} {reference.Id} at {reference.Hash} is not a record of this estate at that hash.");
             }
         }
 
@@ -548,7 +548,7 @@ public static partial class FlowDecisions
             return;
         }
 
-        if (FlowRuns.Resolve(context.Model, goal).Flow is not FlowDefinition flow || key is null || rule is null || Of(context.Record) is not Recorded decision)
+        if (FlowRuns.Resolve(context.Model, goal, context).Flow is not FlowDefinition flow || key is null || rule is null || Of(context.Record) is not Recorded decision)
         {
             if (!Routing.MayTakeStep(context.Model, goal, context.Record.By, context.Record.AtTime, context.Record))
             {

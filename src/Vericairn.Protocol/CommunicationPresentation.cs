@@ -21,6 +21,8 @@ public sealed record CommunicationAttention(string Kind, string Text, string? Re
     public string? Command { get; init; }
     /// <summary>The exact record to open in an interactive surface.</summary>
     public AttentionReference? Target { get; init; }
+
+    internal int? QueuedAsks { get; init; }
 }
 
 /// <summary>An exact record reference. A missing hash is explicit, never inferred.</summary>

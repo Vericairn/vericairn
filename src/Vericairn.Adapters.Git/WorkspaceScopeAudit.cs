@@ -6,9 +6,14 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Protocol;
+using Vericairn.Records.Processes;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Types;
 using Vericairn.Records.Estate;
+using static Vericairn.Records.Processes.RegularFileHandle;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -22,11 +27,13 @@ internal static class WorkspaceScopeAudit
     public static WorkspaceSnapshot Capture(string workspace) => WorkspaceScopeProbe.Capture(workspace, Deadline);
 
     internal static WorkspaceSnapshot CaptureLocal(string workspace, TimeSpan deadline, string? branch = null, string? baseline = null, string? gitDirectory = null, bool includeGit = false,
-        string? startExclude = null)
+        string? startExclude = null, bool checkInstructionBoundaries = false, Func<string, string>? instructionLookup = null)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         string? problem = null;
+        string? instructionProblem = null;
+        string? boundary = null;
         string? identity = null;
         string? head = null;
         var watch = Stopwatch.StartNew();
@@ -41,6 +48,7 @@ internal static class WorkspaceScopeAudit
             }
 
             identity = DirectoryIdentity(workspace);
+            if (checkInstructionBoundaries) boundary = WorkspacePaths.Canonical(workspace);
             try
             {
                 if (branch is null) gitDirectory = WorkspaceGitScope.DirectoryOf(workspace);
@@ -64,12 +72,14 @@ internal static class WorkspaceScopeAudit
                     problem ??= "The workspace ignore inventory is unavailable; assignment scope is unverified.";
                 }
             }
-            Visit(workspace, "");
+            using OpenedDirectory workspaceDirectory = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
+            Visit(workspaceDirectory, workspace, "");
+            if (boundary is not null && instructionProblem is null) CheckAncestors(boundary);
             // Excluded output is not inventoried, but a repository there still needs its own audit.
             long searched = 0;
             foreach (string excluded in exclusions?.IgnoredDirectories ?? [])
             {
-                if (NestedRepository(Path.Combine(workspace, excluded), ref searched))
+                if (SearchExcluded(workspaceDirectory, excluded.Split('/'), 0, ref searched))
                 {
                     problem = "A submodule or nested repository needs a separate scope audit; assignment scope is incomplete.";
                     break;
@@ -98,19 +108,34 @@ internal static class WorkspaceScopeAudit
 
         return new WorkspaceSnapshot(files, problem, identity, gitDirectory, committed.Order(StringComparer.Ordinal).ToArray())
         {
-            Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
+            InstructionProblem = instructionProblem, Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
             IgnoreChanges = branch is null ? null : exclusions?.Changed,
         };
 
         // A names-only search of excluded output, bounded like the inventory; links are not followed.
-        bool NestedRepository(string directory, ref long count)
+        bool SearchExcluded(OpenedDirectory parent, string[] names, int index, ref long count)
         {
-            foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+            if (index == names.Length) return NestedRepository(parent, ref count);
+            string leaf = names[index];
+            if (!EstateFiles.SafeEstateName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
+            using OpenedDirectory child = parent.OpenDirectory(leaf);
+            return SearchExcluded(child, names, index + 1, ref count);
+        }
+
+        bool NestedRepository(OpenedDirectory directory, ref long count)
+        {
+            foreach (string leaf in directory.Names())
             {
                 if (++count > 1_000_000 || watch.Elapsed >= deadline) throw new IOException("The nested repository search reached its work or time limit.");
-                if (Path.GetFileName(path) == ".git") return true;
-                FileAttributes attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.Directory) != 0 && (attributes & FileAttributes.ReparsePoint) == 0 && NestedRepository(path, ref count)) return true;
+                if (leaf == ".git") return true;
+                if (!EstateFiles.SafeEstateName(leaf)) throw new IOException("The nested repository search found an unsafe name.");
+                try
+                {
+                    if (directory.Classify(leaf).Type != DirectoryMode) continue;
+                    using OpenedDirectory child = directory.OpenDirectory(leaf);
+                    if (NestedRepository(child, ref count)) return true;
+                }
+                catch (LinkRefusedException) { } // Excluded links do not lead to another workspace repository.
             }
             return false;
         }
@@ -123,13 +148,15 @@ internal static class WorkspaceScopeAudit
             }
         }
 
-        void Visit(string directory, string prefix)
+        void Visit(OpenedDirectory parent, string directory, string prefix)
         {
             CheckDeadline();
-            foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+            bool checkAliases = includeGit && !prefix.StartsWith(".git/", StringComparison.OrdinalIgnoreCase);
+            Dictionary<string, string>? instructions = null;
+            foreach (string leaf in parent.Names())
             {
                 CheckDeadline();
-                string leaf = Path.GetFileName(path);
+                string path = Path.Combine(directory, leaf);
                 string name = prefix + leaf;
                 bool runFile = exclusions?.RunFile(name) == true;
                 // Keep the two exported fingerprints for refusal cleanup, outside the settlement inventory.
@@ -151,21 +178,25 @@ internal static class WorkspaceScopeAudit
                     continue;
                 }
 
+                string? instruction = checkAliases ? RepositoryInstructionReview.CanonicalName(leaf) : null;
+                if (instruction is not null)
+                {
+                    instructions ??= new(StringComparer.Ordinal);
+                    if (!instructions.TryAdd(instruction, leaf)) InstructionMismatch(name);
+                }
+
                 try
                 {
-                    FileAttributes attributes = File.GetAttributes(path);
-                    if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    {
-                        inventory[name] = "link:" + Hash(Encoding.UTF8.GetBytes(new FileInfo(path).LinkTarget ?? "unreadable-link"));
-                    }
-                    else if ((attributes & FileAttributes.Directory) != 0)
+                    Entry entry = parent.Classify(leaf);
+                    if (entry.Type == DirectoryMode)
                     {
                         if (includeGit) inventory[name] = "directory";
-                        Visit(path, name + "/");
+                        using OpenedDirectory child = parent.OpenDirectory(leaf);
+                        Visit(child, path, name + "/");
                     }
                     else
                     {
-                        using SafeFileHandle handle = OpenRegular(path);
+                        using SafeFileHandle handle = parent.OpenFile(leaf, entry, out int mode, singleLink: instruction is not null);
                         using var stream = new FileStream(handle, FileAccess.Read);
                         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         byte[] buffer = new byte[64 * 1024];
@@ -177,9 +208,15 @@ internal static class WorkspaceScopeAudit
                             hash.AppendData(buffer, 0, read);
                         }
 
-                        string mode = OperatingSystem.IsWindows() ? string.Empty : ((int)File.GetUnixFileMode(path)).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                        inventory[name] = mode + ":" + Convert.ToHexString(hash.GetHashAndReset());
+                        string permissions = OperatingSystem.IsWindows() ? string.Empty : (mode & 0xfff).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        inventory[name] = permissions + ":" + Convert.ToHexString(hash.GetHashAndReset());
                     }
+                }
+                catch (LinkRefusedException)
+                {
+                    if (checkAliases && boundary is not null && instructionProblem is null)
+                        CheckLink(path, name, boundary, instruction is not null);
+                    inventory[name] = "link:" + Hash(Encoding.UTF8.GetBytes(parent.ReadLink(leaf) ?? "unreadable-link"));
                 }
                 catch (FileNotFoundException)
                 {
@@ -190,7 +227,123 @@ internal static class WorkspaceScopeAudit
                     // Deletions are represented by absence.
                 }
             }
+
+            if (!checkAliases) return;
+            foreach (string canonical in RepositoryInstructionReview.CanonicalNames)
+            {
+                CheckDeadline();
+                string? enumerated = instructions?.GetValueOrDefault(canonical);
+                if (canonical == enumerated) continue;
+                string lookup = canonical;
+                if (instructionLookup is not null)
+                {
+                    string mapped = instructionLookup(Path.Combine(directory, canonical));
+                    if (Path.GetDirectoryName(mapped) != directory) { InstructionMismatch(prefix + canonical); continue; }
+                    lookup = Path.GetFileName(mapped);
+                    if (!SafeName(lookup)) { InstructionMismatch(prefix + canonical); continue; }
+                }
+
+                // Ask the actual volume, whose case table and aliases can differ from our portable key.
+                // A harness opening the canonical spelling must reach the enumerated instruction file.
+                try
+                {
+                    if (!parent.HasEntry(lookup)) continue;
+                    if (enumerated is not null)
+                    {
+                        using SafeFileHandle opened = parent.OpenFile(lookup, parent.Classify(lookup), out _);
+                        using SafeFileHandle initial = parent.OpenFile(enumerated, parent.Classify(enumerated), out _);
+                        if (SameFile(opened, initial)) continue;
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // A lookup that could not be verified remains a mismatch.
+                }
+                InstructionMismatch(prefix + canonical);
+            }
         }
+
+        void CheckLink(string path, string name, string root, bool instructionName)
+        {
+            string link = $"The prepared workspace link {JsonSerializer.Serialize(name)}";
+            if (instructionName)
+            {
+                instructionProblem = link + " uses a repository instruction-file name. "
+                    + "Rename it or replace it with a regular file in the reviewed commit. Correct any setup command that creates it, then prepare a fresh checkout.";
+                return;
+            }
+
+            // Follow the complete chain to classify the target, without reading its content.
+            FileAttributes attributes = FileAttributes.ReparsePoint;
+            string reason;
+            try
+            {
+                if (OperatingSystem.IsWindows()) attributes = File.GetAttributes(path);
+                string target = WorkspacePaths.Canonical(path);
+                FileAttributes targetAttributes = File.GetAttributes(target);
+                if ((targetAttributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("The resolved link target changed during inspection.");
+                if (((attributes | targetAttributes) & FileAttributes.Directory) == 0) return;
+                string prefix = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+                if (target == root || target.StartsWith(prefix, StringComparison.Ordinal)) return;
+                reason = "resolves outside the workspace to a directory";
+            }
+            catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
+            {
+                // Windows stores a file/directory flag in its symlinks. POSIX dangling symlinks carry no target type.
+                if (OperatingSystem.IsWindows() && (attributes & FileAttributes.Directory) == 0 && new FileInfo(path).LinkTarget is not null)
+                    return;
+                reason = "has a target whose type or location could not be verified";
+            }
+            instructionProblem = $"{link} {reason}. "
+                + "Remove it or point it to an existing file or a directory inside the workspace. Correct any setup command that creates it, then prepare a fresh checkout.";
+        }
+
+        void CheckAncestors(string root)
+        {
+            int scanned = 0;
+            string? directory = Path.GetDirectoryName(root);
+            try
+            {
+                string home = VericairnHome.Path();
+                if (Directory.Exists(home)) home = WorkspacePaths.Canonical(home);
+                for (; directory is not null; directory = Path.GetDirectoryName(directory))
+                {
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+                    {
+                        CheckDeadline();
+                        if (++scanned > 100_000) throw new IOException("The ancestor inventory reached its work limit.");
+                        if (!RepositoryInstructionReview.IsInstruction(Path.GetFileName(entry))) continue;
+                        AncestorInstruction(entry);
+                        return;
+                    }
+                    foreach (string canonical in RepositoryInstructionReview.CanonicalNames)
+                    {
+                        CheckDeadline();
+                        string lookup = Path.Combine(directory, canonical);
+                        if (!Path.Exists(lookup)) continue;
+                        AncestorInstruction(lookup);
+                        return;
+                    }
+
+                    // A configured workspace root outside the active home has a different ancestor chain.
+                    if (directory == home) return;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException)
+            {
+                instructionProblem = $"The prepared workspace's instruction files could not be checked in workspace ancestor {JsonSerializer.Serialize(directory)}. "
+                    + "Make the ancestor readable or choose a workspace root with a readable ancestry.";
+            }
+        }
+
+        void AncestorInstruction(string path) =>
+            instructionProblem = $"The instruction file {JsonSerializer.Serialize(path)} in a workspace ancestor is outside the reviewed commit. "
+                + "Move it out of the workspace's ancestry or choose a workspace root without ancestor instruction files.";
+
+        void InstructionMismatch(string name) => instructionProblem ??=
+            $"The prepared workspace's instruction files differ from the reviewed commit at {JsonSerializer.Serialize(name)}. "
+            + "Rename or remove the conflicting file and commit the fix. Correct any setup command that creates the conflicting name.";
     }
 
     private static string DirectoryIdentity(string path)
@@ -234,56 +387,12 @@ internal static class WorkspaceScopeAudit
         };
     }
 
-    internal static SafeFileHandle OpenRegular(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            SafeFileHandle handle = CreateFileW(ExtendedWindowsPath(Path.GetFullPath(path)), 0x80000000, 7, 0, 3, 0x00200000, 0); // OPEN_REPARSE_POINT
-            if (handle.IsInvalid || GetFileType(handle) != 1 || !GetFileInformationByHandleEx(handle, 9, out FileTag tag, 8)
-                || (tag.Attributes & (0x400u | 0x10u)) != 0)
-            {
-                handle.Dispose();
-                throw new IOException("The scope entry is not a regular file.");
-            }
-
-            return handle;
-        }
-
-        byte[] stat = new byte[256];
-        int modeOffset = ModeOffset();
-        if (lstat(path, stat) != 0 || (BitConverter.ToUInt16(stat, modeOffset) & 0xf000) != 0x8000)
-        {
-            throw new IOException("The scope entry is not a regular file.");
-        }
-
-        // Classify before acquisition, then nonblocking/no-follow open and reclassify the acquired descriptor to close leaf swaps.
-        int descriptor = open(path, OperatingSystem.IsMacOS() ? 0x4 | 0x100 : 0x800 | 0x20000);
-        var result = new SafeFileHandle(descriptor, ownsHandle: true);
-        if (result.IsInvalid || fstat(result, stat) != 0 || (BitConverter.ToUInt16(stat, modeOffset) & 0xf000) != 0x8000)
-        {
-            result.Dispose();
-            throw new IOException("The scope entry is not a regular file.");
-        }
-
-        return result;
-    }
-
-    internal static string ExtendedWindowsPath(string full)
-    {
-        // The caller supplies a full path: native opens do not get the framework's long-path handling. The preparation
-        // inventory includes Git refs and reflogs under the longer staging name, even when the published workspace
-        // itself fits within MAX_PATH.
-        return full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full
-            : full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
-    }
+    internal static string ExtendedWindowsPath(string full) => RegularFileHandle.ExtendedWindowsPath(full);
 
 #pragma warning disable SYSLIB1054
 #pragma warning disable CA2101
-    [DllImport("libc", SetLastError = true)] private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int lstat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] stat);
-    [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint creation, uint flags, nint template);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(SafeFileHandle handle);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out FileTag info, int size);
     [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileIdentity(SafeFileHandle handle, int kind, [Out] byte[] info, int size);
 #pragma warning restore CA2101

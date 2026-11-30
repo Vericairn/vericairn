@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Runtime.Workers;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -48,6 +49,8 @@ public sealed partial class EstateService
                 return null;
             }
 
+            RefuseMcpView(model, [current]);
+            model = McpReadView(model);
             DateTimeOffset at = FlowClock.GetUtcNow();
             if (asOf is not null && StandingAgents.Time(asOf) is not { } named)
             {
@@ -108,7 +111,7 @@ public sealed partial class EstateService
     /// request names, never later than this runtime's clock; the failure pause asked of the sponsor first; a period cap's ask recorded once
     /// in each period; then the occurrence named, a request made now, or the oldest due one, routed by the role of the flow's work step.
     /// </summary>
-    private (Taken? Taken, GoalStepResponse? Response) StandingTaken(EstateModel model, RecordEnvelope current, GoalStepRequest request)
+    private (Taken? Taken, GoalStepResponse? Response) StandingTaken(EstateModel model, RecordEnvelope current, GoalStepRequest request, Lazy<MachineDeviceInventory> custody)
     {
         // From 0.9.4 (FIX-159): a standing agent's goal step records, asks and dispatches nothing while the estate reports an error.
         if (ActingRefusal.BeforeActing(model, "taking a step of standing agent " + current.Id) is Problem invalid)
@@ -145,12 +148,14 @@ public sealed partial class EstateService
             return (null, StepProblem(current.Id, "refused", $"Standing agent {current.Id} is {agent.State}: {agent.Reason}. Nothing was recorded."));
         }
 
-        NextEligible.StandingRoutes routes = NextEligible.Standing(model, agent, Machine(model));
+        NextEligible.StandingRoutes routes = NextEligible.Standing(model, agent, Machine(model, custody));
         string title = EstateModel.BodyString(current, "title") ?? current.Id;
         if (routes.Failure is NextEligible.AttentionRoute failure)
         {
             return failure.Route.State == "attention"
-                ? (null, AttentionAsk(model, current, new Taken(agent.Order!, "the standing agent", "the standing agent's failure pause", failure.Route, Attention: failure.Attention), request))
+                ? request.Check
+                    ? (null, new GoalStepResponse(current.Id, "check", failure.Route.Reason, true, Route: failure.Route.State, Principal: failure.Route.Principal))
+                    : (null, AttentionAsk(model, current, new Taken(agent.Order!, "the standing agent", "the standing agent's failure pause", failure.Route, Attention: failure.Attention), request))
                 : (null, new GoalStepResponse(current.Id, "none", $"Nothing to dispatch: standing agent {title} is paused by its failures ({failure.Route.Reason}).", true));
         }
 
@@ -159,7 +164,9 @@ public sealed partial class EstateService
         if (StandingAgents.RenewalDue(model, current, now) && !Routing.AsksOf(model, current).Any(a => a.Subject?.Id == current.Id
             && (EstateModel.BodyString(model.Latest(a), "question") ?? string.Empty).StartsWith(StandingAgents.RenewalAsk, StringComparison.Ordinal) && StandingAgents.RuntimeAsk(model, current, a)))
         {
-            return (null, Renewal(model, current, agent, request));
+            return (null, request.Check
+                ? new GoalStepResponse(current.Id, "check", "The standing agent's sponsor is due a renewal ask.", true, Route: "renewal")
+                : Renewal(model, current, agent, request));
         }
 
         StandingAgents.OccurrenceState? chosenState;
@@ -174,7 +181,7 @@ public sealed partial class EstateService
             // A request is an occurrence of its own, keyed by its time and requester, routed and gated as every due one.
             StandingAgents.Occurrence asked = StandingAgents.Request(model.Chain(current)[0], trigger, request.By, DateTimeOffset.FromUnixTimeSeconds(SessionNow().ToUnixTimeSeconds()));
             StandingAgents.Agent with = StandingAgents.With(agent, asked);
-            routes = NextEligible.Standing(model, with, Machine(model));
+            routes = NextEligible.Standing(model, with, Machine(model, custody));
             agent = with;
             NextEligible.OccurrenceRoute? found = routes.Occurrences.FirstOrDefault(o => o.Occurrence.Occurrence.Key == asked.Key);
             chosenState = found?.Occurrence ?? with.Occurrences.FirstOrDefault(o => o.Occurrence.Key == asked.Key);
@@ -204,7 +211,9 @@ public sealed partial class EstateService
 
         if (chosenState.State == "deferred")
         {
-            return (null, Deferred(model, current, agent, chosenState, request));
+            return (null, request.Check
+                ? new GoalStepResponse(current.Id, "check", chosenState.Reason, true, chosenState.Occurrence.Key, "deferred")
+                : Deferred(model, current, agent, chosenState, request));
         }
 
         if (chosenState.State != "due" || route is null)
@@ -363,7 +372,7 @@ public sealed partial class EstateService
         {
             ["outcome"] = Clip($"{orderKey} occurrence {occurrence.Key}: {step.Title}, the {step.Kind} step of flow {flow.Pin.Id} {flow.Pin.Version} that standing agent {EstateModel.BodyString(goal, "title")} carries once for {occurrence.Summary}, as its {step.Role}.{(step.Action is null ? string.Empty : " " + step.Action)}{records}{outputsCaps}{role}", 4000),
             ["sources"] = sources,
-            ["permittedChanges"] = new JsonArray(Strings(order.Body, "scope").Select(s => (JsonNode)Clip(s, 2000)).ToArray()),
+            ["permittedChanges"] = PathArray(Permitted(model, goal, order, step)),
             ["prohibitedEffects"] = new JsonArray(constraints.Select(c => (JsonNode)Clip(c, 2000)).ToArray()),
             ["workspace"] = new JsonArray(Clip(workspace, 500)),
             ["limits"] = new JsonArray(Clip($"within each run's caps, which goal {goal.Id} grants: {perRun}{period}", 2000)),

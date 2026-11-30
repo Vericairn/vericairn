@@ -38,6 +38,8 @@ public sealed class WorkspaceSetupJourneyTests : IDisposable
     {
         string root = CliHarness.TempDirectory("worker-prepare");
         string scratch = CliHarness.TempDirectory("worker-prepare-scratch");
+        // Other CLI journeys' unattended person keys model other machines, outside this worker's home.
+        using var home = new CliHarness.IsolatedHome(scratch);
         string? resource = null;
         try
         {

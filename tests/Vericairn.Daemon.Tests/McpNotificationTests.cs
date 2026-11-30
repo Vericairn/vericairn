@@ -11,6 +11,8 @@ using Microsoft.AspNetCore.Http;
 using Vericairn.Mcp;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 using RequestData = Vericairn.Records.Tests.OperatorRequestTests;
 
@@ -221,6 +223,111 @@ public sealed class McpNotificationTests
         Verify(harness, harness.Estate.OperatorId, order);
         await stream.NextAsync(n => IsUpdated(n, brief));
         await stdio.NotificationAsync(n => IsUpdated(n, brief));
+    }
+
+    [Theory]
+    [InlineData("resources/read", false)]
+    [InlineData("resources/subscribe", false)]
+    [InlineData("resources/subscribe", true)]
+    public async Task WithheldResourcesReturnARefusalThroughJsonRpc(string method, bool operatorQueue)
+    {
+        using var estate = new PolicyFixture();
+        RecordEnvelope order = RequestData.Work(estate.Estate);
+        RecordEnvelope withheld = operatorQueue
+            ? estate.Add("operator-request", RequestData.Body(estate.Estate), builder: true, subject: order.Reference)
+            : estate.Add("ask", new JsonObject
+            {
+                ["to"] = estate.Estate.OperatorId, ["question"] = "Review the change?", ["recommendation"] = "Review it.",
+                ["consequence"] = "Work waits.", ["state"] = "open",
+            }, builder: true, subject: order.Reference);
+        using EstateService service = EstateService.Open(estate.Estate.Root);
+        string estateId = service.Session.Manifest.Estate;
+        using IDisposable session = service.ForMcpRequest();
+        var request = new ResourceRequest("record", withheld.Id, Estate: estateId);
+        Problem exposure = Assert.IsType<Problem>(service.ResourceRead(request).Problem);
+        Assert.Equal("mcp.exposure", exposure.Code);
+
+        using var client = new VericairnClient(new HttpClient(new SelectingRuntime()) { BaseAddress = new Uri("http://fixture.invalid") });
+        var server = new McpServer(new ToolRegistry(service, null), "test")
+        {
+            Subscriptions = new McpResourceWatch(new McpApiEventSource(client, null)),
+        };
+        JsonObject answer = await server.RespondAsync(JsonValue.Create(1), method,
+            new JsonObject { ["uri"] = $"vericairn://{estateId}/record/{withheld.Id}" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(-32602, answer["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(operatorQueue
+            ? "The operator queue stays off MCP: an operator request and its closing are not subscribable."
+            : exposure.Message, answer["error"]!["message"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("resources/read", false)]
+    [InlineData("resources/subscribe", false)]
+    [InlineData("resources/read", true)]
+    [InlineData("resources/subscribe", true)]
+    public async Task AGoalResourceKeepsTheCurrentRevisionsExposureRefusal(string method, bool overHttp)
+    {
+        DaemonTestHome.Ensure();
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        string person = estate.OperatorId;
+        WriteOutcome written = service.DeviceCreate(new(person, "Operator device", "file"));
+        Assert.True(written.Ok, written.Problem?.Message);
+        WriteOutcome admitted = service.DeviceAdmit(new(written.Written!.Id, person, "The first authority."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        JsonElement body = Json($$$"""
+            {"title":"Ship the widget","objective":"Finish the widget.","completion":[{"evidence":"The widget is shipped.","check":"Read the release."}],
+             "constraints":[],"kind":"finite","sponsor":"{{{person}}}","budget":{"wallMinutes":60,"attemptsPerStep":3},
+             "plan":{"policy":"proposed-by-planner","approval":"sponsor-approves"},"inputs":[]}
+            """);
+        WriteOutcome original = service.GoalPropose(new(person, body));
+        Assert.True(original.Ok, original.Problem?.Message);
+        string id = original.Written!.Id;
+        using IDisposable session = service.ForMcpRequest();
+        WriteOutcome revision = service.GoalPropose(new(person, body, id));
+        Assert.True(revision.Ok, revision.Problem?.Message);
+        Assert.NotNull(service.Record(id));
+        Problem exposure = Assert.Throws<McpExposureRefusal>(() => service.Goal(id)).Problem;
+        Assert.Equal("mcp.exposure", exposure.Code);
+
+        using var client = new VericairnClient(new HttpClient(new GoalResourceRuntime(service)) { BaseAddress = new Uri("http://fixture.invalid") });
+        var server = new McpServer(new ToolRegistry(overHttp ? client : service, null), "test")
+        {
+            Subscriptions = new McpResourceWatch(new McpApiEventSource(client, null)),
+        };
+        JsonObject answer = await server.RespondAsync(JsonValue.Create(1), method,
+            new JsonObject { ["uri"] = $"vericairn://{estate.Estate.Id}/goal/{id}" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(-32602, answer["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(exposure.Message, answer["error"]!["message"]!.GetValue<string>());
+    }
+
+    private sealed class GoalResourceRuntime(EstateService service) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/v1/resources/read")
+            {
+                using Stream content = await request.Content!.ReadAsStreamAsync(cancellationToken);
+                ResourceRequest resource = (await JsonSerializer.DeserializeAsync<ResourceRequest>(content, ProtocolJson.Options, cancellationToken))!;
+                return Reply(HttpStatusCode.OK, service.ResourceRead(resource));
+            }
+            if (path.StartsWith("/v1/goals/", StringComparison.Ordinal))
+            {
+                try { return Reply(HttpStatusCode.OK, service.Goal(path["/v1/goals/".Length..])); }
+                catch (McpExposureRefusal refusal) { return Reply(HttpStatusCode.Forbidden, refusal.Problem); }
+            }
+
+            Assert.Equal("/v1/events/select", path);
+            return Reply(HttpStatusCode.OK, new EventSelectResponse([], [], "cursor"));
+        }
+
+        private static HttpResponseMessage Reply<T>(HttpStatusCode status, T body) => new(status)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(body, ProtocolJson.Options), Encoding.UTF8, "application/json"),
+        };
     }
 
     [Fact]
@@ -649,6 +756,8 @@ internal sealed class McpLines : IAsyncDisposable
     public List<JsonObject> Notifications { get; } = [];
 
     public Task<JsonObject> InitializeAsync() => InitializeThenAsync();
+
+    public ValueTask SendAsync(JsonObject message) => input.Writer.WriteAsync(message.ToJsonString(), TestContext.Current.CancellationToken);
 
     public async Task<JsonObject> RequestAsync(string method, JsonObject? parameters = null)
     {

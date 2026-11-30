@@ -53,7 +53,7 @@ public sealed class AssignmentType : IRecordType
             string? repository = AssignmentBrief.Repository.Id(brief);
             if (repository is not null && !AssignmentOverlaps.IsRepository(context.Model, repository))
             {
-                brief.Error("assignment.repository", "repository", "The repository is the identity of the estate or of a repository resource: the first record of its lineage.");
+                brief.RelationshipError("assignment.repository", "repository", "The repository is the identity of the estate or of a repository resource: the first record of its lineage.");
             }
         }
 
@@ -107,7 +107,7 @@ public sealed class AssignmentType : IRecordType
 
         if (AssignmentOverlaps.Cycle(context.Model, own, after) is string through)
         {
-            brief.Error("assignment.after", "after", $"Waiting for these assignments makes a cycle through assignment {through}: each would wait for the other.");
+            brief.RelationshipError("assignment.after", "after", $"Waiting for these assignments makes a cycle through assignment {through}: each would wait for the other.");
         }
     }
 
@@ -138,7 +138,7 @@ public sealed class AssignmentType : IRecordType
             AssignmentBrief.Outcome.Text(brief);
             foreach (BodyReader source in AssignmentBrief.Sources.Objects(brief) ?? [])
             {
-                RecordReference? reference = RecordParser.ParseReference(source.Element, source.Location, context.Findings);
+                RecordReference? reference = RecordParser.ParseReference(source.Element, source.Location, context.BodyFindings);
                 if (reference is null)
                 {
                     continue;
@@ -148,6 +148,18 @@ public sealed class AssignmentType : IRecordType
                 if (target is not null && reference.Hash is not null && reference.Hash != target.ComputedHash)
                 {
                     context.Findings.Error("assignment.source-hash", source.Location, $"Source {reference.Id} does not have the pinned content hash; the brief relied on a different revision.");
+                }
+            }
+
+            if (brief.Since(3, "credentials"))
+            {
+                foreach (BodyReader credential in AssignmentBrief.Credentials.Objects(brief) ?? [])
+                {
+                    RecordReference? reference = RecordParser.ParseReference(credential.Element, credential.Location, context.Findings);
+                    if (reference is null) continue;
+                    RecordEnvelope? target = context.RequireReference("brief.credentials", reference.Id, "credential-reference");
+                    if (reference.Type != "credential-reference" || reference.Hash is null || target?.ComputedHash != reference.Hash)
+                        credential.Error("assignment.credential", "hash", "A credential pins an exact credential-reference revision.");
                 }
             }
 
@@ -177,9 +189,10 @@ public sealed class AssignmentType : IRecordType
             foreach (BodyReader input in step.NestedArray("inputs", false, allowEmpty: false) ?? [])
             {
                 string? name = input.Text("name", true, 60, Patterns.Slug, "an input name");
-                string? type = input.Text("type", true, 100, Patterns.Slug, "a record type");
-                string? id = input.Ulid("id", true);
-                string? hash = input.Hash("hash", true);
+                string? projection = input.Enum("projection", false, FlowProjections.Forms);
+                string? type = projection is null ? input.Text("type", true, 100, Patterns.Slug, "a record type") : null;
+                string? id = projection is null ? input.Ulid("id", true) : null;
+                string? hash = projection is null ? input.Hash("hash", true) : null;
                 input.NoOtherKeys();
                 if (name is not null && !names.Add(name))
                 {
@@ -188,7 +201,7 @@ public sealed class AssignmentType : IRecordType
 
                 if (type is not null && context.RequireReference("step.inputs", id, type) is RecordEnvelope pinned && pinned.ComputedHash != hash)
                 {
-                    input.Error("assignment.step", "hash", $"Input {name} does not have the pinned content hash; the brief relied on a different revision.");
+                    input.RelationshipError("assignment.step", "hash", $"Input {name} does not have the pinned content hash; the brief relied on a different revision.");
                 }
             }
 
@@ -211,7 +224,7 @@ public sealed class AssignmentType : IRecordType
                     subject.NoOtherKeys();
                     if (type is not null && context.RequireReference("step.review.subject", id, type) is RecordEnvelope reviewed && reviewed.ComputedHash != hash)
                     {
-                        subject.Error("assignment.step", "hash", "The reviewed subject does not have the pinned content hash; a review names the exact revision it reviews.");
+                        subject.RelationshipError("assignment.step", "hash", "The reviewed subject does not have the pinned content hash; a review names the exact revision it reviews.");
                     }
                 }
 

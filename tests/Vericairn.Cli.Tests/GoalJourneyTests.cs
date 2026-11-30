@@ -229,11 +229,13 @@ public partial class GoalJourneyTests
         string root = CliHarness.TempDirectory("j49-routed");
         string scratch = CliHarness.TempDirectory("j49-routed-scratch");
         _ = CliHarness.Run("--help");
+        string? previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
         var registry = Vericairn.Runtime.Providers.ProviderRegistry.Current;
         Vericairn.Runtime.Workers.IAgentLauncher original = registry.Launcher("claude-code")!;
         registry.Register(new ReportedLauncher(original));
         try
         {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, Path.Combine(scratch, "home"));
             // The operator, the goal's sponsor, signs with a file key held here; the builder is Claude Code with an admitted device here.
             string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "J49, routed.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
             string builder = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", CliHarness.WriteJson(scratch, "builder.json", """{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Anthropic","product":"Claude Code"}}""")).Id;
@@ -263,31 +265,28 @@ public partial class GoalJourneyTests
             Assert.Contains($"    publisher, a reserved action (publication): reserved, Operator [principal {op}]\n", next, StringComparison.Ordinal);
             Assert.Contains($"      custody here: an unattended run is refused: Device {operatorDevice} (Operator's laptop, admitted) of Operator ({op})", next, StringComparison.Ordinal);
 
-            // While the sponsor's key signs here without the sponsor's presence, the builder's run is refused and nothing is recorded.
+            // Both before and after an exception is recorded, the unattended key holds the launch.
             string report = Path.Combine(scratch, "stand-in.jsonl");
             string[] step = ["--estate", root, "goal", "step", goal, "--by", op, "--repository", resource,
-                "--execution", "model=model-b", "--execution", "effort=low", "--setting", "command=" + FakeHarness.Setting("mcp", report)];
-            CliHarness.Outcome refused = CliHarness.Run(step);
-            Assert.Equal(2, refused.Code);
-            string unfolded = CliHarness.Unfold(refused.Err);
-            Assert.Contains($"W-1 is routed to Builder through {original.Launcher}", unfolded, StringComparison.Ordinal);
-            Assert.Contains($", and its run cannot start: The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence on this machine (design/goals.md § 10): Device {operatorDevice}", unfolded, StringComparison.Ordinal);
-            Assert.Contains("Nothing was recorded.", refused.Err, StringComparison.Ordinal);
+                "--setting", "command=" + FakeHarness.Setting("mcp", report)];
+            AssertCustodyRefusal();
+            CliHarness.Ok("--estate", root, "--json", "goal", "custody-exception", goal, "--by", op, "--reason", "The operator watches this machine through the release.", "--expires", Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1)));
+            Assert.Contains($"custody here: an unattended run is refused: Device {operatorDevice}", CliHarness.Ok("--estate", root, "goal", "next").Out, StringComparison.Ordinal);
+            AssertCustodyRefusal();
             Assert.False(File.Exists(report));
             Assert.DoesNotContain("assignment ", CliHarness.Ok("--estate", root, "work", "observe", "W-1").Out, StringComparison.Ordinal);
 
-            // The sponsor records an exception for the goal, with its reason and expiry; the step is routed to the builder and run by the stand-in.
-            string exception = CliHarness.Ok("--estate", root, "--json", "goal", "custody-exception", goal, "--by", op, "--reason", "The operator watches this machine through the release.", "--expires", Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1))).Id;
-            Assert.Contains($"custody here: an unattended run is allowed under the custody exception {exception}", CliHarness.Ok("--estate", root, "goal", "next").Out, StringComparison.Ordinal);
-            CliHarness.Outcome ran = CliHarness.Run(step);
-            Assert.True(ran.Code == 0, ran.Out + ran.Err + string.Join('\n', File.Exists(report) ? File.ReadAllLines(report).Select(l => l[..Math.Min(l.Length, 400)]) : []));
-            Assert.StartsWith($"step W-1  agent  run  {builder}\n  Routing assigned W-1 to its agent (assignment ", ran.Out, StringComparison.Ordinal);
-            Assert.Contains($"It was launched under the custody exception {exception}", ran.Out, StringComparison.Ordinal);
-            Assert.Contains("observed-success  claude-code as " + builder, ran.Out, StringComparison.Ordinal);
-            JsonElement execution = Assert.Single(CliHarness.Ok("--estate", root, "--json", "worker", "runs").Json.GetProperty("runs").EnumerateArray()).GetProperty("execution");
-            Assert.Equal("model-b", execution.GetProperty("requested").GetProperty("model").GetString());
-            Assert.Equal("low", execution.GetProperty("requested").GetProperty("effort").GetString());
-            Assert.Contains("completed, awaiting review: The widget builds and its tests pass. Done.", CliHarness.Ok("--estate", root, "work", "observe", "W-1").Out, StringComparison.Ordinal);
+            RecordBuilderResult(root, scratch, op, builder, resource);
+
+            void AssertCustodyRefusal()
+            {
+                CliHarness.Outcome refused = CliHarness.Run(step);
+                Assert.Equal(2, refused.Code);
+                string unfolded = CliHarness.Unfold(refused.Err);
+                Assert.Contains("can sign unattended on this machine", unfolded, StringComparison.Ordinal);
+                Assert.Contains(operatorDevice, unfolded, StringComparison.Ordinal);
+                Assert.Contains("Nothing was recorded.", unfolded, StringComparison.Ordinal);
+            }
 
             // W-1 awaits review; the next step, W-2, a reserved action, becomes an ask to the operator with its recommendation first.
             CliHarness.Outcome reserved = CliHarness.Ok("--estate", root, "goal", "step", goal, "--by", op);
@@ -311,9 +310,20 @@ public partial class GoalJourneyTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
             registry.Register(original);
             CliHarness.Delete(root, scratch);
         }
+    }
+
+    private static void RecordBuilderResult(string root, string scratch, string operatorId, string builder, string resource)
+    {
+        string brief = CliHarness.WriteJson(scratch, "participating-builder.json", """{"outcome":"Build the widget.","sources":[],"permittedChanges":["path:README.md"],"prohibitedEffects":["no publication"],"workspace":["widget repository"],"limits":[],"expectedOutputs":["widget"],"reviewCriteria":["the tests pass"],"recovery":"Record a result."}""");
+        string assignment = CliHarness.Ok("--estate", root, "--json", "work", "assign", "W-1", "--contributor", builder, "--by", operatorId, "--repository", resource, "--brief", brief).Id;
+        string attempt = CliHarness.Ok("--estate", root, "--json", "work", "attempt", assignment, "--by", builder, "--workspace", "widget repository", "--note", "Build the widget.").Id;
+        string result = CliHarness.WriteJson(scratch, "participating-result.json", """{"outcome":"completed","summary":"The widget builds and its tests pass. Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""");
+        CliHarness.Ok("--estate", root, "--json", "work", "result", attempt, "--by", builder, "--body", result);
+        Assert.Contains("completed, awaiting review: The widget builds and its tests pass. Done.", CliHarness.Ok("--estate", root, "work", "observe", "W-1").Out, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -437,6 +447,8 @@ public partial class GoalJourneyTests
             string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Custody.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
             string builder = Principal(root, scratch, op, "Builder", "builder");
             string goal = CliHarness.Ok("--estate", root, "--json", "goal", "propose", "--by", op, "--title", "Build the widget", "--objective", "A widget.", "--done", """{"evidence":"It ships.","check":"Read it."}""", "--budget", "wallMinutes=60", "--budget", "attemptsPerStep=2").Id;
+            string help = CliHarness.Ok("goal", "custody-exception", "--help").Out;
+            Assert.Contains("still applies to every agent launch", string.Join(' ', help.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), StringComparison.Ordinal);
             string expires = Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddDays(1));
             CliHarness.Outcome byAgent = CliHarness.Run("--estate", root, "--json", "goal", "custody-exception", goal, "--by", builder, "--reason", "My own runs.", "--expires", expires);
             Assert.Equal(1, byAgent.Code);

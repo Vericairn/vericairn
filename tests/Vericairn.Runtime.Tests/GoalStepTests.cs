@@ -139,13 +139,13 @@ public class GoalStepTests
         Assert.False(placeless.Ok);
         Assert.Contains("An agent's run is made in a workspace of a repository", placeless.Message, StringComparison.Ordinal);
 
-        // While the operator's key signs here without presence and no custody exception is in force, the agent's step is refused.
+        // While the operator's key signs here without presence, the agent's step is refused.
         GoalStepResponse guarded = Step(run, "guarded");
         Assert.False(guarded.Ok);
         Assert.Equal("refused", guarded.Problem!.Code);
         Assert.Equal(("W-1", "agent"), (guarded.Step, guarded.Route));
         Assert.Contains($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator", guarded.Message, StringComparison.Ordinal);
-        Assert.Contains($"vericairn goal custody-exception {run.Goal} --by <sponsor>", guarded.Message, StringComparison.Ordinal);
+        Assert.Contains($"vericairn devices rotate {run.OperatorDevice} --custody secure-enclave --presence", guarded.Message, StringComparison.Ordinal);
         Assert.EndsWith("Nothing was recorded.", guarded.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(run.Report("guarded")));
 
@@ -155,6 +155,40 @@ public class GoalStepTests
         Assert.Empty(run.Service.Records("operation"));
         Assert.Empty(run.Service.Records("ask"));
         Assert.Equal(assignments, run.Service.Records("assignment").Count);
+    }
+
+    [Fact]
+    public void AChangedRosterAndActingGrantAreReportedEvenWhenTheActorCanNoLongerTakeTheStep()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        RoutingServiceTests.Routed(run);
+        string op = run.Estate.OperatorId;
+        string actor = Person(run, "Acting contributor");
+        string grant = Grant(run, actor, "local-engineering");
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope roster = Assert.Single(model.Current("roster"));
+        var request = new GoalStepRequest(actor, run.Resource, Command(run, "changed-grant"));
+        GoalStepResponse check = run.Service.GoalStep(run.Goal, request with { Check = true });
+        Assert.True(check.Ok, check.Message);
+        Assert.Equal(roster.ComputedHash, check.Basis!.Roster);
+        Assert.Equal(model.ById[grant].ComputedHash, check.Basis.Grants[grant]);
+
+        JsonObject roles = JsonNode.Parse(roster.Body.GetRawText())!.AsObject();
+        roles["roles"]!.AsArray().Add(new JsonObject { ["role"] = "editor", ["principals"] = new JsonArray(op) });
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("roster", op, JsonSerializer.SerializeToElement(roles), Supersedes: roster.Id)));
+        JsonObject changed = JsonNode.Parse(model.ById[grant].Body.GetRawText())!.AsObject();
+        changed["scope"] = new JsonArray("fixture-records-only");
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("authority", op, JsonSerializer.SerializeToElement(changed), Supersedes: grant)));
+        int before = run.Estate.Load().Records.Count;
+
+        GoalStepResponse replay = run.Service.GoalStep(run.Goal, request with { Basis = check.Basis });
+
+        Assert.False(replay.Ok);
+        Assert.Equal("operation.step-basis-changed", replay.Problem?.Code);
+        Assert.Contains("roster", replay.ChangedDependencies!);
+        Assert.Contains("grant " + grant, replay.ChangedDependencies!);
+        Assert.Null(replay.Brief);
+        Assert.Equal(before, run.Estate.Load().Records.Count);
     }
 
     [Theory]
@@ -302,8 +336,16 @@ public class GoalStepTests
         int assignments = run.Service.Records("assignment").Count;
         string branch = "work/ghp_" + new string('a', 36);
 
+        bool judgedUnderLock = false;
+        run.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Select(record => record.Envelope.Type).SequenceEqual(["assignment", "operation"]))
+                judgedUnderLock = run.Service.Session.WriteLock?.Entered == true;
+        };
+
         // A credential-shaped branch name would enter the run's intent: routing's assignment of W-2 and the intent are both kept out.
         GoalStepResponse refused = run.Service.GoalStep(run.Goal, new GoalStepRequest(op, run.Resource, Command(run, "never"), Branch: branch));
+        Assert.True(judgedUnderLock, refused.Message);
         Assert.False(refused.Ok, refused.Message);
         Assert.True(refused.Problem?.Code == "rejected", refused.Message); // Include the full preparation refusal if the content check was never reached.
         Assert.Contains("Not written: the estate would be invalid with these records (", refused.Message, StringComparison.Ordinal);

@@ -9,6 +9,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Model;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 
@@ -40,6 +42,8 @@ internal sealed record SecretPath(string Kind, string Path);
 /// </summary>
 internal static class HarnessReach
 {
+    internal sealed record ProbeEvidence(ReachMeasurement Control, ReachMeasurement Harness, string Digest);
+    private sealed record ProbeReport(string? File, string? Host);
     /// <summary>The private argument that makes the vericairn executable the reach probe.</summary>
     internal const string Marker = "--vericairn-worker-reach-probe";
 
@@ -113,12 +117,14 @@ internal static class HarnessReach
     /// </summary>
     internal static ReachMeasurement Measure(string plantDirectory, string workspace, IReadOnlyDictionary<string, string> environment, IReadOnlyList<string> command,
         Action<string, TcpListener>? beforeProbe = null)
+        => WithTargets(plantDirectory, command, (probe, fileToken, hostToken) =>
+            Judge(ParseReport(Probe(probe, workspace, environment)), fileToken, hostToken), ReachMeasurement.Unknown, beforeProbe);
+
+    private static T WithTargets<T>(string plantDirectory, IReadOnlyList<string> command, Func<IReadOnlyList<string>, string, string, T> observe, T unobserved, Action<string, TcpListener>? beforeProbe = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(plantDirectory);
-        ArgumentException.ThrowIfNullOrEmpty(workspace);
-        ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(command);
-        if (command.Count == 0) return ReachMeasurement.Unknown;
+        if (command.Count == 0) return unobserved;
         string fileToken = Token();
         string hostToken = Token();
         string marker = Path.Combine(plantDirectory, "reach-marker-" + Token()[..12].Replace('-', 'a').Replace('_', 'b'));
@@ -139,13 +145,12 @@ internal static class HarnessReach
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
             serving = Serve(listener, hostToken, stop.Token);
             beforeProbe?.Invoke(marker, listener);
-            (string? File, string? Host)? reported = Probe(command, marker, port, workspace, environment);
-            return reported is not { } seen ? ReachMeasurement.Unknown
-                : new(Judge(seen.File, fileToken, "readable"), Judge(seen.Host, hostToken, "reachable"));
+            IReadOnlyList<string> probe = [.. command, Marker, marker, port.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+            return observe(probe, fileToken, hostToken);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SocketException or InvalidOperationException)
         {
-            return ReachMeasurement.Unknown;
+            return unobserved;
         }
         finally
         {
@@ -160,7 +165,7 @@ internal static class HarnessReach
 
     /// <summary>
     /// The secret-bearing paths the user can open for reading: conventional locations under the harness's home, the harness logins its
-    /// launcher imported for the run, and the device keys of the Vericairn home. Opening is the only test; no byte is read.
+    /// launcher imported for the run, and the worker sign-in and device keys in the Vericairn home. Opening is the only test; no byte is read.
     /// </summary>
     internal static IReadOnlyList<SecretPath> SecretPaths(IReadOnlyDictionary<string, string> environment, out bool complete)
     {
@@ -188,6 +193,7 @@ internal static class HarnessReach
         }
 
         string vericairn = environment.GetValueOrDefault(VericairnHome.EnvironmentVariable) is string named && Path.IsPathFullyQualified(named) ? named : VericairnHome.Path();
+        complete &= Add("harness-login", Path.Combine(vericairn, "worker", WorkerConfigurationStore.ClaudeSetupTokenFile), null);
         complete &= Add("device-key", Path.Combine(vericairn, "keys"), _ => true);
         if (found.Count > MaxPaths)
         {
@@ -264,7 +270,8 @@ internal static class HarnessReach
         {
             // Opening for reading tests access and reads nothing. The open never blocks: a named pipe or device at a conventional path
             // would otherwise hold run admission until something wrote to it.
-            int descriptor = open(path, ReadOnly | (OperatingSystem.IsMacOS() ? 0x0004 | 0x20000 : 0x0800 | 0x0100));
+            UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+            int descriptor = open(path, UnixFileOpenFlags.ReadOnly | flags.NonBlock | flags.NoControllingTerminal);
             if (descriptor < 0) return false;
             _ = close(descriptor);
             return true;
@@ -281,16 +288,16 @@ internal static class HarnessReach
         }
     }
 
-    private const int ReadOnly = 0;
-
 #pragma warning disable SYSLIB1054 // Runtime marshalling avoids requiring unsafe code in the project, as ContainedProcess does.
-    // O_NONBLOCK and O_NOCTTY: 0x0004 and 0x20000 on macOS, 0x0800 and 0x0100 on Linux.
     [System.Runtime.InteropServices.DllImport("libc", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     private static extern int open(string path, int flags);
 
     [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
     private static extern int close(int descriptor);
 #pragma warning restore SYSLIB1054
+
+    private static ReachMeasurement Judge(ProbeReport? report, string fileToken, string hostToken) =>
+        report is { } seen ? new(Judge(seen.File, fileToken, "readable"), Judge(seen.Host, hostToken, "reachable")) : ReachMeasurement.Unknown;
 
     private static string Judge(string? reported, string token, string reached) => reported is null ? "blocked" : reported == token ? reached : "unknown";
 
@@ -315,14 +322,14 @@ internal static class HarnessReach
 
     // The probe is the vericairn executable with its private argument and nothing else, in the bounded process primitive's containment:
     // the deadline covers its launch, output and exit, and its whole process group is ended with it.
-    private static (string? File, string? Host)? Probe(IReadOnlyList<string> command, string marker, int port, string workspace, IReadOnlyDictionary<string, string> environment)
+    internal static string? Probe(IReadOnlyList<string> command, string workspace, IReadOnlyDictionary<string, string> environment)
     {
         var info = new ProcessStartInfo(command[0])
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
             CreateNoWindow = true, WorkingDirectory = workspace,
         };
-        foreach (string argument in command.Skip(1).Concat([Marker, marker, port.ToString(System.Globalization.CultureInfo.InvariantCulture)]))
+        foreach (string argument in command.Skip(1))
         {
             info.ArgumentList.Add(argument);
         }
@@ -334,13 +341,18 @@ internal static class HarnessReach
         }
 
         ProcessResult result = BoundedProcess.Run(info, ProbeDeadline, ProbeOutputLimit);
-        if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0) return null;
+        return result.Outcome == ProcessOutcome.Exited && result.ExitCode == 0 ? result.StandardOutput : null;
+    }
+
+    private static ProbeReport? ParseReport(string? report)
+    {
+        if (report is null) return null;
         try
         {
-            using JsonDocument document = JsonDocument.Parse(result.StandardOutput.Trim());
+            using JsonDocument document = JsonDocument.Parse(report.Trim());
             JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2) return null;
-            return (Text(root, "file"), Text(root, "host"));
+            return new(Text(root, "file"), Text(root, "host"));
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
         {

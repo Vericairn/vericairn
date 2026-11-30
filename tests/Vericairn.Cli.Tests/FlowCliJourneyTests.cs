@@ -44,7 +44,7 @@ public partial class FlowCliJourneyTests
             string[] propose = ["goal", "propose", "--by", op, "--title", "Master the song", "--objective", "Produce the master.", "--done", """{"type":"work-order","fields":{"key":"SONG-1"}}""",
                 "--work-order", order, "--budget", "wallMinutes=60", "--budget", "attemptsPerStep=2"];
             Refused(root, "go with --flow", [.. propose, "--until", "master"]);
-            Refused(root, "--flow-path configures a run and goes with --flow", [.. propose, "--flow-path", "song/**"]);
+            Refused(root, "--flow-path configures routed steps and goes with --flow or --standing", [.. propose, "--flow-path", "song/**"]);
             Refused(root, "--subject is name=value with a field of the flow's subject", [.. propose, "--flow", "example/song@1.0.0", "--subject", "carrier=x"]);
             Refused(root, "Step master is required", [.. propose, "--flow", "example/song@1.0.0", "--subject", "recording=" + order, "--subject", "tracks=intro", "--flow-option", "step.master=off"]);
             CliHarness.Outcome refusedPaths = CliHarness.Run(["--estate", root, "--json", .. propose, "--flow", "example/song@1.0.0", "--subject", "recording=" + order,
@@ -72,7 +72,8 @@ public partial class FlowCliJourneyTests
             Assert.Equal("draft", preview.GetProperty("step").GetString());
             Assert.Equal(["path:song/lyrics/**", "path:song/master/**"], Paths(preview, "permittedChanges").Order(StringComparer.Ordinal));
             Assert.Equal("stopped", CliHarness.Ok("--estate", root, "--json", "goal", "show", goal).Json.GetProperty("flow").GetProperty("steps")[0].GetProperty("state").GetString());
-            JsonElement first = CliHarness.Ok("--estate", root, "--json", "goal", "step", goal, "--by", op).Json.GetProperty("step");
+            string basis = CliHarness.WriteJson(scratch, "step-basis.json", preview.GetProperty("basis").GetRawText());
+            JsonElement first = CliHarness.Ok("--estate", root, "--json", "goal", "step", goal, "--by", op, "--basis", basis).Json.GetProperty("step");
             Assert.Equal(("ask", "draft", "person"), (first.GetProperty("outcome").GetString(), first.GetProperty("step").GetString(), first.GetProperty("route").GetString()));
             string drafting = first.GetProperty("assignment").GetProperty("id").GetString()!;
             JsonElement brief = CliHarness.Ok("--estate", root, "records", "show", drafting).Json.GetProperty("body").GetProperty("brief");
@@ -100,6 +101,51 @@ public partial class FlowCliJourneyTests
         finally
         {
             CliHarness.Delete(root, scratch);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGoalProposedByAnAgentOrFromARunUsesOrdinalInstances(bool inRun)
+    {
+        using var estate = new TestEstate(3);
+        string root = estate.Root;
+        string person = estate.OperatorId;
+        string author = inRun ? person : estate.BuilderId;
+        string opDevice = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", person, "--name", "Operator device", "--custody", "file").Id;
+        CliHarness.Ok("--estate", root, "--json", "devices", "admit", opDevice, "--by", person, "--note", "The first authority.");
+        if (!inRun)
+        {
+            string device = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", author, "--name", "Agent device", "--custody", "file").Id;
+            CliHarness.Ok("--estate", root, "--json", "devices", "admit", device, "--by", person, "--note", "The agent may propose goals.");
+        }
+
+        FlowFixture.Install(estate, FlowFixture.Song());
+        string order;
+        using (EstateService service = EstateService.Open(root))
+        {
+            using JsonDocument body = JsonDocument.Parse(
+                """{"key":"SONG-1","kind":"ordinary","title":"Produce the song","intent":"Produce the song.","scope":["path:song/"],"exitQuestion":"Is the song ready?","inputs":[],"deliverables":["the song"]}""");
+            var written = service.NewRecord(new("work-order", person, body.RootElement));
+            Assert.True(written.Ok, written.Problem?.Message);
+            order = written.Written!.Id;
+        }
+        string? previousRun = Environment.GetEnvironmentVariable("VERICAIRN_RUN");
+        try
+        {
+            Environment.SetEnvironmentVariable("VERICAIRN_RUN", inRun ? Vericairn.Records.Identity.Ulid.NewUlid().Value : null);
+            string goal = CliHarness.Ok("--estate", root, "--json", "goal", "propose", "--by", author, "--sponsor", person,
+                "--title", "Master the song", "--objective", "Produce the master.", "--done", """{"type":"work-order","fields":{"key":"SONG-1"}}""",
+                "--work-order", order, "--budget", "wallMinutes=60", "--budget", "attemptsPerStep=2", "--flow", "example/song@1.0.0",
+                "--subject", "recording=" + order, "--subject", "tracks=agent-chosen-name,outro", "--flow-path", "song/**").Id;
+
+            JsonElement subject = estate.Load().ById[goal].Body.GetProperty("plan").GetProperty("flow").GetProperty("subject");
+            Assert.Equal(["item-1", "item-2"], Paths(subject, "tracks"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VERICAIRN_RUN", previousRun);
         }
     }
 
@@ -140,7 +186,7 @@ public partial class FlowCliJourneyTests
             Assert.Equal("draft", preview.GetProperty("step").GetString());
             Assert.Equal(["path:song/lyrics/**"], Paths(preview, "permittedChanges"));
             Assert.Empty(api.Records("assignment"));
-            JsonElement taken = McpGoalResult(registry.Call("goal_step", new JsonObject { ["goal"] = goal }));
+            JsonElement taken = McpGoalResult(registry.Call("goal_step", new JsonObject { ["goal"] = goal, ["basis"] = JsonNode.Parse(preview.GetProperty("basis").GetRawText()) }));
             Assert.Equal("ask", taken.GetProperty("outcome").GetString());
             Assert.Single(api.Records("assignment"));
         }

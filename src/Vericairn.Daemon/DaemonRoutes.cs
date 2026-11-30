@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Service;
 
@@ -25,11 +26,31 @@ internal static class DaemonRoutes
     public static void Map(IEndpointRouteBuilder app, DaemonHost host)
     {
         string v = ApiVersion.Prefix;
+        app.MapPost($"{v}/runtime/mcp/authorize", (HttpContext context, McpAuthorizeRequest request) => AuthorizeMcp(host, context, request));
         app.MapPost($"{v}/pairings", (PairingIssueRequest request) => Issue(host, request));
         app.MapPost($"{v}/pairing/hello", (HttpContext context, PairingHello hello) => Hello(host, context, hello));
         app.MapPost($"{v}/pairing/confirm", (HttpContext context, PairingConfirm confirm) => Confirm(host, context, confirm));
-        app.MapGet(RuntimeIdentityScheme.Path, (HttpContext context, string? nonce) => Prove(host, context, nonce));
+        Func<HttpContext, string, RuntimeIdentityProof?> proveIdentity = host.ProveIdentity;
+        app.MapGet(RuntimeIdentityScheme.Path, (HttpContext context, string? nonce) =>
+            Prove(context, nonce, host.Identity is not null, host.Authenticator, proveIdentity));
         app.MapPost($"{v}/runtime/certificate", (HttpContext context, CertificateRotateRequest request) => Rotate(host, context, request));
+    }
+
+    private static IResult AuthorizeMcp(DaemonHost host, HttpContext context, McpAuthorizeRequest request)
+    {
+        if (!DaemonHost.OverLocalSocket(context.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items))
+            return Problem(StatusCodes.Status401Unauthorized, "denied", RequestScope.McpApprovalLocalOnly);
+        if (host.Endpoint.PublicMcpFailure is { } failure)
+            return Problem(StatusCodes.Status409Conflict, "refused", failure.Reason + " " + failure.Remedy);
+        if (host.Endpoint.PublicMcp is null || host.OAuth is not { } authorization)
+            return Problem(StatusCodes.Status409Conflict, "refused", "Enable MCP and configure a public endpoint on this runtime before issuing an approval.");
+
+        if (!host.PublicMcpCertificateCurrent)
+            return Problem(StatusCodes.Status409Conflict, "refused", "The public MCP certificate has expired. Install a current certificate and restart the runtime.");
+
+        context.Response.Headers.CacheControl = "no-store";
+        (McpApprovalIssued? issued, string? refused) = authorization.Issue(request.Principal, request.By, request.Scope, request.Days, request.Renew);
+        return issued is null ? Problem(StatusCodes.Status422UnprocessableEntity, "refused", refused!) : Results.Json(issued, ProtocolJson.Options);
     }
 
     /// <summary>Issues a pairing code under an administrator's authority, for a principal and the profiles it will be permitted.</summary>
@@ -45,7 +66,12 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "A pairing code is issued for a principal (principal) by an administrator (by).");
         }
 
-        IReadOnlyList<string> profiles = request.Profiles is { Count: > 0 } ? request.Profiles.Distinct(StringComparer.Ordinal).ToList() : [RequestAuthenticator.LocalNetworkProfile];
+        IReadOnlyList<string> profiles = request.Profiles is { Count: > 0 } ? request.Profiles.Distinct(StringComparer.Ordinal).ToList() : host.Relay is null ? [RequestAuthenticator.LocalNetworkProfile] : [RequestAuthenticator.LocalNetworkProfile, RequestAuthenticator.RelayProfile];
+        if (profiles.Contains("token", StringComparer.Ordinal))
+        {
+            return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "Token devices are made by an approved MCP authorization.");
+        }
+
         (PairingAuthority? issuer, string? refusal) = host.Service.PairingIssuer(request.Principal, request.By, profiles);
         if (issuer is null)
         {
@@ -91,13 +117,7 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status401Unauthorized, "denied", problem!);
         }
 
-        // A presence device is offered only when the device asks for one, so an earlier client's exchange keeps its exact transcript.
-        PairingPlan plan = host.Service.PairingPlan(pairing.Principal, hello.Presence == true);
-        var challenge = new PairingChallenge(hello.Nonce, PairingProtocol.NewNonce(), plan.Estate, plan.EstateName, host.Identity.PublicKey, certificate, plan.Principal, plan.PrincipalName, plan.PrincipalKind, pairing.Profiles, plan.Record, plan.At, plan.Format, RecordParser.FormatTimestamp(pairing.ExpiresAt), string.Empty)
-        {
-            PresenceRecord = plan.PresenceRecord,
-        };
-        challenge = challenge with { Mac = PairingProtocol.ChallengeMac(pairing.RuntimeKey, hello, challenge) };
+        (PairingPlan plan, PairingChallenge challenge) = Challenge(host.Service, pairing, hello, host.Identity.PublicKey, certificate);
         if (host.Pairings.Open(pairing, hello, challenge, plan) is string closed)
         {
             context.Response.Headers.Connection = "close";
@@ -105,6 +125,22 @@ internal static class DaemonRoutes
         }
 
         return Results.Json(challenge, ProtocolJson.Options);
+    }
+
+    internal static (PairingPlan Plan, PairingChallenge Challenge) Challenge(EstateService service, PairingRegistry.Pairing pairing, PairingHello hello, string identity, string certificate)
+    {
+        // Older clients ask for presence but can only declare it under the old rules. Pair their request key alone.
+        bool offerPresence = hello.Presence == true && hello.PresenceAttestation == true;
+        PairingPlan plan = service.PairingPlan(pairing.Principal, offerPresence);
+        var challenge = new PairingChallenge(hello.Nonce, plan.RuntimeNonce, plan.Estate, plan.EstateName, identity, certificate, plan.Principal, plan.PrincipalName, plan.PrincipalKind, pairing.Profiles, plan.Record, plan.At, plan.Format, RecordParser.FormatTimestamp(pairing.ExpiresAt), string.Empty)
+        {
+            PresenceRecord = plan.PresenceRecord,
+            PresenceAttestation = plan.Format >= 2 && hello.PresenceAttestation == true ? true : null,
+            DevelopmentSignerSha256 = plan.Format >= 2 && hello.PresenceAttestation == true && hello.DevelopmentBuildRecords == true
+                ? AndroidAttestationApplication.DevelopmentSignerSha256 : null,
+        };
+        return (plan with { DevelopmentBuildRecords = challenge.DevelopmentSignerSha256 is not null },
+            challenge with { Mac = PairingProtocol.ChallengeMac(pairing.RuntimeKey, hello, challenge) });
     }
 
     /// <summary>Records the device a confirmation presents, when its MAC matches the code and its key signed its record: the device record, then its admission.</summary>
@@ -141,7 +177,7 @@ internal static class DaemonRoutes
                 return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "This exchange offered no presence device; nothing was recorded.");
             }
 
-            string note = $"Paired over the local network with a pairing code {pairing.By} issued from device {pairing.Issuer.Device}, under authority {pairing.Issuer.Authority}, at {RecordParser.FormatTimestamp(pairing.IssuedAt)}; the device presented its key and signed its record. Its name, platform, custody and presence are its own statement, which the runtime cannot verify.";
+            string note = $"{DeviceRecords.PairingAdmissionNote}{pairing.By} issued from device {pairing.Issuer.Device}, under authority {pairing.Issuer.Authority}, at {RecordParser.FormatTimestamp(pairing.IssuedAt)}; the device presented its key and signed its record. The device declared its name, platform and custody; its record identifies any verified presence.";
             (WriteOutcome written, WriteOutcome? admitted, WriteOutcome? presence, WriteOutcome? presenceAdmitted) =
                 host.Service.PairDevice(exchange.Plan, pairing.Profiles, confirm.Device, confirm.Signature, pairing.Issuer, note, confirm.PresenceDevice, confirm.PresenceSignature);
             bool withPresence = confirm.PresenceDevice is not null;
@@ -157,6 +193,7 @@ internal static class DaemonRoutes
                 PresenceDevice = withPresence ? presence!.Written!.Id : null,
                 PresenceAdmission = withPresence ? presenceAdmitted!.Written!.Id : null,
                 PresenceHash = withPresence ? presence!.Written!.Hash : null,
+                Relay = exchange.Hello.Relay == true ? host.Relay?.Issue(device) : null,
             };
             completed = completed with { Mac = PairingProtocol.CompletedMac(pairing.RuntimeKey, exchange.Hello, exchange.Challenge, confirm, completed) };
             host.Log($"device {device} ({confirm.Device.Platform}) paired for {pairing.Principal} under {pairing.By}, pairing {pairing.Id}" + (withPresence ? $", with presence device {completed.PresenceDevice}" : ""));
@@ -179,9 +216,10 @@ internal static class DaemonRoutes
     /// presented: over the local network only, to a paired device whose request was authenticated, and only while the connection's
     /// certificate is the current one. Written with its length, for a client that reads it before any other request.
     /// </summary>
-    private static IResult Prove(DaemonHost host, HttpContext context, string? nonce)
+    internal static IResult Prove(HttpContext context, string? nonce, bool hasIdentity, RequestAuthenticator authenticator,
+        Func<HttpContext, string, RuntimeIdentityProof?> proveIdentity)
     {
-        if (host.Identity is null || !DaemonHost.OnLocalNetwork(context) || context.Connection.ClientCertificate is not { } client)
+        if (!hasIdentity || (!DaemonHost.OnLocalNetwork(context) && !DaemonHost.OnRelay(context)) || context.Connection.ClientCertificate is null)
         {
             return Problem(StatusCodes.Status404NotFound, "not-found", "The runtime identity proves itself to paired devices over the local network only.");
         }
@@ -191,13 +229,16 @@ internal static class DaemonRoutes
             return Problem(StatusCodes.Status422UnprocessableEntity, "refused", "A proof answers a nonce of 32 random bytes in base64url.");
         }
 
-        string certificate = host.CertificateOf(context);
-        if (certificate != host.Certificates?.Fingerprint)
+        if (!authenticator.TakeIdentityProof(context))
+        {
+            return Problem(StatusCodes.Status429TooManyRequests, "unavailable", "The runtime's identity proof limit has been reached. Try again shortly.");
+        }
+
+        if (proveIdentity(context, nonce!) is not { } proof)
         {
             return Problem(StatusCodes.Status409Conflict, "refused", "This connection began under a runtime certificate that has since been replaced; connect again.");
         }
 
-        RuntimeIdentityProof proof = host.Identity.Prove(host.Service.Session.Manifest.Estate, certificate, RuntimeIdentityScheme.CertificateFingerprint(client.RawData), nonce!);
         return Results.Content(JsonSerializer.Serialize(proof, ProtocolJson.Options), "application/json", Encoding.UTF8, StatusCodes.Status200OK);
     }
 

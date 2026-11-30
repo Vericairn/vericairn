@@ -7,6 +7,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -36,7 +37,7 @@ public sealed partial class EstateService
             ContextResponse result = ContextLocked(model, files, order, maxBytes, searches: searches, principal: principal);
             try
             {
-                if (result.Package is { } package && PresentationUse(model, Vericairn.Records.Templates.PresentationTemplates.Context) is { } use)
+                if (result.Package is { } package && PresentationUse(McpReadView(model), Vericairn.Records.Templates.PresentationTemplates.Context) is { } use)
                     return result with { Text = RenderContextTemplate(use, package, result.Text, use.Depth).Text };
                 return result;
             }
@@ -47,6 +48,8 @@ public sealed partial class EstateService
     private ContextResponse ContextLocked(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, long? maxBytes = null, bool checkBatches = true, bool fullSelectedScope = false, RecordEnvelope? progressGoal = null,
         IReadOnlyList<string>? searches = null, string? principal = null)
     {
+        if (McpWorkViewProtection(model, order) is { } protectedView)
+            return ContextRefusal(protectedView.Code, protectedView.Message);
         List<FindingDto> errors = model.Findings.Where(f => f.Severity == Severity.Error)
             .Select(f => new FindingDto("error", f.Code, f.Location, f.Message)).ToList();
         if (checkBatches)
@@ -62,7 +65,23 @@ public sealed partial class EstateService
         List<ContextAssembly.Source> sources;
         try
         {
-            sources = ContextSelection.Work(model, files, order, Providers.Source("git"));
+            if (McpActive)
+            {
+                var access = new Dictionary<string, bool>(StringComparer.Ordinal);
+                sources = ContextSelection.Work(model, files, order, Providers.Source("git"), record =>
+                {
+                    if (!access.TryGetValue(record.Id, out bool allowed))
+                    {
+                        allowed = McpCanServe(model, record);
+                        access.Add(record.Id, allowed);
+                    }
+                    return allowed;
+                });
+            }
+            else
+            {
+                sources = ContextSelection.Work(model, files, order, Providers.Source("git"));
+            }
         }
         catch (UnauthorizedAccessException)
         {
@@ -73,7 +92,7 @@ public sealed partial class EstateService
             return ContextRefusal("incomplete-context", "A selected original could not be read from this copy; no complete package was produced.");
         }
 
-        List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null).ToList();
+        List<ContextAssembly.Source> missing = sources.Where(s => s.Mandatory && s.Original is null && !s.AccessWithheld).ToList();
         if (missing.Count > 0)
         {
             const string message = "Context refused: required originals are unavailable; restore their exact pinned bytes or use a complete estate clone with matching local history before the dependent step. Shallow or missing history cannot supply originals; no other revision is substituted.";
@@ -90,6 +109,8 @@ public sealed partial class EstateService
             selections = recorded;
         }
 
+        model = McpReadView(model);
+        if (progressGoal is not null && !model.ById.ContainsKey(progressGoal.Id)) progressGoal = null;
         JsonObject basis = ContextSelection.Basis(model, "This work step's instructions, governing decisions, effects and pinned input records, plus optional documents named by that work, its inputs and governing decisions. Referenced prerequisite work remains an input, not another assignment. Historical file bodies outside this step, unrelated records, output objects and unrecorded conversation are outside this selection.", order);
         if (selections is not null)
         {
@@ -105,14 +126,23 @@ public sealed partial class EstateService
     }
 
     private BriefResponse BriefLocked(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, bool checkBatches = true, bool fullSelectedScope = true, long? maxBytes = null, CommunicationProfile? profile = null, JsonObject? promptUse = null, RecordEnvelope? progressGoal = null,
-        IReadOnlyList<string>? searches = null, string? principal = null)
+        IReadOnlyList<string>? searches = null, string? principal = null, string? assigned = null)
     {
+        if (assigned is not null && model.ById.TryGetValue(assigned, out RecordEnvelope? assignment)
+            && FlowRuns.StepOf(assignment) is { } step && !step.Review
+            && (progressGoal ?? FlowRuns.RunOf(model, order)) is { } run
+            && FlowRuns.Resolve(model, run).Flow?.Step(step.Key) is { } declaration
+            && declaration.Inputs.Any(input => input.Projection is not null))
+            return ProjectedBrief(model, files, order, assignment, run, step, maxBytes, profile, promptUse, checkBatches, searches);
+
         ContextResponse context = ContextLocked(model, files, order, maxBytes, checkBatches, fullSelectedScope, progressGoal, searches, principal);
         if (context.Package is not { } package)
         {
             return new BriefResponse(context.Text, Element(new JsonObject { ["problem"] = JsonSerializer.SerializeToNode(context.Problem, ProtocolJson.Options) }), Problem: context.Problem);
         }
 
+        model = McpReadView(model);
+        if (progressGoal is not null && !model.ById.ContainsKey(progressGoal.Id)) progressGoal = null;
         JsonObject json = JsonNode.Parse(WorkView.RenderBriefJson(model, order, progressGoal))!.AsObject();
         if (promptUse is not null)
         {
@@ -157,12 +187,16 @@ public sealed partial class EstateService
                     return new ContextReadResponse(null, null, new Problem("denied", ContextDenied, []));
                 }
 
+                if (!RunMcpCanReadPin(model, pin))
+                    return new ContextReadResponse(null, null, new Problem("mcp.record-reach", "The requested original is outside the run's brief.", []));
                 JsonElement pinned = ContextRetrieval.Decode(pin, model.Manifest!.Estate);
                 identity = pinned;
                 string kind = pinned.GetProperty("kind").GetString()!;
                 string byteHash = pinned.GetProperty("byteHash").GetString()!;
                 byte[]? original = null;
                 bool verifiedDocument = false;
+                RecordEnvelope? outside = null;
+                RecordEnvelope? exact = null;
                 if (kind == "record")
                 {
                     string id = pinned.GetProperty("id").GetString()!;
@@ -173,6 +207,8 @@ public sealed partial class EstateService
                             return Unavailable(identity);
                         }
 
+                        exact = record;
+                        if (McpWithholds(model, record)) outside = record;
                         original = files.Single(f => f.Path == record.ExpectedPath).Bytes;
                     }
                 }
@@ -186,10 +222,47 @@ public sealed partial class EstateService
                         && EstateModel.BodyString(record, "hashMode") == (pinned.TryGetProperty("hashMode", out JsonElement mode) ? mode.GetString() : null))
                     {
                         verifiedDocument = true;
+                        exact = record;
+                        if (McpWithholds(model, record)) outside = record;
                         original = ContextSelection.LocalOriginal(model.Root, path, byteHash,
                             pinned.TryGetProperty("history", out JsonElement history) && history.GetString() == "local" ? Providers.Source("git") : null,
                             EstateModel.BodyString(record, "hashMode"));
                     }
+                }
+
+                if (kind == "progress-note")
+                {
+                    string id = pinned.GetProperty("attempt").GetString()!;
+                    if (!model.ById.TryGetValue(id, out RecordEnvelope? attempt) || attempt.Type != "attempt"
+                        || !model.Counts(attempt) || attempt.ComputedHash != pinned.GetProperty("hash").GetString()
+                        || session.Live.Meta(ProgressExposure.LivePrefix + id) is not string note)
+                        return Unavailable(null);
+
+                    WorkProgressClaim? claim = JsonSerializer.Deserialize<WorkProgressClaim>(note, ProtocolJson.Options);
+                    if (claim is null || claim.Attempt != attempt.Id || claim.By != attempt.By || claim.Record is not null)
+                        return Unavailable(null);
+                    original = JsonSerializer.SerializeToUtf8Bytes(claim, ProtocolJson.Options);
+                    exact = attempt;
+                    if (McpActive && (McpWithholds(model, attempt) || ProgressExposure.OutsideNote(model, McpOrigins(model), note)))
+                        outside = attempt;
+                }
+
+                if (kind == "retained-source")
+                {
+                    string operation = pinned.GetProperty("operation").GetString()!;
+                    string hash = pinned.GetProperty("hash").GetString()!;
+                    if (!model.ById.TryGetValue(operation, out RecordEnvelope? settlement) || settlement.ComputedHash != hash
+                        || !model.Counts(settlement) || AgentRuns.Find(model, operation) is not { } owner)
+                        return Unavailable(null);
+                    JsonElement sources = RunExposure.Child(RunExposure.Child(settlement.Body, "sourcesObserved"), "sources");
+                    long retainedSize = pinned.GetProperty("bytes").GetInt64();
+                    if (!RunExposure.Items(sources).Any(source => RunExposure.Text(source, "hash") == byteHash
+                        && RunExposure.Child(source, "retained").ValueKind == JsonValueKind.True
+                        && RunExposure.Child(source, "bytes").TryGetInt64(out long bytes) && bytes == retainedSize))
+                        return Unavailable(null);
+                    exact = settlement;
+                    outside = settlement;
+                    original = RunSources.ReadOriginal(WorkerOptions.OpenRunDirectory(model.Manifest!.Estate, owner.Id), byteHash, retainedSize);
                 }
 
                 if (verifiedDocument && (original is null || ContentHash.Sha256(original) != byteHash))
@@ -200,6 +273,10 @@ public sealed partial class EstateService
                     return Unavailable(identity);
                 }
 
+                if (outside is not null && McpReadOutside(model, outside) is { } exposure)
+                    return new ContextReadResponse(null, null, exposure);
+                if (exact is not null && McpAccountPrivateRead(model, exact) is { } privateExposure)
+                    return new ContextReadResponse(null, null, privateExposure);
                 return new ContextReadResponse(identity, original, null);
             }
             catch (UnauthorizedAccessException)

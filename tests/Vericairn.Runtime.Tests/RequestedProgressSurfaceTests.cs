@@ -102,6 +102,8 @@ public sealed class RequestedProgressSurfaceTests
         Assert.Equal(overdue ? "overdue" : "fresh", progress.Freshness);
         Assert.Equal(liveness, progress.Liveness);
         Assert.True(progress.WorkerObserved);
+        if (overdue) Assert.Null(progress.ClaimPin);
+        else Assert.NotNull(progress.ClaimPin);
         RunRow run = Assert.Single(service.Runs().Runs);
         Assert.Equal(liveness, run.Liveness);
         Assert.Equal(JsonSerializer.Serialize(progress, ProtocolJson.Options), JsonSerializer.Serialize(run.RequestedProgress, ProtocolJson.Options));

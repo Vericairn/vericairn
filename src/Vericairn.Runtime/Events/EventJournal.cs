@@ -6,6 +6,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Store;
@@ -24,15 +25,27 @@ namespace Vericairn.Runtime.Events;
 /// <param name="Category">The attention category.</param>
 /// <param name="Private">True for per-principal state, which reaches only <paramref name="To"/>.</param>
 /// <param name="Related">Record ids a subjects filter matches: the subject, its sources and the goals they belong to. Never sent.</param>
+/// <param name="LocalWrite">The runtime clock when it stored this exact record, when known. Kept within the journal.</param>
 internal sealed record JournalEntry(long Position, string At, string Key, string Kind, string Change, EventReference Subject,
-    IReadOnlyList<EventReference> Sources, string? To, string? Category, bool Private, IReadOnlyList<string> Related);
+    IReadOnlyList<EventReference> Sources, string? To, string? Category, bool Private, IReadOnlyList<string> Related, long? LocalWrite = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectionItem { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PredecessorKey { get; init; }
+}
 
 /// <summary>A projection's changed items, as a derivation pass found them: those now derived, and those no longer derived.</summary>
 internal sealed record ProjectionUpdate(string Projection, IReadOnlyDictionary<string, EventItem> Upserts, IReadOnlyCollection<string> Removed);
 
 /// <summary>An event a derivation pass appends, before the journal gives it a position.</summary>
 internal sealed record PendingEvent(string Key, string Kind, string Change, EventReference Subject, IReadOnlyList<EventReference> Sources,
-    string? To, string? Category, bool Private, IReadOnlyList<string> Related);
+    string? To, string? Category, bool Private, IReadOnlyList<string> Related, long? LocalWrite = null)
+{
+    public string? ProjectionItem { get; init; }
+    public string? PredecessorKey { get; init; }
+}
 
 /// <summary>
 /// One runtime's bounded, ordered event journal, kept as owner-only machine state in a SQLite database beside the live store: at most
@@ -46,7 +59,7 @@ internal sealed class EventJournal : IDisposable
 {
     internal const string FileName = "events.db";
     internal const string KeyFileName = "events.key";
-    internal const int DefaultCapacity = 100_000;
+    internal const int DefaultCapacity = EventVocabulary.JournalCapacity;
     internal static readonly TimeSpan DefaultRetention = TimeSpan.FromDays(7);
 
     private const string JournalFormat = "vericairn.event-journal/1";
@@ -278,6 +291,66 @@ internal sealed class EventJournal : IDisposable
         }
     }
 
+    /// <summary>Whether a newer occurrence replaces this Remote journal notice.</summary>
+    internal bool HasNewerNotice(JournalEntry entry)
+    {
+        lock (sync)
+        {
+            if (disposed) return false;
+
+            var notice = RemoteNoticeIdentity.Of(entry.Kind, entry.Subject, entry.Category!, entry.Key, entry.ProjectionItem);
+            // A decision and its Attention mirror use one Remote alert. An acknowledgment of the
+            // mirror resolves the queued alert for that exact record revision too.
+            string decisionAttentionKind = entry switch
+            {
+                { Kind: "ask", Subject.Type: "ask", Subject.Hash: not null, Category: "decision-needed" } => "required-decision",
+                { Kind: "request", Subject.Type: "operator-request", Subject.Hash: not null, Category: "decision-needed" } => "operator-request",
+                _ => string.Empty,
+            };
+            string decisionMirror = decisionAttentionKind.Length == 0 ? string.Empty :
+                $"attention:{entry.To}\n{decisionAttentionKind}:{entry.Subject.Type}:{entry.Subject.Id}";
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT 1 FROM events
+                WHERE position > $after AND json_extract(entry, '$.to') = $to
+                    AND json_extract(entry, '$.kind') = $kind
+                    AND json_extract(entry, '$.subject.type') = $type
+                    AND COALESCE(json_extract(entry, '$.projectionItem'), json_extract(entry, '$.subject.id')) = $id
+                    AND json_extract(entry, '$.category') = $category
+                    AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                UNION ALL
+                SELECT 1 FROM events
+                WHERE $legacy = 1 AND position > $after AND json_extract(entry, '$.predecessorKey') = $key
+                    AND json_extract(entry, '$.to') = $to
+                    AND json_extract(entry, '$.kind') = $kind
+                    AND json_extract(entry, '$.subject.type') = $type
+                    AND json_extract(entry, '$.category') = $category
+                    AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                UNION ALL
+                SELECT 1 FROM events
+                WHERE $decisionMirror <> '' AND position > $after AND json_extract(entry, '$.to') = $to
+                    AND json_extract(entry, '$.kind') = 'attention'
+                    AND json_extract(entry, '$.subject.type') = $type
+                    AND COALESCE(json_extract(entry, '$.projectionItem'), json_extract(entry, '$.subject.id')) IN ($decisionMirror, $subject)
+                    AND json_extract(entry, '$.category') = $category
+                    AND json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged')
+                    AND json_extract(entry, '$.change') = 'acknowledged'
+                LIMIT 1;
+                """;
+            command.Parameters.AddWithValue("$after", entry.Position);
+            command.Parameters.AddWithValue("$legacy", entry.ProjectionItem is null ? 1 : 0);
+            command.Parameters.AddWithValue("$key", entry.Key);
+            command.Parameters.AddWithValue("$to", entry.To!);
+            command.Parameters.AddWithValue("$kind", notice.Kind);
+            command.Parameters.AddWithValue("$type", notice.Type);
+            command.Parameters.AddWithValue("$id", notice.Id);
+            command.Parameters.AddWithValue("$category", notice.Category);
+            command.Parameters.AddWithValue("$decisionMirror", decisionMirror);
+            command.Parameters.AddWithValue("$subject", entry.Subject.Id);
+            return command.ExecuteScalar() is not null;
+        }
+    }
+
     /// <summary>Reads retained admission events from the serving runtime's open journal.</summary>
     internal IReadOnlyList<JournalEntry> ReadAdmissionObservations(IReadOnlyList<string> admissionIds)
     {
@@ -375,7 +448,11 @@ internal sealed class EventJournal : IDisposable
             foreach (PendingEvent pending in events)
             {
                 position++;
-                var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related);
+                var entry = new JournalEntry(position, at, pending.Key, pending.Kind, pending.Change, pending.Subject, pending.Sources, pending.To, pending.Category, pending.Private, pending.Related, pending.LocalWrite)
+                {
+                    ProjectionItem = pending.ProjectionItem,
+                    PredecessorKey = pending.PredecessorKey,
+                };
                 using SqliteCommand insert = connection.CreateCommand();
                 insert.Transaction = transaction;
                 insert.CommandText = "INSERT INTO events (position, stamp, key, entry) VALUES ($position, $stamp, $key, $entry);";
@@ -589,13 +666,14 @@ internal sealed class EventJournal : IDisposable
                     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                     CREATE TABLE events (position INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, key TEXT NOT NULL, entry TEXT NOT NULL);
                     CREATE INDEX events_key ON events (key);
-                    CREATE INDEX events_stamp ON events (stamp);
                     CREATE TABLE observed (id TEXT PRIMARY KEY);
                     CREATE TABLE baselines (projection TEXT NOT NULL, item TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (projection, item));
                     CREATE TABLE projections (projection TEXT PRIMARY KEY, used INTEGER NOT NULL);
                     """;
                 create.ExecuteNonQuery();
             }
+
+            Index(connection);
 
             byte[] epoch = RandomNumberGenerator.GetBytes(EpochBytes);
             byte[] secret = RandomNumberGenerator.GetBytes(32);
@@ -808,7 +886,16 @@ internal sealed class EventJournal : IDisposable
     private static void Index(SqliteConnection connection)
     {
         using SqliteCommand index = connection.CreateCommand();
-        index.CommandText = "CREATE INDEX IF NOT EXISTS events_stamp ON events (stamp);";
+        index.CommandText = """
+            CREATE INDEX IF NOT EXISTS events_stamp ON events (stamp);
+            CREATE INDEX IF NOT EXISTS events_notice ON events (
+                json_extract(entry, '$.to'), json_extract(entry, '$.kind'),
+                json_extract(entry, '$.subject.type'), COALESCE(json_extract(entry, '$.projectionItem'), json_extract(entry, '$.subject.id')),
+                json_extract(entry, '$.category'), position)
+            WHERE json_extract(entry, '$.change') IN ('raised', 'changed', 'cleared', 'acknowledged');
+            CREATE INDEX IF NOT EXISTS events_notice_predecessor ON events (json_extract(entry, '$.predecessorKey'), position)
+                WHERE json_extract(entry, '$.predecessorKey') IS NOT NULL;
+            """;
         index.ExecuteNonQuery();
     }
 

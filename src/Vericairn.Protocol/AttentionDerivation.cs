@@ -341,7 +341,8 @@ internal sealed class AttentionDerivation(
             {
                 string id = Str(ask, "revision") ?? Str(ask, "id") ?? throw new InvalidOperationException("The ask has no identity.");
                 Read("ask", () => Add("required-decision", Required(id, "ask", Str(ask, "hash")), Str(ask, "state") ?? "unknown",
-                    "A decision is required; open the ask for its recommendation, alternatives and no-answer consequence." + (queued == 0 ? string.Empty : $" {queued} more asks wait in the queue.")), reference: new("ask", id, Str(ask, "hash")));
+                    "A decision is required; open the ask for its recommendation, alternatives and no-answer consequence." + (queued == 0 ? string.Empty : $" {queued} more asks wait in the queue."),
+                    queuedAsks: queued == 0 ? null : queued), reference: new("ask", id, Str(ask, "hash")));
             }
         }
     }
@@ -462,7 +463,7 @@ internal sealed class AttentionDerivation(
         }
     }
 
-    private void Add(string kind, RecordResponse record, string state, string why, AttentionReference? target = null, string? command = null)
+    private void Add(string kind, RecordResponse record, string state, string why, AttentionReference? target = null, string? command = null, int? queuedAsks = null)
     {
         AttentionReference source = Reference(record);
         AttentionReference? subject = Subject(record);
@@ -471,6 +472,7 @@ internal sealed class AttentionDerivation(
         var item = new CommunicationAttention(kind, text, record.Id, record.Type)
         {
             Hash = source.Hash, Subject = subject, State = state, AsOf = At(record), Command = command, Target = target ?? source,
+            QueuedAsks = queuedAsks,
         };
         int existing = items.FindIndex(a => a.Kind == kind && a.Record == record.Id);
         if (existing < 0) { items.Add(item); }

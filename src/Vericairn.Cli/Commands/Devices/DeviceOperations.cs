@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
@@ -15,24 +14,31 @@ namespace Vericairn.Cli;
 
 internal sealed class DeviceOperations(CommandContext context)
 {
-    public int DevicesCreate(string root, string principal, string name, string? custody, bool? presence, string[] profiles, bool json) =>
-        context.WithApi(root, api => context.ReportOutcome(api.DeviceCreate(new DeviceCreateRequest(principal, name, custody, profiles.Length == 0 ? null : profiles, presence)), json));
+    public int DevicesCreate(string root, string principal, string name, string? custody, bool? presence, string[] profiles, string? purpose, bool json) =>
+        context.WithApi(root, api => context.ReportOutcome(api.DeviceCreate(new DeviceCreateRequest(principal, name, custody, profiles.Length == 0 ? null : profiles, presence) { Purpose = purpose }), json));
 
     public int DevicesList(string root, bool json) => context.WithApi(root, api =>
     {
         IReadOnlyList<DeviceRow> rows = api.Devices();
         if (json)
         {
-            context.Output.WriteLine(JsonSerializer.Serialize(rows.Select(r => new { id = r.Id, principal = r.Principal, principalName = r.PrincipalName, name = r.Name, platform = r.Platform, custody = r.Custody, presence = r.Presence, purpose = r.Purpose, admission = r.Admission, heldHere = r.HeldHere, profiles = r.Profiles })));
+            context.Output.WriteLine(JsonSerializer.Serialize(rows, ProtocolJson.Options));
         }
         else
         {
             foreach (DeviceRow row in rows)
             {
-                string presence = row.Presence is null ? string.Empty : row.Presence == "required" ? "  presence required" : "  no presence";
-                string purpose = row.Purpose == "recovery" ? "  recovery" : string.Empty;
+                string presence = row.Presence switch
+                {
+                    "required" => "  presence required",
+                    "declared" => "  presence declared",
+                    "none" => "  no presence",
+                    _ => string.Empty,
+                };
+                string purpose = row.Purpose is "run" or "recovery" ? "  " + row.Purpose : string.Empty;
+                string developmentSigner = row.DevelopmentBuild == true ? "  development signing key" : string.Empty;
                 string profiles = row.Profiles is { Count: > 0 } ? "  profiles " + string.Join(", ", row.Profiles) : string.Empty;
-                context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");
+                context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}{developmentSigner}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");
             }
         }
 
@@ -298,7 +304,8 @@ internal sealed class DeviceOperations(CommandContext context)
             context.Output.WriteLine(charter == "per-signature"
                 ? "  the estate's charter asks one presence check per signature for every device, which wins"
                 : "  the estate's charter states a presence policy that is neither per-signature nor per-action, so every signature asks its own check");
-        if (row.Presence != "required") context.Output.WriteLine("  this device's signatures ask no presence check, so the setting changes nothing for it");
+        if (row.Presence == "declared") context.Output.WriteLine("  the runtime has no verified presence requirement for this paired device");
+        else if (row.Presence != "required") context.Output.WriteLine("  this device's signatures ask no presence check, so the setting changes nothing for it");
         context.Output.WriteLine(effective == "per-signature"
             ? "  in effect: one presence check per signature"
             : "  in effect: presence sessions where this build and this macOS version open them ('vericairn doctor' says whether they do)");
@@ -373,39 +380,13 @@ internal sealed class DeviceOperations(CommandContext context)
             return null;
         }
 
-        string first = ReadHidden("Passphrase: ");
-        if (confirm && ReadHidden("Passphrase again: ") != first)
+        string first = context.ReadHidden("Passphrase: ");
+        if (confirm && context.ReadHidden("Passphrase again: ") != first)
         {
             context.Error.WriteLine("The two passphrases differ; nothing was made.");
             return null;
         }
 
         return first;
-    }
-
-    private string ReadHidden(string prompt)
-    {
-        context.Error.Write(prompt);
-        var text = new StringBuilder();
-        while (true)
-        {
-            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
-            if (key.Key == ConsoleKey.Enter)
-            {
-                break;
-            }
-
-            if (key.Key == ConsoleKey.Backspace)
-            {
-                text.Length = Math.Max(0, text.Length - 1);
-            }
-            else if (!char.IsControl(key.KeyChar))
-            {
-                text.Append(key.KeyChar);
-            }
-        }
-
-        context.Error.WriteLine();
-        return text.ToString();
     }
 }

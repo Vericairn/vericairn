@@ -85,6 +85,10 @@ public interface IPushAdapter
     /// </summary>
     string? FileText(string directory, PushPlan plan, string commit, string path) => null;
 
+    /// <summary>The exact text of a changed record file at a commit of the push's range, or null when that commit deletes it.</summary>
+    string? ChangedFileText(string directory, PushPlan plan, string commit, string path) =>
+        throw new ProviderRefusedException("The push adapter cannot establish the exact changed record bytes.");
+
     /// <summary>
     /// Every commit the plan's range carries that its target branch's head does not already hold, merge commits included, each with
     /// its whole message: a commit the target already holds is in the repository already, so taking the target into a branch adds

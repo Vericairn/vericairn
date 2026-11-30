@@ -22,6 +22,73 @@ public class FlowDecisionTests
     /// <summary>A Friday afternoon, after the run's activation, from which the tests count.</summary>
     private static readonly DateTimeOffset Friday = new(2026, 10, 16, 16, 30, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData("none")]
+    [InlineData("inside")]
+    [InlineData("outside")]
+    public void AnExclusiveDecisionRemainsInvalidBesideATemplateLink(string linkTarget)
+    {
+        using var run = new FlowFixture(FlowFixture.Gate(), rolesOf: f => Approvers(f, agent: false));
+        Draft(run);
+        RecordEnvelope result = run.Decide(run.Assign("gate", run.Estate.OperatorId), ["ship", "drop"], "Both paths.");
+        RecordEnvelope status = run.Add("goal-status", new JsonObject
+        {
+            ["status"] = "closed", ["note"] = "Stop.",
+            ["unsettled"] = new JsonArray(new JsonObject { ["key"] = "nosuchstep", ["reason"] = "Unfinished." }),
+        }, subject: run.Goal.Reference);
+
+        using var outside = new TestEstate();
+        outside.WriteFile("note.txt", "External fixture contents.");
+        run.Estate.WriteFile("docs/note.txt", "An estate note.");
+        const string path = "docs/templates/zz.json";
+        if (linkTarget == "outside")
+        {
+            Link(run.Estate, path, Path.Combine(outside.Root, "note.txt"));
+            Assert.Equal(path, Assert.Throws<EstatePathRefusedException>(() => run.Estate.Load()).Path);
+            return;
+        }
+
+        if (linkTarget == "inside") Link(run.Estate, path, "../note.txt");
+        EstateModel model = run.Estate.Load();
+        Assert.Contains(Errors(model, result), f => f.Code == "result.decision" && f.Message.Contains("takes one path", StringComparison.Ordinal));
+        Assert.Contains(Errors(model, status), f => f.Code == "goal-status.unsettled" && f.Message.Contains("nosuchstep", StringComparison.Ordinal));
+        Assert.NotNull(FlowRuns.Resolve(model, run.Goal).Flow);
+        TemplateDefinition builtIn = Assert.Single(TemplateCatalog.All(model), d => d.Id == "vericairn.estate/duty-carrier");
+        Assert.Equal(builtIn.Hash, FlowDefinition.Resolve(model, new(builtIn.Id, builtIn.Version, builtIn.Hash)).Pin.Hash);
+        if (linkTarget == "inside")
+            Assert.Single(model.Findings, f => f.Code == "estate.link" && f.Location == path);
+    }
+
+    [Fact]
+    public void ALinkedFlowDefinitionIsUnavailableWithItsPath()
+    {
+        using var run = new FlowFixture(FlowFixture.Gate(), rolesOf: f => Approvers(f, agent: false));
+        Draft(run);
+        RecordEnvelope result = run.Decide(run.Assign("gate", run.Estate.OperatorId), ["ship", "drop"], "Both paths.");
+        string template = Assert.Single(Directory.GetFiles(Path.Combine(run.Estate.Root, "docs", "templates")));
+        string path = "docs/templates/" + Path.GetFileName(template);
+        File.Move(template, Path.Combine(run.Estate.Root, "docs", "retained.json"));
+        Link(run.Estate, path, "../retained.json");
+
+        EstateModel model = run.Estate.Load();
+        var resolution = FlowRuns.Resolve(model, run.Goal);
+        Assert.Null(resolution.Flow);
+        Assert.Contains(path, resolution.Unavailable, StringComparison.Ordinal);
+        Assert.Single(model.Findings, f => f.Code == "estate.link" && f.Location == path);
+        Assert.Contains(model.Findings, f => f.Code == "flow.template-link" && f.Location == result.ExpectedPath
+            && f.Message.Contains(path, StringComparison.Ordinal));
+    }
+
+    private static void Link(TestEstate estate, string path, string target)
+    {
+        try { File.CreateSymbolicLink(Path.Combine(estate.Root, path), target); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a file symlink needs Windows Developer Mode or the symbolic-link privilege.");
+        }
+    }
+
     [Fact]
     public void AnAgentInTheRoleDecidesAndRecordsItsPathReasonsAndEvidenceAndAReservedActStillStops()
     {

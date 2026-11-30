@@ -23,6 +23,14 @@ public sealed record LaunchContext(string Workspace, string Condition, string Br
     /// <summary>The worker-owned loopback hook, absent for direct runs. Never supplied by a brief, header or run setting.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Uri? AdapterAddress { get; init; }
+
+    /// <summary>Non-secret facts about the sign-in staged by the launcher, for its local probes.</summary>
+    [JsonIgnore]
+    internal HarnessSignIn? SignIn { get; init; }
+
+    // The same provision used to stage the sign-in, available only to the process supervising or probing it.
+    [JsonIgnore]
+    internal WorkerConfigurationStore.ClaudeSetupToken? SetupToken { get; init; }
 }
 
 /// <summary>What one line of a harness's output told the worker; a field left null told nothing.</summary>
@@ -86,6 +94,12 @@ public interface IAgentLauncher
     /// <summary>Scopes and execution values supported by this implementation; no declaration means no dispatch.</summary>
     RunCapabilities ExecutionCapabilities => RunCapabilities.Unsupported;
 
+    /// <summary>Whether this launcher's standard tool set has an outward channel, excluding inference and explicitly enabled retrieval.</summary>
+    bool? StandardToolsSend => null;
+
+    /// <summary>Whether the launcher enforces the selected built-in tool set without a shell.</summary>
+    bool ShelllessToolSets => false;
+
     /// <summary>An explicitly configured default, if the implementation supplies one; never the ambient harness configuration.</summary>
     RunConfiguration? Configuration => null;
 
@@ -121,6 +135,9 @@ public interface IAgentLauncher
 
     /// <summary>Runs the same read-only probes without admitting a version. The worker must establish baseline or recorded qualification before dispatch.</summary>
     RunPreflight Probe(LaunchContext context) => Preflight(context);
+
+    /// <summary>Reads the exact installed version without importing a sign-in or starting an agent, when supported.</summary>
+    HarnessVersionObservation? ProbeVersion(IReadOnlyDictionary<string, string> settings, IReadOnlyDictionary<string, string> environment) => null;
 
     /// <summary>Reported execution facts, without inferring them from usage, prose or the requested values.</summary>
     HarnessExecution? ReadExecution(string line) => null;

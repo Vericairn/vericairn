@@ -144,6 +144,13 @@ describes the diagnostic codes, and the [release guide](operator-guide.md) expla
 
 The record schemas and authority rules are described in [record format 3](record-format-v3.md), and the evaluation contract in [Policy evaluator](policy-evaluator.md).
 
+## Run exposure (0.9.5)
+
+The runtime enforces holds, reads and sends at run admission. Execution policies can restrict a run's
+`toolSet` and `recordReach` further. The runtime intersects the restrictions from all applicable
+policies. The built-in gate applies under all policy exceptions and grants. General outward-effect
+stops are planned under GOAL-15. [Admission rule](holds-reads-sends.md)
+
 ## Blocked terms (0.9.0)
 
 An estate can keep words out of its records and out of the documents generated from them, such as the names of the models

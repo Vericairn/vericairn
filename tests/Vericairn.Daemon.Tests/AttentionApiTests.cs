@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Vericairn.Protocol;
@@ -80,6 +81,23 @@ public sealed class AttentionApiTests
     }
 
     [Fact]
+    public void OpenApiAttentionResponseMatchesTheSerializedProperties()
+    {
+        using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement response = api.RootElement.GetProperty("components").GetProperty("schemas").GetProperty(nameof(AttentionResponse));
+        JsonElement properties = response.GetProperty("properties");
+        var serializedNames = ProtocolJson.Options.GetTypeInfo(typeof(AttentionResponse)).Properties
+            .Where(property => property.Get is not null).Select(property => property.Name).Order(StringComparer.Ordinal);
+        Assert.Equal(serializedNames, properties.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+
+        JsonElement keys = properties.GetProperty("retainedMissedReminderKeys");
+        Assert.Equal("array", keys.GetProperty("type").GetString());
+        Assert.Equal("string", keys.GetProperty("items").GetProperty("type").GetString());
+        if (response.TryGetProperty("required", out JsonElement required))
+            Assert.DoesNotContain(required.EnumerateArray(), property => property.GetString() == "retainedMissedReminderKeys");
+    }
+
+    [Fact]
     public void PolicyAttentionIsOptionalForExistingClientsAndDescribesNoWrite()
     {
         var ordinary = new AttentionNotice("information", "Subject", "Inspect it.", "open", "2026-11-01T12:00:00Z",
@@ -93,6 +111,59 @@ public sealed class AttentionApiTests
         Assert.True(property.GetProperty("nullable").GetBoolean());
         Assert.Equal("object", property.GetProperty("properties").GetProperty("finding").GetProperty("type").GetString());
         Assert.Contains("no approval", property.GetProperty("description").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DeliveredAskPreviewIsOnTheReadAndAcknowledgmentResponses()
+    {
+        using var estate = new TestEstate(3);
+        string failure = SeedFailure(estate);
+        var order = estate.Add("work-order", estate.OperatorId, """{"key":"ATTN-ASK","kind":"ordinary","title":"Review work","intent":"Inspect the proposal.","scope":["tests"],"exitQuestion":"Ready?","inputs":[],"deliverables":["evidence"]}""");
+        var ask = estate.Add("ask", estate.BuilderId, $$"""{"to":"{{estate.OperatorId}}","question":"Proceed?","recommendation":"Review first.","consequence":"Work waits.","state":"open"}""", order.Reference);
+        using EstateService service = EstateService.Open(estate.Root);
+        using var http = new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service)) { BaseAddress = new Uri("http://fixture.invalid") };
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        JsonElement response = await http.GetFromJsonAsync<JsonElement>("/v1/attention", cancellationToken: cancellation);
+        JsonElement.ArrayEnumerator items = response.GetProperty("items").EnumerateArray();
+        JsonElement notice = Assert.Single(items, item => item.GetProperty("subjectId").GetString() == ask.Id);
+        JsonElement preview = notice.GetProperty("ask");
+        Assert.Equal("Proceed?", preview.GetProperty("question").GetString());
+        Assert.Equal("Review first.", preview.GetProperty("recommendation").GetString());
+        Assert.Equal("ATTN-ASK", preview.GetProperty("subject").GetString());
+        Assert.False(preview.TryGetProperty("queued", out _));
+        JsonElement ordinary = Assert.Single(items, item => item.GetProperty("subjectId").GetString() == failure);
+        Assert.False(ordinary.TryGetProperty("ask", out _));
+        Assert.Null(ordinary.Deserialize<AttentionNotice>(ProtocolJson.Options)!.Ask);
+
+        var request = Request(estate.OperatorId, notice.Deserialize<AttentionNotice>(ProtocolJson.Options)!);
+        using HttpResponseMessage acknowledged = await http.PostAsJsonAsync("/v1/attention/acknowledge", request, ProtocolJson.Options, cancellation);
+        acknowledged.EnsureSuccessStatusCode();
+        JsonElement item = (await acknowledged.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellation)).GetProperty("item");
+        Assert.Equal("acknowledged", item.GetProperty("attentionState").GetString());
+        Assert.True(JsonElement.DeepEquals(preview, item.GetProperty("ask")));
+    }
+
+    [Fact]
+    public void OpenApiDescribesTheOptionalDeliveredAskPreview()
+    {
+        using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement notice = api.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("AttentionNotice");
+        JsonElement property = notice.GetProperty("properties").GetProperty("ask");
+        Assert.Equal("object", property.GetProperty("type").GetString());
+        Assert.True(property.GetProperty("nullable").GetBoolean());
+        if (notice.TryGetProperty("required", out JsonElement required))
+            Assert.DoesNotContain(required.EnumerateArray(), member => member.GetString() == "ask");
+        Assert.Contains("delivered ask", property.GetProperty("description").GetString(), StringComparison.Ordinal);
+        Assert.Contains("older runtimes", property.GetProperty("description").GetString(), StringComparison.Ordinal);
+        JsonElement fields = property.GetProperty("properties");
+        Assert.Equal("string", fields.GetProperty("question").GetProperty("type").GetString());
+        Assert.Equal("string", fields.GetProperty("recommendation").GetProperty("type").GetString());
+        Assert.Equal("integer", fields.GetProperty("queued").GetProperty("type").GetString());
+        Assert.Equal("string", fields.GetProperty("subject").GetProperty("type").GetString());
+        JsonElement requiredFields = property.GetProperty("required");
+        Assert.Equal(2, requiredFields.GetArrayLength());
+        Assert.Contains(requiredFields.EnumerateArray(), member => member.GetString() == "question");
+        Assert.Contains(requiredFields.EnumerateArray(), member => member.GetString() == "recommendation");
     }
 
     [Fact]

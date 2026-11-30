@@ -26,7 +26,7 @@ public sealed record GeneratedDocumentPlan(DocumentGenerationStatus Status, Immu
 }
 
 /// <summary>Mandatory complete-member and byte checks, separate from authored clearance and policy waivers.</summary>
-public static class GeneratedDocumentVerification
+public static partial class GeneratedDocumentVerification
 {
     /// <summary>Reruns a versioned generator on verified inputs and compares every owned member at one source basis.</summary>
     public static GeneratedDocumentPlan Plan(EstateModel model, RecordEnvelope declaration, string? commit = null)
@@ -115,11 +115,11 @@ public static class GeneratedDocumentVerification
             foreach (string extra in observed.Keys.Order(StringComparer.Ordinal)) problems.Add("Unexpected generated member: " + extra);
             return new(DocumentGenerationStatus.Success, expected.ToImmutable(), actual.Files, members.Commit, problems.ToImmutable());
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
         {
             return Unavailable("The required source or owned output could not be read safely.");
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not (OutOfMemoryException or EstatePathRefusedException))
         {
             return Error("The generator or source violated its declared contract.");
         }
@@ -136,41 +136,45 @@ public static class GeneratedDocumentVerification
         string? destination = pattern is null ? EstateModel.BodyString(declaration, "path") : DocumentPatterns.Prefix(pattern).TrimEnd('/');
         if (destination is null) return new(DocumentGenerationStatus.Error, [], null, "The declaration has no destination.");
         var files = ImmutableArray.CreateBuilder<DocumentFile>();
-        string target = SafeFile(root, destination);
+        ValidateDestination(destination);
+        using IDisposable pin = EstateFiles.Pin(root);
+        int? type = EstateFiles.EntryType(root, destination, exactCase: true);
         if (pattern is null)
         {
-            if (Directory.Exists(target)) return new(DocumentGenerationStatus.Error, [], null, "A file destination is occupied by a directory.");
-            if (File.Exists(target)) Read(target, destination);
+            if (type == Processes.RegularFileHandle.DirectoryMode)
+                return new(DocumentGenerationStatus.Error, [], null, "A file destination is occupied by a directory.");
+            Read(destination);
         }
-        else if (File.Exists(target)) return new(DocumentGenerationStatus.Error, [], null, "A register directory is occupied by a file.");
-        else if (Directory.Exists(target)) Walk(target);
+        else if (type == Processes.RegularFileHandle.RegularMode)
+            return new(DocumentGenerationStatus.Error, [], null, "A register directory is occupied by a file.");
+        else
+        {
+            foreach (string relative in EstateFiles.EnumerateFiles(root, destination))
+            {
+                ValidateDestination(relative);
+                Read(relative);
+            }
+        }
         return new(DocumentGenerationStatus.Success, [.. files.OrderBy(f => f.Path, StringComparer.Ordinal)], null, null);
 
-        void Read(string full, string relative)
+        void Read(string relative)
         {
-            if (new FileInfo(full).Length > 1048576) throw new InvalidOperationException("An owned file exceeds the repository size bound.");
-            files.Add(new(relative, [.. File.ReadAllBytes(full)]));
-        }
-
-        void Walk(string directory)
-        {
-            foreach (FileSystemInfo entry in new DirectoryInfo(directory).EnumerateFileSystemInfos().OrderBy(e => e.Name, StringComparer.Ordinal))
-            {
-                string relative = Path.GetRelativePath(root, entry.FullName).Replace('\\', '/');
-                string full = SafeFile(root, relative);
-                if (entry is DirectoryInfo) Walk(full);
-                else Read(full, relative);
-            }
+            using FileStream? file = EstateFiles.TryOpen(root, relative, exactCase: true);
+            if (file is null) return;
+            if (file.Length > EstateLayout.MaxFileBytes) throw new InvalidOperationException("An owned file exceeds the repository size bound.");
+            files.Add(new(relative, [.. EstateFiles.ReadAllBytes(file)]));
         }
     }
 
     /// <summary>Resolves a portable repository-relative destination, refusing all existing symlinks and case aliases.</summary>
     public static string SafeFile(string root, string path)
     {
-        if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
-            throw new InvalidOperationException("An output path is not a safe document destination.");
+        ValidateDestination(path);
+        // Keep the exact-case check below and identify protected links through the anchored read boundary.
+        if (EstateFiles.IsProtected(path)) _ = EstateFiles.EntryExists(root, path);
         string current = Path.GetFullPath(root);
-        if (new DirectoryInfo(current).LinkTarget is not null) throw new InvalidOperationException("A redirected output root is not permitted.");
+        if (new DirectoryInfo(current).LinkTarget is not null && !Directory.Exists(current))
+            throw new InvalidOperationException("The selected output root is unavailable.");
         foreach (string part in path.Split('/'))
         {
             if (Directory.Exists(current))
@@ -182,5 +186,11 @@ public static class GeneratedDocumentVerification
             if (new FileInfo(current).LinkTarget is not null) throw new InvalidOperationException("A destination has a symbolic link.");
         }
         return current;
+    }
+
+    private static void ValidateDestination(string path)
+    {
+        if (!DocumentPatterns.IsSafePath(path) || path.Split('/')[0].ToLowerInvariant() is "records" or "objects")
+            throw new InvalidOperationException("An output path is not a safe document destination.");
     }
 }

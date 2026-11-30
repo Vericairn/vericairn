@@ -615,10 +615,20 @@ propose and activate a new goal with `--flow-path docs/**`.
 
 The first docs pass reports the prior-version token and holds `docs-before-freeze`. Edit the guide and notes to name the
 new release, commit the correction, and repeat the pass. Both `docs-set` and `release-commit` must preview and carry
-exactly `path:docs/**`. The agents variant sets `${builderCommand}` to the launcher's command. In this scratch
-walkthrough, the first dispatch demonstrates the file-custody guard. The sponsor can then record a time-limited exception
-for the scratch estate's file keys. Use presence-backed keys in your own estate. The worker launches the builder, and
-the builder records each attempt and result through the run's MCP server. In the people variant, record that evidence
+exactly `path:docs/**` when the goal supplies the typed path. The agents variant sets `${builderCommand}` to the
+launcher's command. Establish the repository's baseline at the head captured when you registered the clone.
+After correcting the guides, render and review the range from that baseline to the corrected commit. Use
+`--json` on each `sources render-review` and copy the returned subject, range and rendering hash into the
+passing review. Render the instruction inventory separately with `--instructions` and copy its exact file
+pins into another passing review. Sign these reviews with an admitted presence device on the runtime that
+will use them. [Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
+
+Preview both agent steps with the same repository and launcher settings they will use at dispatch. The
+first preview shows the refusal for unreviewed instruction bytes. After the file review, the custody guard
+still refuses a worker that can use a person's unattended signing key. The passing previews use a worker
+with separate custody. Save each passing `--json` preview's `step.basis` and add `--basis <file>` to the
+matching dispatch. The worker launches the builder, whose run-bound MCP server records each attempt and
+result. In the people variant, record that evidence
 with the CLI. For `docs-set`, the result outputs are `manifest` and `notes`. For `release-commit`, record the `frozen-index`
 output from the release checkout. Supply each output's hash and media type. Use that exact checkout commit and the product hash
 for the gate.
@@ -639,6 +649,18 @@ then accepts the goal.
 <!-- example:E1 -->
 ```sh
 vericairn templates show vericairn.software/release --version 1.0.0
+```
+
+**Agents variant**
+
+```sh
+vericairn sources render-review '${resource}' --head '${previousCommit}'
+vericairn records new review --by '${operator}' --subject '${baselineSubject}' --body '${scratch}/baseline-review.json'
+```
+
+**Both variants**
+
+```sh
 vericairn records new work-order --by '${operator}' --body '${scratch}/release-carrier.json' --expected '${carrierBodyHash}'
 vericairn records show '${carrier}'
 vericairn records new work-order --by '${operator}' --body '${scratch}/placed-work.json' --expected '${placedHash}'
@@ -672,20 +694,47 @@ vericairn records new roster --by '${operator}' --body '${scratch}/people-roster
 ```sh
 vericairn goal propose --by '${operator}' --title 'Release tally 0.2.0' --objective 'Release tally from reviewed work and guides.' --done '{"type":"acceptance","subject":"${carrier}"}' --done '{"type":"release","subject":"${product}","fields":{"version":"0.2.0","status":"published"}}' --done '{"evidence":"The notes describe what changed in tally.","check":"Read the notes against TALLY-1."}' --work-order '${carrier}' --budget wallMinutes=60 --budget attemptsPerStep=3 --flow 'vericairn.software/release@1.0.0' --subject 'carrier=${carrier}' --subject 'product=${product}' --subject version=0.2.0 --subject repository=Example/tally --flow-path 'docs/**' --sponsor '${sponsor}'
 vericairn goal activate '${goal}' --by '${sponsor}'
+```
+
+**People variant**
+
+```sh
+vericairn estate upgrade --to '${candidateVersion}' --from '${candidateInputs}' --check --by '${operator}'
+vericairn estate upgrade --to '${candidateVersion}' --from '${candidateInputs}' --one-way --by '${operator}'
+```
+
+**Both variants**
+
+```sh
 vericairn goal show '${goal}'
 vericairn docs pass 0.2.0 --before --documents '${scratch}/tally/docs/releases/documents.json' --product tally --record --by '${operator}'
 vericairn goal show '${goal}'
 git -C '${scratch}/tally' commit -am 'Correct the tally guides for 0.2.0'
 vericairn docs pass 0.2.0 --before --documents '${scratch}/tally/docs/releases/documents.json' --product tally --record --by '${operator}'
 vericairn goal show '${goal}'
+```
+
+**Agents variant**
+
+```sh
+vericairn sources render-review '${resource}' --head '${commit}' --base '${previousCommit}'
+vericairn records new review --by '${operator}' --subject '${rangeSubject}' --body '${scratch}/range-review.json'
+```
+
+**People variant**
+
+```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --check
 ```
 
 **Agents variant**
 
 ```sh
-vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
-vericairn goal custody-exception '${goal}' --by '${sponsor}' --reason 'Only scratch fixture keys are held here.' --expires '${custodyExpiry}'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
+vericairn sources render-review '${resource}' --head '${commit}' --instructions
+vericairn records new review --by '${operator}' --subject '${instructionsSubject}' --body '${scratch}/instructions-review.json'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
 vericairn records show '${docsAgentAssignment}'
 ```
@@ -697,17 +746,13 @@ vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
 vericairn records show '${docsAssignment}'
 vericairn work attempt '${docsAssignment}' --by '${operator}' --workspace 'The tally product repository' --note 'Prepare the tally documentation outputs.'
 vericairn work result '${docssetPersonAttempt}' --by '${operator}' --body '${scratch}/docs-set-result.json'
-```
-
-**Both variants**
-
-```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --check
 ```
 
 **Agents variant**
 
 ```sh
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
 vericairn records show '${commitAgentAssignment}'
 ```
@@ -781,11 +826,18 @@ the draft is complete. Open the release goal in Goals to see the completed candi
 until review and acceptance. Open that candidate in the review workspace to see its exact hash.
 [Workbench release workspace](workbench.md#what-exists)
 
-Three cases in the release example are pending RUN-06 and GOAL-15 in 0.9.5.
+The in-process journey uses a presence stand-in to record the baseline, range and instruction-file reviews.
+Its builder stand-in records through MCP and has no outward tool channels.
+The archive journey checks both agent routes against uncovered history and unreviewed instructions. It
+takes `docs-set` as a person to reach the preview of `release-commit`. Its people variant activates the release goal under the previous
+published command line and uses the candidate to preview and apply the upgrade on the same estate. The
+older command line predates `--flow-path`. The archived agents variant checks the candidate's typed paths
+and the refusal to activate with prose alone.
 
-- A shell launcher builds in a covered workspace, and a read-only reviewer run is admitted with reads.
-- A person signs the fixture repository's baseline and range reviews as cuts before merging, in tier 1.
-- The release starts under the previous published command line and upgrades the estate mid-run, in tier 2.
+Admission of a shell-capable build with no reads and the launched read-only review of its placed work
+are pending. The fixture's agent device enrollment carries outside-derived exposure. Single-record cuts
+and rendered approval of an outward effect are planned in `GOAL-15`. The walkthrough records the
+candidate review as the release flow's review operation.
 
 Phone review is exercised in the Remote example, and the web client follows `DESIGN-73`.
 
@@ -800,7 +852,7 @@ roster names who fills the role, and its sponsor's activation grants its budget 
 | Role | Triggers | Outputs | The authority each effect needs |
 | --- | --- | --- | --- |
 | `vericairn.estate/duty-carrier` | `duty`, `request` | A result naming the duty occurrences it discharges, with their evidence; operator requests | The duty's own scope; a reserved action is never carried through a duty and becomes an operator request |
-| `vericairn.software/researcher` | `schedule`, `event` (such as a release published), `request` | Possibilities citing their sources, with a draft work order where work is proposed; asks | None to read the estate; public retrieval only where the brief permits it, with no credential, refused in a private estate; anything outward a publication request |
+| `vericairn.software/researcher` | `schedule`, `event` (such as a release published), `request` | Possibilities citing their sources, with a draft work order where work is proposed; asks | None to read the estate. Shipped launchers refuse retrieval in 0.9.5. Outward drafts require a publication request. |
 | `vericairn.software/bug-hunter` | `schedule`, `event` (such as a change integrated into main), `request` | Possibilities with their reproductions and a draft fix work order | Commits on the occurrence's own branch only; no push to a protected branch, pull request or merge |
 
 Each role's brief states its fingerprint rule, so a repeat of an open or declined finding has its fingerprint, and its caps: at
@@ -1110,6 +1162,10 @@ adapter and GitHub provider still ship inside the command line; they are not sep
 
 ## Coding agents: the worker and its launchers
 
+From 0.9.5, the worker applies exposure and custody admission to every agent launch. The procedure
+covers tool sets, refusals and reviews of repository history and instruction files.
+[Holds, reads and sends](holds-reads-sends.md)
+
 **Workspace behavior in 0.7.3.** FIX-19 gives each workspace its own repository and writable Git
 administration, then retains the audited branch with a guarded update. The seventh live Codex run
 committed successfully on macOS. Earlier linked worktrees require preservation and removal before
@@ -1117,16 +1173,20 @@ reuse; the worker does not silently convert them. This live qualification is lim
 
 The worker contract, `vericairn.worker/1` (the estate's `design/goals.md` § 7), carries one assignment with a coding agent
 toward its work order's exit question. It lives in the runtime; the launchers that start a harness (contract
-`vericairn.launcher.agent/1`, `IAgentLauncher`) and the workspaces it works in (contract `vericairn.workspace/1`,
+`vericairn.launcher.agent/1`, `IAgentLauncher`) and the workspaces it works in (contract `vericairn.workspace/2`,
 `IWorkspaceProvider`) are providers the host registers, listed as the release providers are: `vericairn worker
 launchers` lists the launchers, and `vericairn release providers` lists them with every other implementation. The
 Software Domain Pack ships three launchers and the Git workspace provider (whose historical id remains `git-worktree`):
 
 | Launcher | Runs |
 |---|---|
-| `claude-code` | `claude -p "/goal <condition>" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's MCP configuration> --strict-mcp-config --setting-sources "" --settings '{"hooks":{},"enabledPlugins":{}}' --tools Bash,Read,Write,Edit,Glob,Grep,TaskOutput,TaskStop,EndConversation`, in the workspace, with a fresh configuration directory and only its approved login imported. From 0.9.4 a run whose brief permits retrieval adds `WebFetch,WebSearch` to `--tools` and allows exactly those two in `--settings` (RUN-04). It watches provisional message tokens and settles tokens from the stream's complete final result. |
+| `claude-code` | `claude -p "/goal <condition>" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's MCP configuration> --strict-mcp-config --setting-sources "" --settings '{"hooks":{},"enabledPlugins":{}}' --tools Bash,Read,Write,Edit,Glob,Grep,TaskOutput,TaskStop,EndConversation`, in the workspace, with a fresh configuration directory and only its approved login imported. In 0.9.4 a run whose brief permits retrieval adds `WebFetch,WebSearch` to `--tools` and allows exactly those two in `--settings` (RUN-04). In 0.9.5, the `read-only` set removes Bash, Write and Edit. Retrieval and `edit` stay refused. It watches provisional message tokens and settles tokens from the stream's complete final result. |
 | `codex` | `codex exec --json --cd <canonical workspace> --sandbox workspace-write -c 'mcp_servers={vericairn={...}}' -c 'projects={"<canonical workspace>"={trust_level="untrusted"}}' -c 'sandbox_workspace_write={writable_roots=["<canonical workspace>/.git"]}' --ignore-rules <qualified feature overrides> "/goal <condition>"`, with a fresh configuration home. Before a run is recorded, `codex features list` must show `goals` enabled. Before launch, an effective `codex mcp list --json` probe must match exactly the approved server and transport. It adds up the input and output tokens of each completed turn. |
 | `generic` | Describes the command its `command` setting names, then the arguments its `arguments` setting names (a JSON array) with `{condition}`, `{brief}`, `{mcp-config}` and `{workspace}` replaced. Worker dispatch remains refused because the generic launcher has no complete inventory qualification. |
+
+From 0.9.5, launch requires `vericairn.workspace/2` and its `PrepareClean` operation. A provider implementing
+`vericairn.workspace/1` can still prepare a workspace without launching a harness. Upgrade the provider to the
+clean-workspace contract or select the built-in Git workspace provider to launch.
 
 The condition is the work order's exit question, with the assignment's review criteria and an attempt and its result
 recorded through the MCP tools as its checks, and the brief's prohibited effects, the goal's constraints and only the
@@ -1201,30 +1261,31 @@ The launch binding records the hash of the file the start runs, found by the sam
    its goals feature.
 2. Prepares the workspace: a repository with its own `.git` directory on the work branch (`work/` and the work
    order's key unless `--branch` names another). It starts at the registered clone's existing work branch, or at
-   `--base` or the clone's HEAD for a new branch. Its index, refs, logs and new objects are inside the workspace;
-   an object alternate borrows the registered clone's objects read-only, as with `git clone --shared`. No remote,
-   repository configuration or hook template is imported. Codex explicitly adds only the workspace's own `.git`
+   `--base` or the clone's HEAD for a new branch. From 0.9.5 the worker gives each launch a fresh checkout with
+   only that head's history, even when a prior run used the path. Save uncommitted and ignored files you need
+   before starting another run. The worker imports no remote, repository configuration, hook template or object
+   alternate into a launch workspace. Codex explicitly adds only the workspace's own `.git`
    as a writable root, because its sandbox otherwise protects that directory even inside the workspace. The clone's
    `.git` is never added. The location is selected by the machine's workspace configuration below and is never the clone's own
    working tree. Preparation installs the directory only after checkout completes; a failed preparation removes
    its temporary repository so a retry starts cleanly. A later run reuses the branch's workspace only inside the
    selected root; otherwise refusal names its location and cleanup guidance. Legacy linked worktrees must be
    preserved and removed before a new launch. Worker Git commands explicitly enable `core.longpaths`, so isolating
-   configuration does not impose Git for Windows' short-path limit during staging or recovery. Object alternates
-   use Git's forward-slash path form on Windows. Temporary-repository cleanup removes Windows read-only objects
+   configuration does not impose Git for Windows' short-path limit during staging or recovery. Temporary-repository
+   cleanup removes Windows read-only objects
    through handles opened without following links; directory links are removed themselves, and read-only hard links
    are unlinked without changing their other names' attributes. Unix cleanup unlinks files without changing modes.
    The brief, as
    `vericairn work brief` gives it, is exported into the workspace as `.vericairn/brief.md`, in a directory that ignores
    itself so that nothing in it is committed. From 0.9.1, a directory at the workspace's location that the worker did not
    prepare and register, such as a clone made by hand, is refused with its path and what makes it no workspace of the
-   branch, and a registered workspace altered since (its `.git` removed or shared, its object alternate or its `HEAD`
-   changed) is refused the same way; nothing is recorded and the directory stays as it is. When a setup command is
-   configured, or the workspace was prepared alone, the checks described under preparing a workspace before the agent
-   starts, below, follow here, before anything is recorded.
+   branch, and a registered workspace whose `.git` was removed or shared or whose `HEAD` changed branches
+   is refused the same way. The directory stays available for inspection. The worker then runs any configured setup
+   command and checks its changes before recording the intent.
 3. Records the intent, the `agent-run` operation with the run's cap from the goal's budget, before anything starts.
-4. Configures the MCP server for the agent, `vericairn --estate <estate root> mcp serve --as <agent>`, in a file outside
-   the workspace, and launches the harness in the workspace with an environment built from an allowlist: the path, the
+4. Configures the MCP server for the agent, `vericairn --estate <estate root> mcp serve --as <agent> --run <run id>`, in
+   a file outside the workspace. A bound run also supplies a local run ticket through the server's environment. It launches
+   the harness in the workspace with an environment built from an allowlist: the path, the
    home and temporary directories, the locale and the platform's own variables, what the MCP server needs to find the
    agent's key (`VERICAIRN_HOME`), and the harness's own configuration (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). No variable
    whose name marks a credential passes, whatever the worker's environment holds: no GitHub, cloud, package-registry or
@@ -1243,8 +1304,9 @@ The launch binding records the hash of the file the start runs, found by the sam
    If the agent recorded no new attempt on this exact assignment during the run, settlement adds
    `attempt-missing` evidence and a warning with an attention ask. CLI settlement and `worker runs`
    say that it settled without the agent's attempt; compact status attention points to those observations.
-   An earlier attempt does not satisfy this check.
-   The operation's status and the CLI exit-code meaning are unchanged.
+   An earlier attempt does not satisfy this check. Format-3 settlements with a complete committed scope audit
+   retain the starting commit and audited final head in `commits`. Older settlements and those without a complete
+   audit supply no verified commit interval. The operation's status and the CLI exit-code meaning are unchanged.
 7. After settlement is recorded, fetches the exact audited run-branch head into the registered clone for review.
    The fetch source is a disposable bare view of that head and the workspace's objects, so Git never loads the
    workspace's configuration, hooks, includes, fsmonitor, diff drivers, filters, pager or SSH command. Worker Git
@@ -1260,29 +1322,29 @@ The launch binding records the hash of the file the start runs, found by the sam
 Without `--detach` the command waits until the run settles, and Ctrl+C asks for its stop; with it, the daemon that serves
 the estate launches and observes the run, and the command returns.
 
-**Preparing a workspace before the agent starts (0.9.1).** An agent's sandbox can have no network, so a workspace needs
-its dependencies before the harness starts. There are two ways, and they can be used together.
+**Reviewing repository commits (0.9.5).** Use `vericairn sources render-review <resource> --base <commit> --head
+<commit>` with the repository's registered clone. Read the patches in commit order. The render includes intermediate
+commits even when later commits undo those changes. Omit `--base` for the repository's one baseline, which accepts
+its history at the head observed on this machine at registration or adoption by its remote and root. The command
+writes nothing. Its `--json` response includes the exact
+`subject`, `range` and `renderedHash` to use in a format-3 `records new review` with outcome `pass`. A review covers
+commits when the runtime observed its write, the exact rendering still matches, and a person's presence-backed
+signature counts as a cut. Earlier reviews without `range` cover no commits. A qualified clean edit run can cover the
+exact commit created by the worker at settlement, when the runtime observes that settlement and the earlier checkout
+and scope audit satisfy the gate.
 
-**A preparation alone.** `vericairn worker run <assignment> ... --prepare-only` takes the run's own arguments and makes
-its refusals before anything is recorded (step 1, without the launcher's feature probes). It then prepares and registers
-the workspace as step 2 does, exports the brief, prints the workspace's location on its first line and exits. It runs no
-harness probe and no setup command, records nothing and launches nothing. `--json` prints the `RunResponse`, with status
-`prepared` and the location in `workspace`. `--prepare-only` cannot be combined with `--detach`. Install the
-dependencies there, then run the same assignment on the same branch without `--prepare-only`: the run takes the
-registered workspace up.
+**Preparing a workspace before the agent starts.** Use a configured setup command to install dependencies before each
+launch. Use a preparation alone to inspect the branch and brief before a run.
 
-The preparation leaves a checkpoint of the workspace: its location, commit and file inventory. It is owner-only, under
-`<VericairnHome>/estates/<estate>/preparations`, outside the workspace and never in a record. Before its intent, the run
-compares the workspace with the checkpoint. A change since then outside the assignment's permitted paths, whether
-tracked, untracked or committed, refuses the run and names the path, and so does a symbolic link or reparse point
-anywhere in the workspace that the checkpoint's inventory does not hold. Files the repository ignores are not changes:
-install into an ignored directory, such as `node_modules/` listed in `.gitignore`, and without links (npm's
-`--no-bin-links`, for example). A dependency left in a directory the repository does not ignore is a change. Running
-`--prepare-only` again makes the same check and keeps the checkpoint. The checkpoint is removed when the run's harness is
-dispatched, so a later run on the branch starts from the workspace as it is. A checkpoint that is a link, that other
-users can read or write, or that is unreadable or altered refuses the run and names the file. A checkpoint whose
-workspace was removed or replaced refuses the run too, and `--prepare-only` replaces it. Each of these refusals records
-nothing and keeps the person's workspace.
+**A preparation alone.** `vericairn worker run <assignment> ... --prepare-only` takes the run's arguments and checks
+admission without the launcher's probes. It registers the workspace, exports the brief, prints the workspace's location
+on its first line and exits without running setup, writing an estate record or launching. `--json` prints the
+`RunResponse` with status `prepared` and the location in `workspace`. `--prepare-only` cannot be combined with `--detach`.
+
+A local checkpoint keeps the location, commit and file inventory outside the workspace. When repeated, the inspection
+checks for new links and changes outside the assignment's paths since the checkpoint. The next dispatch clears that
+checkpoint. Its run starts from the committed head with a fresh checkout. Configure setup for dependencies instead of
+leaving them in the workspace by hand.
 
 **A setup command.** A command configured on the machine that runs the worker, for a launcher or for a repository (see
 workspace setup commands, under explicit execution below), runs before every run that uses it. After the workspace is
@@ -1298,10 +1360,15 @@ what the command needs, prefer an installer's options that run no scripts, and r
 before its next run starts. In 0.9.1 the command received the worker's whole environment less the `VERICAIRN_`
 variables. It runs in its own process group (a Job Object on Windows) under its deadline; its
 output is discarded, and whatever it leaves running is ended when it exits. The workspace must then still be the
-branch's own repository, and the checks above follow, from the workspace as it was just before setup, or as it was
-prepared when a checkpoint exists: no new link, a complete inventory, and no change outside the permitted paths. When
-setup fails, times out or cannot be observed to its end, the run is refused before its intent, with the command's status,
-exit code and duration, and nothing is recorded; run the command in the workspace to see its output. When it succeeds,
+branch's own repository, with a complete inventory and no change outside the permitted paths since before setup.
+The instruction-file audit checks links before and after setup, including in ignored directories. Ordinary file links
+such as a virtual environment's interpreter can point outside the workspace. Links whose target type cannot be established
+refuse launch, directory links must resolve inside the workspace, and instruction-file names must refer to reviewed
+regular files. The audit checks the actual workspace volume and refuses instruction files in the inspected ancestors.
+[Instruction review procedure](holds-reads-sends.md#review-later-commits-and-instruction-files)
+
+When setup fails, times out or cannot be observed to its end, the run is refused before its intent with the command's
+status, exit code and duration. Run the command in the workspace to see its output. When setup succeeds,
 the intent's evidence records its status, exit code and duration, never its command, environment or output, and
 settlement judges the agent's changes from what setup left. A workspace a setup command ran in is kept when the run is
 refused afterwards. Setup counts within the fifteen minutes a client observes a run's start, so its deadline is at most
@@ -1314,26 +1381,98 @@ shell, start the daemon in the background with `vericairn runtime start` (or reg
 launch with `--detach` and follow the run with `worker runs`. A run whose supervising process died is settled as
 described below.
 
-**The custody precondition** (design/goals.md § 10). A key that a store of this machine holds for the operating-system
-user the worker runs as can be used by the agent, which runs as that user. So the worker launches nothing while a device
-of an operator, or of the sponsor of the goal the run is charged to, has its key held here in custody that signs without
-its owner's presence: a file, keychain, secret-service or CNG key, or a key whose record claims presence while it is held
-where presence cannot be enforced. Every such device counts, admitted, revoked or not yet admitted, since a revoked key
-still signs records dated before its revocation, and the refusal names each device, its custody and the user. The agent's
-own key is not one of them. Rotate the key into the Secure Enclave with presence (`vericairn devices rotate <device>
---custody secure-enclave --presence`), or run the worker as an operating-system user that cannot read it. Or the goal's
-sponsor records an exception for the goal: `vericairn goal custody-exception <goal> --by <sponsor> --reason <why>
---expires <time>` writes a `custody-exception` record, with its reason and its expiry, about the goal's current revision,
-which only the sponsor, or an operator for a goal an agent sponsors, may record. While it is in force the guard lets the
-run launch unattended: the run's intent names the exception in its target and its evidence names the devices it lifted,
-the response says so, and `vericairn goal next` shows it on every agent's route where the refusal would be. A revised goal
-needs a fresh exception. The guard judges the run before its workspace is prepared and again, against the records and
-the keys as they are then, when its intent is recorded: an exception revised or expired meanwhile lifts nothing, and the
-intent names the one in force at that moment. The records judge that name as of the intent, so a run stays valid when its
-exception is revised or expires afterwards, and one naming an exception already revised before it is refused. The guard
-judges once more immediately before the launch, under the runtime's gate, so nothing changes between that judgment and
-the start: an exception that lapsed after the intent, or a key of an operator or of the sponsor that arrived here, launches
-nothing, and the run is recorded `canceled` before dispatch, naming the devices and the exception, never charged.
+**The custody precondition** (design/holds-reads-sends.md §§ 6 and 7). The worker and the agent run as the same
+operating-system user. Before launch the worker inventories Vericairn device keys accessible to that user. It refuses
+when custody lets the agent sign for a person without presence, including on keys held here for another estate. An
+unclassified key that can sign without presence also blocks launch. Admission and revocation do not remove a key from
+this check. A key that still exists can sign records with earlier dates. The refusal names the devices, their custody
+and the discovered file paths. The worker reads the active home, the platform and XDG defaults, registered homes,
+and the platform key stores. It inventories the key directory of each known home. A key outside the known
+locations is neither refused by the custody guard nor listed by a reading run. Open an estate for writable
+runtime use in each non-default home once to register it, including one underneath a linked folder. A deleted
+registry entry fails open when that entry was the only way the inventory knew the home. Use device-identity
+filenames with the supported key extensions for file keys. A key or registry directory with more than 4,096
+entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK`
+accepts these discovery limits for 0.9.5. If the worker names an unreadable key directory or store, restore
+read access to that path or use an operating-system account whose custody stores it can inventory.
+Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
+presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
+
+A sponsor can use `vericairn goal custody-exception` to write a `custody-exception` record for the goal's current revision.
+The worker refuses an agent launch whenever its custody guard fails, including while an exception is in force. It checks
+before workspace preparation, again at intent and immediately before dispatch. When the final check refuses, the worker
+records a cancellation before dispatch and charges no run usage.
+
+For a bound run, first create a device with `vericairn devices create --purpose run` for its agent and admit the device
+on the worker. The worker selects an admitted run device it holds and binds the run's MCP server to it. A launched run
+signs with its run device where one is bound. Brief and triage runs require that binding. Until RUN-09, an estate-reach run
+without a binding uses ordinary agent signing, whose signatures read as unknown session exposure.
+
+Records from before the exposure upgrade can have unknown outside-derived provenance. When a signed record lacks
+an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
+worker counts it as a read. A step that reads it cannot route to a live session. Assign the step to a person, or use
+a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
+repository commits. Cutting the earlier records themselves awaits GOAL-15.
+
+A confined reading run lists no devices. It closes automatically when the worker settles it using the supervising
+device from intent and records its observed exit receipt. A reading run with a shell that can reach local sockets
+or the CLI lists the machine's devices even when the qualification shows key custody blocked. Revoking the pinned
+qualification reopens a reading interval that closed on the worker's settlement and restores the device inventory
+from intent.
+
+An unconfined reading run stays open for exposure after settlement. Signatures from its listed devices count as
+outside-derived during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
+recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
+that the worker's recorded processes are gone. It compares process identities and start times when the state file
+records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched,
+with a launch-time window to check for reuse. A settlement is eligible regardless of who wrote it if the runtime
+can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
+tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
+or a process that escaped the worker's tracking is outside that protection.
+
+Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
+presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
+unconfined run. The command defaults to the estate's root operator, and `--by <person>` selects another
+person. The signed observation pins each exact settlement and closes those runs for every reader. A later run
+that lists the signing device pins the earlier reconciliation when its runtime has seen it. Readers without
+that pin or trustworthy write order treat the two records as possibly overlapping.
+
+From a paired CLI connection, `vericairn run reconcile --settled --connection <id> --check` previews the batch as
+the paired principal. A CLI connection's device has declared presence and cannot sign a reconciliation batch.
+On the runtime's Mac with the Secure Enclave helper, run `vericairn run reconcile --settled` with an admitted
+device that verifies presence. Create it there without pairing using `vericairn devices create` after the
+runs started. It must be unlisted by every open unconfined run. For the SDK, authenticate as a paired request
+device for the same person and sign with that locally enrolled presence device through
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. On Linux and Windows, `vericairn devices create`
+cannot create a presence device. Reading runs stay open until a batch is signed or the runs are reconciled
+individually.
+
+To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
+Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
+paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an
+admitted presence device created on the runtime's Mac with the Secure Enclave helper after the runs started.
+Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
+
+The runtime accepts verified Android presence signatures through the SDK for instruction-file reviews and
+for batch and individual run reconciliation. Remote in 0.9.5 offers neither instruction-file review nor
+reconciliation. Phone support for both is **planned in REMOTE-13**.
+
+The three-platform run for RUN-06 scope line 7 remains with the merge queue.
+
+A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
+including writes by a person. The refusal names the attempted record. Stop the estate's daemon with
+`vericairn runtime stop` and close other writers before repairing the clock at
+`<runtime-home>/estates/<estate-id>/exposure-writes/clock`.
+
+- On macOS or Linux, if the clock is intact and only its mode changed, put its path in `clock` and run
+  `chmod 600 "$clock"`.
+- If its contents are damaged, restore a trusted backup of the clock whose stamp is at least as high as every
+  retained write or progress stamp. On macOS or Linux, put the backup path in `good_clock` and run
+  `install -m 600 "$good_clock" "$clock"`. On Windows, set `$goodClock` and `$clock` to those paths and run
+  `Copy-Item -LiteralPath $goodClock -Destination $clock`.
+
+Keep the receipts and their clock together to preserve write order. Restart the daemon if you use one, then retry
+the refused write.
 
 **What a run can reach (CODE-82).** From 0.9.4 each run's record shows what outside files and hosts it could reach. Neither
 native launcher confines its harness process: it runs as the operating-system user the worker runs as, and Codex's
@@ -1356,7 +1495,10 @@ of those paths beside its own files. A process of the same user can still read i
 shows reach; it blocks nothing and refuses no run: on today's launchers a run reads what its user can read. Run the worker as
 another operating-system user, one that cannot read those paths, to reduce it.
 
-**Public retrieval for research runs (RUN-04).** From 0.9.4 a run retrieves public sources only when the brief of the
+**Public retrieval for research runs (RUN-04).** Shipped launchers refuse retrieval in 0.9.5 because it requires
+qualifying confinement. RUN-10's confinement redesign is planned. The RUN-04 behavior below describes 0.9.4.
+
+In 0.9.4 a run retrieves public sources only when the brief of the
 assignment it runs permits it, with `"retrieval": "public"` (record format 3); no other field, text or setting permits it, and
 a run whose brief does not gets no web tool: a harness that uses one anyway is stopped as a tool outside its admitted
 inventory. Before anything is recorded, and again at the intent and before dispatch, an interim check refuses a retrieval run
@@ -1371,8 +1513,8 @@ context package and the searches its intent fixes are judged too, once assembled
 written: any `credential-reference` they name, a search-selected one among them, refuses. The refusal names every reason.
 The check reads records as recorded: a resource's visibility is trusted, not verified at the forge; a credential named only
 inside another record the run reads (two hops away) is not found; and a repository that turns private after dispatch does
-not stop the run. What the run's operating-system user can read on the machine is not checked until confined reads
-are qualified; the run's `execution.reach` shows it. Only the `claude-code` launcher enables retrieval: it adds `WebFetch` and
+not stop the run. The 0.9.4 interim admission uses the repository and credential records, and the run's
+`execution.reach` shows observed same-user reach. Only the `claude-code` launcher enables retrieval in 0.9.4: it adds `WebFetch` and
 `WebSearch` to `--tools`, allows exactly those two in the run's `--settings`, and admits them in the inventory with the route
 `public-web`, which the intent's `execution.retrieval: "public"` alone allows. The `codex` launcher keeps web search disabled and
 refuses a retrieval run before its intent, because Codex's events report only a search's query, never what it retrieved. The
@@ -1489,7 +1631,7 @@ what was stored, until the step is held again or is no longer planned; nothing s
 the worker with the launcher routing chose and the settings given, all as `worker run` does, the custody precondition
 included; without `--detach` the command follows the run until it settles. Every refusal before the intent records
 nothing, routing's assignment included: no repository or an unknown one, a cap under one wall minute, a setting the
-launcher does not take, the custody guard with no exception in force, the budget, the launcher's verification, or the
+launcher does not take, the custody guard, which remains in force with a custody exception, the budget, the launcher's verification, or the
 workspace's preparation. A harness that cannot start once the intent is recorded leaves the assignment and the run,
 recorded as a known failure that spent nothing. A person's step is assigned to the person and asked of them, the two
 judged and stored together in the same way, the ask naming the assignment, which is marked `routedWith: ask` and holds
@@ -1653,10 +1795,43 @@ launcher does not invent an `enabled_tools` allowlist.
 The probe does not start a coding agent or an MCP server. See the [Codex configuration
 documentation](https://learn.chatgpt.com/docs/config-file/config-basic).
 
-Claude Code receives a fresh `CLAUDE_CONFIG_DIR` containing only the provisioned `claudeAiOauth` login from its
-credentials file. Preflight requires its subscription type to be `pro` or `max`, and rechecks that classification before
-dispatch. Missing or unreadable login material, unknown subscription types, implicit keychain login, and managed
-accounts are not qualified. No credential content or credential digest enters the inventory.
+Claude Code receives a fresh `CLAUDE_CONFIG_DIR` containing only a provisioned `.credentials.json`. From 0.9.5 (FIX-167),
+the worker can create that run file from a token the operator generates with `claude setup-token`. At import the operator
+states that the account is Pro or Max. The headless token carries no account type, so the worker classifies the login by
+the operator's statement and passes `subscriptionType: null`, along with the inference scope and a null refresh token,
+to Claude Code. The worker also accepts an existing provisioned `.credentials.json` whose `claudeAiOauth.subscriptionType`
+is `pro` or `max`. A provisioned setup token takes precedence over that file. Importing it changes the login and
+configuration probe digests and requires a new qualification. After removal, the file form can use baseline admission
+at the shipped version. Other versions require a qualification matching the file-based probes. The worker rechecks
+the copy before dispatch and removes its configuration at settlement. Any refresh of a file-based login stays
+in its run directory and expires with that copy. The headless import has no refresh token.
+
+For an import, run `vericairn worker configure --launcher claude-code --import-setup-token --account-type pro` (or `max`).
+The shape check is a local sanity check. Only the issuer can validate the token.
+The token is read at a hidden prompt, or as a single line of redirected standard input with `--token-stdin`. The worker
+stores the token and account statement in the owner-only `worker/claude-code-setup-token.json` under the machine-local
+Vericairn home. The home must be outside repositories, estates and harness configuration directories. The run file lives
+outside the workspace. Sign-in input never passes through a command argument or environment variable, and credential
+content and its digest stay out of inventory evidence. Only the worker reads the provisioned token. It holds the bytes
+to copy them into each run or preflight, the copy deleted afterwards, and in memory for that run's lifetime to withhold
+any run of 12 or more of its characters from the run's output and its probes. While the token is provisioned, the daemon
+may read it to withhold it from its own log at any time. The worker records, prints and passes on nothing of those bytes.
+A probe that would admit matching output as evidence is refused.
+
+The value comparison can leave fragments of 11 characters or fewer, including an 11-column box wrap. A prefix-free
+body can remain visible with a zero-width space, soft hyphen, NUL or combining mark such as U+0301 every 11 characters
+or fewer. The comparison can leave text in escapes it does not decode (octal, `\u{..}`, `\U` and quoted-printable
+`=XX`) or in transformations it does not undo (case changes, reversal, Base64 and hex). When the worker has only shape
+checks, decorated continuations, non-whitespace splits and prefix-free fragments can still pass. Shape checks recognize
+a doubled backslash, caret or backtick before a newline inside the prefix.
+
+`worker configure` shows the provision's import time, operator-stated account type and local expiry, which is
+set to 365 days after import. Use `worker configure --remove-setup-token` to remove the machine's copy and return
+to the file form if a credentials file is provisioned. On Windows and Unix, someone with write access to the
+Vericairn home can swap the `worker` directory before the removal command opens it. To revoke the issuer's
+authorization, remove the token from your Claude account's Settings > Account sessions or Settings > Claude Code,
+using the trash icon.
+[Claude Help Center](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions)
 
 `--setting-sources ""` excludes user, project and local settings, and `--strict-mcp-config` restricts MCP to the explicit
 run file. `--settings '{"hooks":{},"enabledPlugins":{}}'` declares no external hooks or enabled plugins. The launcher
@@ -1880,6 +2055,11 @@ returns the original record, even after a request changes or a result closes
 the attempt. Changing any of those fields is refused; a completed phase cannot
 be reopened. Later configuration never invalidates a historical completion.
 Format-2 estates retain their existing notes and refuse the new fields.
+
+From 0.9.5, an MCP retry of a withheld completion returns the original record
+only to its writer, using the same bound run, unbound stdio session or authenticated
+network device.
+After an `mcp.exposure` refusal, use a new phase to report further progress.
 
 The human `status`, `progress` and Workbench work view show the agent's claim:
 its type, value, status text and submission time, with its freshness beside an
@@ -2249,7 +2429,7 @@ every run, including host-configured launchers, and recheck it before intent and
 A change before intent records nothing. A change after intent refuses dispatch and settles as an uncharged
 known failure. No restart is needed. A machine-local catalogue under `<VericairnHome>/workspaces` remembers each
 clone/branch's workspace directory and expected clone-branch head. It is outside the agent workspace and never
-enters a record. A later worker instance reuses that workspace, including its commits, index and uncommitted files.
+enters a record. A later worker instance reuses the workspace path and committed head, then rebuilds its checkout.
 A clone branch moved unexpectedly between attempts refuses reuse; a completed transfer whose catalogue update
 was interrupted can be recovered when the clone still has the workspace's head.
 
@@ -2390,6 +2570,16 @@ its recognizable credential, network, path and inventory checks still run and ca
 
 ### Native inventory qualification (RUN-02 and RUN-03)
 
+The platform profiles show the normal harness configuration, the sign-in relevant to the worker and the exact
+`--version` response qualification parses. The stand-ins are test executables on each platform.
+
+| Launcher and platform | Harness configuration | Sign-in | Version response |
+| --- | --- | --- | --- |
+| Claude Code on macOS | `~/.claude` or `CLAUDE_CONFIG_DIR` | The ordinary interactive sign-in uses the macOS keychain. The FIX-167 probe with 2.1.322 observed that a fresh configuration never reaches that sign-in and that a provisioned `.credentials.json` works in that configuration. The macOS stand-in leaves the ordinary configuration without a credentials file. | `<version> (Claude Code)` |
+| Claude Code on Linux or Windows | `~/.claude` or `CLAUDE_CONFIG_DIR` | The file-based profile imports an explicitly provisioned `.credentials.json`. The stand-in exercises that file form and the portable setup-token import. | `<version> (Claude Code)` |
+| Codex on macOS, Linux or Windows | `~/.codex` or `CODEX_HOME` | The RUN-02 file-based profile imports a provisioned `auth.json` and generates `config.toml` in the isolated directory. The stand-in uses those files. | `codex-cli <version>` |
+
+
 Qualification belongs to a launcher and one exact observed version. These compiled baselines remain admitted:
 
 | Launcher | Shipped baseline | Admission evidence |
@@ -2420,6 +2610,13 @@ Codex launch is refused before intent, naming the version or each feature that d
 - Qualify the new exact version with `worker qualify --launcher codex` when its features are admitted. A version that
   enables a feature no baseline admits stays refused until a release qualifies it; the refusal names the feature.
 
+From 0.9.5 (FIX-167), `worker qualify --check --launcher claude-code` uses the local installation and a temporary copy
+of the sign-in. It reports the sign-in form, the installed version and its qualification, the command to qualify it
+when needed, and whether the locally configured model selector matches any blocked terms in the estate. It accepts
+the same `--setting command=...` binding as qualification, needs no principal, creates no records and makes no
+inference call. The copy is removed after the check. `doctor` also reports the installed Claude Code version and
+its qualification when the launcher is configured or a command override is given.
+
 An operator can qualify an updated installation with either command:
 
 ```sh
@@ -2445,7 +2642,7 @@ MCP server. The signed `harness-qualification` record is available from format 2
 | `flags` | The complete trimmed help responses whose option declarations were checked. |
 | `tools` | The closed built-in tool list, executable and entry-file content identities; Codex also includes its complete observed feature listing. |
 | `configuration` | The isolated configuration policy and platform identity, including disabled extensions and normalized command bindings. |
-| `login` | The permitted login boundary: presence for Codex, unmanaged subscription class for Claude Code. No credential content or credential digest. |
+| `login` | The permitted login boundary: presence for Codex, unmanaged subscription class for Claude Code. The setup-token probe identifies the account type as the operator’s statement. |
 | `mcp` | The checked single-server transport, server code identities and environment variable names; Codex also digests the estate-only approval policy, whether it was reported, and reported authentication status. |
 
 From 0.9.4 (CODE-82), qualification also plants a marker file in its scratch directory, outside the probe workspace and its
@@ -2453,6 +2650,18 @@ temporary directory, and a test host on the loopback interface, and runs the sam
 place. A format-3 qualification records the outcome as `reach`: `file` (`readable`, `blocked` or `unknown`) and `host`
 (`reachable`, `blocked` or `unknown`). The reach is evidence about the installation, not an admission identity: admission
 still matches the six probe digests, and a revocation may omit it.
+
+From 0.9.5, a format-3 Claude Code qualification of the setup-token form records its `login` declaration with
+`form: "setup-token"`, `accountType: "pro"` or `"max"`, and `accountTypeSource: "operator-statement"`.
+This sign-in requires a current qualification at every installed version, including the shipped baseline. Upgrade a
+format-2 estate to format 3 or use a provisioned credentials file.
+
+From 0.9.5, `vericairn worker qualify --launcher <launcher> --by <principal>` can record controlled
+confinement observations for the exact platform, version and configuration. They are diagnostic for
+the shipped launchers. `--confinement` refuses a shipped launcher, and no shipped launcher is counted
+as confined in admission. Narrower Codex tool sets, edit and retrieval stay refused. RUN-10's
+confinement redesign is planned. [Confinement channels and limits](holds-reads-sends.md#choose-the-run-tools-and-record-reach)
+
 Raw probe output, command bindings, machine paths and credential values never enter the qualification record.
 The MCP check first compares the actual local command, arguments and environment to the generated configuration;
 only then does its digest normalize run-specific paths and acting-principal bindings. A record from another machine
@@ -2463,7 +2672,7 @@ content inventoried separately under RUN-01.
 Admission repeats the probes before intent and immediately before dispatch. The intent's additive
 `execution.harnessAdmission` names `kind: "baseline"` or `kind: "qualification"`, the launcher, version and probe
 digests. A qualification admission also pins its exact `record` id and `hash`. A missing, superseded, revoked or
-mismatching qualification refuses a non-baseline version. The final record check happens after the dispatch probes,
+mismatching qualification refuses a non-baseline version or a setup-token sign-in. The final record check happens after the dispatch probes,
 so a revocation recorded while they run is also seen. The existing RUN-01 inventory policy and execution restrictions
 still apply; qualifying does not update or bypass that policy. WATCH-01 sees the same admitted inventory and selection.
 
@@ -2472,7 +2681,7 @@ probe digests, `status: "revoked"`, and `supersedes` naming the original record.
 `records new harness-qualification --by <human-principal> --supersedes <qualification-id> --body <body-file>`
 authors that revision; `records describe harness-qualification` describes its fields. A superseding record only
 revokes; requalification creates a new record from fresh probes. Earlier run intents retain their pinned admission
-as historical evidence. Revoking a record does not remove the shipped compiled baseline.
+as historical evidence. Runs on a shipped baseline using other qualified sign-in forms keep the baseline admission.
 
 Qualification establishes agreement with the launcher's checked protocol and isolation boundaries for that exact
 installation. It does not attest vendor provenance, execute the tools, prove a successful login or model call, certify
@@ -2529,9 +2738,12 @@ Claude Code refuses `.claude` settings, hooks, skills, plugins, agents, commands
 by a flag. Codex refuses `.codex` project configuration and `.agents` customization sources, including separate user
 `.agents` skills outside `CODEX_HOME`. Uninspected links, inaccessible discovery roots or an inspection exceeding
 100,000 entries, 128 instruction files or 30 seconds also refuse. A customization directory containing only recognized
-instruction files is allowed. `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` and `CLAUDE.local.md` are hashed and
-recorded as `configuration` components with version `content`, never as tools or executable authority. Readable
-instruction-file links are permitted. Refusals name discovered configuration using logical relative locations.
+instruction files is allowed by the launcher inventory. Recognized instruction files are hashed as `configuration`
+components with version `content`. Refusals name discovered configuration using logical relative locations.
+The 0.9.5 worker's separate RUN-08 audit covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`,
+`CLAUDE.local.md` and `GEMINI.md` and refuses links with those names. Commit each instruction file as a
+regular file at an exact reviewed path. A repository review covers the bytes under those names at their
+pinned commits. [Instruction review procedure](holds-reads-sends.md#review-later-commits-and-instruction-files)
 
 The operator's `RunEnvironmentPolicy` must still exactly match the established inventory; observing it does not grant
 permission to admit it. The worker records its components, canonical `inventoryHash` and harness version in the intent.

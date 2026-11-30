@@ -27,7 +27,9 @@ public readonly record struct Ulid : IComparable<Ulid>
     public string Value => value ?? string.Empty;
 
     /// <summary>The millisecond timestamp encoded in the first 48 bits.</summary>
-    public DateTimeOffset Timestamp
+    public DateTimeOffset Timestamp => DateTimeOffset.FromUnixTimeMilliseconds(TimestampMilliseconds);
+
+    internal long TimestampMilliseconds
     {
         get
         {
@@ -38,7 +40,7 @@ public readonly record struct Ulid : IComparable<Ulid>
                 milliseconds = (milliseconds << 8) | bytes[i];
             }
 
-            return DateTimeOffset.FromUnixTimeMilliseconds(milliseconds);
+            return milliseconds;
         }
     }
 

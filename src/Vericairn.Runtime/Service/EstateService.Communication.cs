@@ -53,10 +53,7 @@ public sealed partial class EstateService
 
             try
             {
-                layers = scoped.Select(r => new CommunicationLayer(EstateModel.BodyString(r, "scope")!,
-                    JsonSerializer.Deserialize<CommunicationValues>(r.Body.GetProperty("values"), ProtocolJson.Options)!,
-                    r.Id, r.ComputedHash, r.By, EstateModel.BodyString(r, "basis"), model.IsCurrent(r), r.Supersedes,
-                    EstateModel.BodyString(r, "authority"), EstateModel.BodyString(r, "authorityHash"), EstateModel.BodyString(r, "basisHash"))).ToList();
+                layers = scoped.Select(r => ReadCommunicationLayer(model, r)).ToList();
                 DateTimeOffset observed = CommunicationClock.GetUtcNow();
                 // From 0.9.4 (GOAL-11): availability and quiet hours come from the person's one current own-scope revision.
                 List<CommunicationLayer> own = layers.Where(l => l.Current && l.Scope == "person").ToList();
@@ -78,9 +75,72 @@ public sealed partial class EstateService
         }
     }
 
-    private static bool ReferencesCommunication(EstateModel model, RecordEnvelope record)
+    // Delivery reads the person's own setting. The ordinary communication read still reports invalid sources for inspection.
+    internal CommunicationProfile RemoteCommunication(string recipient)
     {
-        bool Communication(string? id) => id is not null && model.ById.TryGetValue(id, out RecordEnvelope? source) &&
+        lock (gate)
+        {
+            try
+            {
+                EstateModel model = session.Load();
+                if (model.CurrentPrincipal(recipient) is not { } person || EstateModel.BodyString(person, "kind") != "human")
+                    return Unavailable();
+
+                RecordEnvelope[] settings = model.OfType("communication-setting").ToArray();
+                HashSet<string> invalidPaths = model.Findings.Where(f => f.Severity == Severity.Error &&
+                        f.Code is not ("communication.conflict" or "reconcile.successors"))
+                    .Select(f => f.Location.Split('#', 2)[0]).ToHashSet(StringComparer.Ordinal);
+                RecordEnvelope[] invalidReconciliations = model.OfType("reconciliation")
+                    .Where(r => invalidPaths.Contains(r.ExpectedPath)).ToArray();
+                CommunicationLayer? estate = CurrentLayer(settings.Where(r => EstateModel.BodyString(r, "scope") == "estate"));
+                CommunicationLayer? own = CurrentLayer(settings.Where(r => EstateModel.BodyString(r, "scope") == "person" &&
+                    EstateModel.BodyString(r, "recipient") == recipient));
+                CommunicationLayer[] layers = new[] { estate, own }.OfType<CommunicationLayer>().ToArray();
+                return CommunicationResolution.Resolve(recipient, null, layers) with { QuietHours = own?.Values.QuietHours };
+
+                CommunicationLayer? CurrentLayer(IEnumerable<RecordEnvelope> scoped)
+                {
+                    RecordEnvelope[] revisions = scoped.ToArray();
+                    RecordEnvelope[] current = revisions.Where(model.IsCurrent).ToArray();
+                    if (current.Length != 1 || invalidPaths.Contains(current[0].ExpectedPath))
+                        return null;
+                    if (invalidReconciliations.Length > 0)
+                    {
+                        HashSet<string> ids = revisions.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+                        if (invalidReconciliations.Any(r => ReferencesCommunication(model, r, ids)))
+                            return null;
+                    }
+
+                    try
+                    {
+                        CommunicationLayer layer = ReadCommunicationLayer(model, current[0]);
+                        CommunicationResolution.Validate(layer.Values);
+                        return layer;
+                    }
+                    catch (Exception exception) when (exception is ArgumentException or JsonException or InvalidOperationException or KeyNotFoundException)
+                    {
+                        return null;
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return Unavailable();
+            }
+        }
+
+        CommunicationProfile Unavailable() => new(recipient, null, new Dictionary<string, CommunicationValue>(), [], [],
+            Unavailable: "The runtime cannot read notification delivery settings.");
+    }
+
+    private static CommunicationLayer ReadCommunicationLayer(EstateModel model, RecordEnvelope r) =>
+        new(EstateModel.BodyString(r, "scope")!, JsonSerializer.Deserialize<CommunicationValues>(r.Body.GetProperty("values"), ProtocolJson.Options)!,
+            r.Id, r.ComputedHash, r.By, EstateModel.BodyString(r, "basis"), model.IsCurrent(r), r.Supersedes,
+            EstateModel.BodyString(r, "authority"), EstateModel.BodyString(r, "authorityHash"), EstateModel.BodyString(r, "basisHash"));
+
+    private static bool ReferencesCommunication(EstateModel model, RecordEnvelope record, HashSet<string>? scope = null)
+    {
+        bool Communication(string? id) => id is not null && (scope is null || scope.Contains(id)) && model.ById.TryGetValue(id, out RecordEnvelope? source) &&
             source.Type is "communication-setting" or "communication-delegation";
         return Communication(record.Subject?.Id) || Communication(EstateModel.BodyString(record, "kept")) ||
             (record.Body.TryGetProperty("withdrawn", out JsonElement withdrawn) && withdrawn.ValueKind == JsonValueKind.Array &&

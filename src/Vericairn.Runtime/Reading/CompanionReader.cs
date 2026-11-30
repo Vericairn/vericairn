@@ -36,7 +36,7 @@ internal static class CompanionReader
         descriptor.Inputs.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value, StringComparer.Ordinal),
         descriptor.Audience, descriptor.RequiredPattern, descriptor.MaxMemberBytes, descriptor.SourceKinds.Contains("local-inspection"));
 
-    internal static CompanionResponse Read(EstateModel model, CompanionRequest request, bool render, Func<byte[]> readManifest)
+    internal static CompanionResponse Read(EstateModel model, CompanionRequest request, bool render, Func<byte[]> readManifest, Func<DocumentSourceSnapshot, bool>? canServe = null)
     {
         if (request.Audience != "Internal") return CompanionResponse.Unavailable("The requested reader scope is unavailable.");
         if (request.Page < 1 || string.IsNullOrWhiteSpace(request.Generator)) return Failure("error", "The reader selection is invalid.");
@@ -150,6 +150,8 @@ internal static class CompanionReader
                 context = new(DocumentGeneration.InterfaceVersion, descriptor, parameters.ToImmutableDictionary(StringComparer.Ordinal), mode, null, sources.Sources)
                 { SnapshotIdentity = request.Revision is null ? snapshot : null, Page = request.Page };
             }
+            if (canServe is not null && !context.Sources.All(canServe))
+                return CompanionResponse.Unavailable("mcp.exposure: A required companion source needs its exact context pin.");
             if (DocumentGeneration.ValidateSources(descriptor, context.Sources) is not null)
                 return CompanionResponse.Unavailable("The selected source basis could not be verified.");
             if (context.Parameters.Any(p => p.Key != "format" && (!descriptor.Inputs.TryGetValue(p.Key, out var allowed) || !DocumentInputs.Accepts(allowed, p.Value)))
@@ -161,8 +163,12 @@ internal static class CompanionReader
             if (rendition is not null && rendition.Status != DocumentGenerationStatus.Success)
                 return new(1, Status(rendition.Status), "unavailable", "unavailable", "Internal", snapshot, request.Commit, Describe(descriptor), basis, null, null, null, rendition.Reason);
             string completeness = descriptor.RequiredPattern is not null && request.Revision is not null ? "bounded-overview" : "selected-page";
-            return new(1, "success", currentness, render ? completeness : "source-basis", "Internal", snapshot, request.Commit, Describe(descriptor), basis,
-                context.InputDigest, rendition?.ContentHash, rendition is null ? null : Encoding.UTF8.GetString(rendition.Bytes.AsSpan()), notice);
+            return new CompanionResponse(1, "success", currentness, render ? completeness : "source-basis", "Internal", snapshot, request.Commit, Describe(descriptor), basis,
+                context.InputDigest, rendition?.ContentHash, rendition is null ? null : Encoding.UTF8.GetString(rendition.Bytes.AsSpan()), notice)
+            {
+                Page = rendition?.Page is { } page ? new(page.Number, page.Total, page.Items.Select(item =>
+                    new CompanionPageItem(item.Identity, item.Hash, item.RecordType!, item.Title!)).ToArray()) : null,
+            };
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

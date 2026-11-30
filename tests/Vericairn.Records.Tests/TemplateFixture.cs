@@ -33,8 +33,36 @@ public static class TemplateFixture
     public static TemplateDefinition Install(TestEstate estate, JsonObject contract)
     {
         TemplateDefinition definition = TemplateDefinition.Read(Element(contract));
-        estate.WriteFile("docs/templates/" + definition.Id.Replace('/', '-') + "-" + definition.Version + ".json", contract.ToJsonString());
+        estate.WriteFile(TemplatePath(definition.Id, definition.Version), contract.ToJsonString());
         return definition;
+    }
+
+    public static string TemplatePath(string id, string version) =>
+        "docs/templates/" + id.Replace('/', '-') + "-" + version + ".json";
+
+    public static void MakeUnavailable(TestEstate estate, string path, string state)
+    {
+        string file = Path.Combine(estate.Root, path);
+        switch (state)
+        {
+            case "linked":
+                File.Move(file, Path.Combine(estate.Root, "docs", "retained.json"));
+                try { File.CreateSymbolicLink(file, "../retained.json"); }
+                catch (Exception error) when (OperatingSystem.IsWindows()
+                    && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+                {
+                    Assert.Skip("Creating a file symlink needs Windows Developer Mode or the symbolic-link privilege.");
+                }
+                break;
+            case "deleted":
+                File.Delete(file);
+                break;
+            case "malformed":
+                estate.WriteFile(path, "{");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
     }
 
     public static JsonObject Pin(TemplateDefinition definition) => new() { ["id"] = definition.Id, ["version"] = definition.Version, ["hash"] = definition.Hash };

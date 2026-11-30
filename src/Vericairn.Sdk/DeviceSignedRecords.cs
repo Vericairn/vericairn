@@ -50,23 +50,59 @@ public static class DeviceSignedRecords
         ArgumentNullException.ThrowIfNull(api);
         ArgumentNullException.ThrowIfNull(presenceKeys);
         ArgumentException.ThrowIfNullOrWhiteSpace(presenceDevice);
-        if (DeviceKeyStores.PresenceKinds.IndexOf(presenceKeys.Kind) < 0)
-        {
-            return WriteOutcome.Fail(new Problem("refused", $"{presenceKeys.Kind} custody cannot enforce its owner's presence, so it does not sign as a presence device. Nothing was prepared or signed.", []));
-        }
+        if (PresenceRefusal(presenceKeys) is { } refusal) return WriteOutcome.Fail(refusal);
 
         return await WriteCoreAsync(api, request, presenceKeys, presenceDevice, named: true, review, beforeSend, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Prepares the reviewed full batch, signs it once on the paired presence device, and writes its exact observation.</summary>
+    /// <param name="api">A client whose requests the paired device signs.</param>
+    /// <param name="preview">The successful preview previously shown to the person.</param>
+    /// <param name="presenceKeys">The store holding the verified presence key.</param>
+    /// <param name="presenceDevice">The verified presence device's identity.</param>
+    /// <param name="review">Sees the exact unsigned record and can decline before the presence prompt.</param>
+    /// <param name="beforeSend">Can retain the signed record's identity or decline before sending.</param>
+    /// <param name="cancellationToken">Stops waiting. Once sent, an interrupted write can still take effect.</param>
+    public static async Task<RunReconcileResponse> ReconcileRunsWithPresenceAsync(IEstateApi api, RunReconcileResponse preview,
+        IDeviceKeyStore presenceKeys, string presenceDevice, Func<RecordPrepared, bool>? review = null,
+        Func<RecordPrepared, bool>? beforeSend = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(api);
+        ArgumentNullException.ThrowIfNull(preview);
+        ArgumentNullException.ThrowIfNull(presenceKeys);
+        ArgumentException.ThrowIfNullOrWhiteSpace(presenceDevice);
+        if (!preview.Ok || preview.Runs.Count == 0) return preview;
+        if (PresenceRefusal(presenceKeys) is { } refusal) return preview with { Problem = refusal };
+
+        RunReconcileResponse prepared = await api.RunReconcileAsync(
+            new RunReconcileRequest(preview.By, [.. preview.Runs.Select(run => run.Settlement)]) { PresenceDevice = presenceDevice },
+            cancellationToken).ConfigureAwait(false);
+        if (!prepared.Ok) return prepared;
+        if (prepared.Prepared is not { } plan)
+            return prepared with { Problem = new Problem("refused", "The runtime prepared no reconciliation.", []) };
+
+        WriteOutcome written = await SignPreparedAsync(api, plan, presenceKeys, presenceDevice, named: true, review, beforeSend, cancellationToken).ConfigureAwait(false);
+        return prepared with { Prepared = null, Written = written.Written, Problem = written.Problem };
+    }
+
+    private static Problem? PresenceRefusal(IDeviceKeyStore keys) => DeviceKeyStores.PresenceKinds.Contains(keys.Kind)
+        ? null : new Problem("refused", $"{keys.Kind} custody cannot enforce its owner's presence, so it does not sign as a presence device. Nothing was prepared or signed.", []);
+
     private static async Task<WriteOutcome> WriteCoreAsync(IEstateApi api, NewRecordRequest request, IDeviceKeyStore keys, string device, bool named,
         Func<RecordPrepared, bool>? review, Func<RecordPrepared, bool>? beforeSend, CancellationToken cancellationToken)
     {
-        RecordPrepareResponse prepared = await api.PrepareRecordAsync(request, cancellationToken).ConfigureAwait(false);
+        RecordPrepareResponse prepared = await api.PrepareRecordAsync(named ? request with { SigningDevice = device } : request, cancellationToken).ConfigureAwait(false);
         if (!prepared.Ok || prepared.Prepared is not RecordPrepared plan)
         {
             return WriteOutcome.Fail(prepared.Problem ?? new Problem("refused", "The runtime prepared no record.", []));
         }
 
+        return await SignPreparedAsync(api, plan, keys, device, named, review, beforeSend, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<WriteOutcome> SignPreparedAsync(IEstateApi api, RecordPrepared plan, IDeviceKeyStore keys, string device, bool named,
+        Func<RecordPrepared, bool>? review, Func<RecordPrepared, bool>? beforeSend, CancellationToken cancellationToken)
+    {
         if (review is not null && !review(plan))
         {
             return WriteOutcome.Fail(new Problem("declined", "Nothing was signed or written.", []));

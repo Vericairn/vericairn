@@ -63,13 +63,15 @@ public static partial class DocumentChecks
         IEnumerable<string> names = declaration.Body.TryGetProperty("checks", out JsonElement checks) && checks.ValueKind == JsonValueKind.Array
             ? checks.EnumerateArray().Select(c => c.GetString() ?? string.Empty)
             : [];
+        using IDisposable? pin = root is not null && names.Contains("links-resolve", StringComparer.Ordinal)
+            ? EstateFiles.Pin(root) : null;
         foreach (string name in names)
         {
             outcomes.Add(name switch
             {
                 "names-version" => NamesVersion(text, answered),
                 "matches-generator" => MatchesGenerator(model, declaration, text, commit),
-                "links-resolve" => root is not null ? LinksResolve(text, documentPath, relative => File.Exists(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar))) || Directory.Exists(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar))))
+                "links-resolve" => root is not null ? LinksResolve(text, documentPath, relative => EstateFiles.IsSafeRelativePath(relative) && EstateFiles.EntryExists(root, relative))
                     : exists is not null ? LinksResolve(text, documentPath, exists)
                     : new Outcome(name, "not-performed", "The links are resolved where the repository is."),
                 _ => new Outcome(name, "not-performed", LivingDocuments.IsAvailable(name) ? "A pack's check; the pack runs it." : "No installed pack provides this check."),

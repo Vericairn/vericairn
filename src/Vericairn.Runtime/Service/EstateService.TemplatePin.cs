@@ -25,8 +25,7 @@ public sealed partial class EstateService
         try
         {
             if (TemplateRenderingRefusal(model, declaration) is { } ownership) return new(null, null, ownership);
-            string file = GeneratedDocumentVerification.SafeFile(Root, request.Path);
-            byte[] before = File.ReadAllBytes(file);
+            byte[] before = GeneratedDocumentVerification.ReadFile(Root, request.Path);
             string beforeHash = ContentHash.Sha256(before);
             if (beforeHash != draft.Body.GetProperty("hash").GetString())
                 return new(null, null, new("conflict", "The document changed during pin preparation.", []));
@@ -44,13 +43,14 @@ public sealed partial class EstateService
             if (EstateChecks.Content(request.Path, after).HasErrors) return new(null, null, new("refused", "The prepared document fails repository content checks.", []));
             JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
             body["hash"] = ContentHash.Sha256(after); body["bytes"] = after.LongLength;
-            (AuthoredRecord? pin, string? refusal) = AuthorLocked(draft with { Body = JsonSerializer.SerializeToElement(body) }, model);
-            if (pin is null) return new(null, null, new("refused", refusal!, []));
+            (AuthoredRecord? pin, Problem? refusal) = AuthorLocked(draft with { Body = JsonSerializer.SerializeToElement(body) }, model, scanContent: true);
+            if (pin is null) return new(null, null, refusal);
             if (TemplateDocuments.RefreshGenerated(LoadWith([pin]), declaration, next) != next)
                 return new(null, null, new("refused", "The generated content depends on its own output hash or another unstable source; no pin or output was stored.", []));
             var stored = StoreTogetherLocked([pin], "Refresh template regions and pin the resulting document revision.", null, current =>
                 current.Current("document-revision").SingleOrDefault(r => EstateModel.BodyString(r, "path") == request.Path)?.Id != draft.Supersedes
-                || current.Latest(declaration).ComputedHash != declaration.ComputedHash || ContentHash.Sha256(File.ReadAllBytes(file)) != beforeHash
+                || current.Latest(declaration).ComputedHash != declaration.ComputedHash
+                || ContentHash.Sha256(GeneratedDocumentVerification.ReadFile(Root, request.Path)) != beforeHash
                     ? new("conflict", "The document, current pin or template declaration changed during preparation.", []) : null,
                 before.AsSpan().SequenceEqual(after) ? [] : [new(request.Path, beforeHash, [.. after])]);
             return new(stored.Written.SingleOrDefault(), stored.Written.Count == 0 ? null : revision, stored.Problem);

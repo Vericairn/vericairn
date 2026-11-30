@@ -42,6 +42,8 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
                 || step.Context is not null && !ValidName(step.Context)
                 || step.Surface is not null && !ValidName(step.Surface))
                 throw new InvalidDataException($"Step {step.Id} has an invalid driver, context or surface.");
+            if (step.EndsVariant && (step.Driver is null || step.Variant is null))
+                throw new InvalidDataException($"Step {step.Id} can finish only a named driver and variant.");
             if (step.Files?.Keys.Any(path => !ValidFixturePath(path)) == true)
                 throw new InvalidDataException($"Step {step.Id} needs scratch-relative fixture paths.");
             if (step.Provider && !IsProvider(step.Arguments))
@@ -135,7 +137,8 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
 internal sealed record JourneyStep(string Id, string Role, string[] Arguments, JourneyExpectation Expect,
     Dictionary<string, string>? Capture = null, bool Setup = false, int? Clock = null, string[]? InstantArguments = null,
     string[]? ProcessArguments = null, JourneyExpectation? ProcessExpect = null, string? Variant = null, bool Provider = false, string? StandIn = null,
-    Dictionary<string, JsonNode?>? Files = null, string? Context = null, string? Driver = null, string? Surface = null, bool Text = false, string? Guide = null);
+    Dictionary<string, JsonNode?>? Files = null, string? Context = null, string? Driver = null, string? Surface = null, bool Text = false,
+    string? Guide = null, bool EndsVariant = false);
 
 internal sealed record JourneyExpectation(int ExitCode, Dictionary<string, JsonNode?>? Fields = null, string? State = null, string? Refusal = null,
     string? Verdict = null, string? ErrorContains = null, string? OutputContains = null)
@@ -144,9 +147,9 @@ internal sealed record JourneyExpectation(int ExitCode, Dictionary<string, JsonN
     {
         if (outcome.Code != ExitCode) throw new InvalidDataException($"Expected exit {ExitCode}, got {outcome.Code}. {outcome.Err} {outcome.Out}");
         if (ErrorContains is not null && !outcome.Err.Contains(ExampleJourney.Expand(ErrorContains, captures), StringComparison.Ordinal))
-            throw new InvalidDataException($"Expected diagnostic containing '{ErrorContains}'.");
+            throw new InvalidDataException($"Expected diagnostic containing '{ErrorContains}'. {outcome.Err} {outcome.Out}");
         if (OutputContains is not null && !outcome.Out.Contains(ExampleJourney.Expand(OutputContains, captures), StringComparison.Ordinal))
-            throw new InvalidDataException($"Expected output containing '{OutputContains}'.");
+            throw new InvalidDataException($"Expected output containing '{OutputContains}'. {outcome.Out} {outcome.Err}");
         if (Fields is null && State is null && Refusal is null && Verdict is null) return;
         JsonNode? output = JsonNode.Parse(outcome.Out);
         var assertions = Fields is null ? new Dictionary<string, JsonNode?>(StringComparer.Ordinal) : new(Fields, StringComparer.Ordinal);

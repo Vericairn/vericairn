@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -13,7 +15,12 @@ namespace Vericairn.Runtime.Workers;
 /// <param name="RequestedBy">The principal that asked, or worker for a cap the run reached.</param>
 /// <param name="Reason">Why, when given.</param>
 /// <param name="GraceSeconds">How long the harness has to stop after the stop is transmitted before its process tree is killed; the worker's default when null.</param>
-public sealed record StopRequest(string RequestedAt, string RequestedBy, string? Reason = null, int? GraceSeconds = null);
+public sealed record StopRequest(string RequestedAt, string RequestedBy, string? Reason = null, int? GraceSeconds = null)
+{
+    /// <summary>The reason identifying a pending stop whose grace period this containment request ends.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SupersedesReason { get; init; }
+}
 
 /// <summary>What the worker supervising a run on this machine has observed, written as it observes it.</summary>
 public sealed class RunObservedState
@@ -24,11 +31,17 @@ public sealed class RunObservedState
     /// <summary>The process id of the worker supervising it.</summary>
     public int Supervisor { get; set; }
 
+    /// <summary>The supervising worker process identity's start time in UTC ticks, when observed.</summary>
+    public long? SupervisorStartedUtcTicks { get; set; }
+
     /// <summary>How often the worker observes the harness, in seconds.</summary>
     public double HeartbeatSeconds { get; set; }
 
     /// <summary>The harness's process id, once it started.</summary>
     public int? ProcessId { get; set; }
+
+    /// <summary>The harness process identity's start time in UTC ticks, when the operating system reported it.</summary>
+    public long? ProcessStartedUtcTicks { get; set; }
 
     /// <summary>When the harness started.</summary>
     public string? LaunchedAt { get; set; }
@@ -65,6 +78,9 @@ public sealed class RunObservedState
 
     /// <summary>The final workspace audit, when retained; absence never means a clean audit.</summary>
     public RunScope? Scope { get; set; }
+
+    /// <summary>The prepared base and observed head, absent for older or incomplete observations.</summary>
+    public WorkspaceCommits? Commits { get; set; }
 
     /// <summary>Whether the worker finished retaining both scope and attempt audits before settlement.</summary>
     public bool SettlementPrepared { get; set; }
@@ -117,9 +133,12 @@ public sealed class RunDirectory
             throw new ArgumentException("A run is named by a ULID.", nameof(run));
         }
 
-        Path = System.IO.Path.Combine(VericairnHome.Path(), "estates", estate, "runs", run);
+        Estate = estate;
+        Path = System.IO.Path.Combine(RunsDirectory(estate), run);
         ReachFile = System.IO.Path.Combine(VericairnHome.Path(), "estates", estate, "reach", run + ".json");
     }
+
+    internal string Estate { get; }
 
     /// <summary>The directory.</summary>
     public string Path { get; }
@@ -129,6 +148,8 @@ public sealed class RunDirectory
 
     /// <summary>The stop asked of the run.</summary>
     public string StopRequestFile => System.IO.Path.Combine(Path, "stop-request.json");
+
+    private string ContainmentRequestFile => System.IO.Path.Combine(Path, "containment-request.json");
 
     /// <summary>The file the worker creates to transmit a stop, which the harness is told of in VERICAIRN_STOP_FILE.</summary>
     public string StopFile => System.IO.Path.Combine(Path, "stop");
@@ -186,6 +207,98 @@ public sealed class RunDirectory
 
     /// <summary>The MCP configuration the harness was given.</summary>
     public string McpConfiguration => System.IO.Path.Combine(Path, "mcp.json");
+
+    /// <summary>The disposable configuration in which Claude Code receives its copy of the worker's sign-in.</summary>
+    internal const string ClaudeConfigurationDirectoryName = "claude";
+
+    internal static string ClaudeConfigurationDirectory(string mcpConfiguration) =>
+        System.IO.Path.Combine(System.IO.Path.GetDirectoryName(mcpConfiguration)!, ClaudeConfigurationDirectoryName);
+
+    private string ClaudeConfigurationLease => System.IO.Path.Combine(Path, "claude-configuration.lock");
+
+    internal static string RunsDirectory(string estate) => System.IO.Path.Combine(VericairnHome.Path(), "estates", estate, "runs");
+
+    // Hold the lease before putting any sign-in in this directory. It is also the marker for a copy that reached dispatch,
+    // even when the sweep is opened against another checkout without this run's intent.
+    internal FileStream AcquireClaudeConfigurationLease() => WorkerConfigurationStore.CreateOwnerFile(ClaudeConfigurationLease);
+
+    internal static void MarkClaudeConfigurationDispatched(FileStream lease)
+    {
+        lease.WriteByte(1);
+        lease.Flush(flushToDisk: true);
+    }
+
+    internal FileStream? TryAcquireOrphanedClaudeConfiguration()
+    {
+        FileStream? lease = null;
+        try
+        {
+            if (!PlainDirectory(Path)) return null;
+            if (Attributes(StateFile) is not null || !PlainDirectory(ClaudeConfigurationDirectory(McpConfiguration))) return null;
+            FileAttributes? leaseAttributes = Attributes(ClaudeConfigurationLease);
+            if (leaseAttributes is { } existing && (existing & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
+
+            // Earlier workers did not leave a lease. Take one for those directories too, so two recoveries agree on who owns the copy.
+            lease = leaseAttributes is null ? AcquireClaudeConfigurationLease()
+                : new FileStream(ClaudeConfigurationLease, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            if ((leaseAttributes is null || lease.Length == 0) && Attributes(StateFile) is null)
+            {
+                FileStream acquired = lease;
+                lease = null;
+                return acquired;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException)
+        {
+            // Another worker may hold the lease, or another sweep may already have removed the copy.
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+        return null;
+    }
+
+    internal static bool PlainDirectory(string path) =>
+        Attributes(path) is FileAttributes attributes
+        && (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+
+    private static FileAttributes? Attributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
+    // This can also run during recovery, before the host registers its launcher providers.
+    internal string? RemoveHarnessConfiguration(string? launcher)
+    {
+        if (launcher != "claude-code") return null;
+        try
+        {
+            if (File.GetAttributes(Path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
+            bool configurationRemoved = DeleteDisposable(ClaudeConfigurationDirectory(McpConfiguration));
+            bool temporaryRemoved = DeleteDisposable(Temporary);
+            if (configurationRemoved && temporaryRemoved) return null;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        return "The worker could not remove the run's Claude Code configuration or temporary files. Remove the run's sign-in before releasing its reservation.";
+
+        static bool DeleteDisposable(string path)
+        {
+            try
+            {
+                if (File.GetAttributes(path).HasFlag(FileAttributes.Directory)) WorkspaceCleanup.Delete(path);
+                else File.Delete(path);
+                return true;
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return true; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
 
     /// <summary>The searches the run's MCP server served its agent, one selection per line, which settlement records.</summary>
     public string SearchesFile => System.IO.Path.Combine(Path, "searches.jsonl");
@@ -278,7 +391,23 @@ public sealed class RunDirectory
     internal void TransmitStop(StopRequest request) => WriteWhole(StopFile, request);
 
     /// <summary>The stop asked of the run, or null when absent. An unreadable request throws after bounded retries of sharing or access failures.</summary>
-    public StopRequest? ReadStop() => ReadJson<StopRequest>(StopRequestFile);
+    public StopRequest? ReadStop() => ReadContainment() ?? ReadJson<StopRequest>(StopRequestFile);
+
+    internal StopRequest? ReadContainment() => ReadJson<StopRequest>(ContainmentRequestFile);
+
+    // The original stop is immutable. Only one follow-on containment may take precedence.
+    internal StopRequest RequestContainment(StopRequest request)
+    {
+        try
+        {
+            WriteWhole(ContainmentRequestFile, request, overwrite: false);
+            return request;
+        }
+        catch (IOException) when (File.Exists(ContainmentRequestFile))
+        {
+            return ReadContainment() ?? throw new IOException("The existing containment request could not be read.");
+        }
+    }
 
     /// <summary>Asks the run to stop; the first completely published request stands and a later one changes nothing. Returns the request that stands.</summary>
     public StopRequest RequestStop(StopRequest request)
@@ -292,7 +421,7 @@ public sealed class RunDirectory
         }
         catch (IOException) when (File.Exists(StopRequestFile))
         {
-            return ReadStop() ?? throw new IOException("The existing stop request could not be read.");
+            return ReadJson<StopRequest>(StopRequestFile) ?? throw new IOException("The existing stop request could not be read.");
         }
     }
 

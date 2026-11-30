@@ -126,11 +126,12 @@ public sealed partial class EstateService
     /// <summary>The present time on the presence sessions' clock, which exact drafts are dated by.</summary>
     private DateTimeOffset SessionNow() => PresenceSessions.Host.Clock.GetUtcNow();
 
-    /// <summary>A draft with its time and id fixed now, to the whole second, so its bytes and hash are known before the announcement.</summary>
+    /// <summary>A draft with its whole-second record time and millisecond-based id fixed before the announcement.</summary>
     private static RecordDraft Fixed(RecordDraft draft, DateTimeOffset at)
     {
-        DateTimeOffset second = DateTimeOffset.FromUnixTimeSeconds((draft.At ?? at).ToUnixTimeSeconds());
-        return draft with { At = second, Id = draft.Id ?? global::Vericairn.Records.Identity.Ulid.NewUlid(second).Value };
+        DateTimeOffset moment = draft.At ?? at;
+        DateTimeOffset second = DateTimeOffset.FromUnixTimeSeconds(moment.ToUnixTimeSeconds());
+        return draft with { At = second, Id = draft.Id ?? global::Vericairn.Records.Identity.Ulid.NewUlid(moment).Value };
     }
 
     /// <summary>

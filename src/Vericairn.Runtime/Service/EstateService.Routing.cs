@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -9,6 +10,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
@@ -24,8 +26,12 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     /// <inheritdoc />
-    public NextResponse? GoalNext(string goal)
+    public NextResponse? GoalNext(string goal) => GoalNext(goal, null);
+
+    /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(exposureOffset);
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
         lock (gate)
         {
@@ -41,8 +47,8 @@ public sealed partial class EstateService
             {
                 StandingAgents.Agent agent = StandingAgents.Derive(model, current, FlowClock.GetUtcNow(), Duties(model, current, FlowClock.GetUtcNow()));
                 NextEligible.StandingRoutes standing = NextEligible.Standing(model, agent, Machine(model));
-                using JsonDocument rendered = JsonDocument.Parse(NextEligible.RenderJson(model, standing));
-                return new NextResponse(NextEligible.RenderText(model, standing), rendered.RootElement.Clone());
+                return WithRunCards(model, current, NextEligible.RenderText(model, standing), NextEligible.RenderJson(model, standing),
+                    standing.Ledger, StandingCardSteps(standing), exposureStep, exposureOffset);
             }
 
             // A run's steps are its flow's, routed by each step's role (design/flow.md § 6). From 0.9.4 (CODE-73) the overlaps of the goal's
@@ -52,23 +58,16 @@ public sealed partial class EstateService
                 NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model));
                 (string runOverlaps, JsonArray runJson) = GoalOverlaps(model, flow.Position.Work is { } work ? [work] : [],
                     flow.Position.Work is { } order && flow.Next is NextEligible.FlowStepRoute { Route.Assignment: null } step ? (order, step.Name, FlowPermissions.For(model, current, order, step.Step.Step)) : null);
-                return new NextResponse(NextEligible.RenderText(model, flow) + runOverlaps, WithOverlaps(NextEligible.RenderJson(model, flow), runJson));
+                return WithRunCards(model, current, NextEligible.RenderText(model, flow) + runOverlaps, NextEligible.RenderJson(model, flow),
+                    flow.Ledger, FlowCardSteps(flow), exposureStep, exposureOffset, runJson);
             }
 
             NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model));
             (string overlaps, JsonArray overlapJson) = GoalOverlaps(model, [.. GoalRules.Work(model, current)],
                 routes.Next is NextEligible.GoalStep { Route.Assignment: null } next ? (next.Order, EstateModel.BodyString(next.Order, "key") ?? next.Order.Id, null) : null);
-            return new NextResponse(NextEligible.RenderText(model, routes) + overlaps, WithOverlaps(NextEligible.RenderJson(model, routes), overlapJson));
+            return WithRunCards(model, current, NextEligible.RenderText(model, routes) + overlaps, NextEligible.RenderJson(model, routes),
+                routes.Ledger, GoalCardSteps(routes), exposureStep, exposureOffset, overlapJson);
         }
-    }
-
-    // The goal's routes in JSON, with its overlaps when there are any.
-    private static JsonElement WithOverlaps(string routes, JsonArray overlaps)
-    {
-        JsonObject json = JsonNode.Parse(routes)!.AsObject();
-        if (overlaps.Count > 0) json["overlaps"] = overlaps;
-        using JsonDocument document = JsonDocument.Parse(json.ToJsonString());
-        return document.RootElement.Clone();
     }
 
     /// <summary>
@@ -94,7 +93,10 @@ public sealed partial class EstateService
     }
 
     /// <inheritdoc />
-    public GoalStepResponse GoalStep(string goal, GoalStepRequest request)
+    public GoalStepResponse GoalStep(string goal, GoalStepRequest request) =>
+        GoalStep(goal, request, new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home)));
+
+    private GoalStepResponse GoalStep(string goal, GoalStepRequest request, Lazy<MachineDeviceInventory> custody)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
         ArgumentNullException.ThrowIfNull(request);
@@ -133,70 +135,64 @@ public sealed partial class EstateService
             }
 
             goalId = current.Id;
+            GoalStepResponse? authorityRefusal = null;
             if (!Routing.MayTakeStep(model, current, request.By, DateTimeOffset.UtcNow))
             {
-                return StepProblem(goalId, "refused", $"{PrincipalName(model, request.By)} ({request.By}) does not take steps of goal {goalId}: a step is taken by an operator, by the goal's sponsor when the sponsor is a person, by a principal holding the 'local-engineering' scope, as the builder dispatches agents under the operator's authority, or by a dispatcher whose dispatch grant in force names the goal. Nothing was recorded.");
+                authorityRefusal = StepProblem(goalId, "refused", $"{PrincipalName(model, request.By)} ({request.By}) does not take steps of goal {goalId}: a step is taken by an operator, by the goal's sponsor when the sponsor is a person, by a principal holding the 'local-engineering' scope, as the builder dispatches agents under the operator's authority, or by a dispatcher whose dispatch grant in force names the goal. Nothing was recorded.");
+                if (request.Basis is null) return authorityRefusal;
             }
 
             string status = GoalRules.Status(model, current);
             if (status != "active")
             {
-                return StepProblem(goalId, "refused", $"Goal {goalId} is {status}: a step is taken only for an active goal, and nothing was recorded.");
-            }
-
-            if (request.Check && !FlowRuns.IsRun(current))
-            {
-                return StepProblem(goalId, "refused", "Goal step --check inspects a run of a flow. Nothing was recorded.");
+                return WithoutWork(StepProblem(goalId, "refused", $"Goal {goalId} is {status}: a step is taken only for an active goal, and nothing was recorded."));
             }
 
             Taken taken;
             if (StandingAgents.IsStanding(current))
             {
                 // From 0.9.4 (GOAL-07): a standing agent carries one occurrence per call, evaluated again from the records now.
-                (Taken? occurrence, GoalStepResponse? response) = StandingTaken(model, current, request);
+                (Taken? occurrence, GoalStepResponse? response) = StandingTaken(model, current, request.Basis is null ? request : request with { Check = true }, custody);
                 if (response is not null)
                 {
-                    return response;
+                    GoalStepResponse observed = WithoutWork(response);
+                    return request.Check || request.Basis is null || !observed.Ok ? observed : StandingTaken(model, current, request, custody).Response!;
                 }
 
                 taken = occurrence!;
             }
             else if (FlowRuns.IsRun(current))
             {
-                NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model));
+                NextEligible.FlowRunRoutes flow = NextEligible.FlowRoutes(model, current, Machine(model, custody));
                 if (flow.Position.Flow is null || flow.Position.Work is null)
                 {
-                    return StepProblem(goalId, "refused", $"Goal {goalId} is a run whose {flow.Position.Unavailable ?? "work order is missing"}: it is shown, and none of its steps is taken on this machine. Nothing was recorded.");
+                    return WithoutWork(StepProblem(goalId, "refused", $"Goal {goalId} is a run whose {flow.Position.Unavailable ?? "work order is missing"}: it is shown, and none of its steps is taken on this machine. Nothing was recorded."));
                 }
 
                 // The run's own required attention is asked of the sponsor first, and holds every dispatch until it is answered.
                 if (flow.AttentionNext is NextEligible.AttentionRoute held)
                 {
-                    if (request.Check)
-                    {
-                        return new GoalStepResponse(goalId, "check", held.Route.Reason, true, Route: held.Route.State, Principal: held.Route.Principal);
-                    }
-
-                    return AttentionAsk(model, current, new Taken(flow.Position.Work, "the run", "the run's required attention", held.Route, flow.Position, null, null, held.Attention), request);
+                    taken = new Taken(flow.Position.Work, "the run", "the run's required attention", held.Route, flow.Position, null, null, held.Attention);
                 }
-
-                if (flow.Next is not NextEligible.FlowStepRoute step)
+                else if (flow.Next is NextEligible.FlowStepRoute step)
                 {
-                    return new GoalStepResponse(goalId, "none", NothingToTake(goalId, flow), true);
+                    string title = step.Review is null ? step.Step.Step.Title : $"the review of {step.Review.What} of step {step.Step.Name} before it is handed on";
+                    taken = new Taken(flow.Position.Work, step.Name, title, step.Route!, flow.Position, step.Step, step.Review, step.Route!.State == "attention" ? step.Attention : null);
                 }
-
-                string title = step.Review is null ? step.Step.Step.Title : $"the review of {step.Review.What} of step {step.Step.Name} before it is handed on";
-                taken = new Taken(flow.Position.Work, step.Name, title, step.Route!, flow.Position, step.Step, step.Review, step.Route!.State == "attention" ? step.Attention : null);
+                else
+                {
+                    return WithoutWork(new GoalStepResponse(goalId, "none", NothingToTake(goalId, flow), true));
+                }
             }
             else
             {
-                NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model));
+                NextEligible.GoalRoutes routes = NextEligible.Routes(model, current, Machine(model, custody));
                 if (routes.Next is not NextEligible.GoalStep next)
                 {
                     List<string> held = routes.Eligible.Select(s => $"{EstateModel.BodyString(s.Order, "key")} is {s.Route!.State}: {s.Route.Reason}").ToList();
-                    return new GoalStepResponse(goalId, "none", held.Count == 0
+                    return WithoutWork(new GoalStepResponse(goalId, "none", held.Count == 0
                         ? $"Nothing to dispatch: goal {goalId} has no eligible step; what holds its planned steps is in vericairn goal next."
-                        : $"Nothing to dispatch: every eligible step of goal {goalId} is held. {string.Join(" ", held)}", true);
+                        : $"Nothing to dispatch: every eligible step of goal {goalId} is held. {string.Join(" ", held)}", true));
                 }
 
                 string orderKey = EstateModel.BodyString(next.Order, "key") ?? next.Order.Id;
@@ -205,38 +201,34 @@ public sealed partial class EstateService
 
             route = taken.Route;
             key = taken.Key;
-            if (taken.Step is { } routedStep && route.State is not ("rule" or "request" or "attention"))
+            IReadOnlyList<string>? permitted = null;
+            Problem? pathsProblem = null;
+            FlowStep? routedStep = taken.Step?.Step ?? taken.Standing?.Step;
+            if (routedStep is not null && route.State is not ("rule" or "request" or "attention"))
+                pathsProblem = StepPathProblem(model, current, taken, routedStep, out permitted);
+
+            bool carriesBasis = request.Check || request.Basis is not null;
+            StepInspection? inspection = carriesBasis || route.State == "agent"
+                ? InspectStep(model, current, request, taken, includeBasis: carriesBasis, custody: custody)
+                : null;
+            if (inspection is not null && ChangedStepBasis(request.Basis, inspection, goalId, key, route) is { } changed)
             {
-                IReadOnlyList<string> paths = FlowPermissions.For(model, current, taken.Order, routedStep.Step);
-                if (route.State == "agent")
-                {
-                    if (paths.Count == 0)
-                    {
-                        return StepProblem(goalId, FlowPermissions.Code, FlowPermissions.Message(key), key, route);
-                    }
-
-                    if (route.Assignment is RecordEnvelope previous)
-                    {
-                        if (FlowPermissions.Carried(paths, previous) is not { } carriedPaths)
-                        {
-                            return StepProblem(goalId, FlowPermissions.Code, $"Assignment {previous.Id} of flow step {key} needs a brief with permitted paths within the step's current path declarations.", key, route);
-                        }
-
-                        paths = carriedPaths;
-                    }
-                }
-
-                if (request.Check)
-                {
-                    // The brief's permitted changes as routing would write them: a step no agent carries may carry the work order's prose.
-                    return new GoalStepResponse(goalId, "check", route.Reason, true, key, route.State, route.Principal)
-                        { PermittedChanges = paths.Count > 0 ? paths : FlowPermissions.Prose(taken.Order) };
-                }
+                return WithAuthority(changed);
             }
+
+            if (authorityRefusal is not null) return authorityRefusal;
 
             if (request.Check)
             {
-                return new GoalStepResponse(goalId, "check", route.Reason, true, key, route.State, route.Principal);
+                Problem? problem = pathsProblem ?? inspection!.Problem;
+                return inspection!.Report(new GoalStepResponse(goalId, "check", problem?.Message ?? route.Reason, problem is null, key, route.State, route.Principal, Problem: problem), permitted);
+            }
+
+            if (pathsProblem is not null || route.Session is not null && inspection?.Problem is not null)
+            {
+                Problem problem = pathsProblem ?? inspection!.Problem!;
+                runDispatch.RememberExposureRefusal(problem, goalId, route.Assignment?.Id, key);
+                return new GoalStepResponse(goalId, "none", problem.Message, false, key, route.State, route.Principal, Problem: problem);
             }
 
             if (route.State == "rule")
@@ -268,15 +260,16 @@ public sealed partial class EstateService
                 refusals.Add("An agent's run is made in a workspace of a repository: name the repository resource whose clone is registered here.");
             }
 
-            if (!route.CustodyAllows)
-            {
-                refusals.Add($"The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence on this machine (design/goals.md § 10): {string.Join(" ", route.Custody)} Or the goal's sponsor records a custody exception for the goal: vericairn goal custody-exception {goalId} --by <sponsor> --reason <why> --expires <time>.");
-            }
-
             refusals.AddRange(route.Budget);
             if (refusals.Count > 0)
             {
                 return StepProblem(goalId, "refused", $"{key} is routed to {agentName} through {route.Launcher}, and its run cannot start: {string.Join(" ", refusals)} Nothing was recorded.", key, route);
+            }
+
+            if (inspection?.Problem is { } admissionProblem)
+            {
+                runDispatch.RememberExposureRefusal(admissionProblem, goalId, route.Assignment?.Id, key);
+                return new GoalStepResponse(goalId, "none", admissionProblem.Message, false, key, route.State, route.Principal, Problem: admissionProblem);
             }
 
             // Routing produces the assignment to the chosen agent when none holds the step: signed now and stored only with the run's
@@ -284,24 +277,27 @@ public sealed partial class EstateService
             string carried = route.Assignment?.Id ?? string.Empty;
             if (route.Assignment is null)
             {
-                string where = Latest(model, request.Repository!, "resource") is RecordEnvelope resource ? $"{EstateModel.BodyString(resource, "name") ?? resource.Id}, a work branch" : "the step's repository, a work branch";
                 // From 0.9.4 (CODE-73): the brief names the run's repository, and an overlap a refuse-level concurrent-paths policy holds
                 // records the step to run after the earlier assignment, alone, so that it holds the step and its run waits.
-                (JsonObject routedBody, notices, IReadOnlyList<string> held) = Sequence(model, Routed(model, current, taken, where, "run"), request.Repository, key, taken.Order);
+                (JsonObject routedBody, notices, IReadOnlyList<string> held) = RoutedStepBody(model, current, taken, request);
                 if (held.Count > 0)
                 {
-                    return SequencedStep(model, goalId, taken, route, request, routedBody, held, notices, agentName, stepDrafts);
+                    return SequencedStep(model, current, taken, route, request, routedBody, held, notices, agentName, stepDrafts);
                 }
 
-                var assigning = Fixed(new RecordDraft("assignment", request.By, Element(routedBody), taken.Order.Reference), SessionNow());
+                if (FixedStepAssignment(model, current, taken.Order, request.By, routedBody, withRunIntent: true) is not RecordDraft assigning)
+                {
+                    return StepOrderingProblem(goalId, key, route, "The worker cannot order its run intent after this step's dependencies in the current recorded second.");
+                }
+
                 ExpectPresence(request.By, [DescribeRecord(assigning, model), OperationSignature(global::Vericairn.Records.Types.OperationType.AgentRun, "not-started", "agent run of " + key)], "the step is routed to an agent");
                 // Authored in advance and listed, the assignment is still a single signature: the run's intent is authored by the worker
                 // after its preflight, so it is in no list, and each keeps its own check (design/presence-sessions.md § 5).
                 stepDrafts.Add(assigning);
-                (routed, string? unsigned) = AuthorLocked(SessionDraft(assigning), model);
+                (routed, Problem? refusal) = AuthorLocked(SessionDraft(assigning), model);
                 if (routed is null)
                 {
-                    return StepProblem(goalId, "refused", $"Not recorded: {unsigned} Nothing was recorded.", key, route);
+                    return StepAuthoringProblem(goalId, refusal!, key, route);
                 }
 
                 FindingList invalid = Invalid(LoadWith([routed]), [routed]);
@@ -315,20 +311,39 @@ public sealed partial class EstateService
             }
 
             // An occurrence's runs share one work branch of its own, so that two occurrences never share a branch (GOAL-07).
-            string? branch = request.Branch ?? (taken.Occurrence is StandingAgents.Occurrence carriedOccurrence ? OccurrenceBranch(taken.Order, carriedOccurrence) : null);
+            string? branch = RequestedStepBranch(taken, request);
             run = new RunStartRequest(carried, route.Launcher!, route.Principal!, request.By, request.Repository!, goalId, branch, request.Base, request.WallMinutes, request.Settings, request.Configuration, request.Execution, request.Allocation, request.ContextPackage)
             { Search = request.Search };
+
+            GoalStepResponse WithoutWork(GoalStepResponse response)
+            {
+                if (!request.Check && request.Basis is null) return response;
+                StepInspection observed = InspectStep(model, current, request, custody: custody);
+                return WithAuthority(ChangedStepBasis(request.Basis, observed, goalId, response.Step, null) ?? observed.Report(response));
+            }
+
+            GoalStepResponse WithAuthority(GoalStepResponse response) => authorityRefusal is null ? response
+                : response.ChangedDependencies is not null
+                    ? response with { Step = null, Route = null, Principal = null, Basis = null, Routing = null, Brief = null, Exposure = null }
+                    : authorityRefusal;
         }
 
         // The run starts through the worker, whose preflight comes before anything is recorded and which judges the custody precondition
         // and the budget again when it records the intent, routing's assignment with it.
-        RunResponse started = runDispatch.Start(run, routed, out RecordWritten? assignment);
+        RunResponse started = runDispatch.Start(run, routed, out RecordWritten? assignment, request.Basis is null ? null : CheckBasis, custody, step: key);
         string assigned = assignment is null || started.Operation is null ? string.Empty : $"Routing assigned {key} to its agent (assignment {assignment.Id}), recorded with the run's intent. ";
         // The run's admission reports the overlaps of the assignment it carries (CODE-73); a step that did not start reports routing's.
         return new GoalStepResponse(goalId, started.Ok ? "run" : "none", $"{assigned}{key} is routed to the agent {agentName} [principal {route.Principal}] through {route.Launcher}: {route.Reason}. {started.Message}", started.Ok, key, route.State, route.Principal, assignment, null, started, started.Ok ? null : started.Problem)
         {
             Notices = !started.Ok && notices.Count > 0 ? notices : null,
+            ChangedDependencies = started.Problem is { Code: StepBasisChangedCode } basisRefusal ? basisRefusal.Findings.Select(finding => finding.Location).ToArray() : null,
         };
+
+        Problem? CheckBasis()
+        {
+            GoalStepResponse current = GoalStep(goalId, request with { Check = true }, custody);
+            return current.Problem?.Code == StepBasisChangedCode ? current.Problem : null;
+        }
     }
 
     /// <inheritdoc />
@@ -460,10 +475,7 @@ public sealed partial class EstateService
             return new GoalStepResponse(goal.Id, "session", $"{key} stays with {PrincipalName(model, route.Principal)}'s assignment {holding.Id}, which its live session {live} now holds: {route.Reason}. Nothing was launched or recorded.", true, key, route.State, route.Principal);
         }
 
-        string where = request.Repository is not null && Latest(model, request.Repository, "resource") is RecordEnvelope resource
-            ? $"{EstateModel.BodyString(resource, "name") ?? resource.Id}, a work branch"
-            : "the repositories its scope names, on a work branch, named without machine paths";
-        (JsonObject body, IReadOnlyList<string> notices, _) = Sequence(model, Routed(model, goal, step, where, "session"), request.Repository, key, step.Order);
+        (JsonObject body, IReadOnlyList<string> notices, _) = RoutedStepBody(model, goal, step, request);
         WriteOutcome written = WriteLocked(new RecordDraft("assignment", request.By, Element(body), step.Order.Reference), model);
         if (!written.Ok)
         {
@@ -478,6 +490,43 @@ public sealed partial class EstateService
         {
             Notices = notices.Count > 0 ? notices : null,
         };
+    }
+
+    private RecordDraft? FixedStepAssignment(EstateModel model, RecordEnvelope goal, RecordEnvelope order, string by, JsonObject body, bool withRunIntent = false)
+    {
+        RecordDraft draft = Fixed(new RecordDraft("assignment", by, Element(body), order.Reference), SessionNow());
+        DateTimeOffset second = draft.At!.Value;
+        string? prior = model.About(goal.Id, "goal-status").Append(goal).Append(order)
+            .Where(record => record.AtTime == second).Select(record => record.Id).Max(StringComparer.Ordinal);
+        if (prior is null || string.CompareOrdinal(draft.Id, prior) > 0)
+        {
+            return draft;
+        }
+
+        // Keep ordinary IDs process-monotonic when the next millisecond fits, preserving the draft's recorded second.
+        long milliseconds = Ulid.Parse(prior).TimestampMilliseconds;
+        if (milliseconds < DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+        {
+            return draft with { Id = Ulid.NewUlid(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds + 1)).Value };
+        }
+
+        // Explicit IDs can exceed the date range. Allocate those successors without advancing the process generator.
+        // The worker generates its intent ID separately. A fallback assignment could sort after that intent.
+        return !withRunIntent && NextFreeStepId(model, prior) is string id ? draft with { Id = id } : null;
+    }
+
+    private static string? NextFreeStepId(EstateModel model, string prior)
+    {
+        byte[] bytes = Ulid.Parse(prior).ToBytes();
+        UInt128 value = BinaryPrimitives.ReadUInt128BigEndian(bytes);
+        while (value < UInt128.MaxValue)
+        {
+            BinaryPrimitives.WriteUInt128BigEndian(bytes, ++value);
+            string id = Ulid.FromBytes(bytes).Value;
+            if (!model.ById.ContainsKey(id)) return id;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -509,9 +558,13 @@ public sealed partial class EstateService
             // Routing produces the assignment to the chosen person, and the ask tells the person the step is theirs: the two are stored
             // together, or neither is. Both are authored completely before the first signature, the ask naming the assignment's id.
             // From 0.9.4 (CODE-73): the brief names its repository where it can, and an overlap a refuse-level policy holds records it after the earlier assignment.
-            (JsonObject routedBody, notices, _) = Sequence(model, Routed(model, goal, step, "the repositories its scope names, on a work branch, named without machine paths", "ask"), request.Repository, key, step.Order);
-            assigning = Fixed(new RecordDraft("assignment", request.By, Element(routedBody), step.Order.Reference), SessionNow());
-            ExpectPresence(request.By, [DescribeRecord(assigning, model), new("ask", SubjectKey(model, step.Order.Reference), "records a question that waits on its principal")], "the step is routed to a person");
+            (JsonObject routedBody, notices, _) = RoutedStepBody(model, goal, step, request);
+            assigning = FixedStepAssignment(model, goal, step.Order, request.By, routedBody);
+            if (assigning is null)
+            {
+                return StepOrderingProblem(goal.Id, key, route);
+            }
+
             string id = assigning.Id!;
             // From 0.9.4 (PROC-19) a decision step its role decides is asked as a decision among its paths, recorded with goal decide.
             string? paths = step.Review is null && step.Step?.Step is { Decides: true, Transition: { } transition }
@@ -589,18 +642,29 @@ public sealed partial class EstateService
         else
         {
             // The step's list, read at its first signature: the assignment and the ask, by exact hash, in the order they are signed.
-            draft = Fixed(draft, SessionNow());
-            stepDrafts.AddRange([assigning, draft]);
-            (AuthoredRecord? assignment, string? unsigned) = AuthorLocked(SessionDraft(assigning), model);
-            if (assignment is null)
+            draft = Fixed(draft, assigning.At!.Value);
+            if (string.CompareOrdinal(draft.Id, assigning.Id) <= 0)
             {
-                return StepProblem(goal.Id, "refused", $"Not recorded: {unsigned} Nothing was recorded.", key, route);
+                if (NextFreeStepId(model, assigning.Id!) is not string id)
+                {
+                    return StepOrderingProblem(goal.Id, key, route);
+                }
+
+                draft = draft with { Id = id };
             }
 
-            (AuthoredRecord? authored, unsigned) = AuthorLocked(SessionDraft(draft), model);
+            ExpectPresence(request.By, [DescribeRecord(assigning, model), new("ask", SubjectKey(model, step.Order.Reference), "records a question that waits on its principal")], "the step is routed to a person");
+            stepDrafts.AddRange([assigning, draft]);
+            (AuthoredRecord? assignment, Problem? refusal) = AuthorLocked(SessionDraft(assigning), model);
+            if (assignment is null)
+            {
+                return StepAuthoringProblem(goal.Id, refusal!, key, route);
+            }
+
+            (AuthoredRecord? authored, refusal) = AuthorLocked(SessionDraft(draft), model);
             if (authored is null)
             {
-                return StepProblem(goal.Id, "refused", $"Not recorded: {unsigned} Nothing was recorded.", key, route);
+                return StepAuthoringProblem(goal.Id, refusal!, key, route);
             }
 
             (IReadOnlyList<RecordWritten> stored, Problem? problem) = StoreTogetherLocked([assignment, authored], $"routing's assignment of {(step.Step is null ? "work order" : "step")} {key} to {PrincipalName(model, route.Principal)} and the ask that gives it to them", step.Order.Id);
@@ -753,24 +817,40 @@ public sealed partial class EstateService
     private static GoalStepResponse StepProblem(string goal, string code, string message, string? key = null, NextEligible.Route? route = null) =>
         new(goal, "none", message, false, key, route?.State, route?.Principal, Problem: new Problem(code, message, []));
 
+    private static GoalStepResponse StepOrderingProblem(string goal, string key, NextEligible.Route route,
+        string message = "There are too few unused record identifiers to order this step after its dependencies in the current recorded second.") =>
+        StepAuthoringProblem(goal, new Problem("rejected", message, [new("error", "record.id-order", goal, message)]), key, route);
+
+    private static GoalStepResponse StepAuthoringProblem(string goal, Problem refusal, string key, NextEligible.Route route)
+    {
+        string message = $"Not recorded: {refusal.Message} Nothing was recorded.";
+        return new(goal, "none", message, false, key, route.State, route.Principal, Problem: refusal with { Message = message });
+    }
+
     private static TakeoverResponse TakeoverProblem(string code, string message) => new(message, false, Problem: new Problem(code, message, []));
 
     /// <summary>
     /// What this machine offers routing now: the launchers its registry holds with the harness each starts, the device keys its stores
     /// hold, and the custody guard for an unattended run of a goal by an agent as the operating-system user this runtime runs as.
     /// </summary>
-    private Routing.Machine Machine(EstateModel model)
+    private Routing.Machine Machine(EstateModel model, Lazy<MachineDeviceInventory>? custody = null)
     {
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
         var held = new Dictionary<string, bool>(StringComparer.Ordinal);
+        custody ??= new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home));
+        IReadOnlyList<Routing.LiveSession> live = LiveSessions(model);
+        ExposureOrigins? origins = live.Count == 0 ? null : runAdmission.Origins(model);
         return new Routing.Machine(
             Providers.Launchers.Select(l => (l.Launcher, l.Harness)).ToList(),
             identity => held.TryGetValue(identity, out bool known) ? known : held[identity] = stores.Any(s => s.Has(identity)),
-            (goal, agent) => CustodyGuard.Refusals(model, CustodyGuard.Guarded(model, goal, agent), stores, Environment.UserName),
+            (_, agent) => custody.Value.Refusals(model, agent).Select(exposure => exposure.Reason).ToArray(),
             FlowClock.GetUtcNow())
         {
             // From 0.9.4 (GOAL-11): the live sessions registered here, for the session route.
-            Sessions = LiveSessions(model),
+            Sessions = live,
+            AllowsCustodyException = false,
+            SessionRecordReads = origins is null ? null : record => RunExposure.OutsideOriginal(record)
+                || origins.Of(record).Any(origin => origin.Reads) && origins.Cut(record) is null,
         };
     }
 }

@@ -7,6 +7,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Workers;
+using static Vericairn.Records.Processes.RegularFileHandle;
 
 namespace Vericairn.Adapters.Git;
 
@@ -15,26 +16,20 @@ internal static class WorkspaceGitScope
 {
     internal static string DirectoryOf(string workspace)
     {
-        string directory = Path.Combine(workspace, ".git");
-        FileAttributes attributes = File.GetAttributes(directory);
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        try
         {
-            throw new IOException("Linked Git administration is not a scope baseline.");
+            using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
+            if (root.Classify(".git").Type != DirectoryMode)
+                throw new IOException("Linked Git administration is not a scope baseline.");
+            using OpenedDirectory git = root.OpenDirectory(".git");
+            if (git.HasEntry("commondir"))
+                throw new IOException("Linked Git administration is not a scope baseline.");
+            return Path.Combine(workspace, ".git");
         }
-
-        if ((attributes & FileAttributes.Directory) == 0)
+        catch (LinkRefusedException error)
         {
-            string pointer = Read(directory, 4096).Trim();
-            if (!pointer.StartsWith("gitdir: ", StringComparison.Ordinal))
-            {
-                throw new IOException("The Git directory is unavailable.");
-            }
-
-            directory = Path.GetFullPath(pointer[8..], workspace);
+            throw new IOException("Linked Git administration is not a scope baseline.", error);
         }
-
-        string common = Path.Combine(directory, "commondir");
-        return File.Exists(common) ? Path.GetFullPath(Read(common, 4096).Trim(), directory) : directory;
     }
 
     internal static string Changes(string? directory, string branch, string? baseline, TimeSpan deadline, HashSet<string> changed)
@@ -45,47 +40,30 @@ internal static class WorkspaceGitScope
         }
 
         var watch = Stopwatch.StartNew();
-        string head = Head(directory, "refs/heads/" + branch);
-        string isolated = Path.Combine(Path.GetTempPath(), "vericairn-scope-" + Guid.NewGuid().ToString("N"));
-        try
+        using GitHardening hardening = GitHardening.Create();
+        AcquisitionGitView view = hardening.Acquire(directory);
+        string isolated = view.Directory;
+        string head = Head(isolated, "refs/heads/" + branch);
+        string[] commits = Git(["rev-list", "--max-count=10001", head, "^" + baseline, "--"]).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        if (commits.Length > 10000 || commits.Any(c => !ObjectId(c)))
         {
-            // A private bare repository sees only the pinned object storage and explicit object ids. In particular it never
-            // loads config, config.worktree, grafts, replace refs, attributes or hooks from the agent's repository.
-            Directory.CreateDirectory(Path.Combine(isolated, "objects"));
-            Directory.CreateDirectory(Path.Combine(isolated, "refs"));
-            File.WriteAllText(Path.Combine(isolated, "HEAD"), "ref: refs/heads/unused\n");
-            File.WriteAllText(Path.Combine(isolated, "config"), baseline!.Length == 64
-                ? "[core]\nrepositoryformatversion = 1\nbare = true\n[extensions]\nobjectformat = sha256\n"
-                : "[core]\nrepositoryformatversion = 0\nbare = true\n");
-            File.WriteAllText(Path.Combine(isolated, "empty-config"), string.Empty);
-            string[] commits = Git(["rev-list", "--max-count=10001", head, "^" + baseline, "--"]).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            if (commits.Length > 10000 || commits.Any(c => !ObjectId(c)))
+            throw new IOException("The committed scope inventory exceeded its limit.");
+        }
+
+        // Compare the head even when it is an ancestor of the baseline, and every reachable new commit, including side
+        // branches of merges. An intermediate outside change remains visible when a later commit restores the baseline.
+        string comparisons = string.Concat(commits.Prepend(head).Distinct(StringComparer.Ordinal).Select(c => baseline + " " + c + "\n"));
+        string paths = Git(["diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"], comparisons);
+        foreach (string path in paths.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!WorkspaceScopeAudit.Relative(path) || path.Contains('\ufffd', StringComparison.Ordinal) || changed.Count >= 100_000)
             {
-                throw new IOException("The committed scope inventory exceeded its limit.");
+                throw new IOException("The committed scope inventory contains an unreadable name or exceeded its limit.");
             }
 
-            // Compare the head even when it is an ancestor of the baseline, and every reachable new commit, including side
-            // branches of merges. An intermediate outside change remains visible when a later commit restores the baseline.
-            string comparisons = string.Concat(commits.Prepend(head).Distinct(StringComparer.Ordinal).Select(c => baseline + " " + c + "\n"));
-            string paths = Git(["diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"], comparisons);
-            foreach (string path in paths.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (!WorkspaceScopeAudit.Relative(path) || path.Contains('\ufffd', StringComparison.Ordinal) || changed.Count >= 100_000)
-                {
-                    throw new IOException("The committed scope inventory contains an unreadable name or exceeded its limit.");
-                }
-
-                changed.Add(path);
-            }
-            return head;
+            changed.Add(path);
         }
-        finally
-        {
-            if (Directory.Exists(isolated))
-            {
-                WorkspaceCleanup.Delete(isolated);
-            }
-        }
+        return head;
 
         string Git(string[] arguments, string input = "")
         {
@@ -113,8 +91,7 @@ internal static class WorkspaceGitScope
             }
 
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-            info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(isolated, "empty-config");
-            info.Environment["GIT_OBJECT_DIRECTORY"] = Path.Combine(directory, "objects");
+            info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(hardening.Control, "config");
             info.Environment["GIT_NO_REPLACE_OBJECTS"] = "1";
             info.Environment["GIT_NO_LAZY_FETCH"] = "1";
             info.Environment["GIT_TERMINAL_PROMPT"] = "0";
@@ -145,12 +122,12 @@ internal static class WorkspaceGitScope
 
     internal static string Head(string directory, string reference)
     {
-        string path = Path.Combine(directory, reference.Replace('/', Path.DirectorySeparatorChar));
-        string? head = File.Exists(path) ? Read(path, 4096).Trim() : null;
+        using OpenedDirectory root = OpenUnredirectedRoot(directory, windowsRelativeEntries: true);
+        string? head = TryRead(root, reference, 4096)?.Trim();
         if (head is null)
         {
-            string packed = Read(Path.Combine(directory, "packed-refs"), 16 * 1024 * 1024);
-            head = packed.Split('\n').FirstOrDefault(line => line.EndsWith(" " + reference, StringComparison.Ordinal))?.Split(' ')[0];
+            string? packed = TryRead(root, "packed-refs", 16 * 1024 * 1024);
+            head = packed?.Split('\n').FirstOrDefault(line => line.EndsWith(" " + reference, StringComparison.Ordinal))?.Split(' ')[0];
         }
 
         return ObjectId(head) ? head! : throw new IOException("The run branch's head is unavailable.");
@@ -158,14 +135,51 @@ internal static class WorkspaceGitScope
 
     internal static bool ObjectId(string? value) => value is { Length: 40 or 64 } && value.All(char.IsAsciiHexDigit);
 
-    internal static string Read(string path, int limit)
+    internal static string? TryRead(string directory, string path, int limit)
     {
-        using SafeFileHandle handle = WorkspaceScopeAudit.OpenRegular(path);
+        OpenedDirectory root;
+        try { root = OpenUnredirectedRoot(directory, windowsRelativeEntries: true); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        using (root) return TryRead(root, path, limit);
+    }
+
+    private static string? TryRead(OpenedDirectory root, string path, int limit)
+    {
+        using SafeFileHandle? handle = TryOpenFile(root, path, out _);
+        if (handle is null) return null;
         using var stream = new FileStream(handle, FileAccess.Read);
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         var buffer = new char[limit + 1];
-        int count = reader.ReadBlock(buffer, 0, buffer.Length);
-        return count <= limit ? new string(buffer, 0, count) : throw new IOException("Git metadata exceeded the scope limit.");
+        try
+        {
+            int count = reader.ReadBlock(buffer, 0, buffer.Length);
+            return count <= limit ? new string(buffer, 0, count) : throw new IOException("Git metadata exceeded the scope limit.");
+        }
+        catch (DecoderFallbackException error)
+        {
+            throw new IOException("Git metadata could not be read as text.", error);
+        }
+    }
+
+    internal static SafeFileHandle? TryOpenFile(OpenedDirectory root, string path, out int mode)
+    {
+        string[] names = path.Split('/');
+        if (!WorkspaceScopeAudit.Relative(path) || !names.All(SafeName))
+            throw new IOException("The scope entry has an unsafe name.");
+        return Open(root, 0, out mode);
+
+        SafeFileHandle? Open(OpenedDirectory parent, int index, out int mode)
+        {
+            string name = names[index];
+            Entry entry;
+            mode = 0;
+            try { entry = parent.Classify(name); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+            if (index == names.Length - 1) return parent.OpenFile(name, entry, out mode);
+            if (entry.Type != DirectoryMode) throw new IOException("The scope entry's parent is not an ordinary directory.");
+            using OpenedDirectory child = parent.OpenDirectory(name);
+            return Open(child, index + 1, out mode);
+        }
     }
 
     internal static async Task<string> ReadAsync(StreamReader reader)

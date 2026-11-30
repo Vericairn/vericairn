@@ -4,9 +4,10 @@
 """Decide which of ci.yml's jobs an event runs, as GitHub step outputs (name=value lines on standard output).
 
 A merge queue group, a push and a manual run get the full gate: the three-platform build-test with every share the shard
-plan gives each platform, both Remote builds and the packaging path. A pull request gets the light run: Linux build-test
-in its shares, or, when the pull request changes only documentation, the documentation check instead. The queue then runs
-the full gate on the merged result before main or a release branch moves, so nothing reaches either untested.
+plan gives each platform, the Linux .NET 11 compatibility job, both Remote builds and the packaging path. A pull request
+gets the light run: Linux build-test in its shares and the .NET 11 job, or, when the pull request changes only documentation,
+the documentation check instead. The queue then runs the full gate on the merged result before main or a release branch
+moves, so nothing reaches either untested.
 
 Documentation is every file under docs/ except the frozen release sets under docs/releases/, and the root README.md and
 ROADMAP.md. A pull request's files are the merge commit's difference from its first parent, the base it was tested on, with

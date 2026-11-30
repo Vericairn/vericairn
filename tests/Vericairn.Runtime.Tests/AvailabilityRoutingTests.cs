@@ -100,9 +100,8 @@ public sealed class AvailabilityRoutingTests
         run.Service.EnableEvents(Path.Combine(run.Scratch, "live"), clock);
         Roster(run, ("builder", [builder]));
         Order(run, "W-2", "builder");
-        // A record a service principal wrote is outside-derived as an agent's is: a step naming it reads.
-        string service = Service(run, "Test Service");
-        string written = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("ask", service, RunEstate.Json($$"""{"to":"{{op}}","question":"Is the widget's schema current?","recommendation":"Read it.","consequence":"Nothing waits.","state":"open"}""")))).Id;
+        // A record an agent wrote outside a launched run is outside-derived: a step naming it reads.
+        string written = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("ask", builder, RunEstate.Json($$"""{"to":"{{op}}","question":"Is the widget's schema current?","recommendation":"Read it.","consequence":"Nothing waits.","state":"open"}""")))).Id;
         Order(run, "W-3", "builder", ("ask", written));
 
         // No launcher here starts the builder's harness, so without a session no agent carries a step.
@@ -127,11 +126,11 @@ public sealed class AvailabilityRoutingTests
         Assert.Equal([run.Assignment, routed.Assignment.Id], Assert.Single(run.Service.Presence().Sessions).Holds);
         Assert.Equal("assigned", Route(run, "W-2").GetProperty("state").GetString());
 
-        // A step whose exposure reads (an input a service principal wrote) is never routed to the session.
+        // A step whose exposure reads (an input an agent wrote) is never routed to the session.
         JsonElement reading = Route(run, "W-3");
         Assert.Equal("unavailable", reading.GetProperty("state").GetString());
         Assert.Contains(Assert.Single(reading.GetProperty("candidates").EnumerateArray()).GetProperty("reasons").EnumerateArray(),
-            r => r.GetString()!.Contains("takes no step whose exposure reads", StringComparison.Ordinal) && r.GetString()!.Contains($"(ask {written}) was written by Test Service, which is no person", StringComparison.Ordinal));
+            r => r.GetString()!.Contains("takes no step whose exposure reads", StringComparison.Ordinal) && r.GetString()!.Contains($"(ask {written}) reads outside or outside-derived text", StringComparison.Ordinal));
 
         // No attempt within five minutes counts as a lapse of the live session: attention, a local observation.
         clock.Advance(TimeSpan.FromSeconds(PresenceVocabulary.SessionAttemptSeconds - 1));

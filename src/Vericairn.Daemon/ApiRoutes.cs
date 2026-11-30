@@ -64,7 +64,7 @@ public static class ApiRoutes
             Results.Json(service.Communication(recipient, assignment, new CommunicationValues(progress, status, decision, result, handoff)), ProtocolJson.Options));
         app.MapPost($"{v}/communication", (CommunicationSetRequest request) => Outcome(service.CommunicationSet(request)));
         app.MapPost($"{v}/communication/delegations", (CommunicationDelegateRequest request) => Outcome(service.CommunicationDelegate(request)));
-        app.MapGet($"{v}/status", () => Results.Json(service.Status(), ProtocolJson.Options));
+        app.MapGet($"{v}/status", (bool? runHistory) => Results.Json(service.Status(runHistory == true), ProtocolJson.Options));
         app.MapPost($"{v}/status/observations", (EstateObserveRequest request) => Outcome(service.ObserveEstate(request)));
         app.MapGet($"{v}/progress", () => Results.Json(service.Progress(), ProtocolJson.Options));
         app.MapGet($"{v}/attention", IResult (string? principal) =>
@@ -75,6 +75,10 @@ public static class ApiRoutes
         });
         app.MapPost($"{v}/attention/acknowledge", (AttentionAcknowledgeRequest request) => Results.Json(service.AttentionAcknowledge(request), ProtocolJson.Options));
         app.MapGet($"{v}/handoff", (long? maxBytes) => Results.Json(service.Handoff(maxBytes), ProtocolJson.Options));
+        app.MapGet($"{v}/handoff/desktop", (string principal) => Results.Json(service.DesktopHandoffs(principal), ProtocolJson.Options));
+        app.MapPost($"{v}/handoff/desktop", (DesktopHandoffRequest request) => Results.Json(service.PrepareDesktopHandoff(request), ProtocolJson.Options));
+        app.MapPost($"{v}/handoff/desktop/open", (DesktopHandoffOpenRequest request) => Results.Json(service.OpenDesktopHandoff(request), ProtocolJson.Options));
+        app.MapPost($"{v}/handoff/desktop/remove", (DesktopHandoffRemoveRequest request) => Results.Json(service.RemoveDesktopHandoff(request), ProtocolJson.Options));
         app.MapPost($"{v}/resume", (HandoffPackage package) => Results.Json(service.ResumeHandoff(package), ProtocolJson.Options));
         app.MapGet($"{v}/context/work/{{key}}/brief", (string key, long? maxBytes, string? recipient, string? assignment, string? progress, string? status, string? decision, string? result, string? handoff) => service.BriefContext(key, maxBytes, recipient, assignment, new CommunicationValues(progress, status, decision, result, handoff)) is { } brief ? Results.Json(brief, ProtocolJson.Options) : Results.NotFound());
         app.MapGet($"{v}/context/work/{{key}}", (string key, long? maxBytes) => Results.Json(service.Context(key, maxBytes), ProtocolJson.Options));
@@ -160,7 +164,12 @@ public static class ApiRoutes
         app.MapGet($"{v}/goals", () => Results.Json(service.Goals(), ProtocolJson.Options));
         app.MapPost($"{v}/goals", (GoalProposeRequest request) => Outcome(service.GoalPropose(request)));
         app.MapGet($"{v}/goals/{{id}}", (string id) => service.Goal(id) is GoalResponse goal ? Results.Json(goal, ProtocolJson.Options) : Results.NotFound());
-        app.MapGet($"{v}/goals/{{id}}/next", (string id) => service.GoalNext(id) is NextResponse next ? Results.Json(next, ProtocolJson.Options) : Results.NotFound());
+        app.MapGet($"{v}/goals/{{id}}/next", (string id, string? exposureStep, int? exposureOffset) =>
+        {
+            if (exposureOffset is < 0 || exposureStep is null && exposureOffset is not (null or 0)) return Results.BadRequest();
+            return service.GoalNext(id, exposureStep, exposureOffset ?? 0) is NextResponse next
+                ? Results.Json(next, ProtocolJson.Options) : Results.NotFound();
+        });
         app.MapGet($"{v}/goals/{{id}}/due", (string id, string? asOf) => service.GoalDue(id, string.IsNullOrWhiteSpace(asOf) ? null : asOf) is GoalDueResponse due ? Results.Json(due, ProtocolJson.Options) : Results.NotFound());
         app.MapGet($"{v}/overlaps", (string? repository) => Results.Json(service.WorkOverlap(string.IsNullOrWhiteSpace(repository) ? null : repository), ProtocolJson.Options));
         app.MapPost($"{v}/overlaps/preview", (OverlapPreviewRequest request) => Results.Json(service.WorkOverlapPreview(request), ProtocolJson.Options));
@@ -183,6 +192,7 @@ public static class ApiRoutes
         // From 0.9.4 (OPS-21): the timed stop drill, run by the runtime's own worker on its machine.
         app.MapPost($"{v}/runs/drill", (StopDrillRequest request) => Results.Json(service.StopDrill(request), ProtocolJson.Options));
         app.MapPost($"{v}/runs/{{id}}/stop", (string id, RunStopRequest request) => Results.Json(service.RunStop(id, request), ProtocolJson.Options));
+        app.MapPost($"{v}/runs/reconcile", (RunReconcileRequest request) => Results.Json(service.RunReconcile(request), ProtocolJson.Options));
         app.MapPost($"{v}/runs/{{id}}/settle", (string id, RunSettleRequest request) => Results.Json(service.RunSettle(id, request), ProtocolJson.Options));
         app.MapPost($"{v}/work/{{key}}/move-plan", (string key, WorkMovePlanRequest request) => Results.Json(service.WorkMovePlan(key, request), ProtocolJson.Options));
         app.MapPost($"{v}/releases/withdraw", (ReleaseWithdrawRequest request) => Results.Json(service.ReleaseWithdraw(request), ProtocolJson.Options));

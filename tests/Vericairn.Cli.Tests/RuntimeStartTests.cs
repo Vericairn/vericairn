@@ -2,8 +2,16 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
+using Vericairn.Daemon;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Store;
+using Vericairn.Runtime.Workers;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
@@ -15,6 +23,45 @@ namespace Vericairn.Cli.Tests;
 public class RuntimeStartTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    [Fact]
+    public async Task FullLoopbackListenerLeavesTheLocalSocketAndRuntimeStopAvailable()
+    {
+        CliHarness.RequireDaemonTransport();
+        using var estate = new TestEstate();
+        CancellationToken stop = TestContext.Current.CancellationToken;
+        await using DaemonHost host = await DaemonHost.StartAsync(estate.Root, cancellationToken: stop);
+        int port = host.Endpoint.Loopback!.Port;
+        TcpClient[] idle = Enumerable.Range(0, DaemonHost.ConcurrentConnections)
+            .Select(_ => new TcpClient(AddressFamily.InterNetwork)).ToArray();
+        var allAccepted = TestTiming.Signal();
+        int remaining = idle.Length;
+        host.ConnectionAccepted = () =>
+        {
+            if (Interlocked.Decrement(ref remaining) == 0) allAccepted.TrySetResult();
+        };
+        try
+        {
+            // These connections hold the loopback transport slots without completing TLS.
+            await Task.WhenAll(idle.Select(client => client.ConnectAsync(IPAddress.Loopback, port, stop).AsTask()));
+            await allAccepted.Task.WaitAsync(TestTiming.HangTimeout, stop);
+
+            using (var owner = new VericairnClient(host.Endpoint))
+            {
+                Assert.Equal(estate.Estate.Id, (await owner.HealthAsync(stop)).Estate);
+            }
+
+            CliHarness.Outcome stopped = CliHarness.Ok("--estate", estate.Root, "--json", "runtime", "stop");
+            Assert.Equal(host.Endpoint.ProcessId, stopped.Json.GetProperty("stopped").GetInt32());
+            await host.StopAsync().WaitAsync(TestTiming.HangTimeout, stop);
+            Assert.Null(DaemonHost.Discover(estate.Root));
+        }
+        finally
+        {
+            host.ConnectionAccepted = null;
+            foreach (TcpClient client in idle) client.Dispose();
+        }
+    }
 
     [Fact]
     public async Task StartingTheDaemonReleasesTheCallersOutputWhileTheDaemonServes()
@@ -33,6 +80,7 @@ public class RuntimeStartTests
                 info.ArgumentList.Add(argument);
             }
 
+            CliChildCustody.Isolate(info);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -64,6 +112,37 @@ public class RuntimeStartTests
     }
 
     [Fact]
+    public void DetachedDaemonRedactsItsStartupDiagnostic()
+    {
+        string scratch = CliHarness.TempDirectory("detached-daemon-log");
+        string? previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
+        using var estate = new TestEstate(2);
+        try
+        {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, Path.Combine(scratch, "state"));
+            string token = "sk-ant-" + "oat01-" + RandomNumberGenerator.GetHexString(202);
+            string fragment = token[50..62];
+            new WorkerConfigurationStore().ImportClaudeSetupToken(token, "max");
+
+            // The invalid local address is quoted in a startup diagnostic before the daemon binds any listener.
+            string log = DaemonLifecycle.DaemonLogPath(estate.Root);
+            new RuntimeSettings("test-" + fragment).Save(Path.GetDirectoryName(log)!);
+
+            CliHarness.Outcome serve = CliHarness.Run("--estate", estate.Root, "runtime", "serve", "--detached", "--no-loopback");
+
+            Assert.Equal(2, serve.Code);
+            string contents = File.ReadAllText(log);
+            Assert.False(contents.Contains(fragment, StringComparison.Ordinal), "The detached daemon wrote a provision fragment to its log.");
+            Assert.Contains("<secret>", contents, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    [Fact]
     public async Task AStartThatFailsSaysWhyAndWhereTheDaemonsLogIs()
     {
         string root = CliHarness.TempDirectory("runtime-start-fails");
@@ -82,6 +161,7 @@ public class RuntimeStartTests
                 info.ArgumentList.Add(argument);
             }
 
+            CliChildCustody.Isolate(info);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

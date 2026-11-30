@@ -47,6 +47,7 @@ internal sealed partial class RunDispatchService
         {
             long writes = session.Writes;
             EstateModel model = session.Load();
+            RecoverOrphanedClaudeConfigurations(model);
             foreach (AgentRuns.Run run in AgentRuns.All(model).Where(r => r.InFlight))
             {
                 RunSettleResponse response = SettleRetained(run, run.Intent.By, recordsChecked: false);
@@ -54,6 +55,36 @@ internal sealed partial class RunDispatchService
             }
 
             return session.Writes == writes ? model : null;
+        }
+    }
+
+    private void RecoverOrphanedClaudeConfigurations(EstateModel? known = null)
+    {
+        string estate = session.Manifest.Estate;
+        string runs = RunDirectory.RunsDirectory(estate);
+        try
+        {
+            if (!RunDirectory.PlainDirectory(Path.GetDirectoryName(runs)!) || !RunDirectory.PlainDirectory(runs)) return;
+            foreach (string path in Directory.EnumerateDirectories(runs))
+            {
+                string id = Path.GetFileName(path);
+                if (!Ulid.IsValid(id) || known?.ById.ContainsKey(id) == true) continue;
+
+                var directory = new RunDirectory(estate, id);
+                using FileStream? lease = directory.TryAcquireOrphanedClaudeConfiguration();
+                if (lease is null) continue;
+                lock (gate)
+                {
+                    // An admission may have stored the intent after the first lookup and released its lease. Read the
+                    // current record identities with the directory locked, so that a reserved copy never looks abandoned.
+                    if (!session.LoadIdentities().Model.ById.ContainsKey(id))
+                        _ = directory.RemoveHarnessConfiguration("claude-code");
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // An unavailable local directory can be retried at the next start. Recovery still judges recorded runs.
         }
     }
 
@@ -124,11 +155,12 @@ internal sealed partial class RunDispatchService
         return RecordSettlement(run, by, directory, observed, outcome!.LaunchedAt, previous =>
         {
             JsonObject body = Settle(previous, outcome!, scope,
-                TimeSpan.FromTicks(observed.MinuteTicks ?? TimeSpan.TicksPerMinute), observed.HeartbeatSeconds);
+                TimeSpan.FromTicks(observed.MinuteTicks ?? TimeSpan.TicksPerMinute), observed.HeartbeatSeconds, commits: observed.Commits);
             if (recoveryNote is not null) body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = recoveryNote });
             if (unrecordedMarker is not null)
                 body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = $"The retained observation was marked settled as {unrecordedMarker}, but the records held no settlement; the requester confirmed that no branch or copy of the estate holds one, and the settlement is recorded from the retained facts." });
-        }, status => $"Run {run.Id} settled as {status} from its retained observation; its branch is released and its observed usage is charged.");
+        }, status => $"Run {run.Id} settled as {status} from its retained observation; its branch is released and its observed usage is charged.",
+            observedExit: true);
 
         RunSettleResponse Unresolved(string reason, IReadOnlyList<FindingDto>? findings = null) => UnresolvedSettlement(run, reason, findings);
     }
@@ -136,8 +168,10 @@ internal sealed partial class RunDispatchService
     // Caller holds the service gate. Records the settlement exactly once, through the ordinary writer under the run's latest
     // revision, then marks the retained observation settled and the goal budget-limited when a cap is crossed.
     private RunSettleResponse RecordSettlement(AgentRuns.Run run, string by, RunDirectory directory, RunObservedState observed, DateTimeOffset launchedAt,
-        Action<JsonObject> settle, Func<string, string> settledMessage)
+        Action<JsonObject> settle, Func<string, string> settledMessage, bool observedExit = false)
     {
+        if (directory.RemoveHarnessConfiguration(run.Launcher) is string cleanup)
+            return UnresolvedSettlement(run, cleanup);
         WriteOutcome settled;
         string? status = null;
         try
@@ -151,7 +185,7 @@ internal sealed partial class RunDispatchService
             {
                 settle(previous);
                 status = previous["status"]!.GetValue<string>();
-            });
+            }, observedExit);
             if (!settled.Ok) return UnresolvedSettlement(run, "The observed settlement could not be recorded: " + settled.Problem?.Message, settled.Problem?.Findings);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
@@ -244,7 +278,7 @@ internal sealed partial class RunDispatchService
 
     // Caller holds the service gate. The run exited without observation: settled as a known failure, charged the usage observed
     // up to its last heartbeat, at most its cap, and its cap in each unit not observed. The workspace is not touched, so it keeps
-    // its commits and uncommitted files for the next attempt; settlement releases the branch.
+    // its commits and uncommitted files for inspection; settlement releases the branch.
     private RunSettleResponse SettleUnobserved(AgentRuns.Run run, string by, RunDirectory directory, RunObservedState observed, UnobservedExit lost)
     {
         if (observed.Heartbeats < 0 || observed.Tokens < 0 || observed.MinuteTicks <= 0 || observed.Signals is null || observed.Signals.Any(s => s is null))
@@ -263,7 +297,7 @@ internal sealed partial class RunDispatchService
         string stall = lost.StallSeconds.ToString(CultureInfo.InvariantCulture);
         return RecordSettlement(run, by, directory, observed, lost.LaunchedAt, previous => UnobservedSettlement(previous, observed, lost, stop),
             status => $"Run {run.Id} settled as {status}, exited without observation: the worker that supervised it and its harness are gone, and it was last observed at its heartbeat at {heartbeat}, longer ago than its stall limit of {stall} seconds. "
-                + "Its branch is released; its workspace, with its commits and uncommitted files, is kept for the next attempt; it is charged the usage observed up to that heartbeat, and its cap in each unit not observed.");
+                + "Its branch is released; its workspace, with its commits and uncommitted files, is kept for inspection until another run replaces the checkout; it is charged the usage observed up to that heartbeat, and its cap in each unit not observed.");
     }
 
     private static void UnobservedSettlement(JsonObject body, RunObservedState observed, UnobservedExit lost, RunStop? stop)

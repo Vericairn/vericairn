@@ -72,6 +72,24 @@ public class CompanionImplementationTests
         {
             foreach (RecordEnvelope record in model.Records.Where(r => r.Type is "result" or "review"))
                 cases.Add(record.Type + "-" + record.Id + ".md", RecordCompanionTests.Render([DocumentSourceSnapshot.Record(record)]));
+            RecordEnvelope repository = model.OfType("resource").Single(r => EstateModel.BodyString(r, "kind") == "repository");
+            JsonObject instructionReview = new()
+            {
+                ["independence"] = "independent-person",
+                ["outcome"] = "pass",
+                ["summary"] = "Reviewed the repository instructions.",
+                ["findings"] = new JsonArray(),
+                ["files"] = new JsonArray(new JsonObject
+                {
+                    ["path"] = "AGENTS.md",
+                    ["hash"] = ContentHash.Sha256("Example agent instructions."u8),
+                    ["commit"] = new string('a', 40),
+                }),
+            };
+            RecordEnvelope review = RecordAuthor.Create(new RecordDraft("review", "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                PolicyFixture.Element(instructionReview), repository.Reference, At: new DateTimeOffset(2026, 10, 17, 12, 0, 0, TimeSpan.Zero),
+                Id: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Format: 3)).Envelope;
+            cases.Add("review-instruction-files.md", RecordCompanionTests.Render([DocumentSourceSnapshot.Record(review)]));
             DocumentSourceSnapshot source = DocumentSourceSnapshot.Record(model.OfType("result").First(r => r.Body.TryGetProperty("duties", out _)));
             cases.Add("duties-list.md", RecordCompanionTests.Render([source], "list", "duties"));
             cases.Add("duties-item.md", RecordCompanionTests.Render([source], "item", "duties", "1"));

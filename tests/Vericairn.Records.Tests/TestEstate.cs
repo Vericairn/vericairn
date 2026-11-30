@@ -89,6 +89,22 @@ public sealed class TestEstate : IDisposable
         File.WriteAllBytes(path, Canonical.CanonicalJson.SerializePrettyUtf8(document.RootElement));
     }
 
+    /// <summary>Admits a fixture file key in the scratch runtime home without opening a runtime or creating a live store.</summary>
+    public StoreSigner AdmitFileSigner(string? principal = null, StoreSigner? issuer = null)
+    {
+        principal ??= OperatorId;
+        string id = Ulid.NewUlid(Clock).Value;
+        var store = new FileKeyStore(VericairnHome.Path());
+        string key = RecordSigning.EncodePublicKey(store.Create(id));
+        var signer = new StoreSigner(store, id);
+        string deviceBody = DeviceRecords.Body(principal, "Upgrade test device", VericairnHome.Platform(),
+            store.Kind, key, ["embedded"], RecordFormat).ToJsonString();
+        RecordEnvelope device = Add("device", principal, deviceBody, id: id, signer: signer);
+        string admission = JsonSerializer.Serialize(new { principal, status = "admitted", note = "The test key may sign." });
+        Add("admission", OperatorId, admission, subject: device.Reference, signer: issuer ?? signer);
+        return signer;
+    }
+
     public void WriteFile(string relativePath, string content)
     {
         string path = Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
@@ -104,13 +120,16 @@ public sealed class TestEstate : IDisposable
         {
             // Git's object files are read-only on Windows, which Directory.Delete refuses. Clear that first, without
             // following links and without skipping hidden entries, since Git for Windows hides .git.
-            var walk = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-            foreach (string file in Directory.EnumerateFiles(Root, "*", walk))
+            if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0)
             {
-                FileAttributes attributes = File.GetAttributes(file);
-                if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                var walk = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (string file in Directory.EnumerateFiles(Root, "*", walk))
+                {
+                    FileAttributes attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
             }
-            Directory.Delete(Root, recursive: true);
+            TestDirectoryCleanup.Delete(Root);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

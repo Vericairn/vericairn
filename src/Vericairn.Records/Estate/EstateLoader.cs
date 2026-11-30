@@ -19,6 +19,7 @@ public static class EstateLoader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         root = Path.GetFullPath(root);
+        using IDisposable pin = EstateFiles.Pin(root);
         return Load(root, EnumerateRecordFiles(root));
     }
 
@@ -26,16 +27,10 @@ public static class EstateLoader
     public static IReadOnlyList<RecordFile> EnumerateRecordFiles(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        string recordsRoot = Path.Combine(root, EstateLayout.RecordsDirectory);
-        if (!Directory.Exists(recordsRoot))
-        {
-            return [];
-        }
-
-        return Directory.EnumerateFiles(recordsRoot, "*", SearchOption.AllDirectories)
-            .Select(file => new RecordFile(EstateLayout.Relative(root, file), File.ReadAllBytes(file)))
-            .OrderBy(f => f.Path, StringComparer.Ordinal)
-            .ToList();
+        var files = new List<RecordFile>();
+        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory,
+            (path, stream) => files.Add(new RecordFile(path, EstateFiles.ReadAllBytes(stream))));
+        return files.OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>Loads an estate whose records are supplied by the caller (from files, a live store or an export).</summary>
@@ -54,19 +49,19 @@ public static class EstateLoader
     public static Func<string, byte[]?> FileObjects(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        string directory = Path.Combine(Path.GetFullPath(root), EstateLayout.ObjectsDirectory);
+        root = Path.GetFullPath(root);
         return hash =>
         {
             if (!Hashing.ContentHash.IsValid(hash)) return null;
-            string path = Path.Combine(directory, hash[Hashing.ContentHash.Prefix.Length..]);
+            string path = EstateLayout.ObjectsDirectory + "/" + hash[Hashing.ContentHash.Prefix.Length..];
             try
             {
-                var info = new FileInfo(path);
-                if (!info.Exists || info.LinkTarget is not null || info.Length > EstateLayout.MaxObjectBytes) return null;
-                byte[] bytes = File.ReadAllBytes(path);
+                using FileStream? file = EstateFiles.TryOpen(root, path);
+                if (file is null || file.Length > EstateLayout.MaxObjectBytes) return null;
+                byte[] bytes = EstateFiles.ReadAllBytes(file);
                 return Hashing.ContentHash.Sha256(bytes) == hash ? bytes : null;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is not EstatePathRefusedException && exception is IOException or UnauthorizedAccessException)
             {
                 return null;
             }
@@ -78,6 +73,41 @@ public static class EstateLoader
     {
         ArgumentNullException.ThrowIfNull(manifestBytes);
         return Load(root, files, null, manifestBytes);
+    }
+
+    /// <summary>
+    /// Checks the proposed record before any signer is asked: its body with the same type validator as the full estate judgment, the
+    /// subject rules the record alone decides, and (FIX-158) its own bytes with the content scan the estate check runs on every file.
+    /// </summary>
+    internal static FindingList CheckRecordBody(EstateModel model, RecordEnvelope record, string? relativePath = null, byte[]? bytes = null)
+    {
+        var bodyFindings = new FindingList();
+        if (FindType(record, bodyFindings) is IRecordType type)
+        {
+            type.Validate(new ValidationContext(model, record, new FindingList(), bodyFindings));
+            ValidateSubjectShape(record, type, bodyFindings);
+        }
+
+        if (relativePath is not null && bytes is not null)
+        {
+            foreach (Finding finding in EstateChecks.Content(relativePath, bytes)) bodyFindings.Add(finding);
+        }
+
+        return bodyFindings;
+    }
+
+    /// <summary>Checks the stored form and references of a record kept outside the estate's readable set.</summary>
+    internal static FindingList CheckStoredRecord(EstateModel model, RecordEnvelope record)
+    {
+        var findings = new FindingList();
+        if (FindType(record, findings) is IRecordType type) ValidateStoredRecord(model, record, type, findings);
+        return findings;
+    }
+
+    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
+    {
+        ValidateSubject(model, record, type, findings);
+        type.Validate(new ValidationContext(model, record, findings));
     }
 
     /// <summary>
@@ -104,6 +134,7 @@ public static class EstateLoader
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(files);
         root = Path.GetFullPath(root);
+        using IDisposable pin = EstateFiles.Pin(root);
         var findings = new FindingList();
         var records = new List<RecordEnvelope>();
         var byId = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
@@ -180,10 +211,14 @@ public static class EstateLoader
         var model = new EstateModel(root, records, byId, supersededBy, findings)
         {
             ObjectReader = objects ?? FileObjects(root),
+            AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
             AuthorityAtRecordTime = authorityAtRecordTime,
             Signatures = signatures,
             UnreadableLines = unreadable,
+            UnreadableAtExpectedPaths = unreadable.Count == 0 ? [] : read
+                .Where(item => item.Location == item.Record.ExpectedPath && !byId.ContainsKey(item.Record.Id))
+                .Select(item => item.Record).ToArray(),
         };
         if (!judge)
         {
@@ -199,6 +234,7 @@ public static class EstateLoader
         // read, and then the model's lookups keep only the records that count, before any rule reads them (design/signed-history.md § 6).
         var manifestFindings = new FindingList();
         EstateManifest? manifest = manifestBytes is null ? EstateManifest.Load(root, manifestFindings) : EstateManifest.Parse(manifestBytes, manifestFindings);
+        model.Manifest = manifest;
         EstateTrust trust = EstateTrust.Build(model, manifest, model.ObjectReader, model.FilePaths);
         IReadOnlySet<string> excluded = trust.NotCounting();
         // From 0.9.4 (FIX-159): while records are unread, a record counts only when every reading of them counts it, so no record counts
@@ -235,50 +271,39 @@ public static class EstateLoader
         IReadOnlyDictionary<string, IReadOnlyList<RecordEnvelope>> removedBeforeHistory = Types.PolicyAuthority.RemovedBeforeHistory(model);
         // From 0.9.4 (ID-07) a dispatcher's assignment outside its dispatch grant counts for nothing, and so does any step's work it records.
         IReadOnlySet<string> dispatched = Types.DispatchAuthority.Withheld(model);
-        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0)
+        // An inventory revision without the author's presence does not replace the upgrade's review requirements.
+        string[] withheldInventoryRevisions = model.OfType("operator-request")
+            .Where(request => InstructionReviewUpgrade.UnauthorizedRevision(model, request)).Select(request => request.Id).ToArray();
+        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0 || withheldInventoryRevisions.Length > 0)
         {
             var withheld = new HashSet<string>(excluded, StringComparer.Ordinal);
             withheld.UnionWith(unauthorized);
             withheld.UnionWith(dispatched);
             withheld.UnionWith(removedBeforeHistory.Keys);
+            withheld.UnionWith(withheldInventoryRevisions);
             model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
         }
 
         foreach (RecordEnvelope record in records)
         {
-            IRecordType? type = RecordTypeRegistry.Find(record.Type);
-            if (type is null)
-            {
-                string hint = RecordTypeRegistry.Reserved.IndexOf(record.Type) >= 0 ? " It is reserved for a later release." : string.Empty;
-                findings.Error("record.unknown-type", record.ExpectedPath, $"Unknown record type '{record.Type}'.{hint}");
-                continue;
-            }
-
-            if (record.Format < type.SinceFormat)
-            {
-                findings.Error("record.type-format", record.ExpectedPath, $"Type '{record.Type}' belongs to record format {type.SinceFormat}, and this record states format {record.Format}.");
-                continue;
-            }
+            if (FindType(record, findings) is not IRecordType type) continue;
 
             if (removedBeforeHistory.TryGetValue(record.Id, out IReadOnlyList<RecordEnvelope>? losses))
             {
                 // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                 var own = new FindingList();
-                ValidateSubject(model, record, type, own);
-                type.Validate(new ValidationContext(model, record, own));
+                ValidateStoredRecord(model, record, type, own);
                 foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                 findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
                 continue;
             }
 
-            ValidateSubject(model, record, type, findings);
-            type.Validate(new ValidationContext(model, record, findings));
+            ValidateStoredRecord(model, record, type, findings);
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
 
-        model.Manifest = manifest;
         SignatureChecks.Run(model, findings);
         foreach (Finding finding in trust.History.Findings.Concat(trust.ClosingFindings))
         {
@@ -309,7 +334,9 @@ public static class EstateLoader
 
             foreach (RecordEnvelope record in records.Where(r => r.Format > model.Manifest.RecordFormat))
             {
-                if (ReferenceEquals(record, pending) && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, record)) continue;
+                if (pending is not null && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, pending)
+                    && (ReferenceEquals(record, pending) || InstructionReviewUpgrade.IsRequest(record)
+                        && record.Subject == pending.Reference && record.By == pending.By && record.Format == pending.Format)) continue;
                 findings.Error("record.format-ahead", record.ExpectedPath, $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
             }
         }
@@ -502,6 +529,7 @@ public static class EstateLoader
         var reading = new EstateModel(model.Root, records, byId, Successors(records, byId, new FindingList()), new FindingList())
         {
             ObjectReader = model.ObjectReader,
+            AndroidAttestation = model.AndroidAttestation,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
             Signatures = model.Signatures,
@@ -613,7 +641,28 @@ public static class EstateLoader
         return supersededBy;
     }
 
-    private static void ValidateSubject(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
+    private static IRecordType? FindType(RecordEnvelope record, FindingList findings)
+    {
+        IRecordType? type = RecordTypeRegistry.Find(record.Type);
+        if (type is null)
+        {
+            string hint = RecordTypeRegistry.Reserved.IndexOf(record.Type) >= 0 ? " It is reserved for a later release." : string.Empty;
+            findings.Error("record.unknown-type", record.ExpectedPath, $"Unknown record type '{record.Type}'.{hint}");
+            return null;
+        }
+
+        if (record.Format < type.SinceFormat)
+        {
+            findings.Error("record.type-format", record.ExpectedPath, $"Type '{record.Type}' belongs to record format {type.SinceFormat}, and this record states format {record.Format}.");
+            return null;
+        }
+
+        return type;
+    }
+
+    // The subject rules the record alone decides: whether it has one, its type and whether it pins a hash. From 0.9.5 (FIX-158) they
+    // also run before any signer is asked; false when the record has no subject to look up.
+    private static bool ValidateSubjectShape(RecordEnvelope record, IRecordType type, FindingList findings)
     {
         if (record.Subject is null)
         {
@@ -622,7 +671,7 @@ public static class EstateLoader
                 findings.Error("record.subject", record.ExpectedPath, $"A {record.Type} record needs a subject.");
             }
 
-            return;
+            return false;
         }
 
         if (type.SubjectType is not null && record.Subject.Type != type.SubjectType)
@@ -633,6 +682,16 @@ public static class EstateLoader
         if (type.SubjectHashRequired && record.Subject.Hash is null)
         {
             findings.Error("record.subject", record.ExpectedPath, $"A {record.Type} record pins its subject to an exact hash.");
+        }
+
+        return true;
+    }
+
+    private static void ValidateSubject(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
+    {
+        if (!ValidateSubjectShape(record, type, findings) || record.Subject is null)
+        {
+            return;
         }
 
         if (!model.ById.TryGetValue(record.Subject.Id, out RecordEnvelope? target))

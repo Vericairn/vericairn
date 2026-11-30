@@ -7,7 +7,7 @@ carries the records goals need, the additions milestone M3 adopted, and the livi
 0.5.1 wrote it and were withdrawn before publication; 0.5.2 was the first published release to write it. The 0.6.0
 candidate implemented goal evaluation and execution, routing and asks, and pairing, but was also withdrawn before
 publication. The 0.7.0 candidate was also withdrawn before publication; 0.7.1 carries its work with FIX-12.
-This document describes the format-2 rules retained by 0.9.4. Published 0.7.3 reads formats 1 and 2,
+This document describes the format-2 rules retained by 0.9.5. Published 0.7.3 reads formats 1 and 2,
 writing at most format 2. The additions first present in 0.7.0 are work-progress, communication-setting, communication-delegation and harness-qualification types,
 estate observations, watching settings and execution admission fields. These additions require a 0.7.0-capable
 reader before authoring them, but no format-3 migration; older records retain their original bytes and rules.
@@ -149,14 +149,12 @@ list. An estate created at format 2 has no list, and in it no unsigned admission
   `recommendation` first, the `consequence` of leaving it unanswered, optional `options` and `goal`, and its `state`.
   It starts `open`; the asker alone revises it, to `notified` (delivery stays unknown) or `withdrawn`, never changing
   the question or whom it is put to. A decision that names it in `answers` answers it; waiting never does.
-- **`custody-exception`**, from 0.6.0: the sponsor's exception to the custody precondition for one goal (the estate's
-  `design/goals.md` § 10), about the goal's exact revision: the `reason` and the time it `expires`, later than the record.
-  While it is in force, a coding agent's run of the goal may launch unattended on a machine where a key of an operator or
-  of the sponsor signs without its owner's presence, and the run names it (see [An agent run and its goal's
-  ledger](#an-agent-run-and-its-goals-ledger)). It is recorded only by who decides for the goal, its sponsor when the
-  sponsor is a person and an operator when an agent sponsors it (`custody-exception.sponsor`); a revision is its author's,
-  about the same goal revision (`custody-exception.revision`), and can bring the expiry forward; a revised goal needs a
-  fresh one.
+- **`custody-exception`**, from 0.6.0: a record about a goal's exact revision with a `reason` and the time it
+  `expires`, later than the record. Before 0.9.5, a run launched under an exception named it (see [An agent run
+  and its goal's ledger](#an-agent-run-and-its-goals-ledger)). From 0.9.5, the custody guard applies to every agent
+  launch even when an exception is current. The goal's sponsor, when a person, or an operator for a goal an agent
+  sponsors, can record it (`custody-exception.sponsor`). Only the author can revise it, for the same goal revision
+  (`custody-exception.revision`), and can bring the expiry forward.
 - **`possibility`**: an idea captured with its disposition, explicitly not an approval: the `idea`, its `origin`, and
   its `disposition` (open, parked, adopted or declined, with the `reason` unless it is open). An adopted idea names
   what it became in `adoptedAs`: a work order, a decision or a goal. Nothing is authorized by a possibility.
@@ -211,7 +209,10 @@ and `harness-qualification` ([exact installed harness admission](#harness-qualif
 | `verification` | `evidenceClass` | `observation`, `report`, `attestation` or `inference`, optional | How the evidence was obtained: `vericairn check run` records an observation, `vericairn check observe` a host's report |
 | `verification` | `observer` | `person`, `agent`, `automation` or `provider`, optional | What kind of observer made the claim |
 | `verification` | `expires` | timestamp, optional | When the claim stops counting as current and needs observing again; it is later than the record |
-| `device` | `presence` | `required` or `none`, required | Whether each signature needs the owner's presence; `required` only where the custody enforces it (`macos-secure-enclave`), and never for an agent's or a service's device. From 0.9.4 `required` means that each signature with the key is covered by a presence check at its machine: its own, or a presence session's whose announced list, shown before the check, names it by exact hash or by kind (see below) |
+| `device` | `presence` | `required`, `none` or, from 0.9.5, `declared`, required | `required` describes custody that enforces a presence check. Desktop presence checks may be per signature or through a presence session (see below). `declared` records a phone's unverified presence requirement. An agent or service uses `none`. |
+| `device` | `presenceVerification` | `android-key-attestation`, optional from 0.9.5 | The attestation method for an initial Android Keystore presence device. The runtime checks the signed admission and its attestation evidence before relying on the claim. |
+| `device` | `developmentBuild` | `true`, optional from 0.9.5 | Marks a verified Android presence key when Remote was signed with the approved development signing key at enrollment. A rename keeps the field and a key rotation omits it. |
+| `admission` | `androidAttestation` | object, optional from 0.9.5 | Verified evidence the runtime writes to the initial signed admission of an Android presence device. See [Android presence evidence](#android-presence-evidence-095). |
 | `device` | `purpose` | `signing` or `recovery`, required | Ordinary signing, or the operator's offline recovery device; a recovery device belongs to an operator |
 | `device` | `custody` | gains `macos-secure-enclave` and `offline` | A key generated inside the Secure Enclave and kept as its enclave-wrapped blob, which signs nothing on any other Mac; or a recovery device's key, exported once and kept off every machine |
 | `work-order` | `after` | ULID list, optional | Work orders this one starts after, so the next eligible work can be derived; never itself and never a cycle |
@@ -541,10 +542,10 @@ A coding agent's run is an operation of action `agent-run` (the estate's `design
 records its intent before anything starts: its identity is `agent-run:` and the intent's id, which is the run's id; its
 `provider` the launcher; its `target` the `assignment`, the agent `principal`, the `workspace` as a repository and branch
 (never a machine path), the `repository` resource, the `branch`, the `goal` it is charged to, the `workOrder` key, the
-worker contract (`worker`: `vericairn.worker/1`) and, for a run launched under it, the sponsor's `custodyException`, which
-must have covered the goal's revision when the intent was recorded, unexpired and not yet replaced by a revision recorded
-before the intent (`operation.custody`), judged as of the intent so that a later revision or expiry leaves the run valid;
-and its `cap`, taken from the goal's budget. Beside the operator and a principal holding `local-engineering`, who record
+worker contract (`worker`: `vericairn.worker/1`) and its `cap`, taken from the goal's budget.
+A run launched under a sponsor's exception before 0.9.5 also names the `custodyException` in its target. It must have
+covered the goal's revision when the intent was recorded, with an expiry after the intent and no superseding revision
+before the intent (`operation.custody`). Later revisions and expiry leave the run valid. Beside the operator and a principal holding `local-engineering`, who record
 every external operation, the sponsor of the goal a run is charged to records the run's operation when the sponsor is a
 person, from 0.6.0 (`operation.author`). The intent is the
 `not-started` revision; `dispatched` records the harness's start, and the settlement records the observed effect
@@ -738,16 +739,15 @@ give a device a new key than to record a new device.
 
 ## A paired device
 
-From 0.6.0 a device on another machine is paired over the local network ([api-v1.md](api-v1.md#pairing)
-describes the exchange). Pairing writes the records `devices create` and `devices admit` write, in the estate's
-own format, and adds no type and no field:
+From 0.6.0 a device on another machine is paired over the local network. Pairing writes `device` and `admission`
+records in the estate's own format. The API guide describes [the exchange](api-v1.md#pairing).
 
 - The device record is authored by the device's principal and names the key the device presented, its
   descriptive name, platform, custody and presence as the device stated them, and the profiles the
   administrator permitted (`local-network` unless others were named). It is signed by that key over its
   content hash, a signature the device made on its own machine, which proves possession as every device's
-  first record does. The name, platform, custody and presence are the device's own statement, which the
-  runtime cannot verify; a name with control or formatting characters is refused.
+  first record does. The runtime refuses a name with control or formatting characters. These fields are descriptive claims.
+  From 0.9.5 the runtime independently verifies Android presence as described below.
 - The admission is the administrator's, the operator's or a principal's holding `administer`, signed by the
   administrator's admitted device on the runtime's machine like every admission in format 2. Its note says
   that the device's descriptive fields are its own statement. From 0.6.1 it also names the device that obtained
@@ -776,15 +776,41 @@ authenticated the request and permitted `local-network`. A revocation, key rotat
 recorded after authentication prevents the request's write, even if another device of its principal can sign
 records on the runtime's machine. The failed request is kept in the local-network ledger; it adds no record.
 
-A paired device's key signs no record after its own. A record it asks for over the local network is authored
-by its principal and signed, as every API write is, by an admitted device of that principal whose key the
-runtime's machine holds, or written unsigned where the charter allows it; the runtime refuses the write when
-that device's every signature needs its owner's presence. So a record's signature names a device on the
-runtime's machine, never the paired device that asked for it. The runtime keeps the paired device behind each
-such write outside the records, in `local-network-writes.jsonl` beside its live store, which `vericairn devices
-writes` lists ([api-v1.md](api-v1.md#the-local-network-profile)). From 0.9.0 a paired device can also sign
-its own records ([api-v1.md](api-v1.md#the-local-network-profile)). WATCH-01 and HANDOFF-01 add no Remote signing,
-transport or run-observation support.
+A paired device can request a write signed by an unattended admitted key of the same principal on the runtime's machine.
+The charter may allow unsigned writes where no local signing key is available. From 0.9.0 a paired device can also sign a
+record the runtime prepared for it, or send a signature from an eligible presence device of the same principal. The record
+names the signing device. The runtime keeps the requesting device behind each write in `local-network-writes.jsonl`, which
+`vericairn devices writes` lists. See [the local-network profile](api-v1.md#the-local-network-profile).
+
+### Android presence evidence (0.9.5)
+
+An Android presence record has `platform: android`, `custody: android-keystore`, `presence: required` and
+`presenceVerification: android-key-attestation`. The runtime sets `androidAttestation` on the signed admission that pins
+the first device record by id and hash. The certificate leaf binds the attestation to that device record's public key
+and to the pairing exchange's challenge. The verified hardware authorizations show that each signature needs its owner's
+authentication. The signed evidence also identifies the boot state, app and patch levels at pairing.
+
+| Evidence fields | Values |
+|---|---|
+| `certificates`, `leafDigest`, `challenge` | Leaf-first base64url DER certificate array, `sha256:<hex>` digest of the leaf DER, and the runtime's base64url-encoded 32-byte pairing nonce |
+| `attestationSecurityLevel`, `keySecurityLevel`, `userAuthType`, `perUse` | Security levels of the attestation and the key (`trusted-environment` or `strongbox`), the hardware user authentication mask, and `true` for authentication at each use |
+| `deviceLocked`, `verifiedBootState` | `true` for a locked bootloader and `verified` for a verified boot |
+| `packageName`, `packageVersion`, `signingDigests` | The attested `com.vericairn.remote` package, Android package version and SHA-256 digests of the app's signing certificates |
+| `developmentBuild` | `true` when the new enrollment's attested signers include the approved development signing key. Omitted otherwise. The value must match the initial device record. |
+| `osVersion`, `osPatchLevel`, `vendorPatchLevel`, `bootPatchLevel` | The attested Android OS version and patch month (`YYYYMM`), with vendor and boot patch dates (`YYYYMMDD`) or `null` where the proof omits them |
+
+An explicit `false` or a device marker without Android key attestation gives `device.development-build`. An explicit
+`false` in the evidence or a marker that disagrees with the initial device record gives
+`admission.attestation-development-build`. For an earlier verified enrollment whose records omit the marker, the
+runtime can derive it for display from `signingDigests` in the signed admission evidence.
+
+The runtime revalidates the evidence when it lists devices or accepts a signature for a record prepared by another device.
+It validates the historical certificate path at the signed admission's time and checks current revocation against a fresh
+Google status list. Admission note text has no effect on verification. Missing or unverifiable proof reports `declared`, including older phone pairings
+and iOS declarations. A key rotation loses the old key's verification. The original records and signatures remain intact.
+
+These fields and values are additive in formats 2 and 3. Readers before 0.9.5 refuse records carrying them. Upgrade estate
+readers before pairing a device that will write these fields. See [Remote custody](remote.md#keys-and-custody).
 
 ## Emergency access
 

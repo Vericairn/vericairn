@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
 
 namespace Vericairn.Cli.Tests;
 
@@ -18,6 +24,99 @@ namespace Vericairn.Cli.Tests;
 public class NetworkMcpCommandTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    [Fact]
+    public async Task RuntimeStatusReportsWhyAConfiguredPublicListenerIsUnavailable()
+    {
+        CliHarness.RequireDaemonTransport(tls: false);
+        using var estate = new TestEstate(3);
+        // An older or locally edited setting can disagree with its published endpoint at startup.
+        var endpoint = new McpPublicEndpoint("localhost:8443", Path.Combine(estate.Root, "public.pem"),
+            Path.Combine(estate.Root, "key.pem"), "127.0.0.1:8444");
+        var settings = new RuntimeSettings { Mcp = true, PublicEndpoint = endpoint };
+        settings.Save(Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!);
+        await using DaemonHost host = await DaemonHost.StartAsync(estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
+
+        string status = CliHarness.Ok("--estate", estate.Root, "runtime", "status").Out;
+        Assert.Contains("public MCP  unavailable", status, StringComparison.Ordinal);
+        Assert.Contains("public bind port must match the published port", status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("runtime stop", status, StringComparison.Ordinal);
+        Assert.Contains("runtime start", status, StringComparison.Ordinal);
+
+        JsonElement json = CliHarness.Ok("--estate", estate.Root, "--json", "runtime", "status").Json;
+        Assert.Equal("daemon", json.GetProperty("mode").GetString());
+        JsonElement daemon = json.GetProperty("daemon");
+        Assert.Equal("https://localhost:8443", json.GetProperty("publicEndpoint").GetString());
+        Assert.Equal(JsonValueKind.Null, daemon.GetProperty("publicMcp").ValueKind);
+        JsonElement failure = daemon.GetProperty("publicMcpFailure");
+        Assert.Contains("public bind port must match the published port", failure.GetProperty("reason").GetString(), StringComparison.OrdinalIgnoreCase);
+        string remedy = failure.GetProperty("remedy").GetString()!;
+        Assert.Contains("runtime configure", remedy, StringComparison.Ordinal);
+        Assert.Contains("runtime stop", remedy, StringComparison.Ordinal);
+        Assert.Contains("runtime start", remedy, StringComparison.Ordinal);
+
+        CliHarness.Outcome authorize = CliHarness.Run("--estate", estate.Root, "mcp", "authorize",
+            "--principal", estate.BuilderId, "--by", estate.OperatorId, "--scope", "read");
+        Assert.NotEqual(0, authorize.Code);
+        Assert.Empty(authorize.Out);
+        Assert.Contains(failure.GetProperty("reason").GetString()! + " " + remedy, authorize.Err, StringComparison.Ordinal);
+
+        Assert.Contains("stopped", CliHarness.Ok("--estate", estate.Root, "runtime", "stop").Out, StringComparison.Ordinal);
+        await host.StopAsync();
+        Assert.Null(DaemonHost.Discover(estate.Root));
+    }
+
+    [Fact]
+    public async Task RuntimeStartServesPublicMcpAfterTheOperatorFreesItsPort()
+    {
+        CliHarness.RequireDaemonTransport();
+        using var estate = new TestEstate(3);
+        using var reservation = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        var endpoint = new McpPublicEndpoint("localhost:" + port, Path.Combine(estate.Root, "public.pem"),
+            Path.Combine(estate.Root, "key.pem"), "127.0.0.1:" + port);
+        string fingerprint = WritePublicCertificate(endpoint);
+        new RuntimeSettings { Mcp = true, PublicEndpoint = endpoint }
+            .Save(Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!);
+        string home = VericairnHome.Path();
+        CancellationToken stop = TestContext.Current.CancellationToken;
+        try
+        {
+            (string output, string error, int exit) = await RunExecutableAsync(home, "", "--estate", estate.Root, "runtime", "start");
+            Assert.True(exit == 0, error + output);
+            Assert.Contains("public MCP  unavailable", output, StringComparison.Ordinal);
+            Assert.Contains("already in use", output, StringComparison.Ordinal);
+            DaemonEndpoint? unavailable = DaemonHost.Discover(estate.Root);
+            Assert.NotNull(unavailable);
+            Assert.Null(unavailable.PublicMcp);
+            using Process first = Process.GetProcessById(unavailable.ProcessId);
+
+            reservation.Stop();
+            Assert.Contains("stopped", CliHarness.Ok("--estate", estate.Root, "runtime", "stop").Out, StringComparison.Ordinal);
+            await first.WaitForExitAsync(stop).WaitAsync(TestTiming.HangTimeout, stop);
+
+            (output, error, exit) = await RunExecutableAsync(home, "", "--estate", estate.Root, "runtime", "start");
+            Assert.True(exit == 0, error + output);
+            Assert.Contains("public MCP  " + endpoint.Issuer + "/mcp", output, StringComparison.Ordinal);
+            JsonElement live = CliHarness.Ok("--estate", estate.Root, "--json", "runtime", "status").Json.GetProperty("daemon");
+            Assert.False(live.TryGetProperty("publicMcpFailure", out _));
+
+            using var handler = new HttpClientHandler
+            {
+                UseProxy = false,
+                ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                    certificate is not null && RuntimeCertificate.Fingerprint(certificate) == fingerprint,
+            };
+            using var publicMcp = new HttpClient(handler) { BaseAddress = new Uri(endpoint.Issuer) };
+            using HttpResponseMessage metadata = await publicMcp.GetAsync("/.well-known/oauth-authorization-server", stop);
+            Assert.Equal(HttpStatusCode.OK, metadata.StatusCode);
+        }
+        finally
+        {
+            CliHarness.Run("--estate", estate.Root, "runtime", "stop");
+        }
+    }
 
     [Fact]
     public async Task TheOperatorTurnsMcpOnAndAnAgentElsewhereBridgesAStdioClientToIt()
@@ -81,7 +180,7 @@ public class NetworkMcpCommandTests
                 $$$$"""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"work_attempt","arguments":{"assignment":"{{{{assignment}}}}","workspace":"widget repository","note":"Build it."}}}""",
                 """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"policy_declare","arguments":{}}}""",
                 "not json") + "\n";
-            (string output, string error, int exit) = await BridgeAsync(home, input, "mcp", "serve", "--connection", "Example");
+            (string output, string error, int exit) = await RunExecutableAsync(home, input, "mcp", "serve", "--connection", "Example");
             Assert.True(exit == 0, error);
             Assert.Contains("bridging to Example", error, StringComparison.Ordinal);
             Dictionary<string, JsonObject> answers = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!.AsObject())
@@ -108,10 +207,26 @@ public class NetworkMcpCommandTests
         }
     }
 
-    /// <summary>Runs the built command line as a stdio client would start it, with this machine's home, and returns what it wrote.</summary>
-    private static async Task<(string Output, string Error, int Exit)> BridgeAsync(string home, string input, params string[] arguments)
+    private static string WritePublicCertificate(McpPublicEndpoint endpoint)
     {
-        var info = new System.Diagnostics.ProcessStartInfo(CliHarness.BuiltExecutable)
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddDnsName("localhost");
+        request.CertificateExtensions.Add(names.Build());
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using X509Certificate2 certificate = request.CreateSelfSigned(now.AddDays(-1), now.AddDays(30));
+        File.WriteAllText(endpoint.CertificatePath, certificate.ExportCertificatePem());
+        File.WriteAllText(endpoint.KeyPath, key.ExportPkcs8PrivateKeyPem());
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(endpoint.KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return RuntimeCertificate.Fingerprint(certificate);
+    }
+
+    /// <summary>Runs the built command line with the test home and captures its streams to completion.</summary>
+    private static async Task<(string Output, string Error, int Exit)> RunExecutableAsync(string home, string input, params string[] arguments)
+    {
+        var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
         };
@@ -121,7 +236,8 @@ public class NetworkMcpCommandTests
             info.ArgumentList.Add(argument);
         }
 
-        using System.Diagnostics.Process process = System.Diagnostics.Process.Start(info)!;
+        CliChildCustody.Isolate(info);
+        using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
         try

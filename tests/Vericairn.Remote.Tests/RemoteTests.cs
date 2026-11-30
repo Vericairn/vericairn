@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -66,6 +68,57 @@ public sealed class RemoteConnectionStateTests(HeadlessFixture fixture) : IDispo
 {
     private readonly TestEstate estate = RemoteFixtures.Seeded();
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public async Task NodesShowsTheDevelopmentBuildMarkerOnlyWhenTheEnrollmentRecordedIt(bool? developmentBuild)
+    {
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection kept = await connections.PairAsync("192.168.1.20:7443", "fixture code", "Test phone", TestContext.Current.CancellationToken);
+        connections.Kept[0] = kept with { PresenceDevice = "test-presence-key", PresenceDevelopmentBuild = developmentBuild };
+        await fixture.UiAsync(() =>
+        {
+            var model = new RemoteViewModel(connections, new RemoteFixtures.FixedTime());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                TextBlock label = view.FindControl<TextBlock>("PresenceDevelopmentBuild")!;
+                Assert.Equal(developmentBuild == true, label.IsVisible);
+                Assert.Equal("Presence key enrolled with the Android development signing key", label.Text);
+                return Task.FromResult(true);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NodesUsesTheObservedSignerForItsOwnEarlierPresenceEnrollment(bool matching)
+    {
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection kept = await connections.PairAsync("192.168.1.20:7443", "fixture code", "Test phone", TestContext.Current.CancellationToken);
+        kept = kept with { PresenceDevice = "earlier-presence-key" };
+        connections.Kept[0] = kept;
+        var status = connections.Service.Status();
+        JsonObject json = JsonNode.Parse(status.Json.GetRawText())!.AsObject();
+        json["developmentBuildDevices"] = JsonSerializer.SerializeToNode(new[] { new { id = matching ? kept.PresenceDevice : "other-presence-key", name = "Test phone" } });
+        connections.SaveObservation(kept, new(status with { Json = JsonSerializer.SerializeToElement(json) }, "2026-11-01 12:00:00 UTC", [],
+            new(kept.Principal, "2026-11-01T12:00:00Z", []), connections.Service.Communication(kept.Principal), new Dictionary<string, RemoteWorkDetail>()));
+
+        await fixture.UiAsync(() =>
+        {
+            var model = new RemoteViewModel(connections, new RemoteFixtures.FixedTime());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Assert.Equal(matching, view.FindControl<TextBlock>("PresenceDevelopmentBuild")!.IsVisible);
+                return Task.FromResult(true);
+            }
+            finally { window.Close(); }
+        });
+    }
+
     [Fact]
     public async Task PairingShowsTheHomeWithTheEstatesWorkAndProductsCurrent()
     {
@@ -119,6 +172,31 @@ public sealed class RemoteConnectionStateTests(HeadlessFixture fixture) : IDispo
         });
     }
 
+    [Fact]
+    public async Task RelayedPathAppearsBesideTheStateAndLosingTheRuntimeKeepsOnlyCachedData()
+    {
+        using var connections = new FakeConnections(estate.Root) { ConnectionPath = "relayed" };
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, new RemoteFixtures.FixedTime());
+            model.Address = "192.168.1.20:7443";
+            model.Code = "ABCD-EFGH";
+            await model.PairCommand.ExecuteAsync();
+
+            Assert.Equal("Connection current · relayed · current as of 2026-11-01 12:00:00 UTC", model.StatusLine);
+            Assert.Equal("current · relayed", model.Node!.State);
+            int work = model.Work.Count;
+
+            connections.Checks.Enqueue((ConnectionStates.Unavailable, "The relay cannot reach the runtime."));
+            await model.RefreshCommand.ExecuteAsync();
+            Assert.Equal(ConnectionStates.Unavailable, model.ConnectionState);
+            Assert.Contains("relayed", model.StatusLine, StringComparison.Ordinal);
+            Assert.StartsWith("cached from ", model.Freshness, StringComparison.Ordinal);
+            Assert.Equal(work, model.Work.Count);
+            return true;
+        });
+    }
+
     public void Dispose() => estate.Dispose();
 }
 
@@ -128,7 +206,7 @@ public sealed class RemoteScreenReaderTests(HeadlessFixture fixture) : IDisposab
     private readonly TestEstate estate = RemoteFixtures.Seeded();
 
     [Fact]
-    public async Task EveryAreaInputAndCommandHasAScreenReaderNameAndHandoffsSayPlainlyTheyAreNotHereYet()
+    public async Task EveryAreaInputAndCommandHasAScreenReaderNameAndUnreadHandoffsAreUnavailable()
     {
         using var connections = new FakeConnections(estate.Root);
         await fixture.UiAsync(async () =>
@@ -142,7 +220,7 @@ public sealed class RemoteScreenReaderTests(HeadlessFixture fixture) : IDisposab
 
             string[] areas = [.. view.FindControl<TabControl>("Home")!.Items.OfType<TabItem>().Select(t => (string)t.Header!)];
             Assert.Equal(["Attention", "Work", "Products", "Nodes", "Handoffs"], areas);
-            Assert.Contains("not in Remote yet", RemoteViewModel.HandoffsLater, StringComparison.Ordinal);
+            Assert.Contains("have not been observed", model.HandoffFreshness, StringComparison.Ordinal);
             Assert.Contains("Developer build", RemoteViewModel.BuildLabel, StringComparison.Ordinal);
             window.Close();
             await Task.CompletedTask;

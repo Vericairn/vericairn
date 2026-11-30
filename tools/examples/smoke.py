@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jason Furr
 
-"""Run the examples read leg with the CLI unpacked from this run's checksummed archive."""
+"""Run the examples with the CLI unpacked from this run's checksummed archive."""
 
 import argparse
 import hashlib
@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import unquote, urlsplit
+from urllib.request import urlopen
 import zipfile
 
 
@@ -28,6 +29,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 REPOSITORY = re.compile(r"Vericairn/vericairn-example-[a-z0-9-]+")
 RELEASE_TAG = "https://github.com/Vericairn/vericairn/releases/tag/v"
+RELEASE_DOWNLOAD = "https://github.com/Vericairn/vericairn/releases/download/v"
 PLATFORM = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
 
 
@@ -51,13 +53,20 @@ def examples():
     if not entries or len({entry["key"] for entry in entries}) != len(entries):
         raise SmokeFailure("The examples manifest needs at least one unique example.")
     for entry in entries:
-        if not VERSION.fullmatch(entry["release"]):
+        repositories = entry["repositories"]
+        release = entry["release"]
+        if repositories and (not isinstance(release, str) or not VERSION.fullmatch(release)):
             raise SmokeFailure(f"Invalid release pin for {entry['key']}.")
-        if "read" in entry["legs"] and sum(repo["estate"] is True for repo in entry["repositories"]) != 1:
+        if not repositories and (release is not None or entry["guidedSteps"] is not None):
+            raise SmokeFailure(f"{entry['key']} has no public records to pin.")
+        if "read" in entry["legs"] and sum(repo["estate"] is True for repo in repositories) != 1:
             raise SmokeFailure(f"{entry['key']} needs exactly one public estate for its read leg.")
-        for repo in entry["repositories"]:
+        for repo in repositories:
             if not REPOSITORY.fullmatch(repo["name"]) or not COMMIT.fullmatch(repo["commit"]):
                 raise SmokeFailure(f"Invalid public repository or commit pin for {entry['key']}.")
+        for previous in entry.get("previousReleases", []):
+            if not VERSION.fullmatch(previous["version"]) or not COMMIT.fullmatch(previous["commit"]):
+                raise SmokeFailure(f"Invalid previous release pin for {entry['key']}.")
     return entries
 
 
@@ -89,7 +98,7 @@ def isolated_environment(scratch):
     write_json(store / "updates/settings.json", {"enabled": False})
     # No caller-supplied Git configuration, release token, SSH agent, or harness sign-in reaches the read leg.
     names = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG",
-             "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64")
+             "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_GENERATE_ASPNET_CERTIFICATE")
     environment = {name: os.environ[name] for name in names if name in os.environ}
     environment.update(HOME=str(home), USERPROFILE=str(home), DOTNET_CLI_HOME=str(home), VERICAIRN_HOME=str(store),
                        XDG_CONFIG_HOME=str(home / "config"), GIT_CONFIG_NOSYSTEM="1",
@@ -208,9 +217,13 @@ def readme_findings(repo, environment, expected_release):
     return findings
 
 
-def offline_inputs(dist, directory, version, rid, commit):
+def archive_name(version, rid):
     extension = "zip" if rid.startswith("win-") else "tar.gz"
-    selected = f"vericairn-{version}-{rid}.{extension}"
+    return f"vericairn-{version}-{rid}.{extension}"
+
+
+def offline_inputs(dist, directory, version, rid, commit):
+    selected = archive_name(version, rid)
     sums = dist / "SHA256SUMS"
     archives = []
     checksums = {}
@@ -234,7 +247,7 @@ def offline_inputs(dist, directory, version, rid, commit):
     write_json(directory / "release.json", {
         "tag_name": tag, "draft": False, "prerelease": False, "published_at": "2000-01-01T00:00:00Z",
         "html_url": RELEASE_TAG + version, "target_commitish": commit,
-        "assets": [{"name": name, "browser_download_url": f"https://github.com/Vericairn/vericairn/releases/download/{tag}/{name}"}
+        "assets": [{"name": name, "browser_download_url": f"{RELEASE_DOWNLOAD}{version}/{name}"}
                    for name in ["SHA256SUMS", *archives]],
     })
     write_json(directory / "tag.json", {"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": commit}})
@@ -243,7 +256,7 @@ def offline_inputs(dist, directory, version, rid, commit):
 
 def bundled_cli(archive, destination):
     destination.mkdir()
-    # Extract the generated package into scratch only. No archive from the outside estate is extracted.
+    # Only the checksummed candidate and pinned release packages are extracted, into scratch.
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as package:
             for name in package.namelist():
@@ -255,6 +268,44 @@ def bundled_cli(archive, destination):
     with tarfile.open(archive) as package:
         package.extractall(destination, filter="data")
     return destination / "bin/vericairn"
+
+
+def download_release_asset(version, name, destination, limit):
+    with urlopen(f"{RELEASE_DOWNLOAD}{version}/{name}", timeout=30) as source, destination.open("wb") as output:
+        remaining = limit
+        while chunk := source.read(min(1024 * 1024, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise SmokeFailure(f"Previous release asset {name} exceeds its size limit.")
+            output.write(chunk)
+
+
+def journey_upgrade_inputs(scratch, environment, selected, version, rid, candidate_inputs, previous_dist):
+    pins = [pin for entry in selected if "tier2" in entry["legs"] for pin in entry.get("previousReleases", [])]
+    if not pins:
+        return
+
+    def version_parts(value):
+        return tuple(map(int, value.split(".")))
+
+    previous = max((pin for pin in pins if version_parts(pin["version"]) < version_parts(version)),
+                   key=lambda pin: version_parts(pin["version"]), default=None)
+    if previous is None:
+        raise SmokeFailure(f"No pinned release precedes candidate {version} for the journey upgrade.")
+    old_version = previous["version"]
+    if previous_dist is None:
+        previous_dist = scratch / "previous-download"
+        previous_dist.mkdir()
+        for name, limit in (("SHA256SUMS", 1024 * 1024), (archive_name(old_version, rid), 512 * 1024 * 1024)):
+            download_release_asset(old_version, name, previous_dist / name, limit)
+
+    old_inputs = scratch / "previous-inputs"
+    old_inputs.mkdir()
+    previous_archive = offline_inputs(previous_dist, old_inputs, old_version, rid, previous["commit"])
+    previous_cli = bundled_cli(previous_archive, scratch / "previous")
+    environment.update(VERICAIRN_EXAMPLES_PREVIOUS_BINARY=str(previous_cli), VERICAIRN_EXAMPLES_PREVIOUS_INPUTS=str(old_inputs),
+                       VERICAIRN_EXAMPLES_PREVIOUS_VERSION=old_version, VERICAIRN_EXAMPLES_CANDIDATE_INPUTS=str(candidate_inputs),
+                       VERICAIRN_EXAMPLES_CANDIDATE_VERSION=version)
 
 
 def run_cli(cli, root, environment, args):
@@ -317,7 +368,7 @@ def journey_leg(cli, scratch, environment, selected, report, started):
         raise SmokeFailure("The process journeys failed: " + result.stdout + result.stderr)
 
 
-def smoke(dist, version, rid, commit, report, local_source=None):
+def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=None):
     started = time.monotonic()
     report.update(platform=rid, commit=commit, version=version, leg="read", examples=[])
     with tempfile.TemporaryDirectory(prefix="vericairn-examples-") as scratch:
@@ -353,6 +404,7 @@ def smoke(dist, version, rid, commit, report, local_source=None):
         report["readRegressions"] = "passed" if regression.returncode == 0 else "failed"
         if regression.returncode:
             raise SmokeFailure("The read leg regression tests failed: " + regression.stderr)
+        journey_upgrade_inputs(scratch, environment, selected, version, rid, inputs, previous_dist)
         journey_leg(cli, scratch, environment, selected, report, started)
     if not report["examples"]:
         raise SmokeFailure("The manifest selects no read leg for the running platform.")
@@ -367,13 +419,15 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--local-source", type=Path, help="Offline test input for the pinned estate.")
+    parser.add_argument("--previous-dist", type=Path, help="Offline previous release archive and SHA256SUMS directory.")
     args = parser.parse_args()
     if not VERSION.fullmatch(args.version) or not COMMIT.fullmatch(args.commit):
         parser.error("A plain release version and a full source commit are required.")
     report = {}
     try:
         smoke(args.dist.resolve(), args.version, args.rid, args.commit, report,
-              args.local_source.resolve() if args.local_source else None)
+              args.local_source.resolve() if args.local_source else None,
+              args.previous_dist.resolve() if args.previous_dist else None)
         report["result"] = "passed"
     except (SmokeFailure, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as failure:
         report.update(result="failed", failure=str(failure))

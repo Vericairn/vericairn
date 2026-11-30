@@ -5,13 +5,20 @@
 category discovery, reversible preferences and recorded uses with new work.
 
 `work brief <key> --agent-context` selects the same measured brief as the MCP
-`work_brief` tool and brief resource: mandatory originals remain complete, and
-named optional originals are withheld without a byte allocation.
+`work_brief` tool and brief resource. Mandatory originals are included when
+accessible. MCP briefs list exact pins for withheld mandatory and optional
+sources. A withheld document is identified by its revision's record reference
+and pin. Any withheld original leaves the selection incomplete. Named optional
+originals can be withheld without a byte allocation.
 `--max-bytes <positive-integer>` implies `--agent-context` and admits optional
 originals only when they fit; required overflow refuses. These options preserve
 recipient and assignment presentation settings. Without either option, the
 ordinary complete selected-scope brief is unchanged. See [MCP resources](mcp.md#resources-084)
 for exact representations and hashes.
+
+Revision 53, November 27, 2026. Add Claude Code setup-token import, the non-recording `worker qualify --check` and the Claude Code version check in `doctor`, in the development build.
+
+Revision 52, November 27, 2026. A standing agent's occurrence brief takes permitted paths from the flow step, repeatable `--flow-path` patterns and the work order's explicit `path:` entries.
 
 Revision 51, November 27, 2026. Add `--flow-path` to `goal propose --flow` and `--check` to `goal step` for runs of a flow. An agent work step without a permitted path is refused at proposal or activation in the development build.
 
@@ -469,16 +476,56 @@ requires prepared markers and any existing migration review. After adoption,
 [adoption workflow](templates.md#adopt-an-existing-estate-document) before
 transferring a hand-maintained table to records.
 
+## Provisioning and checking Claude Code (0.9.5)
+
+In a terminal, generate a headless sign-in with `claude setup-token`. Import it on the worker's machine:
+
+```sh
+vericairn worker configure --launcher claude-code --model <selector> --effort <effort>
+vericairn worker configure --launcher claude-code --import-setup-token --account-type pro
+```
+
+Choose `pro` or `max` for the account and wait for the hidden prompt before entering the bare token. For scripts, add `--token-stdin`
+and supply the token on a single line of standard input. The worker stores the login outside the estate, the
+repository and the harness configuration. Only the worker reads the provisioned token. It holds the bytes to copy
+them into each run or preflight, the copy deleted afterwards, and in memory for that run's lifetime to withhold any
+run of 12 or more of its characters from the run's output and its probes. While the token is provisioned, the daemon
+may read it to withhold it from its own log at any time. The worker records, prints and passes on nothing of those bytes.
+
+A provisioned setup token takes precedence over an existing provisioned `.credentials.json`. The headless sign-in
+carries no account type. The qualification identifies Pro or Max as the operator's statement at import. Importing a
+setup token changes the probe digests and requires a new qualification.
+After removing it, file-based sign-in at the shipped baseline can use baseline admission. Other versions
+require a qualification that matches the file-based probes.
+
+`worker configure` and `worker configure --launcher claude-code` show whether a setup token is provisioned, when it
+was imported, the operator-stated account type and its local expiry. Use `worker configure --remove-setup-token`
+to remove the local provision. To revoke the issuer's authorization, remove the token from your Claude account's
+Settings > Account sessions or Settings > Claude Code, using the trash icon.
+[Claude Help Center](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions)
+
+```sh
+vericairn worker qualify --check --launcher claude-code
+vericairn doctor
+```
+
+The check needs no `--by`. It probes inventory with a temporary login copy and reports the sign-in form, version
+and qualification, and any blocked-term matches in the worker's configured model selector. It removes the copy and
+creates no record. It exits with an error when the version lacks a matching qualification or the model setting
+is blocked or missing. For a pinned installation, pass `--setting command=<executable>` to qualification, preflight
+and doctor. To record a qualification, run `worker qualify --launcher claude-code --by <human-principal>` with the
+same command setting. See the [software guide](software.md#native-inventory-qualification-run-02-and-run-03).
+
 ## Preparing a workspace before the agent starts (0.9.1)
 
 `worker run <assignment> ... --prepare-only` prepares and registers the run's
 workspace with the run's own refusals, prints its location on the first line and
 exits. It runs no harness probe or setup command, records nothing and launches
 nothing; `--json` prints the `RunResponse` with status `prepared`. It cannot be
-combined with `--detach`. Install dependencies there, in paths the repository
-ignores and without links, then run the same assignment on the same branch
-without `--prepare-only`: the run takes the workspace up after checking what
-changed since.
+combined with `--detach`. From 0.9.5, use this preparation for inspection.
+A subsequent run starts from the branch's committed head and replaces
+uncommitted and ignored files. Save any edits you want to keep and configure the
+workspace setup command to recreate dependencies for each launch.
 
 `worker configure --repository <resource> --setup-command <executable or JSON
 array>` (or `--launcher <id>` in place of `--repository`) sets a command the
@@ -555,11 +602,18 @@ of its own, so a revision written after proposal can narrow a run's paths and ne
 revision. A later revision that drops every `path:` entry withdraws nothing: the run keeps the named revision's paths until the
 goal names another. A step a person carries, or a reserved one, needs no pattern: its brief carries the work order's prose
 entries that cannot be read as a pattern, never a pattern. `worker run` on a step's held assignment refuses with
-`flow.permitted-paths` unless the assignment's brief is within the step's current paths, as `goal step` does; a standing agent's
-steps keep their own briefs.
+`flow.permitted-paths` unless the assignment's brief is within the step's current paths, as `goal step` does.
 
-`goal step <goal> --by <principal> --check` previews a flow run's next eligible step and its permitted changes without
-signing, recording or dispatching. With `--json`, the preview includes `step.permittedChanges` for the routed assignment.
+`goal step <goal> --by <principal> --check` previews the next eligible step, its route, its assignment brief and its
+admission verdict. Include the repository and launcher options you intend to use for an agent's run. The check signs,
+records and dispatches nothing and exits nonzero on refusal. Each exposure fact includes its source. The report identifies
+the reviewed hand-offs it relied on and marks facts the check could not probe as `unprobed`.
+
+With `--json`, the preview includes `step.routing`, `step.brief`, `step.permittedChanges`, `step.exposure` and `step.basis`. The basis names
+the roster, applicable grants, source revisions, target commit and configuration by hash. Save the JSON report and pass
+`--basis <file>` to `goal step` with the same options, omitting `--check`. The file can also contain just the `step.basis`
+object. If any dependency has changed, the step reports each change with `operation.step-basis-changed` before it records
+or dispatches anything. A passing check still requires admission when the step is taken.
 
 From PROC-10 (0.9.2), `goal next` also routes each review before hand-off as `<step> review`, and each step's required
 attention as route state `attention`. For a review, `goal step` records an assignment whose `step.review` names the items and
@@ -694,7 +748,20 @@ when it kept none before the upgrade.
 differ, a `mismatch:` line with the commands that settle it. Its `--json` adds `servingRelease`, `pin` (the manifest's pin as
 `estate upgrade` describes it), `pinnedRelease` (null for a source pin) and `mismatch` (null when they agree or no daemon
 serves). Human `vericairn status` ends, when a daemon served it, with `Serving runtime (this machine):` and any `Mismatch:`
-line. `status --json` stays the canonical document, identical on every machine, and a mismatch goes to stderr.
+line. A serving release mismatch goes to stderr.
+
+From 0.9.5, `status` summarizes machine-local exposure for open reading intervals, grouped by worker
+installation, as well as recorded stops and recent local admission refusals. `status --run-history`
+includes closed intervals. Use `status --json` or `vericairn --json worker runs` for the complete
+exposure facts the runtime can report.
+[Exposure views and remedies](holds-reads-sends.md)
+
+From 0.9.5 (FIX-180), `runtime status` looks for the estate's endpoint in the selected Vericairn home.
+Its `home` line and the JSON field `vericairnHome` give the home of the serving daemon. When a daemon
+from an older release omits its home, status reports the home that contains the endpoint file. If an
+answering endpoint names another home, status exits with an error that names both homes. When no daemon
+answers, text status names the home it checked and JSON reports `mode: "embedded"` with a null
+`vericairnHome`.
 
 ```sh
 vericairn estate upgrade --to <published-version> --by <principal id>
@@ -735,7 +802,9 @@ A script that follows `events watch` and runs `goal step` acts with its own prin
 [API version 1](api-v1.md#the-event-stream-092) and the [operator's guide](operator-guide.md#events-092).
 
 From 0.9.4 the daemon raises `presence` events: a session holding work lapsed, the runtime asked about it, or the lapse
-is over (see [events and presence](events-and-presence.md)). `due` stays reserved for reminders, which are planned.
+is over (see [events and presence](events-and-presence.md)). From 0.9.5, `due` events carry the recipient's
+supervised-window reminders and missed-window alerts. A required source record with an error withholds
+its window's reminders. A missing charter withholds all reminders.
 
 ## Network MCP: `runtime configure --mcp` and `mcp serve --connection` (0.9.2)
 
@@ -776,6 +845,52 @@ vericairn mcp serve --connection <connection id>
 
 See [The MCP server](mcp.md#network-mcp-over-streamable-http-092) and the
 [operator's guide](operator-guide.md#an-agent-on-another-machine-network-mcp-092).
+
+## OAuth clients over public MCP (0.9.5)
+
+From the runtime's machine, configure the HTTPS host, certificate and corresponding PEM key, enable MCP, then restart the daemon.
+
+```sh
+vericairn runtime configure --mcp on --public-endpoint mcp.example.com:443 \
+  --public-certificate certificate-chain.pem --public-key private-key.pem
+vericairn mcp authorize --principal <agent-id> --by <administrator-id> --scope read
+vericairn mcp clients
+```
+
+Give the client the `/mcp` URL. Enter the one-time approval code in the client's browser authorization and check the estate,
+principal, client, scope and expiry before confirming. The code lasts ten minutes. `--days <n>` sets the authorization's lifetime
+from 1 to 90 days, defaulting to 30. `--renew <device>` reauthorizes an admitted token device. For work writes use
+`--scope contribute`. `devices revoke <device>` stops that device's access. `--public-bind <address:port>` selects a particular
+interface, including an overlay interface. Its port must match the published endpoint's port. `--public-endpoint off` removes
+the listener at the next restart.
+
+`runtime status` shows the live public endpoint and the certificate's expiry. If the public listener fails to start, local and
+signed service continue. The `public MCP  unavailable:` line gives the reason and what to do. In `runtime status --json`, those
+details appear in `daemon.publicMcpFailure`. After fixing the cause, run `vericairn runtime stop` followed by
+`vericairn runtime start` to bring the public listener into service.
+
+## Public MCP through a relay gateway (0.9.5)
+
+The relay program can serve a raw TCP gateway beside its separate HTTPS control endpoint. Start
+`vericairn-relay` with `--mcp-gateway-domain <domain>` and `--mcp-gateway-listen <ip:port>`.
+Point that domain's wildcard DNS at the gateway's TCP listener. TLS-ALPN-01 uses public TCP port 443.
+Expose the TCP listener directly or preserve callers' source IP addresses through any proxy, load
+balancer or NAT. If a proxy or NAT gives all callers the same source address, the gateway and runtime
+count them as one source and they share its limits.
+
+On the estate's runtime, set `--mcp on --relay <https-origin> --mcp-gateway <domain>` with
+`runtime configure`, restart, and read the assigned server name from `runtime status`. The name
+stays with this runtime's relay registration key. To obtain a certificate with TLS-ALPN-01, set
+`--mcp-gateway-acme <port>`, restart and run the ACME responder at that port on IPv4 loopback.
+Public MCP is unavailable in ACME mode. The responder receives every connection for the name
+without an ALPN check. To resume serving OAuth clients,
+set `--mcp-gateway-acme off --public-endpoint <assigned-name:port>` with the owner's PEM
+certificate and key, and restart again. The gateway setup omits `--public-bind`.
+
+The gateway looks up the TLS server name and forwards the unchanged stream to the runtime's
+outbound connection. The runtime or its ACME responder terminates the client TLS connection.
+The gateway keeps neither the public endpoint's private key nor the OAuth tokens.
+`--mcp-gateway off` removes the gateway configuration and its public endpoint at the next start.
 
 ## Preparing a documentation set with the build tooling (0.9.2)
 
@@ -1435,6 +1550,18 @@ From 0.9.4 (GOAL-07), a standing agent is a stewardship goal whose plan carries 
 and one routed work step, the subject it binds, its triggers, its caps per UTC-anchored period, an until time and, optionally, the
 runtime that dispatches it unattended. Each occurrence a trigger makes due is carried as one assignment of the goal's one ordinary
 work order, naming the occurrence. A flow, a trigger and a proposal grant nothing; the sponsor's activation grants the budget.
+
+From 0.9.5 (FIX-179), the assignment for an occurrence uses the flow step's `paths`, the goal's repeatable `--flow-path` patterns
+and the `path:` entries of the work order revision named by the goal. The work order's later revisions can only narrow those
+entries. Every supplied list must cover each pattern in the brief. Older goals with `path:` entries keep those paths within the
+same bounds. Proposal, activation, resume and dispatch to an agent require at least one interpretable pattern and report
+`flow.permitted-paths` when none fits. `goal show`, `goal next`, `goal due` and `status` warn when an active standing goal lacks
+matching paths for an agent. If an existing goal's work order carries only prose, declare paths on the step or the goal, or revise
+the goal to name an order revision with explicit `path:` entries.
+
+A held assignment must fit the current paths before it can run, and `goal next` reports when the next assignment no longer
+fits. An eligible person can carry it with `work takeover <assignment> --by <person>`. If the brief already carries path
+patterns, a goal revision can clear the path refusal by supplying typed declarations that cover all of them.
 
 ```sh
 vericairn goal propose --by <sponsor> --kind stewardship --standing example/researcher@1.0.0 --work-order RES-1 \

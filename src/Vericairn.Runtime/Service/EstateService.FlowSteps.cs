@@ -24,21 +24,29 @@ public sealed partial class EstateService
 {
     private static Problem? FlowPathRefusal(EstateModel model, RecordEnvelope goal)
     {
-        if (!FlowRuns.IsRun(goal) || FlowRuns.Work(model, goal) is not RecordEnvelope order
-            || FlowRuns.Resolve(model, goal).Flow is not FlowDefinition flow)
+        bool standing = StandingAgents.IsStanding(goal);
+        if ((!standing && !FlowRuns.IsRun(goal)) || FlowRuns.Work(model, goal) is not RecordEnvelope order)
         {
             return null;
         }
 
-        FlowRuns.Configuration configuration = FlowRuns.Configure(model, goal, flow);
-        IReadOnlyList<FlowStep> missing = FlowPermissions.Missing(model, goal, flow, configuration, order);
+        FlowDefinition? flow = standing ? StandingAgents.Resolve(model, goal).Flow : FlowRuns.Resolve(model, goal).Flow;
+        if (flow is null)
+        {
+            return null;
+        }
+
+        IReadOnlyList<FlowStep> missing = standing
+            ? FlowPermissions.MissingForStanding(model, goal, flow, order)
+            : FlowPermissions.Missing(model, goal, flow, FlowRuns.Configure(model, goal, flow), order);
         if (missing.Count == 0)
         {
             return null;
         }
 
+        string plan = standing ? "standing" : "flow";
         FindingDto[] findings = [.. missing.Select(step =>
-            new FindingDto("error", FlowPermissions.Code, $"plan.flow.{step.Key}", FlowPermissions.Message(step.Key)))];
+            new FindingDto("error", FlowPermissions.Code, $"plan.{plan}.{step.Key}", FlowPermissions.Message(step.Key)))];
         return new Problem(FlowPermissions.Code, string.Join(" ", findings.Select(finding => finding.Message)), findings);
     }
 
@@ -83,9 +91,14 @@ public sealed partial class EstateService
         var pins = new JsonArray();
         var cited = new HashSet<string>(StringComparer.Ordinal) { order.Id, goal.Id };
         var handed = new List<string>();
-        foreach (FlowPosition.Input input in instance.Inputs.Where(i => i.Carrier is not null))
+        foreach (FlowPosition.Input input in instance.Inputs)
         {
-            RecordEnvelope pinned = input.Carrier!;
+            if (input.Projection is string projection)
+            {
+                pins.Add(new JsonObject { ["name"] = input.Name, ["projection"] = projection });
+                continue;
+            }
+            if (input.Carrier is not { } pinned) continue;
             pins.Add(new JsonObject { ["name"] = input.Name, ["type"] = pinned.Type, ["id"] = pinned.Id, ["hash"] = pinned.ComputedHash });
             handed.Add(input.Hash is string exact && exact != pinned.ComputedHash ? $"{input.Name}, {input.Source} at {exact} in {pinned.Type} {pinned.Id}" : $"{input.Name}, {input.Source}: {pinned.Type} {pinned.Id} at {pinned.ComputedHash}");
             if (cited.Add(pinned.Id))
@@ -280,33 +293,17 @@ public sealed partial class EstateService
     private const long RoleDocumentLimit = 1024 * 1024;
 
     /// <summary>
-    /// The content hash of the estate's copy of a role brief, read through one handle opened only on a plain file: no link on its path,
-    /// no directory or device, and a length from one byte to <see cref="RoleDocumentLimit"/>, so that a FIFO, a socket or a device, which
-    /// report no length, is never opened. The handle's length must match, and the file is hashed as it streams; a file that changes
-    /// while it is read, or becomes a link, is refused. Null with refused false when the file does not exist.
+    /// The content hash of a role brief streamed from one anchored regular-file handle. The length must be from one byte to
+    /// <see cref="RoleDocumentLimit"/> and match the count read. Null with refused false when the file does not exist.
     /// </summary>
     private static (string? Hash, bool Refused) RoleDocumentHash(string root, string path)
     {
         try
         {
-            string full = GeneratedDocumentVerification.SafeFile(root, path);
-            var info = new FileInfo(full);
-            if (!info.Exists && !Directory.Exists(full) && info.LinkTarget is null)
-            {
-                return (null, false);
-            }
-
-            if (!info.Exists || info.LinkTarget is not null || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0
-                || info.Length is <= 0 or > RoleDocumentLimit)
-            {
-                return (null, true);
-            }
-
-            using var stream = new FileStream(full, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.Read, Options = FileOptions.SequentialScan });
-            if (RandomAccess.GetLength(stream.SafeFileHandle) != info.Length)
-            {
-                return (null, true);
-            }
+            using FileStream? stream = GeneratedDocumentVerification.TryOpenFile(root, path);
+            if (stream is null) return (null, false);
+            long length = stream.Length;
+            if (length is <= 0 or > RoleDocumentLimit) return (null, true);
 
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             byte[] buffer = new byte[81920];
@@ -315,7 +312,7 @@ public sealed partial class EstateService
             while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
                 read += count;
-                if (read > info.Length)
+                if (read > length)
                 {
                     return (null, true);
                 }
@@ -323,7 +320,7 @@ public sealed partial class EstateService
                 sha.AppendData(buffer, 0, count);
             }
 
-            return read != info.Length || new FileInfo(full).LinkTarget is not null
+            return read != length || stream.Length != length
                 ? (null, true)
                 : ("sha256:" + Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant(), false);
         }

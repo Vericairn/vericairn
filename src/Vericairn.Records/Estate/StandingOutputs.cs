@@ -550,7 +550,7 @@ internal static partial class StandingOutputs
             return;
         }
 
-        if (context.Find(raised.Goal) is not { Type: "goal" } goal || TieOf(context.Model, goal, by) is not Tie tie)
+        if (context.Find(raised.Goal) is not { Type: "goal" } goal || ResolveTie(context.Model, goal, by, context) is not Tie tie)
         {
             return;
         }
@@ -577,8 +577,10 @@ internal static partial class StandingOutputs
     /// <param name="Records">Every record that ties it: those assignments, and the goal and roster revisions naming it for the role.</param>
     public sealed record Tie(bool Carried, string? Role, IReadOnlyList<RecordEnvelope> Records);
 
+    private sealed record GoalTies(IReadOnlyDictionary<string, Tie> ByPrincipal, IReadOnlyList<RecordEnvelope> UnavailableFlows);
+
     /// <summary>Each loaded model's ties, by the goal's first revision and then the agent: a model is one read of the records.</summary>
-    private static readonly ConditionalWeakTable<EstateModel, ConcurrentDictionary<string, IReadOnlyDictionary<string, Tie>>> TiesRead = [];
+    private static readonly ConditionalWeakTable<EstateModel, ConcurrentDictionary<string, GoalTies>> TiesRead = [];
 
     /// <summary>
     /// How an agent is tied to a standing agent's goal, read from the records themselves and never from a date the writer chooses or the
@@ -587,7 +589,9 @@ internal static partial class StandingOutputs
     /// roster the goal reads when its own roles do not name the role. Both sets only grow: a later record ties an agent and none unties
     /// one. Null for a person, and for an agent nothing ties.
     /// </summary>
-    public static Tie? TieOf(EstateModel model, RecordEnvelope goal, string by)
+    public static Tie? TieOf(EstateModel model, RecordEnvelope goal, string by) => ResolveTie(model, goal, by, null);
+
+    private static Tie? ResolveTie(EstateModel model, RecordEnvelope goal, string by, ValidationContext? context)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -598,11 +602,19 @@ internal static partial class StandingOutputs
         }
 
         string identity = model.Chain(model.Latest(goal))[0];
-        return TiesRead.GetValue(model, _ => new(StringComparer.Ordinal)).GetOrAdd(identity, _ => Ties(model, goal)).GetValueOrDefault(by);
+        GoalTies ties = TiesRead.GetValue(model, _ => new(StringComparer.Ordinal)).GetOrAdd(identity, _ => Ties(model, goal));
+        if (context is not null)
+        {
+            // The same cached absence must be reported at each record whose judgment depends on the roles.
+            foreach (RecordEnvelope revision in ties.UnavailableFlows)
+                StandingAgents.RoleForValidation(context, revision);
+        }
+
+        return ties.ByPrincipal.GetValueOrDefault(by);
     }
 
     /// <summary>Every agent tied to a standing agent's goal, with the records that tie it (<see cref="TieOf"/>).</summary>
-    private static Dictionary<string, Tie> Ties(EstateModel model, RecordEnvelope goal)
+    private static GoalTies Ties(EstateModel model, RecordEnvelope goal)
     {
         List<RecordEnvelope> revisions = [.. model.Chain(model.Latest(goal)).Select(model.ById.GetValueOrDefault).OfType<RecordEnvelope>().Where(r => r.Type == "goal")];
         var carried = new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
@@ -647,8 +659,18 @@ internal static partial class StandingOutputs
             }
         }
 
+        var unavailableFlows = new List<RecordEnvelope>();
+        var flowRoles = new List<string>();
+        foreach (RecordEnvelope revision in revisions.Where(StandingAgents.IsStanding).DistinctBy(StandingAgents.Pin))
+        {
+            if (StandingAgents.Resolve(model, revision).Flow is not { } flow)
+                unavailableFlows.Add(revision);
+            else if (StandingAgents.WorkStep(flow)?.Role is string role)
+                flowRoles.Add(role);
+        }
+
         // As Routing.Principals reads a role: the goal's own roles when they name it, else the roster; here every revision of each, ever written.
-        foreach (string role in revisions.Select(r => StandingAgents.Resolve(model, r).Flow is { } flow && StandingAgents.WorkStep(flow) is { } step ? step.Role : null).OfType<string>().Distinct(StringComparer.Ordinal))
+        foreach (string role in flowRoles.Distinct(StringComparer.Ordinal))
         {
             bool roster = false;
             foreach (RecordEnvelope revision in revisions)
@@ -680,7 +702,7 @@ internal static partial class StandingOutputs
             ties[principal] = new Tie(carrying, carrying ? null : roles[principal], [.. records.OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)]);
         }
 
-        return ties;
+        return new(ties, unavailableFlows);
     }
 
     /// <summary>The later of two records, by time and then identifier: what a record that names or revises the other cannot precede.</summary>
@@ -764,7 +786,10 @@ internal static partial class StandingOutputs
     /// written before it count, so that a later roster or assignment change makes no record already in the estate wrong. Null when it
     /// answers the ask as any other decision of the person asked does.
     /// </summary>
-    public static (string Code, string Message)? SelfAnswer(EstateModel model, RecordEnvelope decision, RecordEnvelope ask, RecordEnvelope goal, RecordEnvelope? asOf = null)
+    public static (string Code, string Message)? SelfAnswer(EstateModel model, RecordEnvelope decision, RecordEnvelope ask, RecordEnvelope goal, RecordEnvelope? asOf = null) =>
+        JudgeAnswer(model, decision, ask, goal, asOf, null);
+
+    private static (string Code, string Message)? JudgeAnswer(EstateModel model, RecordEnvelope decision, RecordEnvelope ask, RecordEnvelope goal, RecordEnvelope? asOf, ValidationContext? context)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(decision);
@@ -778,7 +803,7 @@ internal static partial class StandingOutputs
             return ("standing.own-output", $"Ask {first.Id} was raised by {by} as an output of standing agent {goal.Id}: {Rule}, so it answers nothing.");
         }
 
-        return Tied(model, goal, by, asOf) && TieOf(model, goal, by) is Tie tie
+        return ResolveTie(model, goal, by, context) is Tie tie && (asOf is null || GoalRules.Before(tie.Records[0], asOf))
             ? Judged(tie, by, goal.Id, Later(decision, ask), $"{Rule}, so it answers nothing of ask {first.Id}", "the write boundary refuses a new one")
             : null;
     }
@@ -811,7 +836,7 @@ internal static partial class StandingOutputs
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(ask);
-        if (GuardedBy(context.Model, ask) is not RecordEnvelope goal || SelfAnswer(context.Model, context.Record, ask, goal) is not { } refused)
+        if (GuardedBy(context.Model, ask) is not RecordEnvelope goal || JudgeAnswer(context.Model, context.Record, ask, goal, null, context) is not { } refused)
         {
             return;
         }
@@ -1062,11 +1087,11 @@ internal static partial class StandingOutputs
 
             if (context.Find(id) is not { Type: "possibility" } named || named.ComputedHash != hash)
             {
-                link.Error("possibility.link", "possibility", $"A link names a possibility at its exact hash; {id} at {hash} is not one.");
+                link.RelationshipError("possibility.link", "possibility", $"A link names a possibility at its exact hash; {id} at {hash} is not one.");
             }
             else if (context.Model.ById.ContainsKey(context.Record.Id) ? context.Model.Chain(context.Model.Latest(named)).Intersect(context.Model.Chain(context.Model.Latest(context.Record))).Any() : context.Record.Supersedes is string s && context.Model.Chain(context.Model.Latest(named)).Contains(s))
             {
-                link.Error("possibility.link", "possibility", "A possibility links to another possibility, never to a revision of itself.");
+                link.RelationshipError("possibility.link", "possibility", "A possibility links to another possibility, never to a revision of itself.");
             }
         }
     }

@@ -15,7 +15,7 @@ namespace Vericairn.Runtime.Workers;
 /// <summary>
 /// A retrieval run's sources (RUN-04): each invocation of one of the run's admitted web tools, and the result the harness gave the agent
 /// for it, retained as an untrusted original in the run's custody, the run's owner-only directory on the machine that runs it. The text
-/// is kept exactly as the harness reported it, named by its content hash; it never enters a record, a repository or the agent's
+/// is kept after the launcher's output redaction, named by its retained content hash; it never enters a record, a repository or the agent's
 /// instructions, and the worker fetches nothing itself. Settlement records each source by its address or query, its time, its content
 /// hash and size. The log is not tamper-evident: a harness that does not sandbox the agent runs as the same user and could change it.
 /// </summary>
@@ -70,18 +70,18 @@ internal static class RunSources
     }
 
     /// <summary>Logs an invocation of an admitted web tool, with the address or query it names; false when it could not be logged.</summary>
-    internal static bool Invoked(RunDirectory directory, HarnessAction action, DateTimeOffset at)
+    internal static bool Invoked(RunDirectory directory, HarnessAction action, string id, DateTimeOffset at, Func<string, string> redact)
     {
         ArgumentNullException.ThrowIfNull(directory);
         ArgumentNullException.ThrowIfNull(action);
-        var line = new JsonObject { ["event"] = "invoked", ["id"] = action.Id, ["tool"] = action.Tool, ["at"] = RecordParser.FormatTimestamp(at) };
-        if (Address(action) is string address) line["address"] = address;
-        else if (Text(action.Input, "query") is string query) line["query"] = query;
+        var line = new JsonObject { ["event"] = "invoked", ["id"] = id, ["tool"] = redact(action.Tool), ["at"] = RecordParser.FormatTimestamp(at) };
+        if (Address(action) is string address) line["address"] = redact(address);
+        else if (Text(action.Input, "query") is string query) line["query"] = redact(query);
         return Append(directory, line);
     }
 
     /// <summary>
-    /// Retains a web tool's result as the harness gave it to the agent, named by its content hash, and logs it; a result beyond the
+    /// Retains a web tool's redacted result, named by its content hash, and logs it; a result beyond the
     /// per-source or per-run size is logged by hash and size but not retained. False when it could not be retained or logged.
     /// </summary>
     internal static bool Retrieved(RunDirectory directory, HarnessToolResult result, DateTimeOffset at)
@@ -208,6 +208,20 @@ internal static class RunSources
         };
     }
 
+    internal static byte[]? ReadOriginal(RunDirectory directory, string hash, long size)
+    {
+        if (!ContentHash.IsValid(hash) || size < 0 || size > MaximumSourceBytes || !directory.Exists
+            || new DirectoryInfo(directory.Path).LinkTarget is not null
+            || new DirectoryInfo(directory.SourcesDirectory).LinkTarget is not null) return null;
+        string path = Path.Combine(directory.SourcesDirectory, hash[ContentHash.Prefix.Length..] + ".txt");
+        var file = new FileInfo(path);
+        if (!file.Exists || file.LinkTarget is not null || file.Length != size) return null;
+        using var stream = File.OpenRead(path);
+        byte[] bytes = new byte[(int)size];
+        stream.ReadExactly(bytes);
+        return stream.ReadByte() < 0 && ContentHash.Sha256(bytes) == hash ? bytes : null;
+    }
+
     /// <summary>What settlement records when the log cannot be read at all: no source, and a list that says it is incomplete.</summary>
     internal static JsonObject Incomplete() => new()
     {
@@ -229,6 +243,24 @@ internal static class RunSources
     private static bool Clean(string text) => !EstateChecks.Content("source.txt", Encoding.UTF8.GetBytes(text)).HasErrors;
 
     private static string Identity(string? tool) => tool is not null && ExecutionPolicy.IsIdentity(tool) ? tool : "unknown";
+
+    internal static bool? HasRetainedOriginals(RunDirectory directory)
+    {
+        try
+        {
+            var originals = new DirectoryInfo(directory.SourcesDirectory);
+            if ((File.GetAttributes(originals.FullName) & FileAttributes.ReparsePoint) != 0) return null;
+            return originals.EnumerateFiles("*.txt").Any();
+        }
+        catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     private static long RetainedBytes(RunDirectory directory)
     {

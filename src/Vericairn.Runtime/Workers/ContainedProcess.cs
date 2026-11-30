@@ -483,7 +483,7 @@ internal sealed class ContainedProcess
             Check(posix_spawn_file_actions_addchdir_np(actions, info.WorkingDirectory));
             int[] output = Pipe();
             int[] error = Pipe();
-            Check(posix_spawn_file_actions_addopen(actions, 0, "/dev/null", 0, 0));
+            Check(posix_spawn_file_actions_addopen(actions, 0, "/dev/null", UnixFileOpenFlags.ReadOnly, 0));
             Redirect(output, 1);
             Redirect(error, 2);
             nint argv = Vector(new[] { program }.Concat(info.ArgumentList));
@@ -563,8 +563,9 @@ internal sealed class ContainedProcess
         }
         catch (Exception exception) when (created)
         {
-            new ContainedProcess(pid, StreamReader.Null, StreamReader.Null).Detach();
-            throw new RunLaunchException(DateTimeOffset.UtcNow, exception);
+            var owner = new ContainedProcess(pid, StreamReader.Null, StreamReader.Null);
+            owner.Detach();
+            throw new RunLaunchException(DateTimeOffset.UtcNow, exception, owner.WhenClosed);
         }
         finally
         {
@@ -778,7 +779,8 @@ internal sealed class ContainedProcess
 }
 
 /// <summary>A failure after process creation: dispatch is uncertain and the allowance remains reserved.</summary>
-internal sealed class RunLaunchException(DateTimeOffset launchedAt, Exception inner) : Exception("Observation failed after process creation.", inner)
+internal sealed class RunLaunchException(DateTimeOffset launchedAt, Exception inner, Task? boundaryClosed = null) : Exception("Observation failed after process creation.", inner)
 {
     public DateTimeOffset LaunchedAt { get; } = launchedAt;
+    public Task? BoundaryClosed { get; } = boundaryClosed;
 }

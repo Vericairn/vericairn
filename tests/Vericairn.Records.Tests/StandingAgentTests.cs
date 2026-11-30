@@ -34,6 +34,36 @@ public class StandingAgentTests
         return findings;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StandingFlowsResolveOnlyBesideInCloneTemplateLinks(bool external)
+    {
+        using var fixture = new StandingFixture();
+        using var outside = new TestEstate();
+        fixture.Estate.WriteFile("docs/note.txt", "An estate note.");
+        outside.WriteFile("note.txt", "An external note.");
+        const string path = "docs/templates/zz.json";
+        string target = external ? Path.Combine(outside.Root, "note.txt") : "../note.txt";
+        try { File.CreateSymbolicLink(Path.Combine(fixture.Estate.Root, path), target); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a file symlink needs Windows Developer Mode or the symbolic-link privilege.");
+        }
+
+        if (external)
+        {
+            Assert.Equal(path, Assert.Throws<EstatePathRefusedException>(() => fixture.Estate.Load()).Path);
+        }
+        else
+        {
+            EstateModel model = fixture.Estate.Load();
+            Assert.NotNull(StandingAgents.Resolve(model, fixture.Goal).Flow);
+            Assert.Single(model.Findings, f => f.Code == "estate.link" && f.Location == path);
+        }
+    }
+
     // Ordinary schedule ticks coalesce after missed intervals.
     [Trait("Journey", "D07-E")]
     [Fact]

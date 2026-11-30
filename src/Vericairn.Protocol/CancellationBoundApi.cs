@@ -141,6 +141,14 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) => ForwardAsync(token => inner.StatusAsync(cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) =>
+        inner.StatusAsync(includeRunHistory, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<StatusResponse> StatusAsync(bool includeRunHistory, CancellationToken cancellationToken = default) =>
+        ForwardAsync(token => inner.StatusAsync(includeRunHistory, token), cancellationToken);
+
+    /// <inheritdoc />
     public WriteOutcome ObserveEstate(EstateObserveRequest request) => inner.ObserveEstateAsync(request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />
@@ -436,6 +444,14 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.GoalNextAsync(goal, cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) =>
+        inner.GoalNextAsync(goal, exposureStep, exposureOffset, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<NextResponse?> GoalNextAsync(string goal, string? exposureStep, int exposureOffset = 0, CancellationToken cancellationToken = default) =>
+        ForwardAsync(token => inner.GoalNextAsync(goal, exposureStep, exposureOffset, token), cancellationToken);
+
+    /// <inheritdoc />
     public OverlapResponse WorkOverlap(string? repository = null) => inner.WorkOverlapAsync(repository, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />
@@ -566,6 +582,13 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
 
     /// <inheritdoc />
     public Task<RunStopResponse> RunStopAsync(string run, RunStopRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.RunStopAsync(run, request, cancellationToken: token), cancellationToken);
+
+    /// <inheritdoc />
+    public RunReconcileResponse RunReconcile(RunReconcileRequest request) => inner.RunReconcileAsync(request, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<RunReconcileResponse> RunReconcileAsync(RunReconcileRequest request, CancellationToken cancellationToken = default) =>
+        ForwardAsync(token => inner.RunReconcileAsync(request, token), cancellationToken);
 
     /// <inheritdoc />
     public RunSettleResponse RunSettle(string run, RunSettleRequest request) => inner.RunSettleAsync(run, request, cancellationToken: cancellationToken).GetAwaiter().GetResult();

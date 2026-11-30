@@ -26,7 +26,7 @@ public static class TemplateRecords
         {
             if (context.Find(context.Record.Supersedes) is { } retained && TemplateCatalog.Pin(retained) is not null)
                 context.Error("template.retained", "An instance revision retains its template contract; removing it cannot bypass required sections or their reviews.");
-            if (upgrade is not null) context.Error("template.upgrade", "An upgrade belongs to a template instance.");
+            if (upgrade is not null) context.BodyError("template.upgrade", "An upgrade belongs to a template instance.");
             return;
         }
         ReadPin(template);
@@ -50,7 +50,7 @@ public static class TemplateRecords
         }
         template.NoOtherKeys();
         if (EstateModel.BodyString(context.Record, "kind") != "authored" || body.Has("pathPattern"))
-            context.Error("template.instance", "A template instance is one authored living document, possibly containing generated sections.");
+            context.BodyError("template.instance", "A template instance is one authored living document, possibly containing generated sections.");
         RecordEnvelope? previous = context.Find(context.Record.Supersedes);
         string? previousOwner = previous is null ? null : TJson.Text(TJson.Object(previous.Body, "template"), "owner");
         if (context.Record.By != (previousOwner ?? owner) && !context.HasRole(context.Record.By, Roles.Operator))
@@ -61,7 +61,7 @@ public static class TemplateRecords
         try
         {
             if (TemplateCatalog.Pin(context.Record) is not { } pin) return;
-            TemplateDefinition definition = TemplateCatalog.Resolve(context.Model, pin);
+            TemplateDefinition definition = TemplateCatalog.Resolve(context.Model, pin, context.Findings);
             resolved = true;
             if (definition.IsFlow)
             {
@@ -95,7 +95,7 @@ public static class TemplateRecords
             }
             TemplateInstances.Effective(definition, context.Record);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         {
             if (resolved) context.Error("template.override", "The instance overrides do not form a valid template contract.");
             else context.Warning("template.unavailable", "The pinned template or its declared primitives cannot be resolved; the instance cannot be cleared here.");
@@ -135,9 +135,9 @@ public static class TemplateRecords
         try
         {
             if (declaration is not null && TemplateCatalog.Pin(declaration) is { } pin)
-                definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, pin), declaration);
+                definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, pin, context.Findings), declaration);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         { context.Warning("template.unavailable", "The retained section contract is unavailable; no current clearance can be established here."); }
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader section in sections)
@@ -171,7 +171,7 @@ public static class TemplateRecords
                     string? recordHash = reference.Hash("hash", true);
                     if (recordHash is not null) sourceHashes.Add(recordHash);
                     RecordEnvelope? record = type is null ? null : context.RequireReference("sources.records", recordId, type);
-                    if (record is not null && record.ComputedHash != recordHash) reference.Error("template.reference", "hash", "The source record hash must match its exact retained revision.");
+                    if (record is not null && record.ComputedHash != recordHash) reference.RelationshipError("template.reference", "hash", "The source record hash must match its exact retained revision.");
                     reference.NoOtherKeys();
                 }
                 source.NoOtherKeys();
@@ -242,12 +242,12 @@ public static class TemplateRecords
         string? id = section.Text("id", true, 100, Patterns.Slug, "a section identifier");
         RecordEnvelope? declaration = ReadReference(context, section, "document", "living-document", true);
         section.NoOtherKeys();
-        if (declaration is null) return true;
+        if (declaration is null || context.CheckingBody) return true;
         if (location != EstateModel.BodyString(declaration, "path")) context.Error("template.output", "A section output's location is the declared document path.");
         try
         {
             TemplateDefinition definition = TemplateInstances.Effective(TemplateCatalog.Resolve(context.Model, TemplateCatalog.Pin(declaration)
-                ?? throw new InvalidOperationException("The document is not an instance.")), declaration);
+                ?? throw new InvalidOperationException("The document is not an instance."), context.Findings), declaration);
             JsonElement element = definition.Elements.FirstOrDefault(e => TJson.Text(e, "id") == id);
             if (element.ValueKind == JsonValueKind.Undefined) { context.Error("template.output", "The output names no section in the instance."); return true; }
             if (!TemplateInstances.HasRole(context.Model, context.Record.By, TJson.Text(TJson.Object(element, "role"), "write")!))
@@ -256,14 +256,15 @@ public static class TemplateRecords
             bool agent = context.Principal(context.Record.By) is { } principal && EstateModel.BodyString(principal, "kind") == "agent";
             if (agent && TJson.Text(synthesis, "mode") == "authored" && TJson.Flag(synthesis, "personOnly"))
                 context.Error("template.authored-only", "An agent result cannot write an authored-only section.");
-            if (EstateModel.BodyString(declaration, "repository") is null && TemplateEvidence.Document(context.Model, declaration, null) is { } document)
+            if (EstateModel.BodyString(declaration, "repository") is null
+                && TemplateEvidence.Document(context.Model, declaration, null, linkFindings: context.Findings) is { } document)
             {
                 TemplateSectionContent? actual = TemplateSections.Read(new UTF8Encoding(false, true).GetString(document), definition.Elements).GetValueOrDefault(id ?? "");
                 if (actual is null || actual.Hash != hash || bytes is not null && Encoding.UTF8.GetByteCount(actual.Content) != bytes)
                     context.Findings.Info("result.output-changed", output.Location, "The section bytes no longer match this result's exact output pin.");
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or DecoderFallbackException)
+        catch (Exception error) when (error is not EstatePathRefusedException && error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or DecoderFallbackException)
         { context.Warning("template.unavailable", "The result's retained template or section is unavailable here."); }
         return true;
     }

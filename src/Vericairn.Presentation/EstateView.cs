@@ -144,6 +144,10 @@ public sealed record AttentionItem(string Kind, string Subject, string Why, stri
     /// <summary>The acknowledgment's own timestamp, separate from source freshness.</summary>
     public string AttentionDescription => Notice?.AcknowledgedAt is string at ? "acknowledged at " + at : AttentionState;
 
+    /// <summary>The complete Remote card text in reading order.</summary>
+    public string AccessibleName => string.Join('\n', Subject, Why, KindLabel, "State: " + State,
+        AttentionDescription, "Next: " + NextAction, "As of " + AsOf);
+
     /// <summary>Maps a runtime notice without deriving acknowledgment from work state.</summary>
     public static AttentionItem From(AttentionNotice notice)
     {
@@ -217,6 +221,12 @@ public sealed class EstateView
 
     /// <summary>The runs of flows status shows, each with its stops.</summary>
     public IReadOnlyList<FlowRunRow> Runs { get; private set; } = [];
+
+    /// <summary>Outward effects stopped for exposure, from the same status observation.</summary>
+    public IReadOnlyList<ExposureStopView> ExposureStops { get; private set; } = [];
+
+    /// <summary>Open exposure intervals for reading runs, from the same status observation.</summary>
+    public IReadOnlyList<string> ReadingRuns { get; private set; } = [];
 
     /// <summary>From 0.9.4, the standing agents status shows, each as of the estate's newest record.</summary>
     public IReadOnlyList<StandingRow> Standing { get; private set; } = [];
@@ -301,6 +311,10 @@ public sealed class EstateView
                 Decisions = DecisionRow.From(e.TryGetProperty("decisions", out JsonElement decisions) ? decisions : default),
             };
         });
+        view.ExposureStops = ExposureStopView.From(document);
+        view.ReadingRuns = Rows(document, "readingRunsByMachine", row => new ReadingRunsRow(Str(row, "machine"),
+            ExposurePresentation.Items(row, "runs").Where(run => run.ValueKind == JsonValueKind.String).Select(run => run.GetString()!).ToArray()))
+            .Select(RunExposurePresentation.ReadingRuns).ToArray();
         view.Standing = StandingRow.From(document.TryGetProperty("standingAgents", out JsonElement standing) ? standing : default);
         view.PossibleTodos = document.TryGetProperty("operatorRequests", out JsonElement requests) && requests.ValueKind == JsonValueKind.Object
             ? Rows(requests, "optional", e =>

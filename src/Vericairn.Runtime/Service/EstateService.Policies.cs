@@ -22,7 +22,7 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = McpReadView(session.Load());
             if (model.Current("estate-policy").Count(r => EstateModel.BodyString(r, "key") == key) > 1)
             {
                 PolicyResponse conflict = PolicyRead(model, null, null) with { Complete = false,
@@ -44,13 +44,21 @@ public sealed partial class EstateService
     /// <inheritdoc />
     public PolicyResponse PolicyEvaluate(string? asOf = null, string? release = null)
     {
-        lock (gate) return PolicyRead(session.Load(), asOf, release);
+        lock (gate)
+        {
+            EstateModel model = McpReadView(session.Load());
+            return PolicyRead(model, asOf, release);
+        }
     }
 
     /// <inheritdoc />
     public WritingExceptionsResponse WritingExceptions()
     {
-        lock (gate) return WritingRead(session.Load());
+        lock (gate)
+        {
+            EstateModel model = McpReadView(session.Load());
+            return WritingRead(model);
+        }
     }
 
     /// <inheritdoc />
@@ -58,7 +66,7 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = McpReadView(session.Load());
             RecordEnvelope? entry = EstateServiceValues.Latest(model, id, "writing-exception");
             return entry is null ? null : WritingRead(model, entry);
         }
@@ -123,7 +131,9 @@ public sealed partial class EstateService
 
     private PolicyBasis PolicySnapshot(EstateModel model, PolicyKindRegistry registry, string? asOf = null, PolicySubmission? submission = null, bool preview = false, bool live = false)
     {
-        List<PolicyRepository> repositories = [PolicySources.Estate(model)];
+        IReadOnlySet<string>? withheld = mcpRequest.Value is { Closed: false } request && ReferenceEquals(request.ReadView, model)
+            ? request.WithheldPaths : null;
+        List<PolicyRepository> repositories = [PolicySources.Estate(model, withheld)];
         // Only explicit repository relations select another repository. No network or provider lookup is involved. A result's
         // duty scope is not such a relation: its exact commits are loaded below as evidence, never as current writing.
         HashSet<string> selected = [];

@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
@@ -58,10 +59,60 @@ internal sealed class WorkerOperations(CommandContext context)
     });
 
     /// <summary>Records a human's exact-version native harness qualification from local probes, without launching an agent.</summary>
-    public int WorkerQualify(string root, string launcher, string by, string[] options, bool json)
+    public int WorkerQualify(string root, string launcher, string by, string[] options, bool json, bool requireConfinement)
     {
         Dictionary<string, string>? settings = CommandSettings.Parse(options, out string? problem);
-        return settings is null ? context.Fail(problem!) : context.WithApi(root, api => context.ReportOutcome(api.QualifyHarness(new(launcher, by, settings)), json));
+        return settings is null ? context.Fail(problem!) : context.WithApi(root, api => context.ReportOutcome(api.QualifyHarness(new(launcher, by, settings) { RequireConfinement = requireConfinement }), json));
+    }
+
+    /// <summary>Reads the estate locally and runs the full native probes without touching its writable runtime.</summary>
+    public int WorkerQualifyCheck(string root, string launcher, string[] options, bool json)
+    {
+        Dictionary<string, string>? settings = CommandSettings.Parse(options, out string? problem);
+        if (settings is null) return context.Fail(problem!);
+        if (!IsEstate(root)) return context.Fail(NotAnEstate(root));
+        HarnessQualificationCheck check;
+        try
+        {
+            // A writable runtime can recover interrupted settlements as it opens. Open only canonical records and probe this
+            // machine even if the estate happens to have a daemon.
+            using var reader = EstateService.OpenReadOnly(root);
+            check = reader.CheckHarness(launcher, settings);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            return context.Fail("The local estate could not be read for the harness check.");
+        }
+
+        string? qualify = !check.RequiresFormatUpgrade && (check.InventoryEstablished && !check.Qualified || check.Version is { Matches: false })
+            ? WorkerQualifyCommand.RecordCommand(launcher) : null;
+        if (json)
+        {
+            context.Output.WriteLine(JsonSerializer.Serialize(new
+            {
+                check.Launcher, check.InventoryEstablished, check.SignIn, check.Version, check.Model, check.ModelStatus,
+                check.Qualified, check.Problem, qualification = qualify,
+            }, ProtocolJson.Options));
+        }
+        else
+        {
+            context.Output.WriteLine($"{launcher} inventory: {(check.InventoryEstablished ? "established" : "unavailable")}");
+            context.Output.WriteLine(check.SignIn is { } signIn
+                ? $"  sign-in: {signIn.Form}, {signIn.AccountType} ({signIn.AccountTypeSource})"
+                : "  sign-in: unavailable");
+            if (check.Version is { } version)
+                context.Output.WriteLine($"  installed version {version.Installed}, qualified version {version.Qualified}");
+            context.Output.WriteLine(check.Model is null ? "  model setting: unconfigured"
+                : $"  model setting: {check.Model} ({(check.ModelStatus == "blocked" ? "matches an estate blocked term" : "clear of estate blocked terms")})");
+            if (check.Problem is not null) context.Output.WriteLine("  " + check.Problem);
+            if (qualify is not null)
+            {
+                context.Output.WriteLine("  Run " + qualify);
+                if (settings.ContainsKey("command")) context.Output.WriteLine("  Reuse the same --setting command override.");
+            }
+        }
+
+        return check.Qualified && check.ModelStatus == "clear" ? Clean : HasErrors;
     }
 
     /// <summary>
@@ -182,7 +233,7 @@ internal sealed class WorkerOperations(CommandContext context)
         return response.Ok ? Clean : Failed;
     });
 
-    /// <summary>Lists the agent runs with their caps, usage, charges and stops, and the ledgers of their goals.</summary>
+    /// <summary>Lists agent runs with their exposure, usage and stops, and the ledgers of their goals.</summary>
     public int WorkerRuns(string root, bool json) => context.WithApi(root, api =>
     {
         RunsResponse response = api.Runs();
@@ -202,13 +253,35 @@ internal sealed class WorkerOperations(CommandContext context)
             RunConsole.PrintRun(context, row);
         }
 
+        if (response.ReadingRunsByMachine.Count > 0)
+        {
+            context.Output.WriteLine("Open reading runs by machine");
+            foreach (ReadingRunsRow machine in response.ReadingRunsByMachine) context.Output.WriteLine(RunExposurePresentation.ReadingRuns(machine));
+        }
+
+        if (response.ExposureStops.Count > 0)
+        {
+            context.Output.WriteLine("Exposure stops");
+            foreach (ExposureStopRow stop in response.ExposureStops)
+            {
+                context.Output.WriteLine(RunExposurePresentation.Stop(stop));
+                RunConsole.PrintExposure(context, stop.Exposure, "    ");
+            }
+        }
+
+        RunConsole.PrintRefusals(context, response.ExposureRefusals);
+
         foreach (LedgerRow ledger in response.Goals)
         {
             context.Output.WriteLine($"goal {ledger.Goal}  {ledger.Status}  {ledger.Title}");
             context.Output.WriteLine($"  budget {string.Join(", ", ledger.Units.Select(u => $"{u.Unit} {u.Spent} of {u.Budget}{(u.Currency is null ? string.Empty : " " + u.Currency)} charged, {u.Remaining} remain"))}; {ledger.InFlight} of {ledger.Concurrency} runs in flight; {ledger.AttemptsPerStep} attempts per step");
-            foreach (string fence in ledger.Fenced)
+            if (ledger.Refusals.Count > 0)
             {
-                context.Output.WriteLine($"  fenced: {fence}");
+                foreach (RunFence refusal in ledger.Refusals) context.Output.WriteLine($"  fenced: [{refusal.Code}] {refusal.Reason}");
+            }
+            else
+            {
+                foreach (string fence in ledger.Fenced) context.Output.WriteLine($"  fenced: {fence}");
             }
         }
 

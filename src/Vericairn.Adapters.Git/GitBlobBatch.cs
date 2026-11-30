@@ -22,17 +22,17 @@ internal sealed class GitBlobBatch : IDisposable
     // A single read was stopped after this long; each object now has the same allowance.
     private static readonly TimeSpan Allowance = TimeSpan.FromSeconds(30);
     private readonly Process process;
-    private readonly GitHardening hardening;
+    private readonly GitHardening? ownedView;
     private readonly StreamWriter input;
     private readonly Stream requests;
     private readonly BufferedStream responses;
     private readonly Task errors;
     private bool ended;
 
-    private GitBlobBatch(Process process, GitHardening hardening)
+    private GitBlobBatch(Process process, GitHardening? ownedView)
     {
         this.process = process;
-        this.hardening = hardening;
+        this.ownedView = ownedView;
         input = process.StandardInput;
         requests = input.BaseStream;
         responses = new BufferedStream(process.StandardOutput.BaseStream, 1 << 16);
@@ -41,29 +41,33 @@ internal sealed class GitBlobBatch : IDisposable
     }
 
     /// <summary>Starts the reader in the clone, or returns null when git cannot start there.</summary>
-    internal static GitBlobBatch? Start(string clone)
+    internal static GitBlobBatch? Start(string clone, GitHardening? view = null)
     {
-        GitHardening hardening;
-        try { hardening = GitHardening.Create(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
-        ProcessStartInfo info = GitFileSource.StartInfo(clone, hardening, ["cat-file", "--batch"]);
-        info.RedirectStandardInput = true;
+        GitHardening? owned = null;
         try
         {
-            return new(GitFileSource.Start(info), hardening);
+            view ??= owned = GitHardening.Create();
+            ProcessStartInfo info = GitFileSource.StartInfo(clone, view, ["cat-file", "--batch"]);
+            info.RedirectStandardInput = true;
+            return new(GitFileSource.Start(info), owned);
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or Vericairn.Runtime.Providers.ProviderRefusedException)
         {
-            hardening.Dispose();
+            owned?.Dispose();
             return null;
         }
     }
 
     /// <summary>The exact bytes of one blob, or null when it cannot be read as a bounded blob; after null the reader is ended.</summary>
-    internal byte[]? Read(string id)
+    internal byte[]? Read(string id, long maximumBytes = MaximumBlobBytes, TimeSpan? allowance = null)
+        => Read(id, maximumBytes, allowance, out _);
+
+    /// <summary>Distinguishes an oversized blob from an unreadable response.</summary>
+    internal byte[]? Read(string id, long maximumBytes, TimeSpan? allowance, out bool oversized)
     {
+        oversized = false;
         if (ended || !IsObjectId(id)) return End();
-        using var deadline = new CancellationTokenSource(Allowance);
+        using var deadline = new CancellationTokenSource(allowance ?? Allowance);
         using CancellationTokenRegistration stop = deadline.Token.Register(Kill);
         try
         {
@@ -71,7 +75,12 @@ internal sealed class GitBlobBatch : IDisposable
             requests.Flush();
             string[] header = (Header() ?? "").Split(' ');
             if (header.Length != 3 || header[0] != id || header[1] != "blob" ||
-                !long.TryParse(header[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size) || size > MaximumBlobBytes) return End();
+                !long.TryParse(header[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size)) return End();
+            if (size > Math.Min(maximumBytes, MaximumBlobBytes))
+            {
+                oversized = true;
+                return End();
+            }
             byte[] bytes = new byte[size];
             responses.ReadExactly(bytes);
             return responses.ReadByte() == '\n' && !deadline.IsCancellationRequested ? bytes : End();
@@ -100,7 +109,7 @@ internal sealed class GitBlobBatch : IDisposable
         {
             responses.Dispose();
             process.Dispose();
-            hardening.Dispose();
+            ownedView?.Dispose();
         }
     }
 

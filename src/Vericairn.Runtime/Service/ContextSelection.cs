@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
 /// <summary>The working instructions and effects of one step, their pinned inputs, and only the optional documents they name.</summary>
 internal static partial class ContextSelection
 {
-    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null)
+    internal static List<ContextAssembly.Source> Work(EstateModel model, IReadOnlyList<RecordFile> files, RecordEnvelope order, ISourceAdapter? history = null, Func<RecordEnvelope, bool>? canServe = null)
     {
         var working = new HashSet<string>(model.Chain(order), StringComparer.Ordinal);
         var required = new HashSet<string>(StringComparer.Ordinal);
@@ -36,7 +39,10 @@ internal static partial class ContextSelection
             {
                 if (working.Contains(record.Id))
                 {
-                    foreach (string id in References(record).Where(model.ById.ContainsKey))
+                    bool includeBody = canServe?.Invoke(record) != false;
+                    if (!includeBody && canServe is not null)
+                        required.UnionWith(WithheldRunDevices(model, record, canServe));
+                    foreach (string id in References(record, includeBody).Where(model.ById.ContainsKey))
                     {
                         RecordEnvelope input = model.ById[id];
                         AddChain(model, required, input);
@@ -51,10 +57,10 @@ internal static partial class ContextSelection
                         }
                     }
                 }
-                else if ((record.Subject is { } subject && working.Contains(subject.Id)) ||
+                else if (((record.Subject is { } subject && working.Contains(subject.Id)) ||
                     (record.Type == "decision" && record.Body.TryGetProperty("affects", out JsonElement affects) && Strings(affects).Any(working.Contains)) ||
                     (record.Type is "operation" or "goal" or "ask" && References(record).Any(id => working.Contains(id) &&
-                        model.ById[id].Type is "work-order" or "assignment" or "attempt" or "result" or "operation" or "goal")))
+                        model.ById[id].Type is "work-order" or "assignment" or "attempt" or "result" or "operation" or "goal"))))
                 {
                     changed |= AddChain(model, working, record);
                 }
@@ -86,9 +92,10 @@ internal static partial class ContextSelection
         // Optional material is named by the work, its inputs or governing decisions, never
         // inferred merely from catalogue membership. An exact revision reference stays exact.
         List<RecordEnvelope> naming = model.Records.Where(r => required.Contains(r.Id) &&
-            r.Type is not ("estate" or "principal" or "device" or "admission" or "authority" or "roster" or "document-revision")).ToList();
+            r.Type is not ("estate" or "principal" or "device" or "admission" or "authority" or "roster" or "document-revision") &&
+            canServe?.Invoke(r) != false).ToList();
         var documents = new HashSet<string>(requiredDocuments, StringComparer.Ordinal);
-        documents.UnionWith(naming.SelectMany(References).Where(id => model.ById.TryGetValue(id, out RecordEnvelope? r) && r.Type == "document-revision"));
+        documents.UnionWith(naming.SelectMany(record => References(record)).Where(id => model.ById.TryGetValue(id, out RecordEnvelope? r) && r.Type == "document-revision"));
         // Prompt comments cannot select additional documents, records or disclosure scope.
         List<string> names = naming.SelectMany(r => ContextFields(r).SelectMany(p => Strings(p.Value))).ToList();
         foreach (RecordEnvelope revision in model.Current("document-revision"))
@@ -100,11 +107,27 @@ internal static partial class ContextSelection
         }
 
         Dictionary<string, RecordFile> byPath = files.ToDictionary(f => f.Path, StringComparer.Ordinal);
-        var sources = model.Records.Where(r => required.Contains(r.Id) || documents.Contains(r.Id))
-            .Select(r => ContextAssembly.Record(r, byPath[r.ExpectedPath], required.Contains(r.Id),
-                required.Contains(r.Id) ? "Read before continuing " + EstateModel.BodyString(order, "key") : "optional for this step; named by the work, its inputs or governing decisions")).ToList();
+        var sources = new List<ContextAssembly.Source>();
+        var withheld = new HashSet<string>(StringComparer.Ordinal);
+        foreach (RecordEnvelope record in model.Records.Where(r => required.Contains(r.Id) || documents.Contains(r.Id)))
+        {
+            bool mandatory = required.Contains(record.Id);
+            ContextAssembly.Source source = ContextAssembly.Record(record, byPath[record.ExpectedPath], mandatory,
+                mandatory ? "Read before continuing " + EstateModel.BodyString(order, "key") : "optional for this step; named by the work, its inputs or governing decisions");
+            if (canServe?.Invoke(record) == false)
+            {
+                withheld.Add(record.Id);
+                source = source with { Original = null, Inline = false, AccessWithheld = true };
+            }
+            sources.Add(source);
+        }
+
         foreach (RecordEnvelope revision in model.OfType("document-revision").Where(r => documents.Contains(r.Id)))
         {
+            // The withheld revision's record pin already names this source. The document's own
+            // path and pin would disclose author-chosen text, so skip materializing them.
+            if (withheld.Contains(revision.Id)) continue;
+
             string path = EstateModel.BodyString(revision, "path")!;
             string hash = EstateModel.BodyString(revision, "hash")!;
             bool mandatory = requiredDocuments.Contains(revision.Id);
@@ -180,7 +203,24 @@ internal static partial class ContextSelection
         return selected.Count != before;
     }
 
-    private static IEnumerable<string> References(RecordEnvelope record)
+    private static IEnumerable<string> WithheldRunDevices(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, bool> canExpand)
+    {
+        if (record.Type != "operation" || EstateModel.BodyString(record, "action") != OperationType.AgentRun)
+            yield break;
+
+        // Run device and custody evidence are structured device links. An inaccessible
+        // intent may report its withheld devices without selecting other originals.
+        JsonElement exposure = RunExposure.Child(RunExposure.Child(record.Body, "execution"), "exposure");
+        foreach (string id in Strings(RunExposure.Child(exposure, "runDevice"))
+            .Concat(Strings(RunExposure.Child(exposure, "machineDevices")))
+            .Concat(Strings(RunExposure.Child(exposure, "listedDevices"))))
+        {
+            if (model.ById.TryGetValue(id, out RecordEnvelope? device) && device.Type == "device" && !canExpand(device))
+                yield return id;
+        }
+    }
+
+    private static IEnumerable<string> References(RecordEnvelope record, bool includeBody = true)
     {
         if (record.Subject is { } subject)
         {
@@ -196,6 +236,8 @@ internal static partial class ContextSelection
         {
             yield return signature.Device;
         }
+
+        if (!includeBody) yield break;
 
         // A decision's affected peers are targets of that decision, not extra inputs to this step.
         foreach (string value in ContextFields(record).Where(p => record.Type != "decision" || p.Name != "affects").SelectMany(p => Strings(p.Value)))
@@ -233,34 +275,29 @@ internal static partial class ContextSelection
     internal static byte[]? LocalOriginal(string root, string relative, string hash, ISourceAdapter? history = null, string? hashMode = null)
     {
         // Only normalized repository files are eligible; never follow a link into machine-local custody.
-        string[] parts = relative.Split('/');
-        if (hashMode is not (null or RevisionLines.HashMode) || parts.Length < 2 || parts[0] is not ("design" or "docs") || parts.Any(p => p is "" or "." or ".." || p.Contains('\\', StringComparison.Ordinal)))
+        if (hashMode is not (null or RevisionLines.HashMode)
+            || !(relative.StartsWith("design/", StringComparison.Ordinal) || relative.StartsWith("docs/", StringComparison.Ordinal))
+            || relative.Contains('\\', StringComparison.Ordinal) || !EstateFiles.IsSafeRelativePath(relative))
         {
             return null;
-        }
-
-        string path = root;
-        foreach (string part in parts)
-        {
-            path = Path.Combine(path, part);
-            if (new FileInfo(path).LinkTarget is not null)
-            {
-                return null;
-            }
         }
 
         byte[]? bytes;
         try
         {
-            bytes = File.ReadAllBytes(path);
+            bytes = EstateFiles.TryReadAllBytes(root, relative);
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        catch (EstatePathRefusedException)
         {
-            bytes = null;
+            return null;
+        }
+        catch (IOException error) when (error.InnerException is Win32Exception native &&
+            (OperatingSystem.IsWindows() ? native.NativeErrorCode == 5 : native.NativeErrorCode is 1 or 13))
+        {
+            // Keep the context's metadata-free denial when the native reader reports access failure.
+            throw new UnauthorizedAccessException("The selected original could not be accessed.", error);
         }
 
-        // File.Exists also returns false on denied directory traversal. Only genuine absence is
-        // missing; access failures propagate to the context's generic, metadata-free refusal.
         if (bytes is not null && hashMode == RevisionLines.HashMode)
         {
             try { bytes = RevisionLines.AuthoredContent(bytes); }

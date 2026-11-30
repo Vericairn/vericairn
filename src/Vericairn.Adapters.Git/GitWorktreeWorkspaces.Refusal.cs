@@ -31,9 +31,9 @@ public sealed partial class GitWorktreeWorkspaces
                 return "Its files or Git state changed after preparation.";
 
             // The catalogue is worker-owned, outside the workspace. Do not erase a later preparation's registration.
-            if (File.Exists(review.Registration))
+            if (ReadRegistration(review.Registration) is string registrationJson)
             {
-                Location? registered = JsonSerializer.Deserialize<Location>(WorkspaceGitScope.Read(review.Registration, 65536));
+                Location? registered = JsonSerializer.Deserialize<Location>(registrationJson);
                 if (registered is null || string.IsNullOrWhiteSpace(registered.Path)
                     || !Same(registered.Path, workspace.Path) || registered.CloneHead != review.Expected || registered.Preparation != review.Preparation)
                     return "Its local workspace registration changed after preparation.";

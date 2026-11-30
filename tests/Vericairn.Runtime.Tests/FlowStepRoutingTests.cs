@@ -5,9 +5,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -21,6 +23,81 @@ namespace Vericairn.Runtime.Tests;
 public class FlowStepRoutingTests
 {
     [Fact]
+    public void APersonsFirstStepCanShareTheProposalAndActivationSecond() => CheckFirstStepInActivationSecond();
+
+    [Theory]
+    [InlineData(0xfd, true, true)]
+    [InlineData(0xfe, true, false)]
+    [InlineData(0xfd, false, false)]
+    public void ASameSecondStepHandlesAnActivationIdPastYear9999(byte lastByte, bool person, bool recorded) =>
+        CheckFirstStepInActivationSecond(lastByte, person, recorded);
+
+    private static void CheckFirstStepInActivationSecond(byte? lastByte = null, bool person = true, bool recorded = true)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        JsonObject body = Body(run, Setup(run, null), op);
+        if (person)
+        {
+            body["roles"]!.AsArray()[0] = FlowFixture.Role("writer", op);
+        }
+
+        // The proposal and activation arrive from another process, as they do in consecutive CLI calls.
+        // Start beyond this process's last ULID, which earlier tests can move ahead of the wall clock.
+        DateTimeOffset second = DateTimeOffset.FromUnixTimeSeconds(Ulid.NewUlid().Timestamp.ToUnixTimeSeconds()).AddSeconds(10);
+        var clock = new SteppedClock(second.AddMilliseconds(200));
+        run.Service.AuthoringClock = clock;
+        run.Service.FlowClock = clock;
+        run.Service.PresenceHost = new PresenceSessionHost { Clock = clock };
+        run.Service.WorkerOptions = run.Service.WorkerOptions with { Clock = clock };
+        var writer = new MonotonicUlidGenerator();
+        string at = RecordParser.FormatTimestamp(second);
+        RecordWritten proposal = RunEstate.Ok(run.Service.NewRecord(new("goal", op, JsonSerializer.SerializeToElement(body),
+            At: at, Id: writer.Next(second.AddMilliseconds(100)).Value)));
+        byte[] activationId = writer.Next(clock.GetUtcNow()).ToBytes();
+        // The activation and step share a millisecond. Make the activation sort last in that millisecond.
+        activationId.AsSpan(6).Fill(byte.MaxValue);
+        if (lastByte is byte suffix)
+        {
+            // Use the maximum 48-bit timestamp, beyond year 9999, with one or two IDs left for the step.
+            activationId.AsSpan().Fill(byte.MaxValue);
+            activationId[^1] = suffix;
+        }
+
+        RecordWritten activation = RunEstate.Ok(run.Service.NewRecord(new("goal-status", op,
+            RunEstate.Json("""{"status":"active","note":"Activated by its sponsor."}"""), $"goal:{proposal.Id}:{proposal.Hash}",
+            At: at, Id: Ulid.FromBytes(activationId).Value)));
+        int before = run.Estate.Load().ById.Count;
+
+        GoalStepResponse step = run.Service.GoalStep(proposal.Id, new GoalStepRequest(op, run.Resource));
+
+        if (!recorded)
+        {
+            Assert.False(step.Ok);
+            Assert.Equal(person ? "person" : "agent", step.Route);
+            Assert.Equal("record.id-order", Assert.Single(step.Problem!.Findings).Code);
+            Assert.Null(step.Assignment);
+            Assert.Null(step.Ask);
+            Assert.Equal(before, run.Estate.Load().ById.Count);
+            return;
+        }
+
+        Assert.True(step.Ok, $"{step.Message} {string.Join(" ", step.Problem?.Findings.Select(f => f.Code) ?? [])}");
+        Assert.Equal(("ask", "draft", "person"), (step.Outcome, step.Step, step.Route));
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope proposed = model.ById[proposal.Id];
+        RecordEnvelope activated = model.ById[activation.Id];
+        RecordEnvelope assigned = model.ById[step.Assignment!.Id];
+        RecordEnvelope asked = model.ById[step.Ask!.Id];
+        Assert.All(new[] { proposed, activated, assigned, asked }, record => Assert.Equal(at, record.At));
+        Assert.True(GoalRules.Before(proposed, activated));
+        Assert.True(GoalRules.Before(activated, assigned));
+        Assert.True(GoalRules.Before(assigned, asked));
+        Assert.Equal(assigned.Id, EstateModel.BodyString(asked, "assignment"));
+        Assert.Equal(0, run.Service.Check().Errors);
+    }
+
+    [Fact]
     public void ARunMovesOneStepPerCommandRoutedByEachStepsRole()
     {
         using var run = new RunEstate(recordFormat: 3);
@@ -33,6 +110,10 @@ public class FlowStepRoutingTests
         Assert.Equal("draft", next.Json.GetProperty("next").GetString());
         Assert.Equal("example/song", next.Json.GetProperty("flow").GetProperty("pin").GetProperty("id").GetString());
         Assert.Equal("agent", Route(next, "draft").GetProperty("state").GetString());
+        JsonElement launchedCard = Assert.Single(next.Json.GetProperty("runCards").EnumerateArray());
+        Assert.Equal("unprobed", launchedCard.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Contains(launchedCard.GetProperty("exposure").GetProperty("labels").EnumerateArray(),
+            label => label.GetString()!.Contains("goal step --check", StringComparison.Ordinal));
         Assert.Contains("Next steps of goal Release the song", next.Text, StringComparison.Ordinal);
 
         // goal step: draft's assignment names its step, carries the flow's never lines, and its run starts.
@@ -291,6 +372,49 @@ public class FlowStepRoutingTests
         RunResponse direct = run.Service.RunStart(new RunStartRequest(held, "claude-code", run.Estate.BuilderId, op, run.Resource, goal, WallMinutes: 30, Settings: Command(run, "held-direct")));
         Assert.False(direct.Ok);
         Assert.Contains("flow.permitted-paths", direct.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APathRefusalForADirectRunNamesTheReviewInstanceAndRemedy()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string op = run.Estate.OperatorId;
+        string builder = run.Estate.BuilderId;
+        JsonObject flow = FlowFixture.Song();
+        JsonObject shorts = flow["steps"]!.AsArray().Single(step => step!["key"]!.GetValue<string>() == "shorts")!.DeepClone().AsObject();
+        shorts.Remove("inputs");
+        flow["steps"] = new JsonArray(shorts);
+        string goal = Run(run, flow, change: body =>
+        {
+            body["plan"]!["flow"]!["options"] = new JsonObject { ["review"] = "independent" };
+            body["roles"]![0] = FlowFixture.Role("writer", op);
+            body["roles"]![1] = FlowFixture.Role("reviewer", builder);
+        });
+        string named = run.Estate.Load().ById[goal].Body.GetProperty("plan").GetProperty("workOrders")[0].GetString()!;
+
+        GoalStepResponse writing = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
+        Assert.True(writing.Ok, writing.Message);
+        Assert.Equal(("ask", "shorts[intro]"), (writing.Outcome, writing.Step));
+        Done(run, writing.Assignment!.Id, ("clip", FlowFixture.Hash('a'), null), by: op);
+
+        GoalStepResponse reviewing = Step(run, goal, "review-before-narrowing");
+        Assert.True(reviewing.Ok, reviewing.Message);
+        Assert.Equal(("run", "shorts[intro] review"), (reviewing.Outcome, reviewing.Step));
+        run.Settled(reviewing.Run!.Run);
+        string held = reviewing.Assignment!.Id;
+
+        Revise(run, """["path:song/clips/**"]""", named);
+        RunResponse refused = run.Service.RunStart(new RunStartRequest(held, "claude-code", builder, op, run.Resource, goal, WallMinutes: 30, Settings: Command(run, "review-after-narrowing")));
+        Assert.False(refused.Ok);
+        Assert.Contains("flow.permitted-paths", refused.Message, StringComparison.Ordinal);
+        Assert.Contains($"{held} of flow step shorts[intro] review", refused.Message, StringComparison.Ordinal);
+        Assert.Contains($"vericairn work takeover {held} --by <person>", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("take the step again with 'vericairn goal step'", refused.Message, StringComparison.Ordinal);
+
+        GoalStepResponse retry = Step(run, goal, "review-retry-after-narrowing");
+        Assert.False(retry.Ok);
+        Assert.Equal("flow.permitted-paths", retry.Problem!.Code);
+        Assert.StartsWith("flow.permitted-paths: " + retry.Message, refused.Message, StringComparison.Ordinal);
     }
 
     private static string Revise(RunEstate run, string scope, string supersedes) =>

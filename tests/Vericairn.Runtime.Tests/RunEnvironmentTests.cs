@@ -132,7 +132,7 @@ public class RunEnvironmentTests
         using var run = new RunEstate();
         IAgentLauncher native = launcher == "codex" ? new CodexLauncher() : new ClaudeCodeLauncher();
         RunConfiguration configuration = new ReportedLauncher(native).Configuration;
-        run.Service.Providers.Register(native);
+        run.Service.Providers.Register(new HookedLauncher(native, standInCannotSend: true));
         run.Service.WorkerOptions = run.Service.WorkerOptions with
         {
             Configurations = new Dictionary<string, RunConfiguration>(StringComparer.Ordinal) { [launcher] = configuration },

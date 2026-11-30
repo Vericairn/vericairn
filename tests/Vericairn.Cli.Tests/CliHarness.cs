@@ -20,7 +20,9 @@ internal static class CliHarness
     {
         // Live stores and keys of test estates never touch the developer's real per-user state.
         Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, TempDirectory("cli-tests-home"));
+        VericairnHome.Scope = () => Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
         new ReleaseUpdateStore().Configure(false);
+        NativeConfinementCanary.RequireStandIns = true;
         TestPrerequisites.RequireGit();
     }
 
@@ -148,6 +150,21 @@ internal static class CliHarness
         string path = Path.Combine(Path.GetTempPath(), $"vericairn-{purpose}-{Ulid.NewUlid().Value}");
         Directory.CreateDirectory(path);
         return path;
+    }
+
+    /// <summary>Uses a journey's own scratch home when admitting a worker or inspecting its machine custody.</summary>
+    internal sealed class IsolatedHome : IDisposable
+    {
+        private readonly string? previous = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
+
+        internal IsolatedHome(string scratch)
+        {
+            string home = Path.Combine(scratch, "fixture-home");
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, home);
+            new ReleaseUpdateStore(home).Configure(false);
+        }
+
+        public void Dispose() => Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previous);
     }
 
     public static string WriteJson(string directory, string name, string json)
