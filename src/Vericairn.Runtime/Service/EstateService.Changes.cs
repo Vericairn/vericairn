@@ -37,6 +37,7 @@ public sealed partial class EstateService
         internal string Status => Body["status"]!.GetValue<string>();
         internal bool EffectMayHaveStarted { get; set; }
         internal OutwardEffectInputs? ExposureInputs { get; set; }
+        internal string? MergeTargetHead { get; set; }
     }
 
     private sealed class ChangeWriteException(Problem problem) : Exception("The operation record could not be stored.")
@@ -360,7 +361,11 @@ public sealed partial class EstateService
                 RecordEnvelope? push = ScannedPush(claim, pull.Branch, request.Head, complete: true);
                 if (push is null)
                     throw new ProviderRefusedException("No complete checked push of this exact head to the pull request's branch is recorded, one whose scan covered every commit it carries that the target does not hold; push it with vericairn changes push, which scans from the merge base or from the branch's last complete push, before merging.");
-                claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"));
+                claim.MergeTargetHead = pull.TargetHead is { } observedHead && Patterns.Commit.IsMatch(observedHead) ? observedHead : null;
+                string? targetHead = claim.MergeTargetHead ?? ChangeText(push.Body.GetProperty("target"), "targetHead");
+                claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, targetHead);
+                if (claim.MergeTargetHead is not null)
+                    claim.ExposureInputs ??= new OutwardEffectInputs { Repository = claim.Configuration.Repository, Commits = [claim.Head] };
             }
             (string? message, string? warned) = CheckMergeMessage(claim, pull, queue.Required || pinnedToQueue);
             claim.Body["target"]!["pullRequest"] = pull.Number;
@@ -820,11 +825,15 @@ public sealed partial class EstateService
                     return ChangeExposureStop(held);
                 if (changeEffects.Contains(identity) && prior is not null)
                     return ChangePriorRefusal(prior, "This effect is already in progress; observe it after it returns.");
+                if (prior is not null && EstateModel.BodyString(prior, "status") == "known-failure" && string.IsNullOrWhiteSpace(reconciliation)
+                    && model.OfType("operation").LastOrDefault(operation =>
+                        MergeRangeStop(operation) && EstateModel.BodyString(operation, "identity")?.StartsWith(identity + ":range:", StringComparison.Ordinal) == true) is { } waiting)
+                    return ChangeExposureStop(waiting);
                 if (prior is not null && (EstateModel.BodyString(prior, "status") is not ("known-failure" or "canceled") || string.IsNullOrWhiteSpace(reconciliation)))
                     return ChangePriorRefusal(prior, "This identity has an earlier intent; observe any unresolved effect, and supply reconciliation before retrying a known failure.");
                 // A changed head must not bypass an unresolved request for the same branch or pull request.
                 RecordEnvelope? unresolved = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "action") == action
-                    && EstateModel.BodyString(o, "identity") != identity && EstateModel.BodyString(o, "status") is "not-started" or "dispatched" or "uncertain"
+                    && !MergeRangeStop(o) && EstateModel.BodyString(o, "identity") != identity && EstateModel.BodyString(o, "status") is "not-started" or "dispatched" or "uncertain"
                     && o.Body.TryGetProperty("target", out JsonElement t)
                     && (ChangeText(t, "repository") == configuration.Repository.Id
                         || EstateModel.BodyString(o, "provider") == configuration.Provider.Provider
@@ -960,12 +969,23 @@ public sealed partial class EstateService
         EstateModel model = session.Load();
         JsonObject intent = ChangeIntent(claim.Configuration, claim.Action,
             claim.Identity + ":exposure:" + model.Chain(model.ById[claim.Written.Id])[0], claim.Head);
-        foreach (string field in new[] { "branch", "pullRequest", "contentHash" })
+        foreach (string field in new[] { "branch", "pullRequest", "contentHash", "mergeQueue" })
             if (claim.Body["target"]![field] is JsonNode value) intent["target"]![field] = value.DeepClone();
 
-        Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: claim.ExposureInputs);
+        OutwardEffectInputs? inputs = claim.ExposureInputs;
+        if (claim.Action == "change-merge" && inputs is not null && MergeRangeReview(model, claim, inputs) is { } range)
+        {
+            string rangeIdentity = claim.Identity + ":range:" + (claim.MergeTargetHead ?? "unknown");
+            if (claim.MergeTargetHead is { } targetHead) intent["target"]!["targetHead"] = targetHead;
+            if (range.Base is { } mergeBase) intent["target"]!["base"] = mergeBase;
+            intent["identity"] = rangeIdentity;
+            inputs = inputs with { RangeReviewSource = range.Source };
+        }
+        Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
         if (problem is null)
         {
+            if (claim.MergeTargetHead is { } targetHead)
+                claim.Body["target"]!["targetHead"] = targetHead;
             // The preparation can first resolve the checked target and the commits the effect actually carries.
             // Keep the signed initial verdict and retain any newly resolved facts before dispatch.
             if (claim.ExposureInputs is not null && intent["exposure"]?["facts"] is JsonArray facts)
@@ -980,13 +1000,51 @@ public sealed partial class EstateService
             }
             return;
         }
-        if (problem.Code is not ("operation.exposure" or "operation.exposure-unknown"))
+        if (problem.Code is not ("operation.exposure" or "operation.exposure-unknown" or "operation.range-review"))
             throw new ProviderRefusedException(problem.Message);
 
         // The earlier intent fixes its original passing exposure. Settle it without an effect and record the new stop separately.
         FinishChange(claim, "known-failure", problem.Message);
-        throw new ChangeExposureStopException(RecordChangeExposureStop(claim.Configuration, claim.By, intent));
+        RecordEnvelope? existing = problem.Code == "operation.range-review"
+            ? model.OfType("operation").FirstOrDefault(operation => MergeRangeStop(operation)
+                && EstateModel.BodyString(operation, "identity") == intent["identity"]!.GetValue<string>()) : null;
+        throw new ChangeExposureStopException(existing is null
+            ? RecordChangeExposureStop(claim.Configuration, claim.By, intent) : ChangeExposureStop(existing));
     }
+
+    private sealed record MergeRangeHold(string Source, string? Base = null);
+
+    private MergeRangeHold? MergeRangeReview(EstateModel model, ChangeClaim claim, OutwardEffectInputs inputs)
+    {
+        string repository = claim.Configuration.Repository.Reference.ToString();
+        if (claim.MergeTargetHead is not { } targetHead)
+            return new(repository + " has no observed target head for " + claim.Head);
+        string range = repository + " at " + targetHead + ".." + claim.Head;
+        if (inputs.History is not { Problem: null } history || history.Head != claim.Head
+            || !RepositoryCommitCoverage.MatchesRepository(claim.Configuration.Repository, history))
+            return new(range);
+        WorkspaceHistory? target = history.Parents.ContainsKey(targetHead) ? history : inputs.HistoryOf?.Invoke(targetHead);
+        if (target is not { Problem: null } || !target.Parents.ContainsKey(targetHead)
+            || !RepositoryCommitCoverage.MatchesRepository(claim.Configuration.Repository, target))
+            return new(range);
+
+        HashSet<string> targetCommits = RepositoryCommitCoverage.Ancestry(targetHead, target);
+        var introduced = history.Commits.ToHashSet(StringComparer.Ordinal);
+        introduced.ExceptWith(targetCommits);
+        if (introduced.Count == 0) return null;
+        RepositoryCommitCoverage.Coverage coverage = RepositoryCommitCoverage.Check(model, claim.Configuration.Repository,
+            history, runAdmission.Origins(model).CanCut);
+        if (coverage.Problem is null && !coverage.Uncovered.Any(introduced.Contains)) return null;
+
+        // The target may have advanced on a different line. Views that render a review need an ancestor of
+        // the pull request head, while the operation keeps the exact observed target tip as a separate fact.
+        var common = history.Commits.Where(targetCommits.Contains).ToHashSet(StringComparer.Ordinal);
+        string[] bases = common.Except(common.SelectMany(commit => history.Parents[commit]), StringComparer.Ordinal).Take(2).ToArray();
+        return new(range, bases.Length == 1 ? bases[0] : null);
+    }
+
+    private static bool MergeRangeStop(RecordEnvelope operation) => OutwardExposure.IsStop(operation)
+        && operation.Body.TryGetProperty("exposure", out JsonElement exposure) && StopCode(exposure) == "operation.range-review";
 
     private ChangeResponse RecordChangeExposureStop(ChangeConfiguration configuration, string by, JsonObject body)
     {
@@ -1081,6 +1139,7 @@ public sealed partial class EstateService
         JsonObject target = claim.Body["target"]!.AsObject();
         target["observedHead"] = pull.Head; target["pullRequest"] = pull.Number; target["state"] = pull.State;
         target["branch"] = pull.Branch; target["observedTarget"] = pull.Target; target["complete"] = pull.Complete ? "true" : "false";
+        if (pull.TargetHead is { } basis && Patterns.Commit.IsMatch(basis)) target["targetHead"] = basis;
         if (pull.MergeCommit is not null) target["mergeCommit"] = pull.MergeCommit;
         claim.Body["checks"] = JsonSerializer.SerializeToNode(pull.Checks, ChangeJson);
     }

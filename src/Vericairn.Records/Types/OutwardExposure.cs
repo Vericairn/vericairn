@@ -25,7 +25,9 @@ internal static class OutwardExposure
             context.BodyError("operation.exposure", "An outward effect fixes its exposure at intent.");
         if (exposure is null) return;
         string? verdict = exposure.Enum("verdict", true, "pass", "stop");
-        exposure.Enum("code", verdict == "stop", "operation.exposure", "operation.exposure-unknown");
+        string? code = exposure.Enum("code", verdict == "stop", "operation.exposure", "operation.exposure-unknown", "operation.range-review");
+        if (code == "operation.range-review" && EstateModel.BodyString(context.Record, "action") != "change-merge")
+            context.BodyError("operation.range-review", "A repository range review holds a checked merge.");
         foreach (BodyReader fact in exposure.NestedArray("facts", true, allowEmpty: verdict == "pass") ?? [])
         {
             fact.Enum("kind", true, "holds", "reads", "sends");

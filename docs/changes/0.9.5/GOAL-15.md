@@ -15,6 +15,11 @@
 > pinned repository commit on which the workflow runs. Generated release notes use a local receipt
 > that identifies their exact bytes and the records quoted in them. Changed note bytes need a new
 > receipt from the renderer.
+>
+> A checked merge reads the exact target head and the pull request head before merging or enqueuing.
+> If it would introduce uncovered commits to the target or cannot verify the range, the merge stops
+> with `operation.range-review`. Inspect the recorded heads, render and review the incoming commits
+> on the runtime that will dispatch the merge, then retry with the reconciliation for the held attempt.
 
 ### In "8. Releases", after the paragraph beginning "`release submit` resolves the provider and settings"
 

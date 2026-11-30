@@ -80,19 +80,21 @@ internal sealed class RunExposure
 
     private string DescribeFacts() => string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}."));
 
-    internal (JsonObject Document, Problem? Stop) OutwardEffect()
+    internal (JsonObject Document, Problem? Stop) OutwardEffect(bool rangeReview = false)
     {
-        bool stop = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+        bool stop = rangeReview || Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
         var document = new JsonObject
         {
             ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
             ["verdict"] = stop ? "stop" : "pass",
         };
         if (!stop) return (document, null);
-        string code = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State == "present"))
+        string code = rangeReview ? "operation.range-review" : Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State == "present"))
             ? "operation.exposure" : "operation.exposure-unknown";
         document["code"] = code;
-        return (document, new Problem(code, "The outward effect holds private material and reads outside text. "
+        string message = rangeReview ? "The incoming commits need a range review before merging. "
+            : "The outward effect holds private material and reads outside text. ";
+        return (document, new Problem(code, message
             + "It waits for a person to review the exact operation. " + DescribeFacts(), Findings(code)));
     }
 

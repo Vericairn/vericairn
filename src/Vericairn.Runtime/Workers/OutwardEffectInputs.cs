@@ -17,6 +17,7 @@ internal sealed record OutwardEffectInputs
     internal IReadOnlyList<string> Commits { get; init; } = [];
     internal WorkspaceHistory? History { get; init; }
     internal Func<string, WorkspaceHistory?>? HistoryOf { get; init; }
+    internal string? RangeReviewSource { get; init; }
 
     internal void Charge(EstateModel model, ExposureOrigins origins, RunExposure exposure, bool privateEstate, AgentRuns.Run? bound)
     {

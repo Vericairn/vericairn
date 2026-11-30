@@ -16,6 +16,9 @@ public sealed record PullRequestObservation(string Number, string Branch, string
     /// </summary>
     public string? Title { get; init; }
 
+    /// <summary>The exact commit the target branch holds when the host observes the pull request.</summary>
+    public string? TargetHead { get; init; }
+
     /// <summary>
     /// The pull request's description as the host reports it, which a merge queue's merge commit may carry where the repository's
     /// setting adds it (CODE-81); null when the provider does not report it.

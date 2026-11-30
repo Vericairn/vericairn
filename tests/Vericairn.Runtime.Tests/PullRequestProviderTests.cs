@@ -13,6 +13,7 @@ public sealed class PullRequestProviderTests
 {
     private static readonly string Head = new('a', 40);
     private static readonly string MergeCommit = new('b', 40);
+    private static readonly string TargetHead = new('c', 40);
 
     [Theory]
     [InlineData(false)]
@@ -29,6 +30,7 @@ public sealed class PullRequestProviderTests
         PullRequestObservation pull = provider.Observe("Example/widget", "1")!;
         Assert.Equal(Head, pull.Head);
         Assert.Equal("main", pull.Target);
+        Assert.Equal(github ? TargetHead : null, pull.TargetHead);
         Assert.Empty(ChangeGate.Refusals(Head, ["tests"], pull.Checks, pull.Complete));
         ChangeReceipt merged = provider.Merge("Example/widget", "1", Head);
         Assert.Equal(MergeCommit, merged.MergeCommit);
@@ -441,7 +443,7 @@ public sealed class PullRequestProviderTests
                 return Success();
             }
             if (args[0] == "pr" && args[1] == "view")
-                return Success(JsonSerializer.Serialize(new { number = 1, headRefOid = CurrentHead, headRefName = "work/change", baseRefName = "main",
+                return Success(JsonSerializer.Serialize(new { number = 1, headRefOid = CurrentHead, headRefName = "work/change", baseRefName = "main", baseRefOid = TargetHead,
                     state = merged ? "MERGED" : "OPEN", mergeCommit = merged ? new { oid = MergeCommit } : null, isCrossRepository = false, title = "Checked change", body = "Review it." }));
             if (args[0] == "api")
             {

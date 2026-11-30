@@ -52,7 +52,8 @@ public sealed partial class EstateService
             exposure.Read("unlaunched session", by, unknown: true);
         }
 
-        (JsonObject document, Problem? stop) = exposure.OutwardEffect();
+        if (inputs?.RangeReviewSource is { } range) exposure.Read("merge needs a range review", range);
+        (JsonObject document, Problem? stop) = exposure.OutwardEffect(inputs?.RangeReviewSource is not null);
         if (session.Manifest.RecordFormat < 3)
             return stop is null ? null : new("refused", stop.Message + " Upgrade the estate to record the exposure stop and its request.", stop.Findings);
         if (prior is null) body["exposure"] = document;
@@ -86,7 +87,9 @@ public sealed partial class EstateService
             askedBy = intent.By,
             action = $"Review the stopped {action} effect",
             why = stopped.Message,
-            recommendation = "Inspect the exact operation and its exposure facts before deciding how to proceed.",
+            recommendation = code == "operation.range-review"
+                ? "Render and review the incoming commits by exact range before retrying the held merge."
+                : "Inspect the exact operation and its exposure facts before deciding how to proceed.",
             consequence = "The outward effect waits for a person.",
             kind = "action",
             destination,
@@ -99,7 +102,9 @@ public sealed partial class EstateService
     }
 
     private static Problem OutwardStopProblem(JsonElement exposure, string code) => new(code,
-        "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
+        code == "operation.range-review"
+            ? "The incoming commits need a range review before merging. Review the exact range and retry the merge."
+            : "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
         [.. RunExposure.Items(RunExposure.Child(exposure, "facts")).Select(fact => new FindingDto("info", code,
             RunExposure.Text(fact, "source")!, $"{RunExposure.Text(fact, "kind")} {RunExposure.Text(fact, "name")}: {RunExposure.Text(fact, "state")}."))]);
 

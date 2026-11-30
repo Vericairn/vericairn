@@ -228,7 +228,7 @@ public sealed class ChangesFlowTests
         };
 
         Assert.False(result.Ok);
-        Assert.Equal("operation.exposure", result.Problem?.Code);
+        Assert.Equal(action == "change-merge" ? "operation.range-review" : "operation.exposure", result.Problem?.Code);
         EstateModel model = f.Service.Session.Load();
         RecordEnvelope intent = model.ById[result.Operation!.Id];
         JsonElement facts = intent.Body.GetProperty("exposure").GetProperty("facts");
