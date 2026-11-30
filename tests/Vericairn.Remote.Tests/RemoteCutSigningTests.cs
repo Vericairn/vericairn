@@ -24,7 +24,7 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task TheExactRenderingIsShownBeforePresenceCanSign(bool approve, bool formatCharacters)
+    public async Task TheExactRenderingIsShownBeforePresenceCanSign(bool approve, bool invisibleCharacters)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -32,8 +32,9 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         using var connections = new FakeConnections(estate.Root)
         {
             EnableSignedWrites = true,
-            RenderPreparedCut = draft => rendering = formatCharacters
-                ? Render(draft, "isolated \u2066text\u2069", recordText: "reported \u202Etext \U000E0001 and literal \\u202e")
+            RenderPreparedCut = draft => rendering = invisibleCharacters
+                ? Render(draft, "isolated \u2066text\u2069 \u3164\u2800\uFE0F\U000E0100",
+                    recordText: "reported \u202Etext \U000E0001 and literal \\u202e")
                 : Render(draft),
         };
 
@@ -59,12 +60,12 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
                 Assert.NotNull(material);
                 Assert.True(material.IsEffectivelyVisible);
                 string expected = CanonicalJson.SerializePretty(rendering);
-                if (formatCharacters)
+                if (invisibleCharacters)
                 {
-                    expected = MarkFixtureFormats(expected);
+                    expected = MarkFixtureInvisibleText(expected);
                     Assert.Contains("""detail\u200b""", material.Text, StringComparison.Ordinal);
                     Assert.Contains("""reported \u202etext \udb40\udc01 and literal \\u202e""", material.Text, StringComparison.Ordinal);
-                    Assert.Contains("""isolated \u2066text\u2069""", material.Text, StringComparison.Ordinal);
+                    Assert.Contains("""isolated \u2066text\u2069 \u3164\u2800\ufe0f\udb40\udd00""", material.Text, StringComparison.Ordinal);
                 }
                 Assert.Equal(expected, material.Text);
                 Assert.Equal(signatures, connections.PresenceKeys.Signatures);
@@ -85,7 +86,7 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
                 Assert.Equal("completed", model.Decision!.State);
                 JsonElement body = model.Decision.Prepared!.Record.GetProperty("body");
                 string canonical = CanonicalJson.Serialize(rendering);
-                if (formatCharacters) canonical = MarkFixtureFormats(canonical);
+                if (invisibleCharacters) canonical = MarkFixtureInvisibleText(canonical);
                 Assert.Equal(ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(canonical)), body.GetProperty("renderedHash").GetString());
             }
             return true;
@@ -139,6 +140,8 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
     [InlineData("reviewed")]
     [InlineData("marked-format")]
     [InlineData("unmarked-format")]
+    [InlineData("marked-invisible")]
+    [InlineData("unmarked-invisible")]
     [InlineData("no-review")]
     [InlineData("wrong-device")]
     [InlineData("changed-rendering")]
@@ -157,10 +160,11 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         {
             "different-judgment" => Render(draft with { Body = JsonSerializer.SerializeToElement(new { summary = "The phone was shown different words." }) }),
             "marked-format" or "unmarked-format" => Render(draft, recordText: "Before\u202Eafter"),
+            "marked-invisible" or "unmarked-invisible" => Render(draft, "Before\u3164\uFE0F\U000E0100after"),
             _ => Render(draft),
         };
         string canonical = CanonicalJson.Serialize(rendering);
-        if (scenario == "marked-format") canonical = MarkFixtureFormats(canonical);
+        if (scenario is "marked-format" or "marked-invisible") canonical = MarkFixtureInvisibleText(canonical);
         string hash = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(canonical));
         JsonObject body = JsonNode.Parse(request.Body.GetRawText())!.AsObject();
         body["renderedHash"] = hash;
@@ -185,7 +189,7 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         WriteOutcome written = await DeviceSignedRecords.WriteWithPresenceAsync(api, request, keys, device, scenario == "no-review" ? null : Review,
             cancellationToken: TestContext.Current.CancellationToken);
 
-        if (scenario is "reviewed" or "marked-format")
+        if (scenario is "reviewed" or "marked-format" or "marked-invisible")
         {
             Assert.Equal(1, reviews);
             Assert.Equal(1, keys.Signatures);
@@ -229,12 +233,16 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         repository = withRepository ? new { diff = CompleteText } : null,
     }, ProtocolJson.Options);
 
-    private static string MarkFixtureFormats(string text) => text
+    private static string MarkFixtureInvisibleText(string text) => text
         .Replace("\u200B", """\u200b""", StringComparison.Ordinal)
         .Replace("\u202E", """\u202e""", StringComparison.Ordinal)
         .Replace("\u2066", """\u2066""", StringComparison.Ordinal)
         .Replace("\u2069", """\u2069""", StringComparison.Ordinal)
-        .Replace("\U000E0001", """\udb40\udc01""", StringComparison.Ordinal);
+        .Replace("\U000E0001", """\udb40\udc01""", StringComparison.Ordinal)
+        .Replace("\u2800", """\u2800""", StringComparison.Ordinal)
+        .Replace("\u3164", """\u3164""", StringComparison.Ordinal)
+        .Replace("\uFE0F", """\ufe0f""", StringComparison.Ordinal)
+        .Replace("\U000E0100", """\udb40\udd00""", StringComparison.Ordinal);
 
     private static JsonElement ChangeText(JsonElement rendering)
     {

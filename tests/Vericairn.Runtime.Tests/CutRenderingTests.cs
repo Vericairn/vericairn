@@ -153,7 +153,7 @@ public sealed class CutRenderingTests
     }
 
     [Fact]
-    public void DesktopCutHashesVisibleFormatEscapesAndRetainsTheOriginalPayload()
+    public void DesktopCutHashesVisibleEscapesAndRetainsTheOriginalPayload()
     {
         using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         using var desktop = new WritePresenceSigner(fixture.Estate, fixture.Service, "desktop", charterPresence: null);
@@ -166,7 +166,8 @@ public sealed class CutRenderingTests
             return true;
         };
 
-        const string payload = "Pay \u202EUSD \u2066\u2069\U000E0001 and keep literal \\u202e distinct.";
+        const string payload = "Pay \u202EUSD \u2066\u2069\U000E0001 and keep literal \\u202e distinct.\n"
+            + "Fillers \u115F\u1160\u2800\u3164\uFFA0 and selectors \u180F\uFE0F\U000E0100.";
         (ObjectStored? stored, _) = fixture.Service.ObjectPut(Encoding.UTF8.GetBytes(payload));
         JsonObject requestBody = ExposureStopFixture.Request(fixture.Estate);
         requestBody["content"] = new JsonArray(new JsonObject { ["kind"] = "file", ["hash"] = stored!.Hash, ["name"] = "name\u200B.txt" });
@@ -176,6 +177,7 @@ public sealed class CutRenderingTests
 
         Assert.NotNull(rendered);
         Assert.Contains("""Pay \u202eUSD \u2066\u2069\udb40\udc01 and keep literal \\u202e distinct.""", rendered, StringComparison.Ordinal);
+        Assert.Contains("""Fillers \u115f\u1160\u2800\u3164\uffa0 and selectors \u180f\ufe0f\udb40\udd00.""", rendered, StringComparison.Ordinal);
         Assert.Contains("""name\u200b.txt""", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain("\u202E", rendered, StringComparison.Ordinal);
         using JsonDocument shown = JsonDocument.Parse(rendered);

@@ -68,7 +68,9 @@
 
 > Use `vericairn --embedded` on the runtime's Mac for an interactive rendered cut. The command shows the exact
 > review, acceptance, decision, adoption or request outcome and its material before asking the admitted presence
-> key to sign. Desktop and Remote escape Unicode format characters in the hashed rendering.
+> key to sign. Desktop and Remote escape Unicode format characters, invisible fillers and
+> variation selectors before hashing the rendering. A cut whose earlier rendering used those
+> characters literally needs a fresh review on the runtime that will use it.
 > The runtime writes `renderedHash` and compares the rendering whenever the cut is used. It checks
 > its own journal for the device that reviewed and signed and for reading runs that could drive that key. A synced
 > record alone cannot clear exposure. For an exact policy approval, first use `policies hash --body <file> --retain`
