@@ -378,6 +378,8 @@
                   </ItemsControl>
                   <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Each decision's stake" />
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
+                  <TextBlock Text="{Binding AnswerStakeReviewMessage}" IsVisible="{Binding AnswerStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
+                             AutomationProperties.LiveSetting="Polite" />
                   <CheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="Confirm you reviewed each ask and recommendation shown" />
                   <Button Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
                   <TextBlock Text="{Binding AnswerMessage}" TextWrapping="Wrap" />
@@ -402,6 +404,8 @@
                   </ItemsControl>
                   <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Each answer's decision stake" />
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
+                  <TextBlock Text="{Binding ActStakeReviewMessage}" IsVisible="{Binding ActStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
+                             AutomationProperties.LiveSetting="Polite" />
                   <CheckBox IsChecked="{Binding ActReviewed}" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="Confirm the reviewed act" />
                   <Button Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the chosen items, each with this phone's presence key" />
                   <TextBlock Text="{Binding ActMessage}" TextWrapping="Wrap" />

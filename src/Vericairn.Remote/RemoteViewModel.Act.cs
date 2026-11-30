@@ -61,6 +61,7 @@ public sealed partial class RemoteViewModel
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
+    private bool actStakeChangedSinceConfirmation;
     private IReadOnlyList<string> actReceipts = [];
 
     /// <summary>The ready items of the signed-in operator, as last read from the runtime.</summary>
@@ -73,10 +74,35 @@ public sealed partial class RemoteViewModel
     public string ActMessage { get => actMessage; private set => Set(ref actMessage, value); }
 
     /// <summary>Each answer's decision stake.</summary>
-    public string ActStake { get => actStake; set { if (Set(ref actStake, value)) { ActReviewed = false; NotifyActCommands(); } } }
+    public string ActStake
+    {
+        get => actStake;
+        set
+        {
+            if (!Set(ref actStake, value)) return;
+            if (ActChoices.Any(choice => choice.Item.Kind == "answer" && choice.Choice == "sign"))
+            {
+                actStakeChangedSinceConfirmation |= ActReviewed;
+                ActReviewed = false;
+            }
+            NotifyActCommands();
+        }
+    }
 
     /// <summary>A fresh deliberate confirmation of the act as shown, cleared by any change.</summary>
-    public bool ActReviewed { get => actReviewed; set { if (Set(ref actReviewed, value && actCurrent && Selected?.Current == true)) NotifyActCommands(); } }
+    public bool ActReviewed
+    {
+        get => actReviewed;
+        set
+        {
+            if (!Set(ref actReviewed, value && actCurrent && Selected?.Current == true)) return;
+            if (actReviewed) actStakeChangedSinceConfirmation = false;
+            NotifyActCommands();
+        }
+    }
+
+    /// <summary>Why the person needs to confirm again after changing the stake for a selected answer.</summary>
+    public string ActStakeReviewMessage => actStakeChangedSinceConfirmation ? StakeChangeReviewMessage : "";
 
     /// <summary>The records the last act wrote.</summary>
     public IReadOnlyList<string> ActReceipts { get => actReceipts; private set => Set(ref actReceipts, value); }
@@ -89,7 +115,12 @@ public sealed partial class RemoteViewModel
             if (ActChoices.Count == 0) return "No operator item is ready.";
             var text = new StringBuilder($"One act signs {ActChoices.Count(c => c.Choice == "sign")} and dismisses {ActChoices.Count(c => c.Choice == "dismiss")} of {ActChoices.Count} ready items; the rest wait, and nothing else is signed. ");
             text.Append("Each record is signed by this phone's presence key, which asks for your presence at every signature.");
-            foreach (RemoteActChoice choice in ActChoices) text.Append('\n').Append(choice.Choice).Append(": ").Append(choice.Item.Id).Append(" at ").Append(choice.Item.Subject.Hash);
+            foreach (RemoteActChoice choice in ActChoices)
+            {
+                text.Append('\n').Append(choice.Choice).Append(": ").Append(choice.Item.Id).Append(" at ").Append(choice.Item.Subject.Hash);
+                if (choice.Item.Kind == "answer" && choice.Choice == "sign")
+                    text.Append("\nProposed title: ").Append(AnswerTitle(choice.Item.Question ?? choice.Item.Title)).Append("\nStake: ").Append(ActStake);
+            }
             return text.ToString();
         }
     }
@@ -114,6 +145,7 @@ public sealed partial class RemoteViewModel
         ReadActCommand?.NotifyCanExecuteChanged();
         SignActCommand?.NotifyCanExecuteChanged();
         Raise(nameof(ActReview));
+        Raise(nameof(ActStakeReviewMessage));
     }
 
     private void SetActChoices(IReadOnlyList<OperatorActItem> items, bool current)
@@ -123,6 +155,7 @@ public sealed partial class RemoteViewModel
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         actCurrent = current;
         actReviewed = false;
+        actStakeChangedSinceConfirmation = false;
         Raise(nameof(ActReviewed));
         ActChoices = choices;
         NotifyActCommands();
@@ -186,8 +219,8 @@ public sealed partial class RemoteViewModel
                 OperatorActItem item = choice.Item;
                 NewRecordRequest request = item.Kind switch
                 {
-                    "answer" => new("decision", principal, JsonSerializer.SerializeToElement(OperatorAnswers.DecisionBody(item.Subject.Id, item.Subject.Hash, item.Question ?? item.Title,
-                        item.Recommendation ?? string.Empty, principal, act, decidedAt, answers, ActStake))),
+                    "answer" => new("decision", principal, BatchAnswerBody(item.Subject, item.Question ?? item.Title,
+                        item.Recommendation ?? string.Empty, principal, act, decidedAt, answers, ActStake)),
                     "request" => new("operator-request-close", principal, JsonSerializer.SerializeToElement(OperatorActs.RequestClose(choice.Choice == "dismiss" ? choice.Reason.Trim() : null)),
                         Subject: item.SubjectType + ":" + item.Subject.Id + ":" + item.Subject.Hash, Expected: item.Subject.Hash),
                     _ => new("acceptance", principal, JsonSerializer.SerializeToElement(OperatorActs.Acceptance(item.Kind, item.Basis.Select(b => b.Id), item.Self)),

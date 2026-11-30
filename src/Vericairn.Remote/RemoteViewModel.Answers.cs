@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
@@ -43,6 +44,7 @@ public sealed partial class RemoteViewModel
     private string answerStake = "low";
     private bool answersReviewed;
     private bool answersCurrent;
+    private bool answerStakeChangedSinceConfirmation;
     private IReadOnlyList<string> answerReceipts = [];
 
     /// <summary>The asks waiting on the signed-in operator, each with its recommendation, as last read from the runtime.</summary>
@@ -55,10 +57,32 @@ public sealed partial class RemoteViewModel
     public string AnswerMessage { get => answerMessage; private set => Set(ref answerMessage, value); }
 
     /// <summary>Each decision's stake; the asks supply none.</summary>
-    public string AnswerStake { get => answerStake; set { if (Set(ref answerStake, value)) { AnswersReviewed = false; NotifyAnswerCommands(); } } }
+    public string AnswerStake
+    {
+        get => answerStake;
+        set
+        {
+            if (!Set(ref answerStake, value)) return;
+            answerStakeChangedSinceConfirmation |= AnswersReviewed;
+            AnswersReviewed = false;
+            NotifyAnswerCommands();
+        }
+    }
 
     /// <summary>A fresh deliberate confirmation of the act as shown, cleared by any change.</summary>
-    public bool AnswersReviewed { get => answersReviewed; set { if (Set(ref answersReviewed, value && answersCurrent && Selected?.Current == true)) NotifyAnswerCommands(); } }
+    public bool AnswersReviewed
+    {
+        get => answersReviewed;
+        set
+        {
+            if (!Set(ref answersReviewed, value && answersCurrent && Selected?.Current == true)) return;
+            if (answersReviewed) answerStakeChangedSinceConfirmation = false;
+            NotifyAnswerCommands();
+        }
+    }
+
+    /// <summary>Why the person needs to confirm again after changing the stake.</summary>
+    public string AnswerStakeReviewMessage => answerStakeChangedSinceConfirmation ? StakeChangeReviewMessage : "";
 
     /// <summary>The decisions the last act wrote, each by its record id and hash.</summary>
     public IReadOnlyList<string> AnswerReceipts { get => answerReceipts; private set => Set(ref answerReceipts, value); }
@@ -72,7 +96,9 @@ public sealed partial class RemoteViewModel
             if (chosen.Length == 0) return "Select at least one ask to answer with its recommendation.";
             var text = new StringBuilder($"One act answers {chosen.Length} {(chosen.Length == 1 ? "ask" : "asks")} with {(chosen.Length == 1 ? "its recommendation" : "their recommendations")}, each its own decision of stake {AnswerStake}, ");
             text.Append("each signed by this phone's presence key, which asks for your presence at every signature:");
-            foreach (RemoteAnswerChoice choice in chosen) text.Append("\n- ask ").Append(choice.Item.Ask.Id).Append(" at ").Append(choice.Item.Ask.Hash).Append(", recommendation ").Append(choice.Item.RecommendationHash);
+            foreach (RemoteAnswerChoice choice in chosen)
+                text.Append("\n- Proposed title: ").Append(AnswerTitle(choice.Item.Question)).Append("\n  Ask ").Append(choice.Item.Ask.Id)
+                    .Append(" at ").Append(choice.Item.Ask.Hash).Append(", recommendation ").Append(choice.Item.RecommendationHash);
             return text.ToString();
         }
     }
@@ -97,6 +123,7 @@ public sealed partial class RemoteViewModel
         ReadAnswersCommand?.NotifyCanExecuteChanged();
         SignAnswersCommand?.NotifyCanExecuteChanged();
         Raise(nameof(AnswerReview));
+        Raise(nameof(AnswerStakeReviewMessage));
     }
 
     private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current)
@@ -106,6 +133,7 @@ public sealed partial class RemoteViewModel
         foreach (RemoteAnswerChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         answersCurrent = current;
         answersReviewed = false;
+        answerStakeChangedSinceConfirmation = false;
         Raise(nameof(AnswersReviewed));
         AnswerChoices = choices;
         NotifyAnswerCommands();
@@ -165,8 +193,7 @@ public sealed partial class RemoteViewModel
             for (int i = 0; i < chosen.Length; i++)
             {
                 OperatorAnswerItem item = chosen[i];
-                JsonElement body = JsonSerializer.SerializeToElement(OperatorAnswers.DecisionBody(item.Ask.Id, item.Ask.Hash, item.Question, item.Recommendation,
-                    principal, act, decidedAt, chosen.Length, AnswerStake));
+                JsonElement body = BatchAnswerBody(item.Ask, item.Question, item.Recommendation, principal, act, decidedAt, chosen.Length, AnswerStake);
                 var request = new NewRecordRequest("decision", principal, body);
                 // Checked again before the presence key asks and once more before its signature leaves: the exact prepared record, and the ask
                 // and recommendation as shown. The runtime checks both again when it writes.
@@ -210,4 +237,12 @@ public sealed partial class RemoteViewModel
     private static bool Unchanged(OperatorAnswerCandidatesResponse current, OperatorAnswerItem shown) =>
         current.Ok && current.Items.SingleOrDefault(i => i.Ask.Id == shown.Ask.Id) is { } now && now.Ask == shown.Ask && now.RecommendationHash == shown.RecommendationHash
         && CanonicalJson.Serialize(JsonSerializer.SerializeToElement(now, ProtocolJson.Options)) == CanonicalJson.Serialize(JsonSerializer.SerializeToElement(shown, ProtocolJson.Options));
+
+    private static JsonElement BatchAnswerBody(OperatorClosePin ask, string question, string recommendation, string principal,
+        string act, string decidedAt, int count, string stake)
+    {
+        JsonObject body = OperatorAnswers.DecisionBody(ask.Id, ask.Hash, question, recommendation, principal, act, decidedAt, count, stake);
+        body["title"] = AnswerTitle(question);
+        return JsonSerializer.SerializeToElement(body);
+    }
 }

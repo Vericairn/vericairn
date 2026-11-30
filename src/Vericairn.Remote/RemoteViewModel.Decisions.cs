@@ -116,7 +116,7 @@ public sealed partial class RemoteViewModel
         IsAsk && !DecisionStakes.Contains(DecisionStake, StringComparer.Ordinal) ? "Choose the decision's stake." :
         string.IsNullOrWhiteSpace(DecisionStatement) ? "Enter your own answer or acceptance statement; choosing an option copies its exact words." :
         DecisionStatement.Length > (IsAsk ? 2000 : 8000) ? "The complete statement exceeds this phone flow's record fields. Preserve it as a draft and decide on the desktop." :
-        stakeChangedSinceConfirmation ? "Changing the stake changed the proposed record. Review it and confirm again before signing." :
+        stakeChangedSinceConfirmation ? StakeChangeReviewMessage :
         !MaterialReviewed ? "Review the complete material and proposed record below, then confirm it before signing." : "Eligible for phone review. Signing asks for your presence; the runtime rechecks the record, its basis and the presence key's authority before writing.";
     /// <summary>Exact proposed fields or the retained request body for an attempted original.</summary>
     public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(decision is { Attempted: true, Request: { } original }
@@ -323,7 +323,7 @@ public sealed partial class RemoteViewModel
         string[] affects = RemoteDecisionReader.Text(named, "type") == "work-order" && RemoteDecisionReader.Text(named, "id") is string order ? [order] : [];
         return new("decision", principal, JsonSerializer.SerializeToElement(new
         {
-            title = AnswerTitle(subject), statement = draft.Statement, summary = draft.Statement, synthesis = draft.Statement,
+            title = AnswerTitle(RemoteDecisionReader.Text(RemoteDecisionReader.Body(subject), "question")), statement = draft.Statement, summary = draft.Statement, synthesis = draft.Statement,
             effects = new[] { draft.Statement }, affects, decidedBy = principal, decidedAt = at, stake = draft.Stake,
             notAuthorized = Array.Empty<string>(), answers = new[] { subject.Id },
             answer = new { ask = subject.Id, hash = subject.Hash, at },
@@ -331,10 +331,11 @@ public sealed partial class RemoteViewModel
         }));
     }
 
-    private static string AnswerTitle(RecordResponse subject)
+    private const string StakeChangeReviewMessage = "Changing the stake changed the proposed record. Review it and confirm again before signing.";
+
+    private static string AnswerTitle(string? question)
     {
         const int maxTitleLength = 200; // decision.title in the record format
-        string? question = RemoteDecisionReader.Text(RemoteDecisionReader.Body(subject), "question");
         if (string.IsNullOrWhiteSpace(question)) return "Answer to ask";
         if (question.Length <= maxTitleLength) return question;
         int end = maxTitleLength - 1;
