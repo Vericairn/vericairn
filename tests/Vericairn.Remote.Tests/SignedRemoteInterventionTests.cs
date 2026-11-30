@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Vericairn.Protocol;
@@ -13,10 +14,10 @@ namespace Vericairn.Remote.Tests;
 public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
 {
     [Theory]
-    [InlineData("pause")]
-    [InlineData("cancel")]
-    [InlineData("contain")]
-    public async Task InterventionReviewShowsItsDestinationWorkAndExactEffect(string operation)
+    [InlineData("Pause goal")]
+    [InlineData("Stop run")]
+    [InlineData("Contain run")]
+    public async Task InterventionReviewShowsItsDestinationWorkAndExactEffect(string heading)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
@@ -33,10 +34,10 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
-                var review = operation switch
+                var review = heading switch
                 {
-                    "pause" => model.ReviewPauseCommand,
-                    "cancel" => model.ReviewCancelCommand,
+                    "Pause goal" => model.ReviewPauseCommand,
+                    "Stop run" => model.ReviewCancelCommand,
                     _ => model.ReviewContainCommand,
                 };
                 await review.ExecuteAsync();
@@ -49,7 +50,7 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
                 Assert.Contains(model.Selected.Connection.PrincipalName + "\n" + model.Selected.Connection.Principal, text);
                 Assert.Contains(RuntimeIdentityScheme.Fingerprint(model.Selected.Connection.Identity), text);
                 Assert.Contains(model.WorkDetail!.Title, text);
-                Assert.Contains(intervention.Operation, text);
+                Assert.Contains(heading, text);
                 Assert.Contains(intervention.Revision, text);
                 Assert.Contains(intervention.DispatchState, text);
                 Assert.Contains(intervention.Effect, text);
@@ -62,7 +63,7 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
 
     [Theory]
     [InlineData("pause")]
-    [InlineData("cancel")]
+    [InlineData("stop")]
     [InlineData("contain")]
     public async Task APhoneWithoutItsPresenceKeyExplainsTheRefusalAndOffersDesktopHandoff(string operation)
     {
@@ -82,7 +83,7 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
             var review = operation switch
             {
                 "pause" => model.ReviewPauseCommand,
-                "cancel" => model.ReviewCancelCommand,
+                "stop" => model.ReviewCancelCommand,
                 _ => model.ReviewContainCommand,
             };
 
@@ -97,6 +98,68 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
             Assert.Single(estate.Load().About(goal.Id, "goal-status"));
             Assert.Null(new RunDirectory(connections.Service.Session.Manifest.Estate, run.Id).ReadStop());
             return true;
+        });
+    }
+
+    [Fact]
+    public async Task StopActionAndOriginalRequestUseStopWordingAndKeepTheRecordedFact()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        RecordEnvelope run = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAssignment = Assert.Single(model.Assignments);
+            await model.OpenAssignmentCommand.ExecuteAsync();
+            model.InterventionTarget = Assert.Single(model.InterventionTargets);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var section = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, "Intervene on a run"));
+                section.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                var button = Assert.Single(section.GetVisualDescendants().OfType<Button>(),
+                    control => control.Command == model.ReviewCancelCommand);
+                Assert.Equal("Review stop", button.Content);
+                Assert.Equal("Review stop", RemotePhoneLayoutTests.Peer(button).GetName());
+
+                await model.ReviewCancelCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                var heading = view.GetControl<RemoteHeading>("InterventionHeading");
+                Assert.Equal("Stop run", heading.Text);
+                Assert.Equal("Stop run, heading level 1", RemotePhoneLayoutTests.Peer(heading).GetName());
+
+                await model.SubmitInterventionCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                RemoteInterventionReceipt receipt = Assert.Single(model.Interventions);
+                Assert.Contains(view.GetControl<ScrollViewer>("InterventionScroll").GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    block => block.IsEffectivelyVisible && block.Text?.Contains("\nState: requested", StringComparison.Ordinal) == true);
+
+                RecordEnvelope signed = Assert.Single(estate.Load().OfType("run-stop-request"));
+                Assert.Equal("cancel", signed.Body.GetProperty("operation").GetString());
+                string reason = $"Cancel run requested in Remote ({receipt.Id}).";
+                Assert.Equal(reason, signed.Body.GetProperty("reason").GetString());
+                Assert.Contains(reason, view.GetControl<TextBlock>("InterventionOutcome").Text, StringComparison.Ordinal);
+
+                await model.CloseInterventionReviewCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                var requests = Assert.Single(view.GetControl<ScrollViewer>("WorkDetailScroll").GetVisualDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, "Intervention requests"));
+                requests.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                var picker = Assert.Single(requests.GetVisualDescendants().OfType<RemoteComboBox>());
+                string requestLabel = $"Stop run — {run.Id} — requested";
+                Assert.Equal(requestLabel, Assert.Single(picker.GetVisualDescendants().OfType<TextBlock>(),
+                    block => block.IsEffectivelyVisible && !string.IsNullOrEmpty(block.Text)).Text);
+                var peer = RemotePhoneLayoutTests.Peer(picker);
+                Assert.Equal(requestLabel, peer.GetName());
+                Assert.Equal(requestLabel, Assert.IsAssignableFrom<IValueProvider>(peer.GetProvider<IValueProvider>()).Value);
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 }

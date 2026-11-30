@@ -14,6 +14,9 @@
     <DataTemplate x:Key="InterventionRunLabel" x:DataType="vm:RemoteInterventionTarget">
       <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
     </DataTemplate>
+    <DataTemplate x:Key="InterventionRequestLabel" x:DataType="vm:RemoteInterventionReceipt">
+      <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+    </DataTemplate>
     <DataTemplate x:Key="ConnectionDetails" x:DataType="vm:RemoteViewModel">
       <vm:RemoteExpander x:Name="ConnectionDisclosure" Classes="connection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                 AutomationProperties.Name="{Binding CompactStatus}">
@@ -900,7 +903,7 @@
                 </StackPanel>
               </Border>
               <Button Content="Continue in Workbench" Command="{Binding ComposeWorkHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a handoff for this exact work revision" />
-              <vm:RemoteExpander Header="Intervene on a run" AutomationProperties.Name="Intervene on a run" AutomationProperties.HelpText="Review a pause, cancellation or containment request">
+              <vm:RemoteExpander Header="Intervene on a run" AutomationProperties.Name="Intervene on a run" AutomationProperties.HelpText="Review a pause, stop or containment request">
                 <StackPanel Spacing="8">
                   <vm:RemoteComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
                             ItemTemplate="{StaticResource InterventionRunLabel}"
@@ -915,7 +918,7 @@
                   </vm:RemoteComboBox>
                   <WrapPanel Orientation="Horizontal">
                     <Button Content="Review pause" Command="{Binding ReviewPauseCommand}" AutomationProperties.Name="Review pause" AutomationProperties.HelpText="Review the effect of pausing the run’s goal" />
-                    <Button Content="Review cancel" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review cancel" AutomationProperties.HelpText="Review the effect of requesting this run to stop" />
+                    <Button Content="Review stop" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review stop" AutomationProperties.HelpText="Review the effect of requesting this run to stop" />
                     <Button Content="Review containment" Command="{Binding ReviewContainCommand}" AutomationProperties.Name="Review containment" AutomationProperties.HelpText="Review the effect of requesting containment for this run" />
                   </WrapPanel>
                 </StackPanel>
@@ -924,17 +927,15 @@
                 <StackPanel Spacing="6">
                   <TextBlock Text="{Binding InterventionStorageProblem}" />
                   <vm:RemoteComboBox ItemsSource="{Binding Interventions}" SelectedItem="{Binding SelectedIntervention}"
-                            HorizontalAlignment="Stretch" AutomationProperties.Name="Select an original intervention request">
+                            ItemTemplate="{StaticResource InterventionRequestLabel}"
+                            SelectionBoxItemTemplate="{StaticResource InterventionRequestLabel}"
+                            AutomationProperties.Name="{Binding SelectedIntervention.Label, FallbackValue='Select an original intervention request'}"
+                            HorizontalAlignment="Stretch">
                     <vm:RemoteComboBox.Styles>
                       <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionReceipt">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                       </Style>
                     </vm:RemoteComboBox.Styles>
-                    <vm:RemoteComboBox.ItemTemplate>
-                      <DataTemplate x:DataType="vm:RemoteInterventionReceipt">
-                        <TextBlock Text="{Binding Label}" />
-                      </DataTemplate>
-                    </vm:RemoteComboBox.ItemTemplate>
                   </vm:RemoteComboBox>
                   <TextBlock Text="{Binding SelectedIntervention.Observation, FallbackValue=''}" />
                   <Button Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Reconcile request" AutomationProperties.HelpText="Read the original intervention outcome without resending" />

@@ -129,9 +129,10 @@ the attempt number and reason category for a lost connection, each retry and a r
 
 In **Work**, open an order or assignment with a run, expand **Intervene on a run** and select the run. Review the precise target,
 acting account, runtime, goal or run revision, dispatch state, effect, reversibility and remaining uncertainty. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
-authorized person can resume the goal. **Cancel** asks the run's worker to terminate it with the runtime's configured grace
-period. **Containment** requests the same run's launch boundary with no added grace before escalation. You can review
-containment of a run whose earlier Remote cancel is still in progress. The review pins that earlier cancel.
+authorized person can resume the goal. Choose **Review stop** to open the **Stop run** review. A stop asks the run's worker
+to terminate it with the runtime's configured grace period. **Containment** requests the same run's launch boundary with no
+added grace before escalation. You can review containment while an earlier Remote stop request is still in progress. The
+review pins that earlier request.
 
 Scroll through the operation, pinned revision, expected effect, acting account and runtime to enable **Request reviewed
 action**. The request reads the target again. The runtime prepares the exact record and checks the reviewed active

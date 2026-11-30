@@ -9,6 +9,11 @@ namespace Vericairn.Remote;
 /// <summary>The action and the exact state reviewed before sending it.</summary>
 public sealed record RemoteIntervention(string Operation, string Target, string Revision, string KnownState, string Effect)
 {
+    // Existing receipts and their runtime stop reasons use this operation value.
+    internal const string CancelRunOperation = "Cancel run";
+
+    internal string OperationLabel => Operation == CancelRunOperation ? "Stop run" : Operation;
+
     /// <summary>The earlier stop a reviewed containment will tighten, when there is one.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedStopReason { get; init; }
@@ -31,7 +36,7 @@ public sealed record RemoteIntervention(string Operation, string Target, string 
 
     /// <summary>The target, review basis and expected effect.</summary>
     [JsonIgnore]
-    public string Review => $"{Operation}\nTarget {Target}\n{KnownState}\n{Effect}";
+    public string Review => $"{OperationLabel}\nTarget {Target}\n{KnownState}\n{Effect}";
 
     internal bool SameReviewedOperation(RemoteIntervention other) =>
         Operation == other.Operation && Target == other.Target && Revision == other.Revision &&
@@ -57,7 +62,10 @@ public sealed record RemoteInterventionReceipt(RemoteIntervention Request, strin
     public string Marker => $"{Request.Operation} requested in Remote ({Id}).";
     /// <summary>A row in the list of original requests.</summary>
     [JsonIgnore]
-    public string Label => $"{Request.Operation} — {Request.Target} — {State}";
+    public string Label => $"{Request.OperationLabel} — {Request.Target} — {State}";
+
+    /// <inheritdoc />
+    public override string ToString() => Label;
 }
 
 /// <summary>A run that can be selected for an intervention from its assignment detail.</summary>

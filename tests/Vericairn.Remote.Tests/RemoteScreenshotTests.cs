@@ -107,6 +107,10 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 Assert.True(model.ShowInterventionReview);
                 await Capture("pause-review");
                 await model.CloseInterventionReviewCommand.ExecuteAsync();
+                await model.ReviewCancelCommand.ExecuteAsync();
+                Assert.True(model.ShowInterventionReview);
+                await Capture("stop-review");
+                await model.CloseInterventionReviewCommand.ExecuteAsync();
                 await model.BackToWorkCommand.ExecuteAsync();
 
                 foreach ((int area, string file) in new[] { (2, "products"), (3, "nodes"), (4, "handoffs"), (5, "preferences") })

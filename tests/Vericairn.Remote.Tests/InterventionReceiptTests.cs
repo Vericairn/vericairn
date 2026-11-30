@@ -443,7 +443,7 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task ContainmentAfterAPendingCancelKeepsBothRequests()
+    public async Task ContainmentAfterAPendingStopKeepsBothRequests()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
@@ -453,25 +453,25 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
             RemoteViewModel model = await OpenRun(connections);
             await model.ReviewCancelCommand.ExecuteAsync();
             await model.SubmitInterventionCommand.ExecuteAsync();
-            RemoteInterventionReceipt cancel = Assert.Single(model.Interventions);
+            RemoteInterventionReceipt stop = Assert.Single(model.Interventions);
             var directory = new RunDirectory(connections.Service.Session.Manifest.Estate, run.Id);
-            Assert.Equal(cancel.Marker, directory.ReadStop()?.Reason);
+            Assert.Equal(stop.Marker, directory.ReadStop()?.Reason);
 
             await model.ReviewCancelCommand.ExecuteAsync();
             Assert.Null(model.Intervention);
             await model.ReviewContainCommand.ExecuteAsync();
-            Assert.Contains("earlier cancel", model.Intervention?.Review, StringComparison.Ordinal);
+            Assert.Contains("earlier stop request", model.Intervention?.Review, StringComparison.Ordinal);
             await model.SubmitInterventionCommand.ExecuteAsync();
 
             RemoteInterventionReceipt containment = Assert.IsType<RemoteInterventionReceipt>(model.SelectedIntervention);
             Assert.True(containment.State == "requested", containment.Observation);
-            Assert.NotEqual(cancel.Id, containment.Id);
+            Assert.NotEqual(stop.Id, containment.Id);
             StopRequest effective = Assert.IsType<StopRequest>(directory.ReadStop());
             Assert.Equal(0, effective.GraceSeconds);
             Assert.Equal(containment.Marker, effective.Reason);
             Assert.True(File.Exists(directory.StopRequestFile));
 
-            model.SelectedIntervention = cancel;
+            model.SelectedIntervention = stop;
             await model.ReconcileInterventionCommand.ExecuteAsync();
             Assert.Equal("superseded", model.SelectedIntervention?.State);
             Assert.Equal(2, model.Interventions.Count);

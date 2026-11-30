@@ -54,7 +54,7 @@ public sealed partial class LocalNetworkConnections
             InterventionStorage? saved = JsonSerializer.Deserialize<InterventionStorage>(File.ReadAllBytes(InterventionPath(connection)), ProtocolJson.Options);
             if (saved is null || saved.Binding != Binding(connection) || saved.Receipts is null ||
                 saved.Receipts.Any(r => r is not { Request: { Target: not null, Revision: not null, KnownState: not null, Effect: not null }, Id: not null, State: not null, Observation: not null } ||
-                    r.Request.Operation is not ("Pause goal" or "Cancel run" or "Contain run") || !Guid.TryParseExact(r.Id, "N", out _)) ||
+                    r.Request.Operation is not ("Pause goal" or RemoteIntervention.CancelRunOperation or "Contain run") || !Guid.TryParseExact(r.Id, "N", out _)) ||
                 saved.Receipts.Select(r => r.Key).Distinct().Count() != saved.Receipts.Count)
                 throw new InvalidDataException("The intervention records are incomplete. Recover them before submitting another request.");
             return saved.Receipts;

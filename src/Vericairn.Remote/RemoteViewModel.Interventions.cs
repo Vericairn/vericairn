@@ -11,7 +11,6 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const string PauseGoal = "Pause goal";
-    private const string CancelRun = "Cancel run";
     private const string ContainRun = "Contain run";
     private RemoteInterventionTarget? interventionTarget;
     private RemoteIntervention? intervention;
@@ -49,7 +48,7 @@ public sealed partial class RemoteViewModel
     public bool ShowInterventionReview => reviewedIntervention is not null;
 
     /// <summary>The action and effect from the exact review, retained with its outcome.</summary>
-    public string InterventionHeading => reviewedIntervention?.Operation ?? "";
+    public string InterventionHeading => reviewedIntervention?.OperationLabel ?? "";
     /// <summary>The requested effect and its consequences.</summary>
     public string InterventionEffect => reviewedIntervention?.Effect ?? "";
     /// <summary>Whether the review is for a pause of future work on a goal.</summary>
@@ -147,7 +146,7 @@ public sealed partial class RemoteViewModel
     {
         bool CanReview() => !Busy && Selected?.Current == true && InterventionTarget is not null && InterventionStorageProblem.Length == 0;
         ReviewPauseCommand = Command(() => ReviewInterventionAsync(PauseGoal), CanReview);
-        ReviewCancelCommand = Command(() => ReviewInterventionAsync(CancelRun), CanReview);
+        ReviewCancelCommand = Command(() => ReviewInterventionAsync(RemoteIntervention.CancelRunOperation), CanReview);
         ReviewContainCommand = Command(() => ReviewInterventionAsync(ContainRun), CanReview);
         SubmitInterventionCommand = SigningCommand(SigningAction.Intervention, SubmitInterventionAsync, () => CanReview() && HasIntervention);
         CloseInterventionReviewCommand = Command(() => { SetIntervention(null); return Task.CompletedTask; }, () => !Busy && ShowInterventionReview);
@@ -299,11 +298,11 @@ public sealed partial class RemoteViewModel
         if (run.Stop is { } stop)
         {
             if (operation != ContainRun || stop is not { Reason: string reason, EscalatedAt: null, ContainedAt: null } ||
-                !Interventions.Any(r => r.Request.Operation == CancelRun && r.Request.Target == runId && r.Marker == reason))
+                !Interventions.Any(r => r.Request.Operation == RemoteIntervention.CancelRunOperation && r.Request.Target == runId && r.Marker == reason))
                 return null;
 
             priorStop = reason;
-            state += $" The runtime reported an earlier cancel at {stop.RequestedAt} as {stop.State}.";
+            state += $" The runtime reported an earlier stop request at {stop.RequestedAt} as {stop.State}.";
         }
         return new(operation, runId, operationHash, state + $" Operation revision {operationHash}.", operation == ContainRun
             ? "Requests containment of this run's launch boundary. Its worker may escalate without an additional grace period. The stop cannot be undone once observed."
