@@ -46,11 +46,20 @@ public sealed class RemoteEventRouteTests
         Assert.Equal(asks.Select(ask => ask.Id).Order(), derived.Events.Select(notice => notice.Subject.Id).Order());
 
         PendingEvent incident = fixture.Notice("incident", 'a');
-        fixture.Append(incident, fixture.Notice("information", 'b'));
+        PendingEvent information = fixture.Notice("information", 'b');
+        fixture.Append(incident, information);
         var delivered = new List<EventEnvelope>();
         for (int index = 0; index < 4; index++)
             delivered.Add(await phone.NextEventAsync());
 
+        EventStreamItem drained;
+        do
+        {
+            drained = await phone.NextAsync();
+            Assert.Null(drained.Event);
+            Assert.False(drained.Reset);
+        } while (drained.Cursor == delivered[^1].Cursor);
+        Assert.DoesNotContain(phone.Received, item => item.Event?.Key == information.Key);
         Assert.Equal(asks.Select(ask => ask.Id).Order(),
             delivered.Where(notice => notice.Category == "decision-needed").Select(notice => notice.Subject.Id).Order());
         Assert.Equal(incident.Key, Assert.Single(delivered, notice => notice.Category == "incident").Key);
