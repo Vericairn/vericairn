@@ -182,7 +182,7 @@ public sealed class PolicyWriteTests
         {
             Api = EstateService.Open(Fixture.Estate.Root);
             RecordWritten device = Ok(Api.DeviceCreate(new(builder ? Fixture.Estate.BuilderId : Operator, "Fixture writer", "file")));
-            Fixture.Estate.SetClock(Model.ById[device.Id].AtTime);
+            Fixture.Estate.SetClock(Model.ById[device.Id].AtTime.AddSeconds(-1));
             Fixture.Add("admission", new JsonObject { ["principal"] = builder ? Fixture.Estate.BuilderId : Operator, ["status"] = "admitted", ["note"] = "Fixture runtime writer." }, subject: Model.ById[device.Id].Reference);
             Clock = new(Fixture.Estate.Clock.AddMinutes(1));
             Api.PolicyClock = Clock;

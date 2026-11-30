@@ -114,7 +114,7 @@ public static class PolicyAdoptionJourney
             {
                 RecordWritten device = Ok(Api.DeviceCreate(new(principal, "Fixture signer", "file")));
                 RecordEnvelope held = Model.ById[device.Id];
-                Records.Estate.SetClock(held.AtTime.AddSeconds(1));
+                Records.Estate.SetClock(held.AtTime.AddSeconds(-1));
                 Records.Add("admission", new() { ["principal"] = principal, ["status"] = "admitted", ["note"] = "Admit an isolated fixture signer." }, subject: held.Reference);
             }
             // All scenario events use explicit time after the signer bootstrap; no deadline depends on wall time.
