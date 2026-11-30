@@ -90,6 +90,44 @@ public sealed class OperatorRecordTests
         Assert.Equal(1, f.Remote.Memory.Effects);
     }
 
+    [Theory]
+    [InlineData("change-push", 0)]
+    [InlineData("change-open", 1)]
+    public void AVerifiedOperatorCommitDoesNotCoverAnExtraCommitInThePushedRange(string action, int pushes)
+    {
+        using var f = new Fixture();
+        // The target is Next. The push carries the verified commit (Head) and its uncovered parent (Basis).
+        f.Remote.PushTargetHead = Next;
+        string? reconciliation = null;
+        if (action == "change-open")
+        {
+            // Preserve a scanned push recorded before commit history was available, then retry only the opening.
+            f.Fail = "open";
+            OperatorRecordResponse first = f.Run();
+            Assert.Equal("known-failure", first.Change!.Status);
+            Assert.Equal(1, f.Remote.Pushes);
+            Assert.Contains("open", f.Events);
+            f.Fail = null;
+            f.Events.Clear();
+            f.Reopen();
+            reconciliation = "The earlier opening did not reach the provider. Commit history is now available.";
+        }
+        f.Service.Providers.Register(new RewoundHistory());
+
+        OperatorRecordResponse result = f.Run(reconciliation);
+
+        Assert.Equal(pushes, f.Remote.Pushes);
+        Assert.Equal(0, f.Remote.Memory.Effects);
+        Assert.DoesNotContain("open", f.Events);
+        Assert.False(result.Ok);
+        Assert.Equal("operation.exposure", result.Change?.Problem?.Code);
+        RecordEnvelope stopped = f.Service.Session.Load().ById[result.Change!.Operation!.Id];
+        Assert.Equal(action, EstateModel.BodyString(stopped, "action"));
+        Assert.Contains(stopped.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(),
+            fact => fact.GetProperty("kind").ValueEquals("reads")
+                && fact.GetProperty("source").GetString()!.EndsWith(Basis, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void EditedPullRequestTextCannotUseTheOperatorCommitProof()
     {
@@ -1432,6 +1470,7 @@ public sealed class OperatorRecordTests
         internal MemoryPullRequestProvider Memory { get; } = new() { Checks = Checks(Head) };
         internal string? LoseReceipt { get; set; }
         internal string? RemoteHead { get; set; }
+        internal string? PushTargetHead { get; set; }
         internal int Pushes { get; private set; }
         internal Func<PullRequestObservation, PullRequestObservation>? Read { get; set; }
         internal RemoteAdapter(Fixture fixture)
@@ -1446,7 +1485,7 @@ public sealed class OperatorRecordTests
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
             Recorded.Add(recorded);
-            string basis = fixture.Local.ParentOf(head);
+            string basis = PushTargetHead ?? fixture.Local.ParentOf(head);
             Memory.TargetHead = basis;
             return new(branch, target, head, basis, null, basis);
         }

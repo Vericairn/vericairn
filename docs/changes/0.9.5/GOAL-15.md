@@ -34,6 +34,33 @@
 > The runtime uses its own Git identity for these commits and checks the exact message, opening text and
 > record exposure. Any other incoming commit still needs its own coverage before the runtime merges or
 > enqueues the change.
+>
+> Commits that `operator record` made with the operator's Git identity before the upgrade use ordinary
+> range coverage. An unfinished action with such a commit can stop at `operation.range-review` when
+> you resume it. `operator record` reports “The incoming commits need a range review before merging.
+> Review the exact range and retry the merge.” The signed record, branch and open pull request are
+> retained. Finish the action from the original clone.
+>
+> 1. Take the operation ID from the `changes observe` command printed by the stop, or from the request's
+>    subject in `vericairn --json operator list`. Run `vericairn records show <operation>` and read
+>    `repository`, `base`, `head`, `product` and `pullRequest` in `body.target`. If `base` is missing,
+>    run `git merge-base <target-head> <head>` in the registered clone using the recorded `targetHead`.
+>    If the stop has no `targetHead`, restore the host's target-head observation and retry the checked merge
+>    to get a stop with the exact range.
+> 2. On the runtime that will dispatch the merge, run
+>    `vericairn --json sources render-review <repository> --base <base> --head <head>` and read every patch.
+>    Save the returned `range` and `renderedHash` in a review body with `outcome` set to `pass`, a `summary`,
+>    `findings` (an empty array if there are none), and `independence` set to `self` if you authored the
+>    repository resource revision or `operator` if someone else did. Save the body outside the clone.
+>    On the dispatching runtime's Mac, settle any open unconfined reading run that lists the signing key.
+>    Then sign the review with verified presence using
+>    `vericairn --embedded records new review --by <operator> --subject <returned-subject> --body <review-file>`.
+> 3. Retry the held merge with
+>    `vericairn changes merge --product <product> --pull-request <number> --head <head> --by <operator> --reconciliation "Reviewed the incoming commits in <review-id>"`.
+>    If it enqueues the change, use `vericairn changes observe --operation <merge-operation> --by <operator>`
+>    on the operation returned by this retry until it records the merge.
+> 4. Run `vericairn operator unfinished --finish --by <operator>` to complete the original action
+>    after its target checks pass.
 
 ### In "8. Releases", after the paragraph beginning "`release submit` resolves the provider and settings"
 
