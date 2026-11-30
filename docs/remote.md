@@ -84,8 +84,9 @@ or request an access change.
 ## Notifications
 
 Open **Preferences** from the drawer. Choose the categories you want and set notification privacy to **Off**, **Private** or
-**Show category**. Save the preferences, or choose **Enable notifications** to save the selected categories with delivery on and
-open the platform permission prompt when required. **Show category** adds the category in Remote. The system alert uses generic
+**Show category**. To opt in, select the **Enable notifications** checkbox and save the preferences. The button in the
+phone permission panel also saves the current categories with delivery on. Either route opens the platform permission prompt
+when required. **Show category** adds the category in Remote. The system alert uses generic
 text and its tap opens **Attention** through an authenticated read of the paired account.
 
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
@@ -99,7 +100,8 @@ scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subje
 Confirm the diagnosis of the November 30 notification failure on the phone. A category-only save previously left delivery
 off, and the original session did not capture the saved opt-in, the stream response or when Android granted permission.
 For the re-run, use `adb logcat -v threadtime 'VericairnRemote:I' '*:S'` to check the saved opt-in, permission and channel
-state, stream activity, the last event category and posts to the Android notification manager.
+state, stream activity, the last event category and posts to the Android notification manager. Stream diagnostics include
+the attempt number and reason category for a lost connection, each retry and a resumed connection.
 
 ## Interventions and nodes
 

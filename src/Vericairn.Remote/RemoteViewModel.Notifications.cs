@@ -280,8 +280,8 @@ public sealed partial class RemoteViewModel
         notificationWatch = null;
         observeActiveAllowance = null;
         if (watch is null) return;
-        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Stopped);
         watch.Cancel();
+        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Stopped);
     }
 
     internal void SetNotificationForeground(bool foreground)
@@ -452,17 +452,10 @@ public sealed partial class RemoteViewModel
             while (!cancellationToken.IsCancellationRequested)
             {
                 bool reset = false;
-                bool connected = false;
-                presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Connecting);
-                await foreach (EventStreamItem item in connections.WatchNotificationsAsync(api, estate.Connection, cursor, preferences.Categories, cancellationToken)
-                    .ConfigureAwait(true))
+                await foreach (EventStreamItem item in connections.WatchNotificationsAsync(api, estate.Connection, cursor, preferences.Categories,
+                    presenter is null ? null : presenter.ObserveNotificationConnection, cancellationToken).ConfigureAwait(true))
                 {
                     if (!IsCurrentWatch()) return;
-                    if (!connected)
-                    {
-                        connected = true;
-                        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Connected);
-                    }
                     if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
                     if (item.NotificationBacklog is { } backlog)
                     {

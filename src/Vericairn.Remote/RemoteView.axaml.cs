@@ -22,6 +22,7 @@ public partial class RemoteView : UserControl
     {
         AvaloniaXamlLoader.Load(this);
         ConfigureKeyboardLayout();
+        ConfigureInterventionEvidence();
         AddHandler(GotFocusEvent, RememberFocus);
         AddHandler(KeyDownEvent, EscapeDrawer, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         DataContextChanged += (_, _) =>
@@ -33,6 +34,7 @@ public partial class RemoteView : UserControl
             announced.Clear();
             page = Page.None;
             if (model is not null) model.PropertyChanged += DetailChanged;
+            ResetInterventionEvidence();
             UpdatePage();
         };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -49,6 +51,8 @@ public partial class RemoteView : UserControl
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)
     {
         UpdatePage();
+        if (args.PropertyName == nameof(RemoteViewModel.InterventionReviewText))
+            ResetInterventionEvidence();
         if (args.PropertyName == nameof(RemoteViewModel.CompanionText))
             Dispatcher.UIThread.Post(() => ViewportFor(Page.Companion)!.Offset = default);
 

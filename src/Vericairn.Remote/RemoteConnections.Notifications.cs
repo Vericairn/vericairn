@@ -16,9 +16,25 @@ public sealed partial class LocalNetworkConnections
     /// <inheritdoc />
     public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after,
         IReadOnlyList<string> categories, CancellationToken cancellationToken) =>
-        client is VericairnClient paired
-            ? paired.WatchRemoteNotificationsAsync(after, connection.Principal, categories, cancellationToken)
-            : throw new NotSupportedException("This connection cannot follow notifications.");
+        WatchNotificationsAsync(client, connection, after, categories, observe: null, cancellationToken);
+
+    /// <inheritdoc />
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after,
+        IReadOnlyList<string> categories, Action<RemoteNotificationStreamState, int, string>? observe, CancellationToken cancellationToken)
+    {
+        if (client is not VericairnClient paired)
+            throw new NotSupportedException("This connection cannot follow notifications.");
+        return paired.WatchRemoteNotificationsAsync(after, connection.Principal, categories,
+            observe is null ? null : (state, attempt, reason) => observe(state switch
+            {
+                EventStreamConnectionState.Connecting => RemoteNotificationStreamState.Connecting,
+                EventStreamConnectionState.Connected => RemoteNotificationStreamState.Connected,
+                EventStreamConnectionState.Lost => RemoteNotificationStreamState.Lost,
+                EventStreamConnectionState.Retrying => RemoteNotificationStreamState.Retrying,
+                EventStreamConnectionState.Resumed => RemoteNotificationStreamState.Resumed,
+                _ => throw new ArgumentOutOfRangeException(nameof(state)),
+            }, attempt, reason), cancellationToken);
+    }
 
     /// <inheritdoc />
     public async Task<bool> PhoneNotificationIsCurrentAsync(IEstateApi client, RuntimeConnection connection, string key, string occurrence,

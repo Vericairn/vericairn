@@ -3,6 +3,12 @@
 
 using System.Text.Json;
 using System.Threading.Channels;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Rendering.Composition;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
@@ -33,19 +39,31 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             var model = new RemoteViewModel(connections, presenter: presenter);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 await model.RefreshCommand.ExecuteAsync();
-                Assert.False(model.NotificationDeliveryEnabled);
+                await OpenNotificationPreferencesAsync(window, view);
+                CheckBox enable = NotificationCheckbox(view, "Enable notifications");
+                Button save = SavePreferencesButton(view);
+                Assert.False(enable.IsChecked);
                 Assert.Equal("Notifications are off for this account.", model.NotificationMessage);
                 Assert.Contains((false, EventVocabulary.Categories.Length), presenter.PreferenceDiagnostics);
                 Assert.False(subscriptions.Reader.TryRead(out _));
                 Assert.False(presenter.StreamDiagnostics.Reader.TryRead(out _));
 
-                model.NotificationDeliveryEnabled = true;
-                foreach (RemoteNotificationCategory choice in model.NotificationCategories)
-                    choice.Selected = choice.Category is "decision-needed" or "incident";
-                await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                foreach (string category in EventVocabulary.Categories.Except(["decision-needed", "incident"], StringComparer.Ordinal))
+                    await TapControlAsync(window, NotificationCheckbox(view, category));
+                await TapControlAsync(window, save);
+                Assert.False(enable.IsChecked);
+                Assert.Equal("Off", connections.NotificationPreferences[phone.Id].Privacy);
+                Assert.Equal(["decision-needed", "incident"], connections.NotificationPreferences[phone.Id].Categories);
+                Assert.False(subscriptions.Reader.TryRead(out _));
+                Assert.Equal(0, presenter.Requests);
+
+                await TapControlAsync(window, enable);
+                Assert.True(enable.IsChecked);
+                await TapControlAsync(window, save);
                 var first = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
                 Assert.Equal((true, 2), presenter.PreferenceDiagnostics[^1]);
                 Assert.Equal((RemoteNotificationStreamState.Connecting, null), await NextDiagnostic());
@@ -74,7 +92,11 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 Assert.All(model.Notifications, item => Assert.Equal("Vericairn has an update.", item.Text));
                 return true;
             }
-            finally { model.Selected = null; }
+            finally
+            {
+                model.Selected = null;
+                window.Close();
+            }
         });
 
         Task<(RemoteNotificationStreamState State, string? EventCategory)> NextDiagnostic() =>
@@ -105,21 +127,29 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             var model = new RemoteViewModel(connections, presenter: presenter);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 model.SetNotificationForeground(true);
                 await model.RefreshCommand.ExecuteAsync();
+                await OpenNotificationPreferencesAsync(window, view);
+                CheckBox enable = NotificationCheckbox(view, "Enable notifications");
+                Assert.Equal(optedInOnLaunch, enable.IsChecked);
                 if (!optedInOnLaunch)
                 {
                     Assert.Equal(0, presenter.LaunchRequests);
-                    model.NotificationDeliveryEnabled = true;
-                    await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                    await TapControlAsync(window, enable);
+                    Assert.True(enable.IsChecked);
+                    Assert.Equal(0, presenter.Requests);
+                    await TapControlAsync(window, SavePreferencesButton(view));
                 }
 
                 Assert.Equal(optedInOnLaunch ? 1 : 0, presenter.LaunchRequests);
                 Assert.Equal(optedInOnLaunch ? 0 : 1, presenter.Requests);
                 Assert.Contains("Notifications are off.", model.NotificationPermissionMessage, StringComparison.Ordinal);
                 Assert.Contains("Android Settings", model.NotificationPermissionMessage, StringComparison.Ordinal);
+                Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), text =>
+                    text.IsEffectivelyVisible && text.Text == model.NotificationPermissionMessage);
                 Assert.False(subscribed.Task.IsCompleted);
                 Assert.Null(connections.LoadNotificationCheckpoint(phone));
 
@@ -139,8 +169,44 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 Assert.Contains("Notifications are off.", model.NotificationPermissionMessage, StringComparison.Ordinal);
                 return true;
             }
-            finally { model.Selected = null; }
+            finally
+            {
+                model.Selected = null;
+                window.Close();
+            }
         });
+    }
+
+    private static async Task OpenNotificationPreferencesAsync(Window window, RemoteView view)
+    {
+        await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));
+        var areas = view.GetControl<ListBox>("DrawerAreas");
+        var preferences = Assert.Single(areas.GetVisualDescendants().OfType<ListBoxItem>(), row =>
+            RemotePhoneLayoutTests.Peer(row).GetName() == "Preferences");
+        await RemoteDrawerTests.Tap(window, preferences);
+        Assert.True(view.GetControl<ScrollViewer>("PreferencesScroll").IsEffectivelyVisible);
+    }
+
+    private static CheckBox NotificationCheckbox(RemoteView view, string label) =>
+        Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(), candidate => Equals(candidate.Content, label));
+
+    private static Button SavePreferencesButton(RemoteView view) =>
+        Assert.Single(view.GetVisualDescendants().OfType<Button>(), candidate => Equals(candidate.Content, "Save notification preferences"));
+
+    private static async Task TapControlAsync(Window window, Control control)
+    {
+        control.BringIntoView();
+        window.UpdateLayout();
+        Assert.True(control.IsEffectivelyVisible);
+        Assert.True(control.IsEffectivelyEnabled);
+        var visual = Assert.IsAssignableFrom<CompositionVisual>(ElementComposition.GetElementVisual(control));
+        await visual.Compositor.RequestCompositionBatchCommitAsync().Rendered.WaitAsync(
+            TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        Point point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+        var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(point));
+        Assert.Contains(control, hit.GetSelfAndVisualAncestors());
+        using IHeadlessTouchPointer contact = window.TouchBegin(point);
+        window.TouchEnd(contact, point);
     }
 
     [Theory]

@@ -360,23 +360,25 @@
           </MultiBinding>
         </ScrollViewer.IsVisible>
         <StackPanel Margin="18,20" Spacing="14">
-          <Border Classes="card">
-            <StackPanel Spacing="10">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                <Path Classes="tabler" Data="{StaticResource ReviewPauseIcon}" VerticalAlignment="Center"
-                      IsVisible="{Binding IsPauseReview}" AutomationProperties.AccessibilityView="Raw" />
-                <TextBlock Grid.Column="1" x:Name="InterventionHeading" Classes="title screen-heading" Text="{Binding InterventionHeading}"
-                           AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
-              </Grid>
-              <TextBlock Text="{Binding InterventionEffect}" />
-            </StackPanel>
-          </Border>
-          <Border Classes="card">
-            <StackPanel Spacing="8">
-              <TextBlock Classes="heading" Text="Exact target" AutomationProperties.HeadingLevel="2" />
-              <ItemsControl ItemsSource="{Binding InterventionTargetFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
-            </StackPanel>
-          </Border>
+          <StackPanel x:Name="InterventionEvidence" Spacing="14">
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                  <Path Classes="tabler" Data="{StaticResource ReviewPauseIcon}" VerticalAlignment="Center"
+                        IsVisible="{Binding IsPauseReview}" AutomationProperties.AccessibilityView="Raw" />
+                  <TextBlock Grid.Column="1" x:Name="InterventionHeading" Classes="title screen-heading" Text="{Binding InterventionHeading}"
+                             AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
+                </Grid>
+                <TextBlock x:Name="InterventionEffect" Text="{Binding InterventionEffect}" />
+              </StackPanel>
+            </Border>
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="heading" Text="Exact target" AutomationProperties.HeadingLevel="2" />
+                <ItemsControl ItemsSource="{Binding InterventionTargetFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
           <Border Classes="card">
             <StackPanel Spacing="8">
               <TextBlock Classes="heading" Text="Estate and acting account" AutomationProperties.HeadingLevel="2" />
@@ -388,7 +390,11 @@
                      IsVisible="{Binding InterventionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
           <TextBlock Text="{Binding InterventionReadiness}"
                      IsVisible="{Binding InterventionReadiness, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-          <Button x:Name="InterventionAction" Classes="primary" HorizontalAlignment="Stretch" MinHeight="48"
+          <Panel IsVisible="{Binding HasIntervention}">
+            <TextBlock x:Name="InterventionEvidenceHint" Classes="muted"
+                       Text="Scroll through the operation, pinned revision and expected effect to enable the request." />
+          </Panel>
+          <Button x:Name="InterventionAction" IsEnabled="False" Classes="primary" HorizontalAlignment="Stretch" MinHeight="48"
                   Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
                   Command="{Binding SubmitInterventionCommand}"
                   AutomationProperties.Name="{Binding InterventionActionLabel}"
@@ -984,6 +990,8 @@
               <Border Classes="card">
                 <StackPanel Spacing="8">
                   <TextBlock Classes="heading" Text="Local-network notifications for this account" />
+                  <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}"
+                            AutomationProperties.Name="Enable notifications for this account" />
                   <TextBlock x:Name="NotificationPrivacyLabel" Text="Notification privacy" />
                   <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}"
                             SelectedItem="{Binding NotificationPrivacy, Mode=TwoWay}" HorizontalAlignment="Stretch"

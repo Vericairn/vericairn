@@ -68,6 +68,11 @@ public interface IRemoteConnections
     IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
         CancellationToken cancellationToken) => throw new NotSupportedException("This connection cannot follow notifications.");
 
+    /// <summary>Follows notifications with content-free diagnostics from the transport.</summary>
+    IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
+        Action<RemoteNotificationStreamState, int, string>? observe, CancellationToken cancellationToken) =>
+        WatchNotificationsAsync(client, connection, after, categories, cancellationToken);
+
     /// <summary>Loads this account's private settings for this phone.</summary>
     RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection) => RemoteNotificationPreferences.Default;
 
