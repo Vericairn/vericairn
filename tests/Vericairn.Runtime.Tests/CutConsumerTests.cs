@@ -85,6 +85,8 @@ public sealed class CutConsumerTests
         Assert.Equal("release 0.9.4", before.Manifest!.Describe());
         Assert.Equal("answered", Asks.State(before, ask).State);
         using EstateService service = EstateService.Open(estate.Root);
+        string device = RunEstate.Ok(service.DeviceCreate(new DeviceCreateRequest(by, "Migration fixture device", "file"))).Id;
+        RunEstate.Ok(service.DeviceAdmit(new AdmitRequest(device, by, "Sign the fixture upgrade.")));
         (UpgradeResponse? upgraded, Problem? problem) = service.Upgrade(new("0.9.5", by, false) { OneWay = true });
         Assert.Null(problem);
         Assert.True(upgraded!.Applied);
