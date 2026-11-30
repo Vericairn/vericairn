@@ -101,10 +101,11 @@ public sealed partial class EstateService
         return written.Ok ? stopped : new(code, stopped.Message + " " + written.Problem?.Message, written.Problem?.Findings ?? []);
     }
 
-    private static Problem OutwardStopProblem(JsonElement exposure, string code) => new(code,
-        code == "operation.range-review"
-            ? "The incoming commits need a range review before merging. Review the exact range and retry the merge."
-            : "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
+    private static string OutwardStopMessage(string code) => code == "operation.range-review"
+        ? "The incoming commits need a range review before merging. Review the exact range and retry the merge."
+        : "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.";
+
+    private static Problem OutwardStopProblem(JsonElement exposure, string code) => new(code, OutwardStopMessage(code),
         [.. RunExposure.Items(RunExposure.Child(exposure, "facts")).Select(fact => new FindingDto("info", code,
             RunExposure.Text(fact, "source")!, $"{RunExposure.Text(fact, "kind")} {RunExposure.Text(fact, "name")}: {RunExposure.Text(fact, "state")}."))]);
 

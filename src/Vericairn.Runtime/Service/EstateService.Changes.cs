@@ -1085,8 +1085,9 @@ public sealed partial class EstateService
         if (problem.Code is not ("operation.exposure" or "operation.exposure-unknown" or "operation.range-review"))
             throw new ProviderRefusedException(problem.Message);
 
-        // The original verdict is immutable. Settle this attempt without an effect and record the newly found stop separately.
-        FinishChange(claim, "known-failure", problem.Message);
+        // The original verdict is immutable. Settle this attempt without an effect. The separate stop
+        // records the detailed facts, which may exceed the settlement summary's length limit.
+        FinishChange(claim, "known-failure", OutwardStopMessage(problem.Code));
         RecordEnvelope? existing = problem.Code == "operation.range-review"
             ? model.OfType("operation").FirstOrDefault(operation => MergeRangeStop(operation)
                 && EstateModel.BodyString(operation, "identity") == intent["identity"]!.GetValue<string>()) : null;

@@ -588,8 +588,10 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.False(findings.HasErrors, string.Join('\n', findings));
     }
 
-    [Fact]
-    public void AnInterruptedCommitResumesWithTheTrailItPinnedToCarry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInterruptedCommitResumesWithTheTrailItPinnedToCarry(bool targetHoldsPreviousHead)
     {
         using var estate = new TestEstate(3);
         (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
@@ -597,7 +599,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(service.OperatorRecord(Accept(estate, milestones[0]), TestContext.Current.CancellationToken).Ok);
         // The memory provider accepted the first merge. Reflect its fast-forward in the target tip
         // without changing the branch on which the next operator action prepares its commit.
-        Git("branch", "-f", "main", "HEAD");
+        if (targetHoldsPreviousHead) Git("branch", "-f", "main", "HEAD");
         string[] trail = Untracked();
         string before = Git("rev-parse", "HEAD");
         int committed = commits;
@@ -611,8 +613,15 @@ public sealed class OperatorRecordGitTests : IDisposable
         reopened.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         reopened.Providers.Register(remote.Memory);
         OperatorRecordResponse resumed = reopened.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
-        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
         Assert.Equal(committed + 1, commits);
+        if (!targetHoldsPreviousHead)
+        {
+            Assert.False(resumed.Ok);
+            Assert.Equal("operation.range-review", resumed.Change!.Problem!.Code);
+            Assert.Equal(3, remote.Memory.Effects);
+            return;
+        }
+        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
         Assert.Equal(new[] { resumed.Record!.Path }.Concat(trail).Order(StringComparer.Ordinal), Git("diff-tree", "--no-commit-id", "--name-only", "-r", before, resumed.Head!).Split('\n'));
         Assert.Equal(2, remote.Pushes);
     }
