@@ -108,13 +108,8 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         providers.Register(new ReportedLauncher(providers.Launcher("codex")!));
         runtime.Providers = providers;
         TallyReleaseCustody.AddWorkerSigners(runtime, command);
-        string path = Path.Combine(command.Scratch, "tally-step-basis.json");
-        bool check = command.Arguments.Contains("--check");
-        string[] arguments = check ? command.Arguments : [.. command.Arguments, "--basis", path];
-        CliHarness.Outcome outcome = CliHarness.RunWithApi(runtime, null, ["--estate", command.Estate, "--json", .. arguments]);
-        if (check && outcome.Code == 0)
-            File.WriteAllText(path, outcome.Json.GetProperty("step").GetProperty("basis").GetRawText());
-        if (!check && outcome.Code != 0 && !string.IsNullOrWhiteSpace(outcome.Out)
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(runtime, null, ["--estate", command.Estate, "--json", .. command.Arguments]);
+        if (!command.Arguments.Contains("--check") && outcome.Code != 0 && !string.IsNullOrWhiteSpace(outcome.Out)
             && JsonNode.Parse(outcome.Out)?["settled"]?["run"]?.GetValue<string>() is string run)
         {
             string log = new RunDirectory(command.Estate, run).OutputLog;

@@ -343,7 +343,8 @@
         "baselineRemote": "/range/remote"
       },
       "driver": "in-process",
-      "variant": "agents"
+      "variant": "agents",
+      "guide": "json"
     },
     {
       "id": "review-baseline",
@@ -1484,7 +1485,8 @@
         "rangeRenderedHash": "/renderedHash"
       },
       "driver": "in-process",
-      "variant": "agents"
+      "variant": "agents",
+      "guide": "json"
     },
     {
       "id": "review-range",
@@ -1646,7 +1648,8 @@
         "instructionsHash": "/files/0/hash"
       },
       "driver": "in-process",
-      "variant": "agents"
+      "variant": "agents",
+      "guide": "json"
     },
     {
       "id": "review-instructions",
@@ -1804,7 +1807,9 @@
       },
       "driver": "in-process",
       "surface": "tally-release",
-      "variant": "agents"
+      "variant": "agents",
+      "guide": "json",
+      "saveOutput": "docs-set-preview.json"
     },
     {
       "id": "run-docs-set",
@@ -1818,7 +1823,9 @@
         "--repository",
         "${resource}",
         "--setting",
-        "command=${builderCommand}"
+        "command=${builderCommand}",
+        "--basis",
+        "${scratch}/docs-set-preview.json"
       ],
       "expect": {
         "exitCode": 0,
@@ -2067,7 +2074,9 @@
       },
       "driver": "in-process",
       "surface": "tally-release",
-      "variant": "agents"
+      "variant": "agents",
+      "guide": "json",
+      "saveOutput": "release-commit-preview.json"
     },
     {
       "id": "run-release-commit",
@@ -2081,7 +2090,9 @@
         "--repository",
         "${resource}",
         "--setting",
-        "command=${builderCommand}"
+        "command=${builderCommand}",
+        "--basis",
+        "${scratch}/release-commit-preview.json"
       ],
       "expect": {
         "exitCode": 0,

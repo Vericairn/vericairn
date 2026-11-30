@@ -618,20 +618,19 @@ new release, commit the correction, and repeat the pass. Both `docs-set` and `re
 exactly `path:docs/**` when the goal supplies the typed path. The agents variant sets `${builderCommand}` to the
 launcher's command. Establish the repository's baseline at the head captured when you registered the clone.
 After correcting the guides, render and review the range from that baseline to the corrected commit. Use
-`--json` on each `sources render-review` and copy the returned subject, range and rendering hash into the
-passing review. Render the instruction inventory separately with `--instructions` and copy its exact file
-pins into another passing review. Sign these reviews with an admitted presence device on the runtime that
-will use them. [Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
+`--json` on each `sources render-review`. Record the baseline and range reviews using the returned
+`subject`, `range` and `renderedHash`. Render the instruction inventory separately with `--instructions`
+and use the returned `subject` and exact `files` pins for its review. Sign these reviews with an admitted presence
+device on the runtime that will use them. [Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
 
 Preview both agent steps with the same repository and launcher settings they will use at dispatch. The
 first preview shows the refusal for unreviewed instruction bytes. After the file review, the custody guard
 still refuses a worker that can use a person's unattended signing key. The passing previews use a worker
-with separate custody. Save each passing `--json` preview's `step.basis` and add `--basis <file>` to the
-matching dispatch. The worker launches the builder, whose run-bound MCP server records each attempt and
-result. In the people variant, record that evidence
-with the CLI. For `docs-set`, the result outputs are `manifest` and `notes`. For `release-commit`, record the `frozen-index`
-output from the release checkout. Supply each output's hash and media type. Use that exact checkout commit and the product hash
-for the gate.
+with separate custody. Save each passing JSON preview and pass that file to the matching dispatch with
+`--basis`. The worker launches the builder, whose run-bound MCP server records each attempt and result.
+In the people variant, record that evidence with the CLI. For `docs-set`, the result outputs are
+`manifest` and `notes`. For `release-commit`, record the `frozen-index` output from the release checkout.
+Supply each output's hash and media type. Use that exact checkout commit and the product hash for the gate.
 
 When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer reads the resulting
 candidate through MCP `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
@@ -654,7 +653,7 @@ vericairn templates show vericairn.software/release --version 1.0.0
 **Agents variant**
 
 ```sh
-vericairn sources render-review '${resource}' --head '${previousCommit}'
+vericairn sources render-review '${resource}' --head '${previousCommit}' --json
 vericairn records new review --by '${operator}' --subject '${baselineSubject}' --body '${scratch}/baseline-review.json'
 ```
 
@@ -705,7 +704,7 @@ vericairn goal show '${goal}'
 **Agents variant**
 
 ```sh
-vericairn sources render-review '${resource}' --head '${commit}' --base '${previousCommit}'
+vericairn sources render-review '${resource}' --head '${commit}' --base '${previousCommit}' --json
 vericairn records new review --by '${operator}' --subject '${rangeSubject}' --body '${scratch}/range-review.json'
 ```
 
@@ -719,11 +718,11 @@ vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --ch
 
 ```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
-vericairn sources render-review '${resource}' --head '${commit}' --instructions
+vericairn sources render-review '${resource}' --head '${commit}' --instructions --json
 vericairn records new review --by '${operator}' --subject '${instructionsSubject}' --body '${scratch}/instructions-review.json'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
-vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
-vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check --json > '${scratch}/docs-set-preview.json'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --basis '${scratch}/docs-set-preview.json'
 vericairn records show '${docsAgentAssignment}'
 ```
 
@@ -740,8 +739,8 @@ vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --ch
 **Agents variant**
 
 ```sh
-vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
-vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check --json > '${scratch}/release-commit-preview.json'
+vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --basis '${scratch}/release-commit-preview.json'
 vericairn records show '${commitAgentAssignment}'
 ```
 

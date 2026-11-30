@@ -27,6 +27,7 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
             throw new InvalidDataException("A journey needs its format, a clock start and at least one step.");
         var known = new HashSet<string>(StringComparer.Ordinal) { "scratch", "estate", "home" };
         var steps = new HashSet<string>(StringComparer.Ordinal);
+        var savedOutputs = new HashSet<string>(StringComparer.Ordinal);
         foreach (JourneyStep step in journey.Steps)
         {
             if (step is null || !ValidName(step.Id) || !steps.Add(step.Id) || !ValidName(step.Role) || step.Arguments.Length == 0
@@ -34,8 +35,12 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
                 throw new InvalidDataException("Each step needs a unique id, a role, a command and a valid expected exit code.");
             if ((step.Clock is null) != (step.InstantArguments is null) || step.Clock is <= 0)
                 throw new InvalidDataException($"Step {step.Id} needs a positive clock advance and a corresponding instant command.");
-            if (step.Guide is not (null or "shell" or "mcp") || step.Guide is not null && step.Surface is null)
-                throw new InvalidDataException($"Step {step.Id} needs a recognized test surface for its guide command.");
+            if (step.Guide is not (null or "shell" or "mcp" or "json") || step.Guide is ("shell" or "mcp") && step.Surface is null)
+                throw new InvalidDataException($"Step {step.Id} needs a recognized guide command and its test surface, if any.");
+            if (step.Guide == "json" && step.Text)
+                throw new InvalidDataException($"Step {step.Id} must return JSON for its guide command.");
+            if (step.SaveOutput is not null && (step.Guide != "json" || !ValidFixturePath(step.SaveOutput)))
+                throw new InvalidDataException($"Step {step.Id} needs a scratch-relative path for its JSON output.");
             if (step.Variant is not (null or "agents" or "people"))
                 throw new InvalidDataException($"Step {step.Id} has an unknown variant.");
             if (step.Driver is not (null or "in-process" or "process")
@@ -54,8 +59,12 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
             foreach (string[] args in new[] { step.Arguments, step.InstantArguments, step.ProcessArguments }.OfType<string[]>())
             {
                 if (args.Length == 0 || args[0] is null || args[0].StartsWith('-') || args.Any(a => a is null || a.Contains('\0')
-                        || a.Split('=', 2)[0] is "--estate" or "--json" or "--setup-command" or "--basis"))
+                        || a.Split('=', 2)[0] is "--estate" or "--json" or "--setup-command" || a.StartsWith("--basis=", StringComparison.Ordinal)))
                     throw new InvalidDataException($"Step {step.Id} must use the journey's own command context.");
+                int basis = Array.IndexOf(args, "--basis");
+                if (basis >= 0 && (step.Driver != "in-process" || args is not ["goal", "step", ..] || AgentCheck(args)
+                    || basis == args.Length - 1 || !savedOutputs.Contains(args[basis + 1])))
+                    throw new InvalidDataException($"Step {step.Id} must use a saved preview as the basis of an in-process dispatch.");
                 foreach (string name in args.SelectMany(Placeholders))
                     if (!known.Contains(name))
                         throw new InvalidDataException($"Step {step.Id} uses unknown capture '{name}'.");
@@ -65,6 +74,8 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
             if ((step.ProcessArguments is null) != (step.ProcessExpect is null)
                 || step.ProcessArguments is not null && !AgentCheck(step.ProcessArguments))
                 throw new InvalidDataException($"Step {step.Id} must preview its agent step with goal step --check.");
+            if (step.SaveOutput is not null && !savedOutputs.Add("${scratch}/" + step.SaveOutput))
+                throw new InvalidDataException($"Step {step.Id} reuses a saved output path.");
             if (step.Capture is null) continue;
             foreach ((string key, string pathValue) in step.Capture)
                 if (!ValidName(key) || !known.Add(key) || !ValidPath(pathValue))
@@ -93,7 +104,10 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
                 previous = step.Variant;
             }
             guide.Append(step.Guide switch { "shell" => "", "mcp" => "# MCP: ", _ => "vericairn " })
-                .AppendJoin(' ', step.Arguments.Select(Quote)).Append('\n');
+                .AppendJoin(' ', step.Arguments.Select(Quote));
+            if (step.Guide == "json") guide.Append(" --json");
+            if (step.SaveOutput is not null) guide.Append(" > ").Append(Quote("${scratch}/" + step.SaveOutput));
+            guide.Append('\n');
         }
         return guide.Length > 0 ? guide.Append("```\n").ToString() : "```sh\n\n```\n";
     }
@@ -138,7 +152,7 @@ internal sealed record JourneyStep(string Id, string Role, string[] Arguments, J
     Dictionary<string, string>? Capture = null, bool Setup = false, int? Clock = null, string[]? InstantArguments = null,
     string[]? ProcessArguments = null, JourneyExpectation? ProcessExpect = null, string? Variant = null, bool Provider = false, string? StandIn = null,
     Dictionary<string, JsonNode?>? Files = null, string? Context = null, string? Driver = null, string? Surface = null, bool Text = false,
-    string? Guide = null, bool EndsVariant = false);
+    string? Guide = null, bool EndsVariant = false, string? SaveOutput = null);
 
 internal sealed record JourneyExpectation(int ExitCode, Dictionary<string, JsonNode?>? Fields = null, string? State = null, string? Refusal = null,
     string? Verdict = null, string? ErrorContains = null, string? OutputContains = null)

@@ -126,6 +126,12 @@ internal static class ExampleJourneyRunner
                         : throw new InvalidDataException($"Unknown journey test surface '{step.Surface}'.");
                     steps[^1] = reportStep with { ExitCode = outcome.Code };
                     expected.Assert(outcome, captures);
+                    if (step.SaveOutput is not null)
+                    {
+                        string path = Path.Combine(scratch, step.SaveOutput);
+                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                        File.WriteAllText(path, outcome.Out);
+                    }
                     if (step.Capture is not null)
                     {
                         JsonNode? output = JsonNode.Parse(outcome.Out);
