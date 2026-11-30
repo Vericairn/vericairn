@@ -77,10 +77,12 @@ def examples():
     return entries
 
 
-# The workflow's smoke step is capped at three minutes; the journeys get what the read leg left of it, less a margin for the
-# report, so the smoke fails with its own message before the runner stops the step.
+# The Linux package job has a three-minute smoke step. Release and nightly steps can allow more time.
 STEP_SECONDS = 180
+LONG_STEP_SECONDS = 480
 REPORT_MARGIN_SECONDS = 10
+PROCESS_START_SECONDS = 20
+PROCESS_STEP_SECONDS = 2
 
 
 def execute(argv, cwd, environment, timeout=120):
@@ -361,10 +363,26 @@ def check_findings(entry, pin, findings):
         raise SmokeFailure(f"Unexpected findings: {sorted(actual - expected)}; expected but absent: {sorted(expected - actual)}.")
 
 
-def journey_leg(cli, scratch, environment, selected, report, started):
+def journey_seconds(selected):
+    steps = 0
+    for entry in selected:
+        if "tier2" not in entry["legs"]:
+            continue
+        journey = read_json(MANIFEST.parent / entry["journey"])
+        for variant in entry.get("variants", ("agents", "people")):
+            for step in journey["steps"]:
+                if step.get("variant") not in (None, variant) or step.get("driver") not in (None, "process"):
+                    continue
+                steps += 1
+                if step.get("endsVariant"):
+                    break
+    return PROCESS_START_SECONDS + PROCESS_STEP_SECONDS * steps
+
+
+def journey_leg(cli, scratch, environment, selected, report, started, *, step_seconds=STEP_SECONDS, planned_seconds=STEP_SECONDS):
     if not any("tier2" in entry["legs"] for entry in selected):
         return
-    budget = STEP_SECONDS - REPORT_MARGIN_SECONDS - (time.monotonic() - started)
+    budget = min(planned_seconds, step_seconds - REPORT_MARGIN_SECONDS - (time.monotonic() - started))
     if budget <= 0:
         raise SmokeFailure("The read leg used the smoke step's time; no time is left for the process journeys.")
     journey_report = scratch / "journeys.json"
@@ -374,16 +392,30 @@ def journey_leg(cli, scratch, environment, selected, report, started):
         result = execute(["dotnet", str(test), "--filter-method",
                           "Vericairn.Cli.Tests.ExamplesJourneyTests.TierTwoRunsEveryRegisteredJourney"], ROOT, environment, timeout=budget)
     except subprocess.TimeoutExpired as expired:
-        raise SmokeFailure(f"The process journeys did not finish in the {budget:.0f} seconds the smoke step had left.") from expired
+        progress_path = journey_report.with_suffix(".json.progress")
+        location = "before the driver reported a step"
+        if progress_path.is_file():
+            progress = read_json(progress_path)
+            report["journeyProgress"] = progress
+            location = f"during {progress['example']} {progress['variant']} attempt {progress['attempt']}"
+            location += f" at step '{progress['step']}'" if progress["step"] is not None else " setup"
+        # Preserve the timeout diagnostic if an active child delays or prevents scratch cleanup.
+        report["failure"] = f"The process journeys did not finish in the {budget:.0f} seconds available, {location}."
+        raise SmokeFailure(report["failure"]) from expired
     if journey_report.is_file():
         report["journeys"] = read_json(journey_report)
     if result.returncode or "journeys" not in report:
         raise SmokeFailure("The process journeys failed: " + result.stdout + result.stderr)
 
 
-def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=None):
+def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=None, step_seconds=None):
     started = time.monotonic()
     report.update(platform=rid, commit=commit, version=version, leg="read", examples=[])
+    if step_seconds is None:
+        step_seconds = STEP_SECONDS if rid.startswith("linux-") else LONG_STEP_SECONDS
+    step_seconds = min(step_seconds, LONG_STEP_SECONDS)
+    if step_seconds <= REPORT_MARGIN_SECONDS:
+        raise SmokeFailure("The workflow step has no time left to start the archive smoke.")
     with tempfile.TemporaryDirectory(prefix="vericairn-examples-") as scratch:
         scratch = Path(scratch)
         environment = isolated_environment(scratch)
@@ -423,7 +455,8 @@ def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=N
         if regression.returncode:
             raise SmokeFailure("The archive leg regression tests failed: " + regression.stderr)
         journey_upgrade_inputs(scratch, environment, selected, version, rid, inputs, previous_dist)
-        journey_leg(cli, scratch, environment, selected, report, started)
+        journey_leg(cli, scratch, environment, selected, report, started,
+                    step_seconds=step_seconds, planned_seconds=journey_seconds(selected))
     if not report["examples"]:
         raise SmokeFailure("The manifest selects no read leg for the running platform.")
     report["seconds"] = round(time.monotonic() - started, 3)
@@ -438,6 +471,7 @@ def main():
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--local-source", type=Path, help="Offline test input for the pinned estate.")
     parser.add_argument("--previous-dist", type=Path, help="Offline previous release archive and SHA256SUMS directory.")
+    parser.add_argument("--step-seconds", type=int, help="Seconds remaining in the caller's workflow step.")
     args = parser.parse_args()
     if not VERSION.fullmatch(args.version) or not COMMIT.fullmatch(args.commit):
         parser.error("A plain release version and a full source commit are required.")
@@ -445,10 +479,11 @@ def main():
     try:
         smoke(args.dist.resolve(), args.version, args.rid, args.commit, report,
               args.local_source.resolve() if args.local_source else None,
-              args.previous_dist.resolve() if args.previous_dist else None)
+              args.previous_dist.resolve() if args.previous_dist else None, step_seconds=args.step_seconds)
         report["result"] = "passed"
     except (SmokeFailure, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as failure:
-        report.update(result="failed", failure=str(failure))
+        report["result"] = "failed"
+        report.setdefault("failure", str(failure))
     args.report.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.report, report)
     print(json.dumps(report))

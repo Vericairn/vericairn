@@ -84,12 +84,14 @@ public sealed class ExamplesJourneyTests
         ExampleJourney journey = Sample();
         var roots = new List<string>();
         var times = new List<DateTimeOffset>();
+        var progress = new List<(int Attempt, string? Step)>();
         ExampleJourneyRun run = ExampleJourneyRunner.Run(journey, "people", run: invocation =>
         {
             times.Add(invocation.Clock.GetUtcNow());
             string marker = Path.Combine(invocation.Scratch, "marker");
             if (invocation.Arguments is ["estate", "init", ..])
             {
+                Assert.Equal((roots.Count + 1, "init"), progress[^1]);
                 Assert.False(File.Exists(marker));
                 roots.Add(invocation.Scratch);
                 File.WriteAllText(marker, "setup finished");
@@ -98,13 +100,15 @@ public sealed class ExamplesJourneyTests
             Assert.True(File.Exists(marker));
             if (times.Count == 3) return new(1, "{}", "planted first-attempt failure");
             return new(0, """{"estate":{"name":"Smoke sample"}}""", "");
-        });
+        }, onProgress: (attempt, step) => progress.Add((attempt, step)));
 
         Assert.Equal("intermittent", run.Result);
         Assert.Equal(2, roots.Distinct().Count());
         Assert.All(roots, root => Assert.False(Directory.Exists(root)));
         DateTimeOffset start = journey.StartsAt;
         Assert.Equal([start, start, start.AddMinutes(1), start, start, start.AddMinutes(1)], times);
+        Assert.Equal([(1, null), .. journey.Steps.Select(step => (1, (string?)step.Id)),
+            (2, null), .. journey.Steps.Select(step => (2, (string?)step.Id))], progress);
         Assert.Contains("planted first-attempt failure", run.Attempts[0].Failure, StringComparison.Ordinal);
         Assert.Null(run.Attempts[1].Failure);
     }
@@ -306,6 +310,8 @@ public sealed class ExamplesJourneyTests
     {
         string root = TestRoot();
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "examples.json")));
+        string? reportPath = Environment.GetEnvironmentVariable("VERICAIRN_EXAMPLES_JOURNEY_REPORT");
+        string? progressPath = binary is not null && reportPath is not null ? reportPath + ".progress" : null;
         var reports = new List<object>();
         bool failed = false;
         foreach (JsonElement entry in manifest.RootElement.GetProperty("examples").EnumerateArray())
@@ -328,7 +334,8 @@ public sealed class ExamplesJourneyTests
                     ? Environment.GetEnvironmentVariable("VERICAIRN_EXAMPLES_PREVIOUS_BINARY")
                         ?? throw new InvalidDataException($"Example {name} needs a previous published command line for its upgrade.")
                     : null;
-                ExampleJourneyRun report = ExampleJourneyRunner.Run(journey, variant, binary, previousExecutable: previous);
+                ExampleJourneyRun report = ExampleJourneyRunner.Run(journey, variant, binary, previousExecutable: previous,
+                    onProgress: progressPath is null ? null : (attempt, step) => WriteProgress(progressPath, name, variant, attempt, step));
                 reports.Add(new { example = name, variant, report });
                 failed |= report.Result == "failed"
                     || (name == "E3" && binary is null && report.Attempts.Any(attempt => attempt.Failure is null
@@ -340,8 +347,15 @@ public sealed class ExamplesJourneyTests
         Console.WriteLine(reportJson);
         if (reports.Count > 0 && Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY") is { } summary && binary is null)
             File.AppendAllText(summary, "\n### Examples smoke tier 1\n\n    " + reportJson + "\n");
-        if (Environment.GetEnvironmentVariable("VERICAIRN_EXAMPLES_JOURNEY_REPORT") is { } path)
-            File.WriteAllText(path, reportJson + "\n");
+        if (reportPath is not null) File.WriteAllText(reportPath, reportJson + "\n");
         Assert.False(failed, reportJson);
+    }
+
+    private static void WriteProgress(string path, string example, string variant, int attempt, string? step)
+    {
+        // The smoke can kill the driver between any two writes. Keep the previous complete marker until the next is ready.
+        string pending = path + ".tmp";
+        File.WriteAllText(pending, JsonSerializer.Serialize(new { example, variant, attempt, step }, JsonSerializerOptions.Web));
+        File.Move(pending, path, overwrite: true);
     }
 }

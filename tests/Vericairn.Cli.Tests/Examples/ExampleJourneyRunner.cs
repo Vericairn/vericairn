@@ -36,12 +36,13 @@ internal static class ExampleJourneyRunner
     internal static ExampleJourneyRun Run(ExampleJourney journey, string variant, string? executable = null,
         Func<ExampleCommand, CliHarness.Outcome>? run = null, string? retainedRoot = null,
         Action<IReadOnlyDictionary<string, string>>? onCompleted = null, bool isolateChildCustody = false,
-        string? previousExecutable = null)
+        string? previousExecutable = null, Action<int, string?>? onProgress = null)
     {
         Func<ExampleCommand, CliHarness.Outcome> invoke = run ?? (command => Invoke(command, isolateChildCustody));
         var attempts = new List<ExampleJourneyAttempt>();
         for (int attempt = 0; attempt < 2; attempt++)
         {
+            onProgress?.Invoke(attempt + 1, null);
             string scratch = retainedRoot is null ? CliHarness.TempDirectory("example-journey")
                 : Path.Combine(retainedRoot, attempt == 0 ? "journey" : "retry");
             if (retainedRoot is not null && Path.Exists(scratch))
@@ -64,6 +65,7 @@ internal static class ExampleJourneyRunner
                     && (step.Driver is null || step.Driver == driver)))
                 {
                     currentStep = step.Id;
+                    onProgress?.Invoke(attempt + 1, currentStep);
                     string context = step.Context is null ? scratch : Path.Combine(scratch, step.Context);
                     string estate = Path.Combine(context, "estate");
                     string home = Path.Combine(context, "home");
