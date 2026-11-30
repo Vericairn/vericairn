@@ -101,7 +101,7 @@ public static class DeviceSignedRecords
             || CutHash(plan) is not { } renderedHash) return null;
         try
         {
-            return ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering)) == renderedHash
+            return ContentHash.Sha256(CutRenderingJson.SerializeUtf8(rendering)) == renderedHash
                 && ContentHash.Sha256(CanonicalJson.SerializeUtf8(plan.Record, RecordParser.HashExcludedKeys)) == plan.Hash
                 && SameCutJudgment(plan.Record, cut)
                 ? renderedHash : null;

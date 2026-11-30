@@ -75,7 +75,7 @@ public sealed partial class RemoteViewModel
                 || ContentHash.Sha256(Encoding.UTF8.GetBytes(fileText)) != RemoteDecisionReader.Text(file, "hash")))
             return null;
 
-        string text = CanonicalJson.SerializePretty(rendering);
+        string text = CutRenderingJson.Serialize(rendering, pretty: true);
         return Encoding.UTF8.GetByteCount(text) <= CutReviewByteLimit ? text : null;
     }
 

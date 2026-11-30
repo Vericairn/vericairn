@@ -3318,7 +3318,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         RenderedCut? reviewed = null;
         if (cut is not null && cutSigner is not null && signers.Count == 1 && signers[0].DeviceId == cutSigner)
         {
-            if (RenderedCutReview?.Invoke(cutSigner, CanonicalJson.Serialize(cut.Document)) != true)
+            if (RenderedCutReview?.Invoke(cutSigner, CutRenderingJson.Serialize(cut.Document)) != true)
                 return Refused("The signer did not approve the runtime's exact rendering.");
             reviewed = new(cutSigner, cut.Hash);
         }

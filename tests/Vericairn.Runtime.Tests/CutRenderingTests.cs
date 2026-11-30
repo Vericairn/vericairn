@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -149,6 +150,41 @@ public sealed class CutRenderingTests
         Assert.Equal(adoption.Id, origins.CuttingAdoption(model.ById[idea.Id].Reference, model.ById[created.Id])?.Id);
         Assert.Contains(idea.ComputedHash, rendered, StringComparison.Ordinal);
         Assert.Contains(created.Hash, rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DesktopCutHashesVisibleFormatEscapesAndRetainsTheOriginalPayload()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var desktop = new WritePresenceSigner(fixture.Estate, fixture.Service, "desktop", charterPresence: null);
+        string by = fixture.Estate.OperatorId;
+        string? rendered = null;
+        fixture.Service.RenderedCutReview = (device, text) =>
+        {
+            Assert.Equal(desktop.Device, device);
+            rendered = text;
+            return true;
+        };
+
+        const string payload = "Pay \u202EUSD \u2066\u2069\U000E0001 and keep literal \\u202e distinct.";
+        (ObjectStored? stored, _) = fixture.Service.ObjectPut(Encoding.UTF8.GetBytes(payload));
+        JsonObject requestBody = ExposureStopFixture.Request(fixture.Estate);
+        requestBody["content"] = new JsonArray(new JsonObject { ["kind"] = "file", ["hash"] = stored!.Hash, ["name"] = "name\u200B.txt" });
+        RecordEnvelope order = Assert.Single(fixture.Estate.Load().OfType("work-order"));
+        RecordWritten opened = RunEstate.Ok(fixture.Service.OperatorRequestWrite(new(by, JsonSerializer.SerializeToElement(requestBody), Subject(order))));
+        RecordWritten closed = RunEstate.Ok(fixture.Service.OperatorRequestDone(opened.Id, new(by, Expected: opened.Hash)));
+
+        Assert.NotNull(rendered);
+        Assert.Contains("""Pay \u202eUSD \u2066\u2069\udb40\udc01 and keep literal \\u202e distinct.""", rendered, StringComparison.Ordinal);
+        Assert.Contains("""name\u200b.txt""", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u202E", rendered, StringComparison.Ordinal);
+        using JsonDocument shown = JsonDocument.Parse(rendered);
+        JsonElement file = shown.RootElement.GetProperty("files")[0];
+        Assert.Equal(payload, file.GetProperty("text").GetString());
+        Assert.Equal(stored.Hash, file.GetProperty("hash").GetString());
+        string? recordedHash = EstateModel.BodyString(fixture.Service.Session.Load().ById[closed.Id], "renderedHash");
+        Assert.Equal(ContentHash.Sha256(Encoding.UTF8.GetBytes(rendered)), recordedHash);
+        Assert.NotEqual(ContentHash.Sha256(CanonicalJson.SerializeUtf8(shown.RootElement)), recordedHash);
     }
 
     private static string Subject(RecordEnvelope record) => $"{record.Type}:{record.Id}:{record.ComputedHash}";

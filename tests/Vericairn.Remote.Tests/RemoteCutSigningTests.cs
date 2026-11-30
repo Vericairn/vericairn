@@ -21,14 +21,21 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
     private const string CompleteText = "The complete approval material is visible on this phone.";
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TheExactRenderingIsShownBeforePresenceCanSign(bool approve)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TheExactRenderingIsShownBeforePresenceCanSign(bool approve, bool formatCharacters)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
         JsonElement rendering = default;
-        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, RenderPreparedCut = draft => rendering = Render(draft) };
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = draft => rendering = formatCharacters
+                ? Render(draft, "isolated \u2066text\u2069", recordText: "reported \u202Etext \U000E0001 and literal \\u202e")
+                : Render(draft),
+        };
 
         await fixture.UiAsync(async () =>
         {
@@ -51,7 +58,15 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
                 var material = view.FindControl<SelectableTextBlock>("CutReviewMaterial");
                 Assert.NotNull(material);
                 Assert.True(material.IsEffectivelyVisible);
-                Assert.Equal(CanonicalJson.SerializePretty(rendering), material.Text);
+                string expected = CanonicalJson.SerializePretty(rendering);
+                if (formatCharacters)
+                {
+                    expected = MarkFixtureFormats(expected);
+                    Assert.Contains("""detail\u200b""", material.Text, StringComparison.Ordinal);
+                    Assert.Contains("""reported \u202etext \udb40\udc01 and literal \\u202e""", material.Text, StringComparison.Ordinal);
+                    Assert.Contains("""isolated \u2066text\u2069""", material.Text, StringComparison.Ordinal);
+                }
+                Assert.Equal(expected, material.Text);
                 Assert.Equal(signatures, connections.PresenceKeys.Signatures);
                 Assert.Equal(0, connections.SignedWrites);
                 await (approve ? model.ConfirmCutReviewCommand : model.CancelCutReviewCommand).ExecuteAsync();
@@ -69,7 +84,9 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
             {
                 Assert.Equal("completed", model.Decision!.State);
                 JsonElement body = model.Decision.Prepared!.Record.GetProperty("body");
-                Assert.Equal(ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering)), body.GetProperty("renderedHash").GetString());
+                string canonical = CanonicalJson.Serialize(rendering);
+                if (formatCharacters) canonical = MarkFixtureFormats(canonical);
+                Assert.Equal(ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(canonical)), body.GetProperty("renderedHash").GetString());
             }
             return true;
         });
@@ -120,6 +137,8 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
 
     [Theory]
     [InlineData("reviewed")]
+    [InlineData("marked-format")]
+    [InlineData("unmarked-format")]
     [InlineData("no-review")]
     [InlineData("wrong-device")]
     [InlineData("changed-rendering")]
@@ -134,10 +153,15 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         var request = new NewRecordRequest("review", estate.OperatorId,
             JsonSerializer.SerializeToElement(new { independence = "operator", outcome = "pass", summary = "The exact ask was read.", findings = Array.Empty<string>() }));
         var draft = new RecordDraft(request.Type, request.By, request.Body, ask.Reference, Format: 3);
-        JsonElement rendering = scenario == "different-judgment"
-            ? Render(draft with { Body = JsonSerializer.SerializeToElement(new { summary = "The phone was shown different words." }) })
-            : Render(draft);
-        string hash = ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering));
+        JsonElement rendering = scenario switch
+        {
+            "different-judgment" => Render(draft with { Body = JsonSerializer.SerializeToElement(new { summary = "The phone was shown different words." }) }),
+            "marked-format" or "unmarked-format" => Render(draft, recordText: "Before\u202Eafter"),
+            _ => Render(draft),
+        };
+        string canonical = CanonicalJson.Serialize(rendering);
+        if (scenario == "marked-format") canonical = MarkFixtureFormats(canonical);
+        string hash = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(canonical));
         JsonObject body = JsonNode.Parse(request.Body.GetRawText())!.AsObject();
         body["renderedHash"] = hash;
         AuthoredRecord authored = RecordAuthor.Create(draft with { Body = JsonSerializer.SerializeToElement(body) });
@@ -161,7 +185,7 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         WriteOutcome written = await DeviceSignedRecords.WriteWithPresenceAsync(api, request, keys, device, scenario == "no-review" ? null : Review,
             cancellationToken: TestContext.Current.CancellationToken);
 
-        if (scenario == "reviewed")
+        if (scenario is "reviewed" or "marked-format")
         {
             Assert.Equal(1, reviews);
             Assert.Equal(1, keys.Signatures);
@@ -196,14 +220,21 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         }
     }
 
-    private static JsonElement Render(RecordDraft draft, string text = CompleteText, bool withRepository = false) => JsonSerializer.SerializeToElement(new
+    private static JsonElement Render(RecordDraft draft, string text = CompleteText, bool withRepository = false, string? recordText = null) => JsonSerializer.SerializeToElement(new
     {
         format = "vericairn.cut-rendering/1",
         cut = new { draft.Type, draft.By, draft.Subject, draft.Supersedes, draft.Body },
         files = new[] { new { name = "approval.txt", hash = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(text)), text } },
-        records = Array.Empty<object>(),
+        records = recordText is null ? [] : new[] { new { body = new Dictionary<string, string> { ["detail\u200B"] = recordText } } },
         repository = withRepository ? new { diff = CompleteText } : null,
     }, ProtocolJson.Options);
+
+    private static string MarkFixtureFormats(string text) => text
+        .Replace("\u200B", """\u200b""", StringComparison.Ordinal)
+        .Replace("\u202E", """\u202e""", StringComparison.Ordinal)
+        .Replace("\u2066", """\u2066""", StringComparison.Ordinal)
+        .Replace("\u2069", """\u2069""", StringComparison.Ordinal)
+        .Replace("\U000E0001", """\udb40\udc01""", StringComparison.Ordinal);
 
     private static JsonElement ChangeText(JsonElement rendering)
     {

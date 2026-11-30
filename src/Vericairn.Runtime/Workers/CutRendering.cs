@@ -208,7 +208,7 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             files = files.OrderBy(file => file.Name, StringComparer.Ordinal).ThenBy(file => file.Hash, StringComparer.Ordinal),
             repository,
         }, Protocol.ProtocolJson.Options);
-        return new(document, ContentHash.Sha256(CanonicalJson.SerializeUtf8(document)));
+        return new(document, ContentHash.Sha256(CutRenderingJson.SerializeUtf8(document)));
     }
 
     private sealed record RenderedFile(string Name, string Hash, string Text);

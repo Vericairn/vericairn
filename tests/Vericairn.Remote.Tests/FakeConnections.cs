@@ -505,7 +505,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (rendering is JsonElement material)
         {
             JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
-            body["renderedHash"] = ContentHash.Sha256(CanonicalJson.SerializeUtf8(material));
+            body["renderedHash"] = ContentHash.Sha256(CutRenderingJson.SerializeUtf8(material));
             draft = draft with { Body = JsonSerializer.SerializeToElement(body) };
         }
         AuthoredRecord unsigned = RecordAuthor.Create(draft);

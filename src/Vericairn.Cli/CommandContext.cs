@@ -24,7 +24,6 @@ namespace Vericairn.Cli;
 /// </summary>
 internal sealed class CommandContext(TextWriter? output = null, TextWriter? error = null, CancellationToken cancellationToken = default)
 {
-    private static readonly JsonSerializerOptions CutDisplayJson = new() { WriteIndented = true };
     private ClientBoundary? boundary;
     private readonly HashSet<string> daemonWarnings = new(StringComparer.Ordinal);
     internal IEstateApi? BorrowedApi { get; init; }
@@ -216,7 +215,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         using JsonDocument document = JsonDocument.Parse(rendering);
         Error.WriteLine("Review the exact material for signing device " + device + ".");
-        Error.WriteLine(JsonSerializer.Serialize(document.RootElement, CutDisplayJson));
+        Error.Write(CutRenderingJson.Serialize(document.RootElement, pretty: true));
         Error.WriteLine("Enter yes to continue to the presence prompt, or press Return to cancel.");
         Error.Flush();
         return string.Equals(Console.ReadLine(), "yes", StringComparison.Ordinal);
