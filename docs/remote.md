@@ -81,6 +81,12 @@ In **Preferences**, expand **Communication** to read the person's effective sett
 and freshness, with a preview using the same presentation as Workbench. Use **Preferences and access** to review paired devices
 or request an access change.
 
+## Accessibility
+
+TalkBack and VoiceOver speak each heading's level and whether a disclosure is expanded or collapsed. VoiceOver reads the
+checkbox's checked state as its value and activates the disclosure's header. The current mobile accessibility bridges leave
+these headings out of TalkBack's heading navigation and VoiceOver's Headings rotor.
+
 ## Notifications
 
 Open **Preferences** from the drawer. Choose the categories you want and set notification privacy to **Off**, **Private** or

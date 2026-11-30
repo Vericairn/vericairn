@@ -118,7 +118,7 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                 Settle(window);
                 Assert.Equal(subject.Id, model.Decision!.Review.Subject.Id);
-                Assert.IsType<TextBlock>(window.FocusManager!.GetFocusedElement());
+                Assert.IsAssignableFrom<TextBlock>(window.FocusManager!.GetFocusedElement());
                 Assert.Equal(1, Peer((TextBlock)window.FocusManager.GetFocusedElement()!).GetHeadingLevel());
 
                 Back(window);

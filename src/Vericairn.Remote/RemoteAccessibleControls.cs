@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
+using Avalonia.Controls;
+using Avalonia.Controls.Automation.Peers;
+using Avalonia.Controls.Primitives;
+
+namespace Vericairn.Remote;
+
+/// <summary>A heading whose level is spoken by mobile bridges that omit the heading property.</summary>
+public sealed class RemoteHeading : TextBlock
+{
+    /// <inheritdoc />
+    protected override Type StyleKeyOverride => typeof(TextBlock);
+    /// <inheritdoc />
+    protected override AutomationPeer OnCreateAutomationPeer() => new HeadingPeer(this);
+
+    private sealed class HeadingPeer(RemoteHeading owner) : TextBlockAutomationPeer(owner)
+    {
+        protected override string GetClassNameCore() => nameof(TextBlock);
+
+        protected override string GetNameCore()
+        {
+            string name = base.GetNameCore() ?? string.Empty;
+            int level = GetHeadingLevel();
+            return level > 0 && name.Length > 0 ? $"{name}, heading level {level}" : name;
+        }
+    }
+}
+
+/// <summary>A checkbox that also exposes a spoken value on VoiceOver, which omits the toggle state.</summary>
+public sealed class RemoteCheckBox : CheckBox
+{
+    /// <inheritdoc />
+    protected override Type StyleKeyOverride => typeof(CheckBox);
+    /// <inheritdoc />
+    protected override AutomationPeer OnCreateAutomationPeer() => new CheckStatePeer(this);
+
+    /// <inheritdoc />
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsCheckedProperty && ControlAutomationPeer.FromElement(this) is CheckStatePeer peer)
+            peer.RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty,
+                CheckStatePeer.SpokenState(change.GetOldValue<bool?>()), CheckStatePeer.SpokenState(IsChecked));
+    }
+
+    private sealed class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner), IValueProvider
+    {
+        bool IValueProvider.IsReadOnly => true;
+        string IValueProvider.Value => SpokenState(owner.IsChecked);
+        void IValueProvider.SetValue(string? value) => throw new InvalidOperationException("Use the checkbox to change its state.");
+
+        protected override string GetClassNameCore() => nameof(CheckBox);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.CheckBox;
+
+        internal static string SpokenState(bool? state) => state switch
+        {
+            true => "Checked",
+            false => "Unchecked",
+            null => "Mixed",
+        };
+    }
+}
+
+/// <summary>A disclosure with a spoken state and a toggle in the VoiceOver tree.</summary>
+public sealed class RemoteExpander : Expander
+{
+    private ToggleButton? headerButton;
+
+    /// <inheritdoc />
+    protected override Type StyleKeyOverride => typeof(Expander);
+    /// <inheritdoc />
+    protected override AutomationPeer OnCreateAutomationPeer() => new DisclosurePeer(this);
+
+    /// <inheritdoc />
+    protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
+    {
+        base.OnApplyTemplate(e);
+        // Android already activates the expander peer. VoiceOver needs the template button's toggle provider.
+        if (!OperatingSystem.IsAndroid() && e.NameScope.Find<ToggleButton>("PART_HeaderSite") is { } toggle)
+        {
+            headerButton = toggle;
+            AutomationProperties.SetAccessibilityView(toggle, AccessibilityView.Control);
+            UpdateHeaderName();
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsExpandedProperty || change.Property == HeaderProperty || change.Property == AutomationProperties.NameProperty)
+        {
+            UpdateHeaderName();
+            if (change.Property == IsExpandedProperty && ControlAutomationPeer.FromElement(this) is DisclosurePeer peer)
+                peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty,
+                    NameWithState(change.GetOldValue<bool>()), NameWithState(IsExpanded));
+        }
+    }
+
+    private void UpdateHeaderName()
+    {
+        if (headerButton is not null) AutomationProperties.SetName(headerButton, NameWithState(IsExpanded));
+    }
+
+    private string NameWithState(bool expanded)
+    {
+        string name = AutomationProperties.GetName(this) ?? Header as string ?? string.Empty;
+        return name.Length == 0 ? State(expanded) : $"{name}, {State(expanded)}";
+    }
+
+    private static string State(bool expanded) => expanded ? "expanded" : "collapsed";
+
+    private sealed class DisclosurePeer(RemoteExpander owner) : ExpanderAutomationPeer(owner)
+    {
+        protected override string GetClassNameCore() => nameof(Expander);
+        protected override string GetNameCore() => owner.NameWithState(owner.IsExpanded);
+    }
+}
