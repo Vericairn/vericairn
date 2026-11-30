@@ -28,10 +28,12 @@ public sealed partial class EstateService
             RecordEnvelope stopped;
             lock (gate)
             {
-                RequireChangeAuthority(request.By);
                 EstateModel model = session.Load();
                 RequireChangeStopOperator(model, request.By);
                 stopped = FindStoppedChange(model, request.Operation);
+                if (DuplicateChangeStopRequests(model, stopped) is { } problem)
+                    return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
+                RequireChangeAuthority(request.By);
                 RequireResumableChange(model.Latest(stopped));
                 RequireChangeStopApproval(model, stopped, request.By);
             }
@@ -77,18 +79,31 @@ public sealed partial class EstateService
             written, Head: ChangeText(target, "head"), PullRequest: ChangeText(target, "pullRequest"));
     }
 
+    private static Problem? DuplicateChangeStopRequests(EstateModel model, RecordEnvelope stopped)
+    {
+        HashSet<string> requests = OperatorRequestType.StopRequestRoots(model, stopped).Select(request => request.ExpectedPath).ToHashSet(StringComparer.Ordinal);
+        FindingDto[] duplicates = [.. model.Findings.Where(finding => finding.Code == OperatorRequestType.DuplicateStop && requests.Contains(finding.Location))
+            .Select(finding => new FindingDto("error", finding.Code, finding.Location, finding.Message))];
+        return duplicates.Length == 0 ? null : new(OperatorRequestType.DuplicateStop,
+            "More than one operator request pins this stopped operation. Resolve the duplicate reported by estate check before resuming.", duplicates);
+    }
+
     // Called under the runtime gate both when the operator claims a stop and when the same release is checked before dispatch.
     private RecordEnvelope RequireChangeStopApproval(EstateModel model, RecordEnvelope stopped, string by)
     {
         RequireChangeStopOperator(model, by);
         if (MergeRangeStop(stopped))
             throw new ProviderRefusedException("This merge is waiting for a review of the exact incoming range. Record the range review before retrying the merge.");
-        RecordEnvelope? request = model.Current("operator-request").SingleOrDefault(candidate =>
-            candidate.Subject == stopped.Reference && EstateModel.BodyString(candidate, "to") == by);
-        if (request is not null)
+        if (DuplicateChangeStopRequests(model, stopped) is { } duplicate)
+            throw new ProviderRefusedException(duplicate.Message);
+        RecordEnvelope? root = OperatorRequestType.StopRequestRoots(model, stopped)
+            .Where(candidate => model.Counts(candidate) && candidate.By == stopped.By && EstateModel.BodyString(candidate, "askedBy") == stopped.By
+                && EstateModel.BodyString(candidate, "to") == by)
+            .OrderBy(candidate => candidate.At, StringComparer.Ordinal).ThenBy(candidate => candidate.Id, StringComparer.Ordinal).FirstOrDefault();
+        if (root is not null && model.Latest(root) is { } request && model.Counts(request))
         {
             ExposureOrigins origins = runAdmission.Origins(model);
-            RecordEnvelope? approval = Requests.Closures(model, request).SingleOrDefault(close =>
+            RecordEnvelope? approval = Requests.Closures(model, request).FirstOrDefault(close =>
                 close.Type == "operator-request-close" && close.By == by && close.Subject == request.Reference
                 && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(by, Roles.Operator, close)
                 && origins.CanCut(close));

@@ -13,6 +13,7 @@ namespace Vericairn.Records.Types;
 /// <summary>A durable request for an operator's action, including its exact draft and destination.</summary>
 public sealed class OperatorRequestType : IRecordType
 {
+    internal const string DuplicateStop = "operator-request.duplicate-stop";
     private static readonly string[] IdentityFields = ["to", "askedBy", "sourceAsk", "sourceAskHash"];
     /// <inheritdoc />
     public string Name => "operator-request";
@@ -94,6 +95,14 @@ public sealed class OperatorRequestType : IRecordType
         {
             if (context.Find(context.Record.Subject.Id) is not { } operation || !OutwardExposure.IsStop(operation))
                 context.Error("operator-request.subject", "A request pins an operation only when its exact intent records an exposure stop.");
+            else if (context.Record.Supersedes is null && context.Record.Subject == operation.Reference)
+            {
+                if (context.Record.By != operation.By || askedBy != operation.By || source is not null
+                    || EstateModel.BodyString(context.Record, "kind") != "action")
+                    context.Error("operator-request.stop-requester", "The stopped operation's author records its action request directly.");
+                if (StopRequestRoots(context.Model, operation).Any(earlier => GoalRules.Before(earlier, context.Record)))
+                    context.Error(DuplicateStop, "This exposure stop already has an operator request. A second request cannot release it.");
+            }
         }
         else if (context.Record.Subject?.Type is not ("work-order" or "release"))
             context.Error("operator-request.subject", "A request pins the work order, release, qualifying instruction-review upgrade or exposure stop it serves.");
@@ -141,6 +150,10 @@ public sealed class OperatorRequestType : IRecordType
             context.Find(EstateModel.BodyString(r, "sourceAsk")) is { Type: "ask" } other && context.Model.Chain(other)[0] == root))
             context.Error("operator-request.duplicate", "This ask already has a carried request.");
     }
+
+    // The exact subject identifies the stop independently of the request's author or addressed operator.
+    internal static IEnumerable<RecordEnvelope> StopRequestRoots(EstateModel model, RecordEnvelope operation) =>
+        model.About(operation.Id, "operator-request").Where(request => request.Supersedes is null && request.Subject == operation.Reference);
 
     /// <summary>
     /// A request for a reserved step of a run (the estate's design/flow.md §§ 8 and 12; design/release-procedure.md § 9): it names the
