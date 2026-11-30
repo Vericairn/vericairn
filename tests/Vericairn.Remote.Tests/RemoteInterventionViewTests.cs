@@ -33,11 +33,19 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var enteringPresence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finishPresence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int signingAttempts = 0;
+            int submittedRequests = 0;
             CancellationToken cancellation = TestContext.Current.CancellationToken;
             connections.BeforeInterventionSignature = () =>
             {
+                Interlocked.Increment(ref signingAttempts);
                 enteringPresence.TrySetResult();
                 finishPresence.Task.WaitAsync(TestTiming.HangTimeout, cancellation).GetAwaiter().GetResult();
+            };
+            connections.DispatchSignedIntervention = submit =>
+            {
+                Interlocked.Increment(ref submittedRequests);
+                return submit();
             };
             model.PropertyChanged += (_, args) =>
             {
@@ -67,16 +75,30 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 await visual.Compositor.RequestCompositionBatchCommitAsync().Rendered.WaitAsync(TestTiming.HangTimeout, cancellation);
                 var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(point));
                 Assert.Contains(action, hit.GetSelfAndVisualAncestors());
-                using IHeadlessTouchPointer contact = window.TouchBegin(point);
-                window.TouchEnd(contact, point);
+                TapRequest();
                 await enteringPresence.Task.WaitAsync(TestTiming.HangTimeout, cancellation);
+                Assert.Equal(1, Volatile.Read(ref signingAttempts));
                 Assert.Equal("Waiting for your presence…", action.Content);
                 Assert.False(action.IsEffectivelyEnabled);
+                TapRequest();
 
                 finishPresence.TrySetResult();
                 await completed.Task.WaitAsync(TestTiming.HangTimeout, cancellation);
-                Assert.Equal("completed", Assert.Single(model.Interventions).State);
-                Assert.Single(estate.Load().Current("goal-status"), status => status.Body.GetProperty("status").GetString() == "paused");
+                Assert.Equal(1, Volatile.Read(ref signingAttempts));
+                Assert.Equal(1, Volatile.Read(ref submittedRequests));
+                RemoteInterventionReceipt receipt = Assert.Single(model.Interventions);
+                Assert.Equal("completed", receipt.State);
+                RecordEnvelope[] history = estate.Load().About(goal.Id, "goal-status").ToArray();
+                Assert.Equal(2, history.Length);
+                Assert.Contains(history, status => status.Id == active.Id);
+                RecordEnvelope paused = Assert.Single(history, status => status.Body.GetProperty("status").GetString() == "paused");
+                Assert.Equal(receipt.Record, paused.Id);
+
+                void TapRequest()
+                {
+                    using IHeadlessTouchPointer contact = window.TouchBegin(point);
+                    window.TouchEnd(contact, point);
+                }
             }
             finally
             {
