@@ -1008,7 +1008,7 @@ public sealed partial class EstateService
             ? model.OfType("operation").FirstOrDefault(operation => MergeRangeStop(operation)
                 && EstateModel.BodyString(operation, "identity") == intent["identity"]!.GetValue<string>()) : null;
         throw new ChangeExposureStopException(existing is null
-            ? RecordChangeExposureStop(claim.Configuration, claim.By, intent) : ChangeExposureStop(existing));
+            ? RecordChangeExposureStop(claim.Configuration, claim.By, intent, claim.OpeningPayload) : ChangeExposureStop(existing));
     }
 
     private sealed record MergeRangeHold(string Source, string? Base = null);
