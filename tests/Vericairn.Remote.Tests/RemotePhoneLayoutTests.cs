@@ -173,6 +173,13 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                 var review = Assert.Single(scroll.GetVisualDescendants().OfType<CheckBox>(), check => check.IsEffectivelyVisible);
                 Assert.Equal(AutomationControlType.CheckBox, Peer(review).GetAutomationControlType());
                 Assert.True(review.IsChecked);
+                var indicator = review.GetVisualDescendants().OfType<Control>().ToArray();
+                var checkGlyph = Assert.Single(indicator.OfType<Avalonia.Controls.Shapes.Path>(), shape => shape.Name == "CheckGlyph");
+                var checkBox = Assert.Single(indicator.OfType<Border>(), border => border.Name == "NormalRectangle");
+                Color checkmark = Assert.IsAssignableFrom<ISolidColorBrush>(checkGlyph.Fill).Color;
+                Color fill = Assert.IsAssignableFrom<ISolidColorBrush>(checkBox.Background).Color;
+                double contrast = Contrast(checkmark, fill);
+                Assert.True(contrast >= 3, $"The checked indicator contrasts {contrast:F2}:1 with its fill.");
                 return true;
             }
             finally
