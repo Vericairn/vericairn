@@ -1,0 +1,9 @@
+# REMOTE-16: Remote navigation, layout and review accessibility
+
+## docs/operator-guide.md
+
+### In "19. Pairing, local-network connections and revocation", update the Remote navigation and review description
+
+> From 0.9.5 (REMOTE-16), Remote's Home shows the selected estate and a compact connection row. Expand the row to inspect the connection, refresh or switch estates. Open the labeled drawer to reach Attention, Work, Products, Nodes, Handoffs and Preferences. Notification permission, access and Communication are under Preferences. Back returns to the preceding screen and restores the originating row and scroll.
+>
+> Decision reviews show the question and choices, exact target, complete evidence, answer and stake, estate basis and proposed record in reading order. Editing the answer or stake clears confirmation. Intervention reviews show the acting account and runtime, exact target revision, dispatch state, effect, reversibility and uncertainty. Signing progress and refusals appear beside the action.

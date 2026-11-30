@@ -12,12 +12,10 @@ worker observations and prepare desktop tasks for Workbench.
 ## What this build does
 
 - **First use** explains the companion role and pairs the phone with an estate you already run.
-- **Estates:** the phone keeps a connection to each estate it paired with; you choose which one the home shows, and pair with
-  another from the home.
-- **Home**, for the selected estate, with its connection state (connecting, current, cached, partial, denied or unavailable) and
-  how fresh the content is, and, from 0.9.2, its history line in the words `status` prints: whether the estate has adopted history
-  checkpoints, its heads by the sixteen hexadecimal digits a fresh machine names to `estate check --expect`, how many records they
-  witness, the unwitnessed tail and the standing problems ([history checkpoints](operator-guide.md#history-checkpoints-092)):
+- **Home** shows the selected estate, acting account and a compact connection row with its state, direct or relayed path when
+  known, and observation age. Expand the row to switch paired estates, **Add** another estate or **Refresh**. The expanded details
+  give the runtime identity and address, observation timestamp, cache and history checkpoint information.
+- The **Open menu** button opens the drawer. The drawer shows its current selection and has icons and labels for these sections.
   - **Attention:** what waits on the signed-in principal, from status and required communication attention, most urgent first.
     Each notice shows its subject, reason, work state, attention state, freshness and next action. Policy conditions and recurring
     duties retain their policy, rule, subject, level, owner and evaluation basis; each duty occurrence remains separate.
@@ -47,20 +45,23 @@ worker observations and prepare desktop tasks for Workbench.
     sponsor, waiting for the sponsor, with the command that approves it; Remote approves nothing
     ([goals](operator-guide.md#17-goals-predicates-and-evaluation)).
   - **Work:** work orders that are not accepted or retired, and assignments that are not accepted. Open either to inspect
-    the goal, admitted scope, attempts, results, runs and requested progress; **Back to work** returns to the list.
+    the goal, admitted scope, attempts, results, runs and requested progress. **Back** returns to the originating row.
   - **Products:** the estate's products, desktop tasks for a selected revision and [readable companions](#readable-companions).
   - **Nodes:** the runtime's direct connection, identity, address, current access and last successful check. **Check workers**
     reads how that runtime sees each in-flight run and shows the last heartbeat when available.
   - **Handoffs:** desktop tasks prepared for the acting person, with separate observations of preparation, Workbench opening
     and subject state.
 
-Every area, input and command has a screen-reader name; states are words, never colour alone; long text wraps rather
-than truncating; and text follows the phone's text-size setting (Dynamic Type on iOS, font size on Android) as Remote
-starts, so a change applies the next time it opens.
+  - **Preferences** holds notification permission, privacy and categories, followed by **Communication** and **Preferences and access**
+    for the current account.
 
-Select an attention item and choose **Open subject**. A work order, assignment, attempt, result or agent run opens its work
-in the Work area. An ask addressed to you, a result awaiting review or a release candidate also opens its decision review.
-For subjects Remote cannot display completely, it explains why and directs you to the desktop.
+Remote follows the phone's text size in light and dark themes, with scrolling forms and controls at least 48 dp high and wide.
+Use **Close menu** or Android Back to dismiss the drawer and return focus to the menu button. On a review or detail, **Back**
+returns to its preceding screen and restores the originating row and scroll position. Android Back dismisses the keyboard first.
+
+Choose **Open subject** on the notice. A work order, assignment, attempt, result or agent run opens its work in the Work area.
+An ask addressed to you, a result awaiting review or a release candidate opens its decision review. When a subject requires more
+material than the phone can display, Remote explains the reason and offers the desktop route.
 
 **Acknowledge** changes only your attention state. The runtime keeps it per principal, keyed by the notice's kind and subject,
 so your other devices, Workbench's attention list and human `vericairn status` show the same acknowledgment after refreshing.
@@ -76,19 +77,19 @@ and a current phone connection never establishes that another machine's worker i
 Opening a result or run from an earlier assignment retains that assignment's exact admitted brief and work-order pin. Its
 historical context is labeled, including when the current work view does not establish its acceptance state.
 
-**Communication**, reachable from the shell, shows the person's effective settings, inheritance, source revisions, conflicts,
-freshness and a preview using the same presentation as Workbench. These settings remain read-only in this step;
-clarifications to running attempts arrive with PROMPT-02, planned for 0.9.5.
+In **Preferences**, expand **Communication** to read the person's effective settings, inheritance, source revisions, conflicts
+and freshness, with a preview using the same presentation as Workbench. Use **Preferences and access** to review paired devices
+or request an access change.
 
-## Notifications on Android
+## Notifications
 
-In **Nodes → Preferences and access**, choose **Enable notifications**, select the categories you want, and save. Choose **Show the
-category in Remote** to add the category to the in-app notice. The system notification uses a generic message. A tap opens
-the notice through an authenticated read of the paired account.
+Open **Preferences** from the drawer. Choose the categories you want and set notification privacy to **Off**, **Private** or
+**Show category**. Save the preferences, or choose **Enable notifications** to save the selected categories with delivery on and
+open the platform permission prompt when required. **Show category** adds the category in Remote. The system alert uses generic
+text and its tap opens **Attention** through an authenticated read of the paired account.
 
-On Android 13 and later, Remote asks for system permission when you enable notifications. If you decline or turn off
-the channel, Remote shows that notifications are off. To allow them, open Android **Settings → Apps → Remote → Notifications**,
-then return to Remote.
+Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
+If you decline permission, follow the Settings direction there and return to Remote.
 
 Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting
 Remote in the background or closing it stops the live watch. This build has no Android foreground service, background
@@ -103,14 +104,14 @@ state, stream activity, the last event category and posts to the Android notific
 ## Interventions and nodes
 
 In **Work**, open an order or assignment with a run, expand **Intervene on a run** and select the run. Review the precise target,
-operation and expected effect. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
+acting account, runtime, goal or run revision, dispatch state, effect, reversibility and remaining uncertainty. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
 authorized person can resume the goal. **Cancel** asks the run's worker to terminate it with the runtime's configured grace
 period. **Containment** requests the same run's launch boundary with no added grace before escalation. You can review
 containment of a run whose earlier Remote cancel is still in progress. The review pins that earlier cancel.
 
 **Request reviewed action** reads the target again. The runtime prepares the exact record and checks the reviewed active
 goal status or run operation revision when the phone submits its signature. The phone signs with your admitted presence
-key. If signing or submission is refused, the app explains why. Inspect the current state and use **Continue in Workbench**
+key. **Preparing…**, **Waiting for your presence…** and **Submitting…** appear beside the request as it advances. If signing or submission is refused, Remote explains why there. Inspect the current state and use **Continue in Workbench**
 to prepare a desktop handoff if the intervention is still needed.
 
 The phone keeps the original request after signing and before submission, including across restarts. The result shows the
@@ -186,8 +187,10 @@ before signing. Larger clock differences can also make the connection's TLS cred
 phone can identify a time mismatch, Remote shows an estimate from the available clock and credential information. A refusal
 without usable time information can still show the usual connection or pairing message.
 
-A result or candidate review includes its complete recorded fields, reviews of that exact subject, verification records
-and evidence summaries. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
+A decision review leads with the question or choice, recommendation, alternatives and consequence when supplied. The exact
+target follows with its type, revision, hash, freshness, estate and signer. A result or candidate review includes its complete
+recorded fields, reviews of that exact subject, verification records and individually headed evidence with its full hash and
+readable contents. Review the answer and stake after the evidence, followed by the estate basis and **Proposed record**. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
 the same revision, and its self-attribution follows who authored the subject. An acceptance records your judgment. It does
 not publish a release or establish another external effect.
 
@@ -197,7 +200,9 @@ missing evidence, binary material, desktop document readers and material exceedi
 desktop. Nothing is truncated to make a decision eligible. The runtime still judges every write and the device's current
 authority.
 
-Confirm review of the material and proposed record, then choose **Sign and submit**. Remote reads the subject, material and
+Confirm review of the material and proposed record, then choose **Sign and submit**. Editing the statement or stake clears that
+confirmation and explains why beside the checkbox. Eligibility, presence-key readiness and signing or storage errors appear
+beside submission. Remote reads the subject, material and
 basis again, asks the runtime to prepare the exact record, checks that it matches what you reviewed, and rechecks the current
 material immediately before the phone's **presence key** signs its digest. The presence key asks for Face ID, Touch ID, a
 fingerprint or the device passcode at that signature; the phone reads the material once more after you confirm, keeps the
@@ -212,8 +217,7 @@ See [Keys and custody](#keys-and-custody) for what an older pairing or an iPhone
 can use **Add presence key** as described under [Pairing a phone](#pairing-a-phone).
 
 **Defer** acknowledges only the original notice's attention state. It answers or accepts nothing. **Request changes** explains
-the desktop route; this phone flow has no suitable change-request record and sends no substitute. Preparing handoffs for these
-decision drafts remains a later step; the draft stays on this phone.
+the desktop route. Choose **Continue in Workbench** where offered to prepare a task pinned to the exact subject and draft.
 
 ## Answering asks with their recommendations (0.9.4)
 
