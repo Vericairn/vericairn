@@ -41,7 +41,7 @@ public sealed partial class EstateService
                     throw new CutWriteRefusal("The journal observed this close while an open reading run could reach its signing key. Close it from a rendered phone or after the run is reconciled.");
             }
             if (IsStoppedChangeCancellation(model, envelope) && evidence.Any())
-                throw new CutWriteRefusal("Cancel the stopped change from a person’s session outside the open reading run.");
+                throw new CutWriteRefusal("Cancel the stopped change from a person's session outside the open reading run.");
             receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
                 new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit, rendered?.Device, rendered?.Hash));
         }

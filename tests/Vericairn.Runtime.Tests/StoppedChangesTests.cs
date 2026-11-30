@@ -87,7 +87,10 @@ public sealed class StoppedChangesTests
         const string reason = "Cancel the held opening without posting its text.";
         Assert.False(f.Service.ChangesObserve(new(operation, f.Estate.BuilderId, reason)).Ok);
         Assert.Equal(1, f.Service.OperatorRequests().Json.GetProperty("waiting").GetInt32());
+        ProviderRegistry originalProviders = f.Service.Providers;
+        f.Service.Providers = new();
         ChangeResponse canceled = f.Service.ChangesObserve(new(operation, f.Estate.OperatorId, reason));
+        f.Service.Providers = originalProviders;
 
         Assert.True(canceled.Ok, canceled.Message);
         Assert.Equal("canceled", canceled.Status);
@@ -175,7 +178,7 @@ public sealed class StoppedChangesTests
     private static void Approve(Fixture f, string stopped, WritePresenceSigner signer)
     {
         EstateModel model = f.Service.Session.Load();
-        RecordEnvelope request = Assert.Single(model.Current("operator-request").Where(item => item.Subject?.Id == stopped));
+        RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject?.Id == stopped);
         f.Service.RenderedCutReview = (device, _) => device == signer.Device;
         WriteOutcome closed = f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash));
         Assert.True(closed.Ok, closed.Problem?.Message);

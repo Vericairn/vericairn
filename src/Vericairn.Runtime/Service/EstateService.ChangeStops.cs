@@ -61,6 +61,22 @@ public sealed partial class EstateService
         }
     }
 
+    private ChangeResponse CancelStoppedChange(RecordEnvelope current, string by, string reason)
+    {
+        if (EstateModel.BodyString(current, "status") == "canceled")
+            return ChangePriorRefusal(current, "The stopped intent was already canceled.");
+        JsonObject body = JsonNode.Parse(current.Body.GetRawText())!.AsObject();
+        body["status"] = "canceled";
+        body["reconciliation"] = reason;
+        body["observed"] = new JsonObject { ["summary"] = "The operator canceled the stopped intent before dispatch.", ["at"] = Now() };
+        WriteOutcome canceled = NewRecord(new("operation", by, EstateServiceValues.Element(body), current.Subject!.ToString(), current.Id));
+        if (canceled.Written is not { } written) return ChangeProblem(canceled.Problem!.Code, canceled.Problem.Message);
+
+        JsonElement target = current.Body.GetProperty("target");
+        return new(EstateModel.BodyString(current, "identity")!, "canceled", "The operator canceled the stopped intent before dispatch.", true,
+            written, Head: ChangeText(target, "head"), PullRequest: ChangeText(target, "pullRequest"));
+    }
+
     // Called under the runtime gate both when the operator claims a stop and when the same release is checked before dispatch.
     private RecordEnvelope RequireChangeStopApproval(EstateModel model, RecordEnvelope stopped, string by)
     {

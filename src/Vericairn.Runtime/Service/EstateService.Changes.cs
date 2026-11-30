@@ -704,7 +704,6 @@ public sealed partial class EstateService
                 : [OperationSignature(EstateModel.BodyString(named, "action"), "canceled", OperationKey(named.Body))];
         }), Ulid.IsValid(request.Operation) && request.Cancel is null ? ObserveSession(request.Operation) : null);
         ChangeClaim? claim = null;
-        bool stoppedBeforeDispatch = false;
         try
         {
             lock (gate)
@@ -720,11 +719,11 @@ public sealed partial class EstateService
                 RecordEnvelope first = model.ById[model.Chain(current)[0]];
                 if (changeEffects.Contains(EstateModel.BodyString(current, "identity")!))
                     return ChangePriorRefusal(current, "The original effect is still in progress; observe it after it returns.");
-                stoppedBeforeDispatch = OutwardExposure.IsStop(first) && EstateModel.BodyString(current, "dispatchedAt") is null;
-                if (stoppedBeforeDispatch)
+                if (OutwardExposure.IsStop(first) && EstateModel.BodyString(current, "dispatchedAt") is null)
                 {
                     if (request.Cancel is null) return HeldChangeResponse(first, current);
                     RequireChangeStopOperator(model, request.By);
+                    return CancelStoppedChange(current, request.By, request.Cancel);
                 }
                 JsonElement target = current.Body.GetProperty("target");
                 ChangeConfiguration configuration = ChangeConfigurationFor(ChangeText(target, "product")!, currentDeclaration: false);
@@ -736,7 +735,7 @@ public sealed partial class EstateService
             // A queued merge whose place in the merge queue was confirmed waits there as dispatched; the queue's outcome settles it (CODE-71).
             bool waiting = claim.Status == "dispatched" && claim.Action == "change-merge" && QueuedMerge(claim.Body) && request.Cancel is null;
             if (waiting) lock (gate) waiting = QueuedConfirmed(session.Load(), claim);
-            if (claim.Status is "not-started" or "dispatched" && !waiting && !stoppedBeforeDispatch)
+            if (claim.Status is "not-started" or "dispatched" && !waiting)
             {
                 ExpectPresence(request.By, [OperationSignature(claim.Action, "uncertain", OperationKey(EstateServiceValues.Element(claim.Body)))], "the original intent has no confirmed outcome, so it is recorded as uncertain first");
                 FinishChange(claim, "uncertain", "The original intent has no confirmed outcome; reconcile it by observation before any retry.");
@@ -747,9 +746,7 @@ public sealed partial class EstateService
                     return ChangeAnswer(claim, false, "A confirmed effect or an already canceled intent cannot be canceled again.");
                 claim.Body["reconciliation"] = request.Cancel;
                 FinishChange(claim, "canceled", "The operator explicitly reconciled the original intent as having had no effect.");
-                return ChangeAnswer(claim, true, stoppedBeforeDispatch
-                    ? "The operator canceled the stopped intent before dispatch."
-                    : "The operator's no-effect reconciliation is recorded. A retry still requires fresh checks or a fresh scan.");
+                return ChangeAnswer(claim, true, "The operator's no-effect reconciliation is recorded. A retry still requires fresh checks or a fresh scan.");
             }
             string action = claim.Action;
             if (action == "change-merge" && claim.Status == "observed-success" && claim.Body["target"]!["mergeCommit"] is JsonNode merged)
@@ -1038,7 +1035,7 @@ public sealed partial class EstateService
         if (problem.Code is not ("operation.exposure" or "operation.exposure-unknown" or "operation.range-review"))
             throw new ProviderRefusedException(problem.Message);
 
-        // The earlier intent fixes its original passing exposure. Settle it without an effect and record the new stop separately.
+        // The original verdict is immutable. Settle this attempt without an effect and record the newly found stop separately.
         FinishChange(claim, "known-failure", problem.Message);
         RecordEnvelope? existing = problem.Code == "operation.range-review"
             ? model.OfType("operation").FirstOrDefault(operation => MergeRangeStop(operation)
@@ -1224,6 +1221,8 @@ public sealed partial class EstateService
     {
         JsonElement target = stopped.Body.GetProperty("target");
         Problem problem = EnsureOutwardExposureRequest(stopped, ChangeText(target, "destination")!);
+        if (!MergeRangeStop(stopped))
+            problem = problem with { Message = problem.Message + $" After the operator signs the rendered request as done, run vericairn changes observe --operation {stopped.Id} --by <operator-id> --resume. To cancel, use --cancel with a reason." };
         return new(EstateModel.BodyString(stopped, "identity")!, "not-started", problem.Message, false,
             new(stopped.ExpectedPath, stopped.Id, stopped.ComputedHash), Head: ChangeText(target, "head"),
             PullRequest: ChangeText(target, "pullRequest"), Problem: problem);
