@@ -33,6 +33,8 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
         }
     }
 
+    public string PermissionBlockedMessage => "Notifications are off. Allow notifications for Remote in Android Settings to receive alerts.";
+
     public void RequestPermission() => RequestPermission(onlyFirstRequest: false);
 
     public void RequestPermissionOnLaunch() => RequestPermission(onlyFirstRequest: true);

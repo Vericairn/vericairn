@@ -52,8 +52,15 @@ public partial class RemoteApp : Application
         if (Interlocked.Exchange(ref pendingNotification, null) is RemoteNotificationTap tap) model.OpenPhoneNotification(tap);
     }
 
-    /// <summary>The phone's text-size setting as a scale of the default, which the platform head reads before the application starts.</summary>
-    public static double TextScale { get; set; } = 1;
+    private static double textScale = 1;
+
+    /// <summary>Applies the system text-size setting at launch or when it changes while Remote is open.</summary>
+    public static void SetPlatformTextScale(double scale)
+    {
+        textScale = scale;
+        if (Current is RemoteApp app)
+            ApplyTextScale(app.Resources, scale);
+    }
 
     /// <summary>The platform's native announcement when its Avalonia accessibility bridge does not announce live regions.</summary>
     public static Action<string>? AnnounceSigningStatus { get; set; }
@@ -77,7 +84,7 @@ public partial class RemoteApp : Application
         if (ApplicationLifetime is ISingleViewApplicationLifetime single)
         {
             IRemoteConnections connections = (Connections ?? throw new InvalidOperationException("The platform head supplies the phone's connections."))();
-            ApplyTextScale(Resources, TextScale);
+            ApplyTextScale(Resources, textScale);
             var model = new RemoteViewModel(connections, presenter: NotificationPresenter);
             activeModel = new(model);
             single.MainView = new RemoteView { DataContext = model };

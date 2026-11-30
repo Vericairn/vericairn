@@ -3,6 +3,7 @@
 
 using Android.App;
 using Android.Content;
+using Android.Content.Res;
 using Android.OS;
 using Android.Content.PM;
 using Android.Runtime;
@@ -57,7 +58,7 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
         RemoteApp.NotificationPresenter = new AndroidNotifications();
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), new AndroidKeystoreDeviceKeyStore(), PresenceKeys());
         // The system font size setting, as a scale of the default.
-        RemoteApp.TextScale = global::Android.App.Application.Context.Resources?.Configuration?.FontScale ?? 1;
+        RemoteApp.SetPlatformTextScale(Resources?.Configuration?.FontScale ?? 1);
         return base.CustomizeAppBuilder(builder);
     }
 
@@ -75,14 +76,30 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
 /// <summary>Remote's one activity.</summary>
 [Activity(Label = "Remote", MainLauncher = true, Theme = "@style/Theme.AppCompat.DayNight.NoActionBar",
     WindowSoftInputMode = global::Android.Views.SoftInput.AdjustResize,
-    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode | ConfigChanges.FontScale)]
 public sealed partial class RemoteActivity : AvaloniaMainActivity
 {
     /// <inheritdoc />
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        AndroidNotifications.Activity = new(this);
+        var activity = new WeakReference<RemoteActivity>(this);
+        AndroidNotifications.Activity = activity;
+        RemoteApp.AnnounceSigningStatus = status =>
+        {
+            if (!activity.TryGetTarget(out RemoteActivity? current)) return;
+            // Avalonia's Android bridge does not deliver live-region events for status text.
+#pragma warning disable CA1422 // Use Android's announcement event until virtual text nodes support live regions.
+            current.Window?.DecorView?.AnnounceForAccessibility(status);
+#pragma warning restore CA1422
+        };
+    }
+
+    /// <inheritdoc />
+    public override void OnConfigurationChanged(Configuration newConfig)
+    {
+        base.OnConfigurationChanged(newConfig);
+        RemoteApp.SetPlatformTextScale(newConfig.FontScale);
     }
 }
 
