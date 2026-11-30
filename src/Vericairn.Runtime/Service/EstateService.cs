@@ -1520,48 +1520,53 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     public WriteOutcome GoalPropose(GoalProposeRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!Ulid.IsValid(request.By))
-        {
-            return Refuse("The proposing principal must be a ULID.");
-        }
-
         lock (gate)
         {
             EstateModel model = session.Load();
-            RecordEnvelope? previous = request.Supersedes is null ? null : GoalView.Find(model, request.Supersedes);
-            if (request.Supersedes is not null && (previous is null || previous.Id != request.Supersedes))
-            {
-                return previous is null ? NotFound($"No goal has id {request.Supersedes}.") : Refuse($"Goal {request.Supersedes} was revised by {previous.Id}; a revision supersedes the current one.");
-            }
-
-            // Who decides for the goal revises it (decision 01M50A8KHJT1MSSS84KZKHKRHB), refused before anything is written as the record's rule would refuse it.
-            IReadOnlyList<(string Code, string Message)> refusals = previous is null ? [] : GoalRules.RevisionRefusals(model, previous, request.By);
-            if (refusals.Count > 0)
-            {
-                return Refuse(string.Join(" ", refusals.Select(r => r.Message)));
-            }
-
-            JsonElement body = request.Body;
-            JsonElement plan = TJson.Object(body, "plan");
-            if (TJson.Object(plan, "flow").ValueKind == JsonValueKind.Object || TJson.Object(plan, "standing").ValueKind == JsonValueKind.Object)
-            {
-                // Derive against the unsigned goal before asking for any signature.
-                string id = Ulid.NewUlid().Value;
-                string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
-                long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
-                RecordEnvelope Candidate(JsonElement value) =>
-                    new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
-
-                body = GoalInstanceNames(model, Candidate(body), request.FromRun);
-                if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
-                {
-                    return WriteOutcome.Fail(paths);
-                }
-            }
-
-            var draft = new RecordDraft("goal", request.By, body, null, request.Supersedes);
-            return WriteLocked(draft, model);
+            (RecordDraft? draft, Problem? problem) = GoalProposalDraft(model, request);
+            return draft is null ? WriteOutcome.Fail(problem!) : WriteLocked(draft, model);
         }
+    }
+
+    private (RecordDraft? Draft, Problem? Problem) GoalProposalDraft(EstateModel model, GoalProposeRequest request)
+    {
+        if (!Ulid.IsValid(request.By))
+        {
+            return (null, Refuse("The proposing principal must be a ULID.").Problem);
+        }
+
+        RecordEnvelope? previous = request.Supersedes is null ? null : GoalView.Find(model, request.Supersedes);
+        if (request.Supersedes is not null && (previous is null || previous.Id != request.Supersedes))
+        {
+            return (null, previous is null
+                ? NotFound($"No goal has id {request.Supersedes}.").Problem
+                : Refuse($"Goal {request.Supersedes} was revised by {previous.Id}; a revision supersedes the current one.").Problem);
+        }
+
+        IReadOnlyList<(string Code, string Message)> refusals = previous is null ? [] : GoalRules.RevisionRefusals(model, previous, request.By);
+        if (refusals.Count > 0)
+        {
+            return (null, Refuse(string.Join(" ", refusals.Select(r => r.Message))).Problem);
+        }
+
+        JsonElement body = request.Body;
+        JsonElement plan = TJson.Object(body, "plan");
+        if (TJson.Object(plan, "flow").ValueKind == JsonValueKind.Object || TJson.Object(plan, "standing").ValueKind == JsonValueKind.Object)
+        {
+            string id = Ulid.NewUlid().Value;
+            string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
+            long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
+            RecordEnvelope Candidate(JsonElement value) =>
+                new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
+
+            body = GoalInstanceNames(model, Candidate(body), request.FromRun);
+            if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
+            {
+                return (null, paths);
+            }
+        }
+
+        return (new RecordDraft("goal", request.By, body, null, request.Supersedes), null);
     }
 
     /// <inheritdoc />

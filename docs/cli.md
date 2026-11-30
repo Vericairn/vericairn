@@ -590,6 +590,13 @@ vericairn goal step <goal> --by <operator> --repository <repository id> --wall-m
 `goal show` adds the run's position, `goal next` routes its ready work and review steps, and `goal step` takes one of them
 per command. `--subject`, `--flow-option` and `--until` without `--flow` are refused.
 
+From 0.9.5 (GOAL-15), add `--check` to `goal propose` to inspect the draft's input exposure and
+reachable step routes, assignment briefs, exposure facts, reviewed hand-offs and verdicts. With
+`--repository <resource>`, the check inspects the registered clone for an agent step. Use
+`--branch`, `--base` and `--configuration` to supply the intended workspace and launcher choices.
+The check signs, records and dispatches nothing. Activate the recorded proposal and use
+`goal step --check` to check an actual dispatch.
+
 From 0.9.5 (FIX-166), give `--flow-path 'src/docs/**'` with `goal propose --flow` to set a repository-relative pattern for
 the run. Repeat `--flow-path` for each pattern. Routing derives each step's assignment brief from that step's declared
 `paths`, the goal's `--flow-path` patterns and the run's work-order `scope` entries prefixed `path:`. Each supplied list

@@ -35,7 +35,7 @@ public sealed partial class EstateService
         }
     }
 
-    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false, Lazy<MachineDeviceInventory>? custody = null, int? previewOffset = null)
+    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false, Lazy<MachineDeviceInventory>? custody = null, int? previewOffset = null, bool proposal = false)
     {
         NextEligible.Route? route = step?.Route;
         bool launches = route is { State: "agent", Session: null };
@@ -95,7 +95,7 @@ public sealed partial class EstateService
                         adapter = store.ReadAdapter(),
                     }) : null;
                 }
-                else if (includeBasis)
+                else if (includeBasis || proposal)
                 {
                     localProblem ??= InspectionProblem("A matching explicit launcher configuration could not be established.");
                 }
@@ -118,7 +118,9 @@ public sealed partial class EstateService
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Where(input => input.Projection is null).Select(input => input.Carrier?.Reference), ProtocolJson.Options),
                 },
             }));
-            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null);
+            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null, declaredStep: proposal ? step.Step?.Step ?? step.Standing?.Step : null);
+            if (proposal)
+                facts.Labels = [.. facts.Labels, "draft plan; dispatch requires activation and a fresh goal step check"];
             if (launches)
                 facts.Labels = [.. facts.Labels, "launcher tool inventory is unprobed until launch preflight"];
             bool unprobed = preview && launches && clone is null;
@@ -144,11 +146,19 @@ public sealed partial class EstateService
                     stop?.Findings ?? (preview ? [] : facts.Findings("operation.exposure")));
                 verdict = exposureProblem;
             }
+            else if (proposal && route?.State == "effect")
+            {
+                exposureProblem = verdict = facts.OutwardEffect().Stop;
+            }
             else if (launches)
             {
                 Problem? custodyProblem = RunAdmissionService.CustodyProblem(model, goal.Id, route!.Principal!, facts.Custody);
-                Problem? budgetProblem = route.Budget.Count > 0 ? InspectionProblem(string.Join(" ", route.Budget)) : null;
-                verdict = workspaceContract ?? (preview
+                IReadOnlyList<string> budget = proposal
+                    ? AgentRuns.StartRefusals(model, goal, route.Assignment?.Id, Element(AgentRuns.CapFor(AgentRuns.Of(model, goal), request.WallMinutes)))
+                        .Where(refusal => refusal.Code != "operation.fenced").Select(refusal => refusal.Message).ToArray()
+                    : route.Budget;
+                Problem? budgetProblem = budget.Count > 0 ? InspectionProblem(string.Join(" ", budget)) : null;
+                verdict = workspaceContract ?? (preview || proposal
                     ? runEffects ?? custodyProblem ?? budgetProblem ?? localProblem
                     : localProblem ?? budgetProblem ?? runEffects ?? custodyProblem);
                 // Dispatch validates the repository and checkout before it can check that checkout's instruction files.
@@ -156,14 +166,15 @@ public sealed partial class EstateService
                 exposureProblem = request.Check ? verdict : workspaceContract ?? dispatchProblem;
             }
 
-            if (!includeBasis && !preview) return new(null, null, null, null, exposureProblem);
+            if (!includeBasis && !preview && !proposal) return new(null, null, null, null, exposureProblem);
             if (unprobed) exposureProblem = null;
             JsonObject report = preview ? facts.Card(unprobed ? "unprobed" : verdict?.Code ?? "pass", previewOffset) : facts.Document;
             if (!preview) report["verdict"] = verdict?.Code ?? "pass";
             exposure = Element(report);
         }
 
-        if (!includeBasis) return new(null, null, null, exposure, exposureProblem);
+        JsonElement? routing = includeBasis || proposal ? DescribeRoute() : null;
+        if (!includeBasis) return new(null, routing, proposal ? brief : null, exposure, exposureProblem);
 
         var grants = new SortedDictionary<string, string>(StringComparer.Ordinal);
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -220,20 +231,17 @@ public sealed partial class EstateService
             EnqueueReferences(record.Body);
             if (record.Subject is { } subject && model.ById.TryGetValue(subject.Id, out RecordEnvelope? named)) records.Enqueue(named);
         }
-        JsonElement? routing = null;
-        if (route is not null)
-        {
-            routing = JsonSerializer.SerializeToElement(new
-            {
-                step!.Key, route.State, route.Principal, route.Launcher, route.Session,
-                route.Role, route.Reserved, route.Candidates, route.Budget, route.Reason,
-            }, ProtocolJson.Options);
-            sources["routing"] = StepHash(routing.Value);
-        }
+        if (routing is JsonElement routed) sources["routing"] = StepHash(routed);
         if (exposure is JsonElement derived) sources["exposure"] = StepHash(derived);
 
         string? roster = route?.Source.Roster?.ComputedHash ?? (route?.Source.Description == "the goal's own roles" ? goal.ComputedHash : null);
         return new StepInspection(new GoalStepBasis(roster, grants, sources, targetHead, configuration), routing, brief, exposure, exposureProblem);
+
+        JsonElement? DescribeRoute() => route is null ? null : JsonSerializer.SerializeToElement(new
+        {
+            step!.Key, route.State, route.Principal, route.Launcher, route.Session,
+            route.Role, route.Reserved, route.Candidates, route.Budget, route.Reason,
+        }, ProtocolJson.Options);
 
         RecordEnvelope InspectionAssignment(JsonElement draft) =>
             new("assignment", "00000000000000000000000000", RecordParser.FormatTimestamp(DateTimeOffset.UnixEpoch), request.By, step!.Order.Reference,

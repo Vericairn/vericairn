@@ -137,6 +137,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/act"),
         ("GET", "/v1/goals"),
         ("POST", "/v1/goals"),
+        ("POST", "/v1/goals/check"),
         ("GET", "/v1/goals/{id}"),
         ("GET", "/v1/goals/{id}/next"),
         ("GET", "/v1/goals/{id}/due"),
@@ -799,6 +800,14 @@ public static class OpenApiDocument
                 responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("RunReconcileResponse") } };
             responses.Remove("404");
         }
+        else if (method == "POST" && path == "/v1/goals/check")
+        {
+            responses["200"] = new JsonObject
+            {
+                ["description"] = "The draft proposal's exposure and its step previews, or a problem. Signs, records and dispatches nothing.",
+                ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("GoalProposeCheckResponse") } },
+            };
+        }
         else if (method == "POST" && path == "/v1/goals/{id}/step/check")
         {
             responses["200"] = new JsonObject
@@ -1245,6 +1254,8 @@ public static class OpenApiDocument
                 },
             },
             ["GoalProposeRequest"] = Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean")),
+            ["GoalProposeCheckRequest"] = Required(Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean"), ("repository", "string"), ("branch", "string"), ("base", "string"), ("configuration", "string")), "by", "body"),
+            ["GoalProposeCheckResponse"] = Required(Object(("message", "string"), ("ok", "boolean"), ("exposure", "object"), ("steps", "array"), ("problem", "object")), "message", "ok"),
             ["GoalActionRequest"] = Object(("by", "string"), ("note", "string"), ("stopRuns", "boolean"), ("expectedActiveStatusHash", "string")),
             ["GoalEvaluateRequest"] = Object(("by", "string"), ("summary", "string"), ("verdicts", "array")),
             ["GoalVerdict"] = Object(("condition", "integer"), ("verdict", "string"), ("reason", "string"), ("read", "array")),
@@ -1443,6 +1454,7 @@ public static class OpenApiDocument
         "/v1/templates/render" => "TemplateRenderRequest",
         "/v1/documents/adopt" => "DocumentAdoptRequest",
         "/v1/goals" => "GoalProposeRequest",
+        "/v1/goals/check" => "GoalProposeCheckRequest",
         "/v1/goals/{id}/activate" or "/v1/goals/{id}/pause" or "/v1/goals/{id}/resume" or "/v1/goals/{id}/stop" => "GoalActionRequest",
         "/v1/goals/{id}/evaluate" => "GoalEvaluateRequest",
         "/v1/goals/{id}/accept" => "GoalAcceptRequest",
@@ -1613,6 +1625,7 @@ public static class OpenApiDocument
         ("GET", "/v1/operator/act") => "From 0.9.4: every operator item whose command is ready for the operator named by by, or the root operator: acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's, a milestone's and a milestone result's acceptance, and action requests' closes, each with what its signature records, its exact subject and basis, and whether it may be dismissed. Reading signs nothing.",
         ("POST", "/v1/operator/act") => "From 0.9.4: sign the operator's chosen items in one reviewed act on their own admitted device: each item chosen to sign, wait or, for a request, dismiss with a reason; the records of the signed and dismissed items are authored completely, signed under one presence session whose announced list names each record where sessions apply, and stored together; nothing outside the choices is signed. A changed item refuses the whole act; all also pins the complete list. Only a person holding the operator role performs it; never through MCP.",
         ("POST", "/v1/goals") => "Propose a goal, or a revision of one (supersedes), from the goal record's body; a proposal authorizes and funds nothing, and a revision starts again from its sponsor's activation. Anyone may propose a new goal; a revision is recorded only by the sponsor of the revision it supersedes when the sponsor is a person, and by an operator when an agent sponsors it. The body's limits.deadline is validated and recorded but not yet enforced; goal next and goal step hold a run of a flow at limits.consecutiveFailures, which is otherwise validated and recorded but not enforced, and a direct worker start is not held by it.",
+        ("POST", "/v1/goals/check") => "Preview the draft goal inputs and reachable step routes, assignment briefs, exposure facts, hand-offs, labels and verdicts. Signs, records and dispatches nothing.",
         ("GET", "/v1/goals/{id}") => "A goal by the id of any of its revisions: its objective, sponsor, status and granted budget, each condition's verdict (met, not-met or unknown) with the records it read beside its current evaluation's verdict, its steps, and what stands between it and its acceptance.",
         ("GET", "/v1/overlaps") => "From 0.9.4: the overlap check's view (vericairn.overlaps/1): the active assignments by repository, each with its effective permitted paths (its interpretable patterns less its exclusions, and in the estate's own repository less records/ and objects/) and why it is active, and every overlap of two of them with its patterns, witnesses (up to 20 tracked paths at the registered clone's main line, else the shortest valid path either could create), resolution and the concurrent-paths policies whose selection it meets. Read-only; the clone's answers are this machine's, labeled so.",
         ("POST", "/v1/overlaps/preview") => "From 0.9.4: a draft brief's overlaps with the active assignments before it is recorded, as the overlap check's view shows them. Records nothing.",

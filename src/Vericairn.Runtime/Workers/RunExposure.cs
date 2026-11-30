@@ -258,8 +258,8 @@ internal sealed class RunExposure
 
         void Follow(RecordReference reference)
         {
-            if (model.ById.TryGetValue(reference.Id, out RecordEnvelope? target) && target.Type == reference.Type
-                && (reference.Hash is null || reference.Hash == target.ComputedHash))
+            RecordEnvelope? target = reference.Id == goal?.Id ? goal : model.ById.GetValueOrDefault(reference.Id);
+            if (target is not null && target.Type == reference.Type && (reference.Hash is null || reference.Hash == target.ComputedHash))
             {
                 pending.Push(target);
                 return;
