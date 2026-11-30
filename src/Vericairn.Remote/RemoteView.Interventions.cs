@@ -78,16 +78,4 @@ public partial class RemoteView
             this.GetControl<Panel>("InterventionEvidenceHint").IsVisible = false;
         }
     }
-
-    private void BringInterventionOutcomeIntoView()
-    {
-        var outcome = this.GetControl<TextBlock>("InterventionOutcome");
-        if (!outcome.IsEffectivelyVisible)
-            return;
-
-        var scroll = this.GetControl<ScrollViewer>("InterventionScroll");
-        // At large text sizes, start with the first screen of an outcome that needs scrolling.
-        double height = Math.Min(outcome.Bounds.Height, scroll.Viewport.Height);
-        outcome.BringIntoView(new Rect(0, 0, outcome.Bounds.Width, height));
-    }
 }

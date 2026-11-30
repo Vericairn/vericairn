@@ -94,6 +94,18 @@ public partial class RemoteView
         }
         field.BringIntoView(fieldBounds);
     }
+
+    private void BringOutcomeIntoView(string outcomeName, string scrollName)
+    {
+        var outcome = this.GetControl<TextBlock>(outcomeName);
+        if (!outcome.IsEffectivelyVisible)
+            return;
+
+        var scroll = this.GetControl<ScrollViewer>(scrollName);
+        // Start with the first screen of an outcome that needs scrolling at large text sizes.
+        double height = Math.Min(outcome.Bounds.Height, scroll.Viewport.Height);
+        outcome.BringIntoView(new Rect(0, 0, outcome.Bounds.Width, height));
+    }
 }
 
 internal static class RemoteDecisionLayout

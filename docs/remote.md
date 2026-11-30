@@ -99,7 +99,8 @@ original row’s Open action. On Android 13 and earlier, Remote
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
 Pairing feedback is a live region. Mobile announcements also cover pairing, policy review, handoff preparation, notification
-denial and notification feed failures, alongside review confirmation changes and signing progress.
+denial and notification feed failures, including an unreadable checkpoint at startup. Acknowledgment and Defer outcomes
+are shown and announced on their action screens, alongside review confirmation changes and signing progress.
 
 ## Notifications
 

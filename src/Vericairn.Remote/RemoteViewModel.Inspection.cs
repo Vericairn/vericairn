@@ -114,7 +114,8 @@ public sealed partial class RemoteViewModel
     private void InitializeInspectionCommands()
     {
         OpenAttentionCommand = Command(OpenAttentionAsync, () => !Busy && SelectedAttention is not null);
-        AcknowledgeCommand = Command(AcknowledgeAsync, () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null });
+        AcknowledgeCommand = Command(() => AcknowledgeAsync(message => DetailMessage = message),
+            () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null });
         OpenWorkCommand = Command(() => OpenDetailAsync(SelectedWork!.Id, "work-order"), () => !Busy && SelectedWork is not null);
         OpenAssignmentCommand = Command(() => OpenDetailAsync(SelectedAssignment!.Id, "assignment"), () => !Busy && SelectedAssignment is not null);
         BackToWorkCommand = Command(() =>
@@ -181,12 +182,13 @@ public sealed partial class RemoteViewModel
         + (stop.EscalatedAt is null ? "" : $"\nEscalated {stop.EscalatedAt}: {stop.Escalation}")
         + (stop.ContainedAt is null ? "\nContainment not observed." : $"\nContainment observed {stop.ContainedAt}");
 
-    private async Task AcknowledgeAsync()
+    private async Task AcknowledgeAsync(Action<string> showOutcome)
     {
         if (Selected is not { Current: true, Client: { } api, Observation: { } observation } estate || SelectedAttention?.Notice is not { } notice) return;
         Busy = true;
         try
         {
+            showOutcome(string.Empty);
             AttentionAcknowledgeResponse response = await api.AttentionAcknowledgeAsync(new(estate.Connection.Principal, notice.Kind, notice.SubjectType, notice.SubjectId, notice.Revision)).ConfigureAwait(true);
             if (response is { Ok: true, Item: { } acknowledged })
             {
@@ -196,15 +198,19 @@ public sealed partial class RemoteViewModel
                 {
                     Show(estate);
                     SelectedAttention = Attention.FirstOrDefault(i => i.Notice?.Key == acknowledged.Key);
-                    DetailMessage = "Acknowledged. This notice remains visible; its work has not changed.";
+                    showOutcome("Acknowledged. This notice remains visible; its work has not changed.");
                 }
             }
-            else if (Selected == estate) DetailMessage = response.Problem?.Message ?? "Acknowledgment was not confirmed. Refresh attention.";
+            else if (Selected == estate) showOutcome(response.Problem?.Message ?? "Acknowledgment was not confirmed. Refresh attention.");
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
         {
             estate.Current = false;
-            if (Selected == estate) { Show(estate); DetailMessage = "Acknowledgment was not confirmed. Nothing is queued; refresh to observe its state."; }
+            if (Selected == estate)
+            {
+                Show(estate);
+                showOutcome("Acknowledgment was not confirmed. Nothing is queued; refresh to observe its state.");
+            }
         }
         finally { Busy = false; }
     }

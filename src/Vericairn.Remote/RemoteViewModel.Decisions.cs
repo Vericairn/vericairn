@@ -22,6 +22,7 @@ public sealed partial class RemoteViewModel
     private RemoteDecisionDraft? selectedDraft;
     private IReadOnlyList<RemoteDecisionDraft> decisionDrafts = [];
     private string decisionMessage = string.Empty;
+    private string decisionDeferMessage = string.Empty;
     private string decisionStorageProblem = string.Empty;
     private bool decisionCurrent;
     private bool materialReviewed;
@@ -42,6 +43,8 @@ public sealed partial class RemoteViewModel
     public RemoteDecisionDraft? SelectedDraft { get => selectedDraft; set { if (Set(ref selectedDraft, value)) NotifyDecisionCommands(); } }
     /// <summary>Observation, refusal or uncertainty, never inferred downstream success.</summary>
     public string DecisionMessage { get => decisionMessage; private set => Set(ref decisionMessage, value); }
+    /// <summary>The outcome of acknowledging the notice from this review.</summary>
+    public string DecisionDeferMessage { get => decisionDeferMessage; private set => Set(ref decisionDeferMessage, value); }
     /// <summary>A storage problem blocks signing because an original submission could otherwise be lost.</summary>
     public string DecisionStorageProblem { get => decisionStorageProblem; private set { if (Set(ref decisionStorageProblem, value)) NotifyDecisionCommands(); } }
     /// <summary>The selected estate, runtime and person stay explicit throughout review, with the presence key that alone signs here.</summary>
@@ -239,8 +242,9 @@ public sealed partial class RemoteViewModel
             return Task.CompletedTask;
         }, () => !Busy && SelectedDraft is not null && DecisionStorageProblem.Length == 0);
         CloseDecisionCommand = Command(() => { SetDecision(null); return Task.CompletedTask; }, () => !Busy && decision is not null);
-        DeferDecisionCommand = Command(AcknowledgeAsync, () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null } notice &&
-            decision is not null && notice.SubjectId == decision.Review.Subject.Id);
+        DeferDecisionCommand = Command(() => AcknowledgeAsync(message => DecisionDeferMessage = message),
+            () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null } notice &&
+                decision is not null && notice.SubjectId == decision.Review.Subject.Id);
         RequestDecisionChangesCommand = Command(() =>
         {
             DecisionMessage = "Request changes on the desktop in Workbench. This phone flow has no suitable change-request record; your words remain a draft and nothing was sent.";
@@ -278,6 +282,7 @@ public sealed partial class RemoteViewModel
     {
         Interlocked.Increment(ref decisionEpoch);
         ReplaceDecision(value);
+        DecisionDeferMessage = string.Empty;
         materialReviewed = false;
         DecisionReviewReset = reviewReset;
         decisionCurrent = false;
