@@ -32,109 +32,24 @@
 
   <Grid RowDefinitions="Auto,*">
     <StackPanel Grid.Row="0" Margin="12,8,12,4" Spacing="6">
-      <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
       <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding SigningInProgress}">
         <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding SigningInProgress}"
                      AutomationProperties.AccessibilityView="Raw" />
         <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding SigningStatus}"
                    AutomationProperties.LiveSetting="Polite" />
       </Grid>
-      <Grid ColumnDefinitions="*,Auto,Auto" IsVisible="{Binding ShowHome}">
-        <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
-                  AutomationProperties.Name="Paired estate and account">
-          <ComboBox.ItemTemplate>
-            <DataTemplate x:DataType="vm:RemoteEstate">
-              <StackPanel>
-                <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{Binding Detail}" />
-              </StackPanel>
-            </DataTemplate>
-          </ComboBox.ItemTemplate>
-        </ComboBox>
-        <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" />
-        <Button Grid.Column="2" Margin="8,0,0,0" Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Pair with another estate" />
-      </Grid>
-      <TextBlock x:Name="StatusText" IsVisible="{Binding ShowHome}" Text="{Binding StatusLine}" AutomationProperties.Name="{Binding StatusLine}" />
-      <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" IsVisible="{Binding ShowHome}" Text="{Binding ConnectionMessage}" />
-      <TextBlock IsVisible="{Binding ShowHome}" Text="{Binding ObservationAge}" AutomationProperties.Name="Observation age" />
-      <TextBlock x:Name="HistoryText" IsVisible="{Binding ShowHome}" Text="{Binding History}" TextWrapping="Wrap" AutomationProperties.Name="History checkpoints" />
-      <TextBlock IsVisible="{Binding ShowHome}" Text="{Binding DetailMessage}" />
-      <TextBlock IsVisible="{Binding ShowHome}" Text="{Binding CacheMessage}" />
-      <TextBlock IsVisible="{Binding ShowHome}" Text="{Binding DecisionStorageProblem}" />
-      <TextBlock IsVisible="{Binding ObservationUnavailable}" Text="This estate has not been observed. Refresh to read it; an unavailable view says nothing about its work or attention." />
-      <Expander Header="Communication" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Read-only communication settings">
-        <ScrollViewer MaxHeight="240">
-          <StackPanel Spacing="6">
-            <TextBlock Text="{Binding Communication}" />
-            <TextBlock Text="{x:Static vm:RemoteViewModel.WorkLater}" />
-          </StackPanel>
-        </ScrollViewer>
-      </Expander>
-      <Expander Header="Preferences and access" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Notification preferences and phone access">
-        <ScrollViewer MaxHeight="260">
-          <StackPanel Spacing="8">
-            <TextBlock Text="Local-network notifications for this account" />
-            <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}"
-                      AutomationProperties.Name="Enable notifications for this account" />
-            <CheckBox Content="Show the category in Remote" IsChecked="{Binding ShowNotificationCategory, Mode=TwoWay}"
-                      IsEnabled="{Binding NotificationDeliveryEnabled}" AutomationProperties.Name="Show the notification category in Remote" />
-            <ItemsControl ItemsSource="{Binding NotificationCategories}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:RemoteNotificationCategory">
-                  <CheckBox Content="{Binding Category}" IsChecked="{Binding Selected}" AutomationProperties.Name="{Binding Category}" />
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
-            <TextBlock Text="{Binding NotificationPermissionMessage}" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock Classes="heading" Text="Your devices" />
-            <TextBlock Text="{Binding AccessDeviceMessage}" />
-            <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"
-                     IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:RemoteAccessDevice">
-                  <StackPanel>
-                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                    <TextBlock Text="{Binding Standing}" />
-                    <TextBlock Classes="muted" Text="{Binding Id}" />
-                  </StackPanel>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-            <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
-            <TextBox Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
-                     IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
-                     AutomationProperties.Name="Requested access change for the selected device" />
-            <Button Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
-                    AutomationProperties.Name="Send an access request to the estate administrator" />
-            <TextBlock Text="{Binding AccessRequestMessage}" />
-            <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
-            <TextBlock Text="{Binding AccessMessage}" />
-            <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
-            <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
-          </StackPanel>
-        </ScrollViewer>
-      </Expander>
-      <Expander Header="Notifications" IsVisible="{Binding ShowHome}" AutomationProperties.Name="Notifications for the selected account">
-        <StackPanel Spacing="6">
-          <TextBlock Text="{Binding NotificationMessage}" />
-          <ListBox MaxHeight="120" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:RemoteNotification">
-                <TextBlock Text="{Binding Text}" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <WrapPanel>
-            <Button Content="Open notice" AutomationProperties.Name="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
-            <Button Content="Dismiss on this phone" AutomationProperties.Name="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
-          </WrapPanel>
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding ShowAreas}">
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock FontWeight="SemiBold" Text="{Binding Selected.Name, FallbackValue=''}" />
+          <TextBlock x:Name="StatusText" Text="{Binding StatusLine}" AutomationProperties.Name="{Binding StatusLine}" />
         </StackPanel>
-      </Expander>
+        <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" />
+      </Grid>
     </StackPanel>
 
     <ScrollViewer Grid.Row="1" IsVisible="{Binding Pairing}">
       <StackPanel Margin="12" Spacing="10">
+        <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
         <TextBlock Classes="heading" Text="Pair with an estate" />
         <TextBlock Text="{x:Static vm:RemoteViewModel.Companion}" />
         <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PairingHelp}" />
@@ -216,6 +131,7 @@
         <CheckBox IsChecked="{Binding MaterialReviewed}" IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Confirm review of this exact subject, evidence and proposed record">
           <TextBlock Text="I reviewed this exact revision, all material above and the proposed record." />
         </CheckBox>
+        <TextBlock Text="{Binding DecisionStorageProblem}" />
         <TextBlock x:Name="DecisionEligibility" Text="{Binding DecisionEligibility}" />
         <StackPanel x:Name="PresenceKeyPanel" IsVisible="{Binding NeedsPresenceKey}" Spacing="6">
           <TextBlock FontWeight="SemiBold" Text="Add this phone's presence key" />
@@ -254,7 +170,7 @@
       </StackPanel>
     </ScrollViewer>
 
-    <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedArea}" x:Name="Home" IsVisible="{Binding ShowAreas}" TabStripPlacement="Bottom">
+    <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedArea}" x:Name="Home" IsVisible="{Binding ShowAreas}" TabStripPlacement="Bottom" ClipToBounds="True">
       <TabItem Header="Attention" AutomationProperties.Name="Attention">
         <Grid RowDefinitions="Auto,*">
           <WrapPanel Grid.Row="0" Margin="12,4,12,8" Orientation="Horizontal">
@@ -263,6 +179,8 @@
           </WrapPanel>
           <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="12" Spacing="6">
+              <TextBlock Text="{Binding DetailMessage}" />
+              <TextBlock Text="{Binding DecisionStorageProblem}" />
               <TextBlock Classes="muted" IsVisible="{Binding AttentionEmpty}" Text="Nothing needs attention in the last observation. The absence of notices never proves the absence of issues; refresh to check." />
               <ListBox x:Name="AttentionList" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">
@@ -439,8 +357,9 @@
         </Grid>
       </TabItem>
       <TabItem Header="Work" AutomationProperties.Name="Work">
-        <ScrollViewer x:Name="WorkScroll">
+        <ScrollViewer x:Name="WorkScroll" ClipToBounds="True">
           <StackPanel Margin="12" Spacing="6">
+            <TextBlock Text="{Binding DetailMessage}" />
             <StackPanel IsVisible="{Binding ShowWorkList}" Spacing="6">
               <TextBlock Classes="muted" IsVisible="{Binding WorkEmpty}" Text="No open work in the last observation." />
               <ListBox x:Name="WorkList" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
@@ -593,11 +512,95 @@
         </ScrollViewer>
       </TabItem>
       <TabItem Header="Nodes" AutomationProperties.Name="Nodes">
-        <ScrollViewer>
-          <StackPanel Margin="12" Spacing="4" x:Name="NodePanel">
+        <ScrollViewer ClipToBounds="True">
+          <StackPanel Margin="12" Spacing="6" x:Name="NodePanel">
+            <Grid ColumnDefinitions="*,Auto">
+              <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
+                        AutomationProperties.Name="Paired estate and account">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RemoteEstate">
+                    <StackPanel>
+                      <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                      <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{Binding Detail}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button Grid.Column="1" Margin="8,0,0,0" Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Pair with another estate" />
+            </Grid>
+            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
+            <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{Binding ConnectionMessage}" />
+            <TextBlock Text="{Binding ObservationAge}" AutomationProperties.Name="Observation age" />
+            <TextBlock x:Name="HistoryText" Text="{Binding History}" TextWrapping="Wrap" AutomationProperties.Name="History checkpoints" />
+            <TextBlock Text="{Binding CacheMessage}" />
+            <TextBlock IsVisible="{Binding ObservationUnavailable}" Text="This estate has not been observed. Refresh to read it; an unavailable view says nothing about its work or attention." />
+            <Expander Header="Communication" AutomationProperties.Name="Read-only communication settings">
+              <StackPanel Spacing="6">
+                <TextBlock Text="{Binding Communication}" />
+                <TextBlock Text="{x:Static vm:RemoteViewModel.WorkLater}" />
+              </StackPanel>
+            </Expander>
+            <Expander Header="Preferences and access" AutomationProperties.Name="Notification preferences and phone access">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Local-network notifications for this account" />
+                <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}"
+                          AutomationProperties.Name="Enable notifications for this account" />
+                <CheckBox Content="Show the category in Remote" IsChecked="{Binding ShowNotificationCategory, Mode=TwoWay}"
+                          IsEnabled="{Binding NotificationDeliveryEnabled}" AutomationProperties.Name="Show the notification category in Remote" />
+                <ItemsControl ItemsSource="{Binding NotificationCategories}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:RemoteNotificationCategory">
+                      <CheckBox Content="{Binding Category}" IsChecked="{Binding Selected}" AutomationProperties.Name="{Binding Category}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
+                <TextBlock Text="{Binding NotificationPermissionMessage}" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock Classes="heading" Text="Your devices" />
+                <TextBlock Text="{Binding AccessDeviceMessage}" />
+                <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"
+                         IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:RemoteAccessDevice">
+                      <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                        <TextBlock Text="{Binding Standing}" />
+                        <TextBlock Classes="muted" Text="{Binding Id}" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
+                <TextBox Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
+                         IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
+                         AutomationProperties.Name="Requested access change for the selected device" />
+                <Button Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
+                        AutomationProperties.Name="Send an access request to the estate administrator" />
+                <TextBlock Text="{Binding AccessRequestMessage}" />
+                <Button Content="Review sign-out" AutomationProperties.Name="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+                <TextBlock Text="{Binding AccessMessage}" />
+                <CheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+                <Button Content="Sign out of this phone" AutomationProperties.Name="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+              </StackPanel>
+            </Expander>
+            <Expander Header="Notifications" AutomationProperties.Name="Notifications for the selected account">
+              <StackPanel Spacing="6">
+                <TextBlock Text="{Binding NotificationMessage}" />
+                <ListBox MaxHeight="120" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:RemoteNotification">
+                      <TextBlock Text="{Binding Text}" />
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <WrapPanel>
+                  <Button Content="Open notice" AutomationProperties.Name="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
+                  <Button Content="Dismiss on this phone" AutomationProperties.Name="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
+                </WrapPanel>
+              </StackPanel>
+            </Expander>
             <TextBlock Classes="heading" Text="{Binding Node.Estate, FallbackValue=''}" />
             <TextBlock Text="{Binding Node.State, StringFormat='Connection: {0}', FallbackValue=''}" />
-            <TextBlock Text="{Binding Node.Message, FallbackValue=''}" />
             <TextBlock Text="{Binding Node.Address, StringFormat='Address: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
