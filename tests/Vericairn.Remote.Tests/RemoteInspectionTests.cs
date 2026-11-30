@@ -232,7 +232,7 @@ public sealed class RemoteCommunicationTests(HeadlessFixture fixture)
             Assert.Contains("Freshness:", model.Communication, StringComparison.Ordinal);
             Assert.Contains("Preview", model.Communication, StringComparison.Ordinal);
             Assert.Contains("read-only", RemoteViewModel.WorkLater, StringComparison.Ordinal);
-            Assert.Contains("PROMPT-02 in 0.9.1", RemoteViewModel.WorkLater, StringComparison.Ordinal);
+            Assert.Contains("clarifications to running attempts is unavailable in Remote.", RemoteViewModel.WorkLater, StringComparison.Ordinal);
             connections.Checks.Enqueue((ConnectionStates.Cached, "Offline."));
             await model.RefreshCommand.ExecuteAsync();
             Assert.StartsWith("Cached ", model.Communication, StringComparison.Ordinal);

@@ -374,7 +374,7 @@ public sealed partial class RemoteViewModel : Observable
     public static string AttentionLater => "Acknowledging marks only your attention state. The item stays visible and its work remains unchanged. Offline acknowledgments are never queued.";
 
     /// <summary>What Work cannot do yet.</summary>
-    public static string WorkLater => "Communication settings are read-only here. Clarifications to running attempts arrive with PROMPT-02 in 0.9.1; use Workbench or the command line for actions available there.";
+    public static string WorkLater => "Communication settings are read-only here. Sending clarifications to running attempts is unavailable in Remote.";
 
     /// <summary>What Nodes means, and does not.</summary>
     public static string NodesNote => "This is the runtime this phone reaches. A healthy connection here says nothing about workers running on other machines.";
