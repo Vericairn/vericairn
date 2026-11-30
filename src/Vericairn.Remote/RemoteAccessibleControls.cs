@@ -89,10 +89,12 @@ public sealed class RemoteExpander : Expander
     {
         base.OnApplyTemplate(e);
         // Android already activates the expander peer. VoiceOver needs the template button's toggle provider.
-        if (!OperatingSystem.IsAndroid() && e.NameScope.Find<ToggleButton>("PART_HeaderSite") is { } toggle)
+        if (OperatingSystem.IsAndroid()) return;
+        headerButton = e.NameScope.Find<ToggleButton>("PART_HeaderSite") ??
+            e.NameScope.Find<ToggleButton>("ExpanderHeader");
+        if (headerButton is not null)
         {
-            headerButton = toggle;
-            AutomationProperties.SetAccessibilityView(toggle, AccessibilityView.Control);
+            AutomationProperties.SetAccessibilityView(headerButton, AccessibilityView.Control);
             UpdateHeaderName();
         }
     }
