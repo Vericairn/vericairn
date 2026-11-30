@@ -49,6 +49,9 @@ public sealed partial class ChangeFragmentTests
     [InlineData("docs/people-and-agents.md", "verifies rendered cuts of individual records", "Remote shows eligible cuts")]
     [InlineData("docs/policies.md", "outward-effect stop applies", "under every grant")]
     [InlineData("docs/progress-targets.md", "records that exposure on the signed operation", "provider receives no write on a stop")]
+    [InlineData("docs/remote.md", "Remote displays checked-change stops", "then resume the pinned operation")]
+    [InlineData("docs/software.md", "clear an individual earlier record", "runtime verifies the rendering and its own write receipt")]
+    [InlineData("docs/templates.md", "`goal propose --check` reports the", "reachable step verdicts before recording the goal")]
     public void Goal15GuidesDescribeShippedExposureChecks(string path, string first, string second)
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), path));

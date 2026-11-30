@@ -1045,8 +1045,10 @@ See [export and restore](operator-guide.md#10-export-restore-recovery-and-diverg
 The live worker journey still needs a qualifying launcher and configuration, an isolated account,
 the operator's presence key and a workspace baseline. From 0.9.5, `goal step --check` reports the
 step's permitted paths and exposure using the intended repository and explicit launcher configuration.
-Uncovered workspace history counts as outside text. An exposure report on the goal proposal and generalized
-outward-effect stops are planned under GOAL-15. [Admission check](holds-reads-sends.md#preview-and-act-on-a-refusal)
+Uncovered workspace history counts as outside text. From 0.9.5 (GOAL-15), `goal propose --check` reports the
+proposal's input exposure and reachable step verdicts before recording the goal. Outward effects such as checked
+pushes, pull request openings and merges wait for a person when they hold private material and read outside text.
+[Admission check](holds-reads-sends.md#preview-and-act-on-a-refusal)
 
 ## Client and extension contract
 

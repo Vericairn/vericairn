@@ -1163,7 +1163,9 @@ Records from before the exposure upgrade can have unknown outside-derived proven
 an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
 worker counts it as a read. A step that reads it cannot route to a live session. Assign the step to a person, or use
 a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
-repository commits. Cutting the earlier records themselves awaits GOAL-15.
+repository commits. From 0.9.5 (GOAL-15), a person can clear an individual earlier record by signing a rendered
+review of its exact revision with verified presence. The runtime verifies the rendering and its own write receipt
+before the review counts. [Reviewed hand-offs](holds-reads-sends.md#review-a-hand-off)
 
 A confined reading run lists no devices. It closes automatically when the worker settles it using the supervising
 device from intent and records its observed exit receipt. A reading run with a shell that can reach local sockets
