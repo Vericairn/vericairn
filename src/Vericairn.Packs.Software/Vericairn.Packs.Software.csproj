@@ -6,7 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Companions/*.cs" LogicalName="companion-source/%(Filename)%(Extension)" />
+    <!-- DocsTool reads these simple project-relative includes from the exact build commit. -->
+    <CompanionSource Include="Companions/*.cs" />
+    <CompanionSource Include="../Vericairn.Runtime/Portability/ExportZip.cs" />
+    <EmbeddedResource Include="@(CompanionSource)" LogicalName="companion-source/%(Filename)%(Extension)" />
     <ProjectReference Include="../Vericairn.Runtime/Vericairn.Runtime.csproj" />
     <ProjectReference Include="../Vericairn.Records/Vericairn.Records.csproj" />
   </ItemGroup>

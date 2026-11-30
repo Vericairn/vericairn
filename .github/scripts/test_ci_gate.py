@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 STEP = "      - name: Require every job this event runs\n"
 COUNTS = {"ubuntu-latest": 3, "macos-latest": 4, "windows-latest": 6}
-FULL_GATE = ("plan", "workflow-policy", "build-test", "remote-ios", "remote-android", "package")
+FULL_GATE = ("plan", "workflow-policy", "build-test", "dotnet-11", "remote-ios", "remote-android", "package")
 ci_plan = runpy.run_path(str(Path(__file__).with_name("ci-plan.py")))
 
 
@@ -58,6 +58,7 @@ def pull_request(docs=False, matrix_=None):
                "matrix": matrix_ or matrix({"ubuntu-latest": COUNTS["ubuntu-latest"]})}
     results = {"queue-tested": "success", "plan": "success", "workflow-policy": "success",
                "build-test": "skipped" if docs else "success", "docs-check": "success" if docs else "skipped",
+               "dotnet-11": "skipped" if docs else "success",
                "remote-ios": "skipped", "remote-android": "skipped", "package": "skipped"}
     return results, outputs
 
@@ -175,6 +176,15 @@ class GateTests(unittest.TestCase):
         results, plan = pull_request()
         plan["docs"] = "true"
         self.assertFails("pull_request", needs(results, plan))
+
+    def test_a_pull_request_cannot_pass_without_the_expected_dotnet_11_result(self):
+        for docs, wrong_results in ((False, ("failure", "cancelled", "skipped")), (True, ("success",))):
+            for wrong in wrong_results:
+                with self.subTest(docs=docs, result=wrong):
+                    results, plan = pull_request(docs=docs)
+                    results["dotnet-11"] = wrong
+                    output = self.assertFails("pull_request", needs(results, plan))
+                    self.assertIn(f"dotnet-11: {wrong} (expected {'skipped' if docs else 'success'})", output)
 
     def test_the_step_reads_the_shard_plan_from_the_checkout_only(self):
         script = gate_script()

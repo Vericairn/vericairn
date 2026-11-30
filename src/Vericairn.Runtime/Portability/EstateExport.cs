@@ -146,28 +146,16 @@ public static class EstateExport
     }
 
     /// <summary>Verifies an export against its inventory without extracting anything. Returns the summary and the problems found.</summary>
-    public static (ExportSummary? Summary, FindingList Findings) Verify(string zipPath)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
-        var findings = new FindingList();
-        if (!File.Exists(zipPath))
-        {
-            findings.Error("export.missing", zipPath, "The export file does not exist.");
-            return (null, findings);
-        }
+    public static (ExportSummary? Summary, FindingList Findings) Verify(string zipPath) =>
+        ReadArchive(zipPath, ZipFile.OpenRead, destination: null);
 
-        using ZipArchive zip = ZipFile.OpenRead(zipPath);
-        VerifiedExport verified = Verify(zip, zipPath);
-        return (verified.Summary, verified.Findings);
-    }
-
-    private static VerifiedExport Verify(ZipArchive zip, string zipPath)
+    private static VerifiedExport Verify(IReadOnlyList<ZipArchiveEntry> entries, string zipPath)
     {
         var findings = new FindingList();
         var verified = new VerifiedExport(findings);
         // ZIP stores Unix file type in the high word and DOS/Windows attributes in the low word.
         const int unixFileType = 0xf000, unixSymbolicLink = 0xa000;
-        if (zip.Entries.FirstOrDefault(entry => ((entry.ExternalAttributes >>> 16) & unixFileType) == unixSymbolicLink
+        if (entries.FirstOrDefault(entry => ((entry.ExternalAttributes >>> 16) & unixFileType) == unixSymbolicLink
             || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0) is { } link)
         {
             findings.Error("export.entry-link", link.FullName, "Symbolic links and reparse points are refused.");
@@ -176,7 +164,7 @@ public static class EstateExport
 
         var members = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
         var paths = new ExportPaths(findings);
-        foreach (ZipArchiveEntry entry in zip.Entries)
+        foreach (ZipArchiveEntry entry in entries)
         {
             if (!members.TryAdd(entry.FullName, entry))
             {
@@ -199,23 +187,22 @@ public static class EstateExport
             return verified;
         }
 
-        byte[] inventoryBytes = ReadEntry(inventoryEntry);
-        using JsonDocument summaryDocument = JsonDocument.Parse(ReadEntry(summaryEntry));
-        JsonElement summary = summaryDocument.RootElement;
-        string inventoryHash = summary.GetProperty("inventoryHash").GetString() ?? string.Empty;
-        if (ContentHash.Sha256(inventoryBytes) != inventoryHash)
+        ExportSummary? summary = ReadMetadata(summaryEntry, ParseSummary);
+        if (summary is null || ReadMetadata(inventoryEntry, bytes => ParseInventory(bytes, summary.InventoryHash)) is not { } inventory)
+        {
+            return verified;
+        }
+
+        if (!inventory.HashMatches)
         {
             findings.Error("export.inventory", InventoryEntry, "The inventory does not match the hash in the export summary.");
             return verified;
         }
 
-        using JsonDocument inventoryDocument = JsonDocument.Parse(inventoryBytes);
         var listed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JsonElement item in inventoryDocument.RootElement.EnumerateArray())
+        foreach (InventoryMember item in inventory.Members)
         {
-            string path = item.GetProperty("path").GetString() ?? string.Empty;
-            string hash = item.GetProperty("hash").GetString() ?? string.Empty;
-            long size = item.GetProperty("bytes").GetInt64();
+            string path = item.Path;
             if (!listed.Add(path))
             {
                 findings.Error("export.inventory-duplicate", path, $"Duplicate inventory path '{path}'; each member must be listed exactly once.");
@@ -236,52 +223,151 @@ public static class EstateExport
             }
 
             // An export written before 0.9.3 records no mode; its members restore as they always did.
-            bool executable = false;
-            if (item.TryGetProperty("mode", out JsonElement mode))
+            if (item.Mode is not (null or ExecutableMode or RegularMode))
             {
-                string? value = mode.ValueKind == JsonValueKind.String ? mode.GetString() : null;
-                if (value is not (ExecutableMode or RegularMode))
-                {
-                    findings.Error("export.entry-mode", path, $"Refusing the mode {mode.GetRawText()} of '{path}': a member is a regular file, {ExecutableMode} when executable and {RegularMode} otherwise; a restore never creates a link, a directory or any other kind of file.");
-                    continue;
-                }
-
-                executable = value == ExecutableMode;
+                findings.Error("export.entry-mode", path, $"Refusing the mode {JsonSerializer.Serialize(item.Mode)} of '{path}': a member is a regular file, {ExecutableMode} when executable and {RegularMode} otherwise; a restore never creates a link, a directory or any other kind of file.");
+                continue;
             }
 
-            byte[] bytes = ReadEntry(entry);
-            if (bytes.LongLength != size || ContentHash.Sha256(bytes) != hash)
+            if (ReadMember(entry) is not { } bytes)
+            {
+                continue;
+            }
+
+            if (bytes.LongLength != item.Size || ContentHash.Sha256(bytes) != item.Hash)
             {
                 findings.Error("export.entry-hash", path, "The entry's bytes do not match the inventory.");
                 continue;
             }
 
-            verified.Members.Add(new VerifiedMember(entry, size, hash, executable));
+            verified.Members.Add(new VerifiedMember(entry, item.Size, item.Hash, item.Mode == ExecutableMode));
         }
 
-        foreach (ZipArchiveEntry entry in members.Values.Where(e => e.FullName != InventoryEntry && e.FullName != SummaryEntry && !e.FullName.EndsWith('/')))
+        foreach (ZipArchiveEntry entry in members.Values)
         {
-            if (!listed.Contains(entry.FullName))
+            if (entry.FullName is InventoryEntry or SummaryEntry) continue;
+            if (entry.FullName.EndsWith('/'))
+            {
+                _ = ReadMember(entry);
+            }
+            else if (!listed.Contains(entry.FullName))
             {
                 findings.Error("export.entry-unlisted", entry.FullName, "Present in the export but not in the inventory.");
             }
         }
 
-        verified.Summary = new ExportSummary(
-            summary.GetProperty("id").GetString() ?? string.Empty,
-            summary.GetProperty("estate").GetString() ?? string.Empty,
-            summary.GetProperty("createdAt").GetString() ?? string.Empty,
-            summary.GetProperty("profile").GetString() ?? string.Empty,
-            summary.GetProperty("records").GetInt32(),
-            summary.GetProperty("objects").GetInt32(),
-            summary.GetProperty("documents").GetInt32(),
-            inventoryHash);
+        verified.Summary = summary;
         return verified;
+
+        T? ReadMetadata<T>(ZipArchiveEntry entry, Func<byte[], T> parse) where T : class
+        {
+            if (ReadMember(entry, metadata: true) is not { } bytes)
+            {
+                return null;
+            }
+
+            try
+            {
+                return parse(bytes);
+            }
+            catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                findings.Error("export.format", entry.FullName, "The export metadata has invalid JSON or missing or invalid fields.");
+                return null;
+            }
+        }
+
+        byte[]? ReadMember(ZipArchiveEntry entry, bool metadata = false)
+        {
+            byte[]? bytes = ExportZip.ReadEntry(entry, out bool truncated);
+            if (bytes is null)
+            {
+                if (metadata && truncated)
+                {
+                    findings.Error("export.format", entry.FullName, "The export metadata entry is shorter than its declared ZIP length.");
+                }
+                else
+                {
+                    findings.Error("export.entry-data", entry.FullName, "The archive entry is encrypted, damaged or has an invalid ZIP checksum.");
+                }
+            }
+
+            return bytes;
+        }
+    }
+
+    private static ExportSummary ParseSummary(byte[] bytes)
+    {
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        JsonElement summary = document.RootElement;
+        if (MetadataString(summary.GetProperty("format")) != "vericairn.export/1")
+        {
+            throw new FormatException();
+        }
+
+        if (summary.TryGetProperty("by", out JsonElement by) && by.ValueKind != JsonValueKind.Null) _ = MetadataString(by);
+        if (summary.TryGetProperty("vericairn", out JsonElement version)) _ = MetadataString(version);
+        if (summary.TryGetProperty("carries", out JsonElement carries)) _ = MetadataString(carries);
+
+        string createdAt = MetadataString(summary.GetProperty("createdAt"));
+        string profile = MetadataString(summary.GetProperty("profile"));
+        if (!RecordParser.IsTimestamp(createdAt) || profile is not ("repository-synced" or "local-only"))
+        {
+            throw new FormatException();
+        }
+
+        return new ExportSummary(
+            MetadataText(summary.GetProperty("id")),
+            MetadataText(summary.GetProperty("estate")),
+            createdAt,
+            profile,
+            MetadataCount(summary.GetProperty("records")),
+            MetadataCount(summary.GetProperty("objects")),
+            MetadataCount(summary.GetProperty("documents")),
+            MetadataHash(summary.GetProperty("inventoryHash")));
+    }
+
+    private static ParsedInventory ParseInventory(byte[] bytes, string expectedHash)
+    {
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var members = new List<InventoryMember>();
+        foreach (JsonElement item in document.RootElement.EnumerateArray())
+        {
+            long size = item.GetProperty("bytes").GetInt64();
+            if (size < 0) throw new FormatException();
+            members.Add(new InventoryMember(
+                MetadataText(item.GetProperty("path")),
+                size,
+                MetadataHash(item.GetProperty("hash")),
+                item.TryGetProperty("mode", out JsonElement mode) ? MetadataString(mode) : null));
+        }
+
+        return new ParsedInventory(members, ContentHash.Sha256(bytes) == expectedHash);
+    }
+
+    private static string MetadataString(JsonElement value) => value.GetString() ?? throw new FormatException();
+
+    private static string MetadataText(JsonElement value)
+    {
+        string text = MetadataString(value);
+        return string.IsNullOrWhiteSpace(text) ? throw new FormatException() : text;
+    }
+
+    private static string MetadataHash(JsonElement value)
+    {
+        string hash = MetadataString(value);
+        return ContentHash.IsValid(hash) ? hash : throw new FormatException();
+    }
+
+    private static int MetadataCount(JsonElement value)
+    {
+        int count = value.GetInt32();
+        return count < 0 ? throw new FormatException() : count;
     }
 
     /// <summary>
     /// Restores a verified export into an empty directory as a repository-synced estate (its records as files),
-    /// whatever the source profile was. Nothing is restored unless every byte verifies. Returns the summary.
+    /// whatever the source profile was. All entries must verify before extraction starts. Returns the summary.
     /// </summary>
     public static ExportSummary Restore(string zipPath, string destination) => Restore(zipPath, destination, ZipFile.OpenRead);
 
@@ -304,6 +390,12 @@ public static class EstateExport
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        return ReadArchive(zipPath, openArchive, destination);
+    }
+
+    private static (ExportSummary? Summary, FindingList Findings) ReadArchive(string zipPath, Func<string, ZipArchive> openArchive, string? destination)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
         if (!File.Exists(zipPath))
         {
             var findings = new FindingList();
@@ -312,15 +404,34 @@ public static class EstateExport
         }
 
         // Keep this archive open through extraction. Never resolve a name again or reopen the source path.
-        using ZipArchive zip = openArchive(zipPath);
-        VerifiedExport verified = Verify(zip, zipPath);
-        if (verified.Summary is null || verified.Findings.HasErrors)
+        ZipArchive? zip = null;
+        try
         {
+            IReadOnlyList<ZipArchiveEntry> entries;
+            try
+            {
+                zip = openArchive(zipPath);
+                entries = zip.Entries;
+            }
+            catch (InvalidDataException)
+            {
+                var findings = new FindingList();
+                findings.Error("export.format", zipPath, "The export is not a readable ZIP archive.");
+                return (null, findings);
+            }
+
+            VerifiedExport verified = Verify(entries, zipPath);
+            if (destination is not null && verified.Summary is not null && !verified.Findings.HasErrors)
+            {
+                Extract(verified.Members, Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)));
+            }
+
             return (verified.Summary, verified.Findings);
         }
-
-        Extract(verified.Members, Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)));
-        return (verified.Summary, verified.Findings);
+        finally
+        {
+            zip?.Dispose();
+        }
     }
 
     private static void Extract(List<VerifiedMember> members, string destination)
@@ -347,11 +458,12 @@ public static class EstateExport
             foreach (VerifiedMember member in members)
             {
                 string relative = member.Entry.FullName;
-                byte[] bytes = ReadEntry(member.Entry);
                 // The open archive fixes its identity, but a writer holding that same file can still change its bytes.
-                if (bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
+                if (ExportZip.ReadEntry(member.Entry) is not { } bytes || bytes.LongLength != member.Size || ContentHash.Sha256(bytes) != member.Hash)
                 {
-                    throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory.");
+                    throw new InvalidOperationException($"The export changed after verification: '{relative}' no longer matches the inventory. "
+                        + "The destination, any directories created for this restore, and any files already restored remain. "
+                        + "Retry with a fresh export into an empty directory.");
                 }
 
                 if (relative == EstateLayout.ManifestPath) bytes = AsRepositorySynced(bytes);
@@ -391,6 +503,8 @@ public static class EstateExport
     }
 
     private sealed record VerifiedMember(ZipArchiveEntry Entry, long Size, string Hash, bool Executable);
+    private sealed record InventoryMember(string Path, long Size, string Hash, string? Mode);
+    private sealed record ParsedInventory(List<InventoryMember> Members, bool HashMatches);
 
     private sealed class VerifiedExport(FindingList findings)
     {
@@ -466,14 +580,6 @@ public static class EstateExport
 
         using Stream stream = entry.Open();
         stream.Write(bytes);
-    }
-
-    private static byte[] ReadEntry(ZipArchiveEntry entry)
-    {
-        using Stream stream = entry.Open();
-        using var buffer = new MemoryStream();
-        stream.CopyTo(buffer);
-        return buffer.ToArray();
     }
 
     private static byte[] Canonical(JsonNode node)

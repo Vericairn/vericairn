@@ -54,9 +54,9 @@ From CI-12 the `plan` job (`.github/scripts/ci-plan.py`) decides what else runs:
 
 | Event | Jobs | Required check |
 | --- | --- | --- |
-| `pull_request`, a product change | `plan`, `workflow-policy`, `build-test` on Linux (its shares), `ci-gate` | `ci-gate`, `secret-scan` |
+| `pull_request`, a product change | `plan`, `workflow-policy`, `build-test` on Linux (its shares), `dotnet-11`, `ci-gate` | `ci-gate`, `secret-scan` |
 | `pull_request`, documentation only | `plan`, `workflow-policy`, `docs-check`, `ci-gate` | `ci-gate`, `secret-scan` |
-| `merge_group` | `plan`, `workflow-policy`, `build-test` on Linux, macOS and Windows (every share), `remote-ios`, `remote-android`, `package` (four jobs), `ci-gate` | `ci-gate`, `secret-scan` |
+| `merge_group` | `plan`, `workflow-policy`, `build-test` on Linux, macOS and Windows (every share), `dotnet-11`, `remote-ios`, `remote-android`, `package` (four jobs), `ci-gate` | `ci-gate`, `secret-scan` |
 | `push` to main or `release/*`, not queue-tested; `workflow_dispatch` | as for `merge_group` | none |
 | `push` the queue tested | `queue-tested`, `ci-gate` (every other job skipped) | none |
 
@@ -74,6 +74,12 @@ share's classes untested. The gate checks out that one file, keeping no credenti
 and reads it as data; `test_ci_gate.py` runs its script on simulated results. The
 branches' rulesets therefore require `ci-gate` and `secret-scan` alone, for pull
 requests and the merge queue alike, whichever jobs the event ran.
+
+The Linux `dotnet-11` job builds with the pinned .NET SDK and runs the estate file
+and archive tests, including an export and restore journey, on the runner image's
+Microsoft.NETCore.App 11 runtime. The job fails if the image lacks that runtime
+or if a test process's host trace does not confirm .NET 11 with
+`DOTNET_ROLL_FORWARD=LatestMajor`.
 
 A pull request does not run `package`: its enclave helper and published macOS
 command line need macOS runners, of which the organization runs at most five at
@@ -94,6 +100,7 @@ Every runnable job has an explicit `timeout-minutes` limit:
 | `ci.yml` | `plan` | 10 |
 | `ci.yml` | `workflow-policy` | 15 |
 | `ci.yml` | `build-test` (each platform and share) | 60 |
+| `ci.yml` | `dotnet-11` | 30 |
 | `ci.yml` | `remote-ios`, `remote-android` | 45 |
 | `ci.yml` | `docs-check` | 30 |
 | `ci.yml` | `ci-gate` | 10 |

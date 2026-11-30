@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Portability;
+using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
 
@@ -267,6 +270,144 @@ public class PortabilityJourneyTests
         {
             CliHarness.Delete(root, scratch);
         }
+    }
+
+    [Fact]
+    public void DamagedMemberIsReportedAsARejectedExportWithoutRestoringAnything()
+    {
+        string root = CliHarness.TempDirectory("damaged-export");
+        string scratch = CliHarness.TempDirectory("damaged-export-scratch");
+        try
+        {
+            const string path = "docs/probe.md";
+            ReadOnlySpan<byte> content = "Payload bytes for the damaged archive test."u8;
+            Init(root);
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            File.WriteAllBytes(Path.Combine(root, "docs", "probe.md"), content);
+            string archive = Path.Combine(scratch, "estate.zip");
+            CliHarness.Ok("--estate", root, "--json", "estate", "export", "--out", archive);
+            using (ZipArchive zip = ZipFile.Open(archive, ZipArchiveMode.Update))
+            {
+                zip.GetEntry(path)!.Delete();
+                using Stream member = zip.CreateEntry(path, CompressionLevel.NoCompression).Open();
+                member.Write(content);
+            }
+
+            byte[] bytes = File.ReadAllBytes(archive);
+            int offset = bytes.AsSpan().IndexOf(content);
+            Assert.True(offset >= 0);
+            bytes[offset] ^= 1;
+            File.WriteAllBytes(archive, bytes);
+
+            string destination = Path.Combine(scratch, "restored");
+            CliHarness.Outcome result = CliHarness.Run("--json", "estate", "restore", "--from", archive, "--to", destination);
+            Assert.NotEqual(0, result.Code);
+            Assert.Contains(path, result.Out, StringComparison.Ordinal);
+            Assert.Contains("Nothing restored: the export does not verify", result.Err, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(destination));
+        }
+        finally
+        {
+            CliHarness.Delete(root, scratch);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "invalid JSON")]
+    [InlineData(false, "missing member")]
+    [InlineData(false, "wrong type")]
+    [InlineData(false, "short entry")]
+    [InlineData(true, "invalid JSON")]
+    [InlineData(true, "missing member")]
+    [InlineData(true, "wrong type")]
+    [InlineData(true, "short entry")]
+    public void MalformedMetadataIsReportedAsARejectedExportWithoutRestoringAnything(bool inventory, string damage)
+    {
+        string root = CliHarness.TempDirectory("malformed-export");
+        string scratch = CliHarness.TempDirectory("malformed-export-scratch");
+        try
+        {
+            Init(root);
+            string archive = Path.Combine(scratch, "estate.zip");
+            CliHarness.Ok("--estate", root, "--json", "estate", "export", "--out", archive);
+
+            string path = inventory ? EstateExport.InventoryEntry : EstateExport.SummaryEntry;
+            using (ZipArchive zip = ZipFile.Open(archive, ZipArchiveMode.Update))
+            {
+                ZipArchiveEntry entry = zip.GetEntry(path)!;
+                string original;
+                using (var reader = new StreamReader(entry.Open())) original = reader.ReadToEnd();
+                byte[] metadata = Encoding.UTF8.GetBytes(DamagedMetadata(original, inventory, damage));
+                ReplaceEntry(zip, entry, metadata);
+
+                if (inventory && damage != "short entry")
+                {
+                    // The malformed inventory must pass the summary's hash check to exercise its parser.
+                    ZipArchiveEntry summaryEntry = zip.GetEntry(EstateExport.SummaryEntry)!;
+                    JsonObject summary;
+                    using (Stream stream = summaryEntry.Open()) summary = JsonNode.Parse(stream)!.AsObject();
+                    summary["inventoryHash"] = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(metadata));
+                    ReplaceEntry(zip, summaryEntry, Encoding.UTF8.GetBytes(summary.ToJsonString()));
+                }
+            }
+
+            if (damage == "short entry") ShortenStoredMember(archive, path);
+
+            string destination = Path.Combine(scratch, "restored");
+            CliHarness.Outcome result = CliHarness.Run("--json", "estate", "restore", "--from", archive, "--to", destination);
+            Assert.Equal("Nothing restored: the export does not verify against its inventory.\n", result.Err);
+            Assert.Equal(1, result.Code);
+            Assert.False(Directory.Exists(destination));
+            JsonElement report = result.Json;
+            Assert.Equal("rejected", report.GetProperty("summary").GetString());
+            JsonElement finding = Assert.Single(report.GetProperty("findings").EnumerateArray());
+            Assert.Equal("error", finding.GetProperty("severity").GetString());
+            Assert.Equal("export.format", finding.GetProperty("Code").GetString());
+            Assert.Equal(path, finding.GetProperty("Location").GetString());
+        }
+        finally
+        {
+            CliHarness.Delete(root, scratch);
+        }
+
+        static string DamagedMetadata(string original, bool inventory, string damage)
+        {
+            if (damage == "invalid JSON") return "{]";
+            if (damage == "short entry") return original;
+
+            JsonNode metadata = JsonNode.Parse(original)!;
+            JsonObject item = inventory ? metadata[0]!.AsObject() : metadata.AsObject();
+            if (damage == "missing member")
+            {
+                Assert.True(item.Remove(inventory ? "path" : "id"));
+            }
+            else
+            {
+                item[inventory ? "bytes" : "records"] = true;
+            }
+
+            return metadata.ToJsonString();
+        }
+
+        static void ReplaceEntry(ZipArchive zip, ZipArchiveEntry entry, byte[] bytes)
+        {
+            string name = entry.FullName;
+            entry.Delete();
+            using Stream stream = zip.CreateEntry(name, CompressionLevel.NoCompression).Open();
+            stream.Write(bytes);
+        }
+    }
+
+    private static void ShortenStoredMember(string archive, string path)
+    {
+        byte[] bytes = File.ReadAllBytes(archive);
+        (int local, int central) = ExportArchiveFixture.MemberHeaders(bytes, path);
+        // Shorten the bytes read from the member without changing the declared decoded length or CRC.
+        int size = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(central + 20));
+        Assert.True(size > 16);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(central + 20), size - 16);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(local + 18), size - 16);
+        File.WriteAllBytes(archive, bytes);
     }
 
     private static string Init(string root) =>
