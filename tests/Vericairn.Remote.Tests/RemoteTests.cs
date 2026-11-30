@@ -217,9 +217,8 @@ public sealed class RemoteScreenReaderTests(HeadlessFixture fixture) : IDisposab
             {
                 AssertNamedInputsAndActions();
 
-                model.Address = "192.168.1.20:7443";
-                model.Code = "ABCD-EFGH";
-                await model.PairCommand.ExecuteAsync();
+                model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+                view.DataContext = model;
                 AssertNamedInputsAndActions();
                 for (int area = 0; area < 6; area++)
                 {

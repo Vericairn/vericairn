@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Media.Imaging;
+using Avalonia.Rendering.Composition;
+using Avalonia.Styling;
+using Avalonia.VisualTree;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Objects;
+using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
+
+namespace Vericairn.Remote.Tests;
+
+public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
+{
+    private const string Question = "Turn on the faster build cache?";
+    private static readonly string[] Options = ["Turn the cache on.", "Keep it off."];
+
+    // Opt in with VERICAIRN_REMOTE_SCREENSHOTS pointing at the approved layout comparison's built directory.
+    [Theory]
+    [InlineData("galaxy-a16", 412, 915, false)]
+    [InlineData("galaxy-a16", 412, 915, true)]
+    [InlineData("iphone", 393, 852, false)]
+    [InlineData("iphone", 393, 852, true)]
+    public async Task CaptureTheApprovedPhoneScreens(string phone, int width, int height, bool dark)
+    {
+        string? root = Environment.GetEnvironmentVariable("VERICAIRN_REMOTE_SCREENSHOTS");
+        if (string.IsNullOrWhiteSpace(root)) return;
+        string folder = Path.Combine(root, phone, dark ? "dark" : "light");
+        Directory.CreateDirectory(folder);
+
+        using var estate = new TestEstate(3);
+        estate.Add("product", estate.OperatorId, """{"name":"Example","slug":"example","summary":"Scratch build tools.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""");
+        estate.Add("work-order", estate.OperatorId, """{"key":"PHONE-REVIEW","kind":"ordinary","title":"Check the faster build cache","intent":"Compare clean scratch builds with and without the cache.","scope":["Build the scratch project with the same source and inputs."],"exitQuestion":"Do both builds match?","inputs":[],"deliverables":["Cache check"]}""");
+        byte[] bytes = Encoding.UTF8.GetBytes("Cache check\nTarget: PHONE-REVIEW scratch build.\nObserved: both builds passed. The build using the cache reused independent outputs.\nLimit: test on the scratch estate only.\nRecovery: turn the cache off and rebuild from clean inputs.");
+        string hash = new FileObjectStore(Path.Combine(estate.Root, "objects")).Put(bytes);
+        RecordEnvelope result = RemoteDecisionSeed.Result(estate,
+            JsonSerializer.Serialize(new[] { new { summary = "Cache check", hash } }));
+        RecordEnvelope ask = estate.Add("ask", estate.BuilderId, JsonSerializer.Serialize(new
+        {
+            to = estate.OperatorId,
+            question = Question,
+            recommendation = "Turn the cache on.",
+            consequence = "The current build path stays in use until this decision is recorded.",
+            options = Options,
+            state = "open",
+        }), result.Reference);
+        RecordEnvelope assignment = estate.Load().Current("assignment").Single();
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, ConnectionPath = "direct" };
+
+        await fixture.UiAsync(async () =>
+        {
+            var clock = new InspectionClock();
+            RemoteViewModel initial = await RemoteInspectionSeed.Pair(connections, clock);
+            connections.Kept[0] = connections.Kept[0] with { EstateName = "Remote 0.9.5 Scratch" };
+            var attention = connections.Service.AttentionGet(estate.OperatorId);
+            // Put the ask first in the example, as in the approved Home and Attention mockups.
+            connections.NotificationAttention = attention with
+            {
+                Items = attention.Items.OrderByDescending(item => item.SubjectId == ask.Id).ToArray(),
+            };
+            var model = new RemoteViewModel(connections, clock, presenter: new PermissionDeniedPresenter());
+            await model.RefreshCommand.ExecuteAsync();
+            initial.Selected = null;
+            clock.Advance(TimeSpan.FromSeconds(49));
+            model.RefreshFreshness();
+            var view = new RemoteView { DataContext = model };
+            var window = new Window
+            {
+                Content = view, Width = width, Height = height,
+                RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light,
+            };
+            window.Show();
+            try
+            {
+                await Capture("home");
+                model.SelectedArea = 0;
+                await Capture("attention");
+                await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));
+                await Capture("drawer-open");
+                await RemoteDrawerTests.Tap(window, view.GetControl<Button>("CloseMenuButton"));
+
+                connections.NotificationAttention = null;
+                RemoteInspectionSeed.Run(estate, assignment);
+                await model.RefreshCommand.ExecuteAsync();
+                model.SelectedArea = 1;
+                await Capture("work");
+                model.SelectedAssignment = Assert.Single(model.Assignments);
+                await model.OpenAssignmentCommand.ExecuteAsync();
+                await Capture("work-detail");
+                model.InterventionTarget = Assert.Single(model.InterventionTargets);
+                await model.ReviewPauseCommand.ExecuteAsync();
+                Assert.True(model.ShowInterventionReview);
+                await Capture("pause-review");
+                await model.CloseInterventionReviewCommand.ExecuteAsync();
+                await model.BackToWorkCommand.ExecuteAsync();
+
+                foreach ((int area, string file) in new[] { (2, "products"), (3, "nodes"), (4, "handoffs"), (5, "preferences") })
+                {
+                    model.SelectedArea = area;
+                    await Capture(file);
+                }
+
+                model.NotificationDeliveryEnabled = true;
+                await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                await Capture("notifications-permission");
+
+                model.SelectedArea = 0;
+                await RemoteDecisionSeed.Open(model, ask);
+                Assert.Contains(model.Decision!.Review.Evidence, evidence => evidence.Hash == hash);
+                RemoteDecisionSeed.Ready(model, "Turn the cache on.");
+                await Capture("decision-review");
+                await Capture("decision-review-evidence", view.GetControl<TextBlock>("DecisionEvidenceHeading"));
+                await Capture("decision-review-sign", view.GetControl<TextBlock>("DecisionSignHeading"));
+
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
+                view.GetControl<ScrollViewer>("DecisionScroll").Offset = default;
+                await Capture("decision-review-200-top");
+                await Capture("decision-review-200-evidence", view.GetControl<TextBlock>("DecisionEvidenceHeading"));
+                await Capture("decision-review-200-sign", view.GetControl<TextBlock>("DecisionSignHeading"));
+                RemoteApp.ApplyTextScale(Application.Current.Resources, 1);
+                await model.CloseDecisionCommand.ExecuteAsync();
+
+                await model.AddEstateCommand.ExecuteAsync();
+                Settle(window);
+                Assert.True(view.GetControl<TextBox>("NameBox").Focus());
+                view.SetKeyboardHeight(320);
+                Settle(window);
+                view.GetControl<Button>("PairButton").BringIntoView();
+                await Capture("pairing-keyboard");
+            }
+            finally
+            {
+                window.Close();
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 1);
+                model.Selected = null;
+            }
+
+            return true;
+
+            async Task Capture(string name, Control? anchor = null)
+            {
+                Settle(window);
+                if (anchor is not null)
+                {
+                    var scroll = anchor.GetVisualAncestors().OfType<ScrollViewer>().First();
+                    // Leave the heading at the top of the captured viewport, as in the rendered mockups.
+                    double top = anchor.TranslatePoint(default, scroll)!.Value.Y + scroll.Offset.Y;
+                    scroll.Offset = new Vector(0, Math.Max(0, top - 16));
+                    Settle(window);
+                }
+
+                var composition = Assert.IsAssignableFrom<CompositionVisual>(ElementComposition.GetElementVisual(view));
+                await composition.Compositor.RequestCompositionBatchCommitAsync().Rendered
+                    .WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                using Bitmap bitmap = Assert.IsAssignableFrom<Bitmap>(window.CaptureRenderedFrame());
+                Assert.Equal(new PixelSize(width, height), bitmap.PixelSize);
+                bitmap.Save(Path.Combine(folder, name + ".png"), PngBitmapEncoderOptions.Default);
+            }
+        });
+    }
+
+    private sealed class PermissionDeniedPresenter : IRemoteNotificationPresenter
+    {
+        public bool CanShow => false;
+        public void RequestPermission() { }
+        public void Show(RemoteNotificationTap tap) { }
+        public void Clear() { }
+    }
+}

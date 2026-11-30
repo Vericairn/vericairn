@@ -214,7 +214,10 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                 window.RequestedThemeVariant = theme;
                 Settle(window);
                 var address = view.GetControl<TextBox>("AddressBox");
-                Color placeholder = Assert.IsAssignableFrom<ISolidColorBrush>(address.PlaceholderForeground).Color;
+                var placeholderText = Assert.Single(address.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == address.PlaceholderText && text.IsEffectivelyVisible);
+                Assert.Equal(1, placeholderText.Opacity);
+                Color placeholder = Assert.IsAssignableFrom<ISolidColorBrush>(placeholderText.Foreground).Color;
                 Color fill = Assert.IsAssignableFrom<ISolidColorBrush>(address.Background).Color;
                 double ratio = Contrast(placeholder, fill);
                 Assert.True(ratio >= 4.5, $"{theme} address placeholder contrasts {ratio:F2}:1; need 4.5:1.");
