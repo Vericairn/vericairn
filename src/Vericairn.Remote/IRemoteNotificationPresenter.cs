@@ -26,6 +26,9 @@ public interface IRemoteNotificationPresenter
 
     /// <summary>Reports stream activity with only the recognized category of an authorized event.</summary>
     void ObserveNotificationStream(RemoteNotificationStreamState state, string? eventCategory = null) { }
+
+    /// <summary>Reports the transport state, attempt and reason category. Can be called from the transport thread.</summary>
+    void ObserveNotificationConnection(RemoteNotificationStreamState state, int attempt, string reason) => ObserveNotificationStream(state);
 }
 
 /// <summary>Content-free activity in Remote's event stream.</summary>
@@ -33,7 +36,7 @@ public enum RemoteNotificationStreamState
 {
     /// <summary>Remote is opening the watch.</summary>
     Connecting,
-    /// <summary>Remote received the first frame from the stream.</summary>
+    /// <summary>The transport opened the stream.</summary>
     Connected,
     /// <summary>Remote must read current state before reopening the watch.</summary>
     Reset,
@@ -45,4 +48,10 @@ public enum RemoteNotificationStreamState
     Ended,
     /// <summary>The watch failed.</summary>
     Failed,
+    /// <summary>An attempt ended or failed to open.</summary>
+    Lost,
+    /// <summary>The transport is opening another connection for the same watch.</summary>
+    Retrying,
+    /// <summary>The transport opened a replacement stream.</summary>
+    Resumed,
 }

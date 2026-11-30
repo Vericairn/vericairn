@@ -10,6 +10,15 @@ using Vericairn.Protocol;
 
 namespace Vericairn.Sdk;
 
+internal enum EventStreamConnectionState
+{
+    Connecting,
+    Connected,
+    Lost,
+    Retrying,
+    Resumed,
+}
+
 public sealed partial class VericairnClient
 {
     /// <inheritdoc />
@@ -51,10 +60,10 @@ public sealed partial class VericairnClient
     /// An event is a hint and never authority: read its subject through the API before acting.
     /// </summary>
     public IAsyncEnumerable<EventStreamItem> StreamEventsAsync(string? after = null, EventFilter? filter = null, string? principal = null,
-        CancellationToken cancellationToken = default) => StreamEventsCoreAsync(after, filter, principal, remote: false, cancellationToken);
+        CancellationToken cancellationToken = default) => StreamEventsCoreAsync(after, filter, principal, remote: false, opened: null, cancellationToken);
 
     private async IAsyncEnumerable<EventStreamItem> StreamEventsCoreAsync(string? after, EventFilter? filter, string? principal, bool remote,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        Action? opened, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         // The cursor goes in the query, which the request signature covers; Last-Event-ID is for event sources that cannot sign.
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(EventsPath(after, filter, principal, null, remote), UriKind.Relative));
@@ -73,6 +82,7 @@ public sealed partial class VericairnClient
         await using (body.ConfigureAwait(false))
         {
             using var reader = new StreamReader(body, Encoding.UTF8);
+            opened?.Invoke();
             string? id = null;
             string? name = null;
             var data = new StringBuilder();
@@ -122,29 +132,39 @@ public sealed partial class VericairnClient
     /// least once: after a reconnection an event can come again.
     /// </summary>
     public IAsyncEnumerable<EventStreamItem> WatchEventsAsync(string? after = null, EventFilter? filter = null, string? principal = null,
-        CancellationToken cancellationToken = default) => WatchEventsCoreAsync(after, filter, principal, remote: false, cancellationToken);
+        CancellationToken cancellationToken = default) => WatchEventsCoreAsync(after, filter, principal, remote: false, observe: null, cancellationToken);
 
     /// <summary>
     /// Follows runtime-selected Remote notifications on a paired client. The runtime applies the device principal's
     /// delivery policy and sends only content-free event envelopes. A reset requires a fresh attention read.
     /// </summary>
     public IAsyncEnumerable<EventStreamItem> WatchRemoteNotificationsAsync(string? after, string principal, IReadOnlyList<string> categories,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        WatchRemoteNotificationsAsync(after, principal, categories, observe: null, cancellationToken);
+
+    internal IAsyncEnumerable<EventStreamItem> WatchRemoteNotificationsAsync(string? after, string principal, IReadOnlyList<string> categories,
+        Action<EventStreamConnectionState, int, string>? observe, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(principal);
         ArgumentNullException.ThrowIfNull(categories);
         if (categories.Count == 0) throw new ArgumentException("Select at least one category.", nameof(categories));
-        return WatchEventsCoreAsync(after, new EventFilter(To: [principal], Categories: categories), principal, remote: true, cancellationToken);
+        return WatchEventsCoreAsync(after, new EventFilter(To: [principal], Categories: categories), principal, remote: true, observe, cancellationToken);
     }
 
     private async IAsyncEnumerable<EventStreamItem> WatchEventsCoreAsync(string? after, EventFilter? filter, string? principal, bool remote,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        Action<EventStreamConnectionState, int, string>? observe, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         string? cursor = after;
         int failures = 0;
+        int attempt = 0;
+        string reason = "initial";
         while (!cancellationToken.IsCancellationRequested)
         {
-            IAsyncEnumerator<EventStreamItem> stream = StreamEventsCoreAsync(cursor, filter, principal, remote, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            attempt++;
+            Report(attempt == 1 ? EventStreamConnectionState.Connecting : EventStreamConnectionState.Retrying);
+            IAsyncEnumerator<EventStreamItem> stream = StreamEventsCoreAsync(cursor, filter, principal, remote,
+                observe is null ? null : () => Report(attempt == 1 ? EventStreamConnectionState.Connected : EventStreamConnectionState.Resumed), cancellationToken)
+                .GetAsyncEnumerator(cancellationToken);
             try
             {
                 while (true)
@@ -154,14 +174,19 @@ public sealed partial class VericairnClient
                     {
                         more = await stream.MoveNextAsync().ConfigureAwait(false);
                     }
-                    catch (Exception exception) when (!cancellationToken.IsCancellationRequested && Transient(exception))
+                    catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                     {
+                        reason = ConnectionLossReason(exception);
+                        Report(EventStreamConnectionState.Lost);
+                        if (!Transient(exception)) throw;
                         failures++;
                         break;
                     }
 
                     if (!more)
                     {
+                        reason = "end-of-stream";
+                        Report(EventStreamConnectionState.Lost);
                         failures = 0;
                         break;
                     }
@@ -178,7 +203,27 @@ public sealed partial class VericairnClient
 
             await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, failures == 0 ? 0.2 : Math.Pow(2, Math.Min(failures, 5)))), cancellationToken).ConfigureAwait(false);
         }
+
+        void Report(EventStreamConnectionState state)
+        {
+            // The caller handles deliberate cancellation as a stopped watch.
+            if (!cancellationToken.IsCancellationRequested) observe?.Invoke(state, attempt, reason);
+        }
     }
+
+    private static string ConnectionLossReason(Exception exception) => exception switch
+    {
+        TimeoutException or OperationCanceledException { InnerException: TimeoutException }
+            or HttpRequestException { InnerException: TimeoutException } => "timeout",
+        ClientRefusedException or HttpRequestException { StatusCode: HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized
+            or HttpStatusCode.Forbidden or HttpStatusCode.NotFound } => "refused",
+        HttpRequestException { StatusCode: not null } => "runtime-response",
+        ClientUnavailableException => "unavailable",
+        HttpRequestException or IOException => "transport",
+        NotSupportedException => "unsupported",
+        JsonException => "invalid-frame",
+        _ => "unexpected",
+    };
 
     private static bool Transient(Exception exception) => exception switch
     {

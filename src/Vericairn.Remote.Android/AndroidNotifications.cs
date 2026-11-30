@@ -78,6 +78,13 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
         }
     }
 
+    public void ObserveNotificationConnection(RemoteNotificationStreamState state, int attempt, string reason)
+    {
+        string category = reason is "initial" or "end-of-stream" or "timeout" or "refused" or "runtime-response" or
+            "transport" or "unavailable" or "unsupported" or "invalid-frame" ? reason : "unexpected";
+        Log.Info(DiagnosticTag, $"watch={state.ToString().ToLowerInvariant()} attempt={attempt} reason={category}");
+    }
+
     public void Show(RemoteNotificationTap target)
     {
         if (!CanShow)

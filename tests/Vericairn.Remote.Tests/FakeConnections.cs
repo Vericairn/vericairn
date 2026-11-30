@@ -52,6 +52,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Exception? PairFailure { get; set; }
 
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
+    public VericairnClient? NotificationSdk { get; set; }
     public Func<RuntimeConnection, string, string, bool>? CurrentPhoneNotification { get; set; }
 
     public Task<bool> PhoneNotificationIsCurrentAsync(IEstateApi client, RuntimeConnection connection, string key, string occurrence, CancellationToken cancellationToken)
@@ -86,6 +87,19 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (client is CountingApi counting) ObjectDisposedException.ThrowIf(counting.Disposals != 0, counting);
         NotificationClient = client;
         return (NotificationStream ?? throw new NotSupportedException())(connection, after, categories, cancellationToken);
+    }
+
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
+        Action<RemoteNotificationStreamState, int, string>? observe, CancellationToken cancellationToken)
+    {
+        if (NotificationSdk is { } sdk)
+            return new LocalNetworkConnections(phoneHome.FullName, RequestKeys)
+                .WatchNotificationsAsync(sdk, connection, after, categories, observe, cancellationToken);
+
+        observe?.Invoke(RemoteNotificationStreamState.Connecting, 1, "initial");
+        IAsyncEnumerable<EventStreamItem> stream = WatchNotificationsAsync(client, connection, after, categories, cancellationToken);
+        observe?.Invoke(RemoteNotificationStreamState.Connected, 1, "initial");
+        return stream;
     }
 
     public RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection) =>

@@ -98,7 +98,8 @@ scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subje
 Confirm the diagnosis of the November 30 notification failure on the phone. A category-only save previously left delivery
 off, and the original session did not capture the saved opt-in, the stream response or when Android granted permission.
 For the re-run, use `adb logcat -v threadtime 'VericairnRemote:I' '*:S'` to check the saved opt-in, permission and channel
-state, stream activity, the last event category and posts to the Android notification manager.
+state, stream activity, the last event category and posts to the Android notification manager. Stream diagnostics include
+the attempt number and reason category for a lost connection, each retry and a resumed connection.
 
 ## Interventions and nodes
 
