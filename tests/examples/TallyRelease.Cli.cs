@@ -53,7 +53,7 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
     private static CliHarness.Outcome Repository(ExampleCommand command, string version, bool create, string? checkout = null, string? message = null)
     {
         string root = Path.Combine(command.Scratch, "tally");
-        if (checkout is not null && !string.Equals(checkout, root, StringComparison.Ordinal))
+        if (checkout is not null && !IsScratchCheckout(checkout, root, Path.DirectorySeparatorChar))
             throw new InvalidDataException("The tally guide belongs in its scratch repository.");
         string guides = Path.Combine(root, "docs");
         string releases = Path.Combine(guides, "releases");
@@ -86,6 +86,10 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
             indexHash = ContentHash.Sha256(File.ReadAllBytes(Path.Combine(releases, "index.json"))),
         });
     }
+
+    // The journey appends /tally to a native scratch path. Only the separator spelling may differ.
+    internal static bool IsScratchCheckout(string checkout, string root, char directorySeparator) =>
+        string.Equals(checkout.Replace('/', directorySeparator), root.Replace('/', directorySeparator), StringComparison.Ordinal);
 
     private static CliHarness.Outcome BodyHash(string path)
     {

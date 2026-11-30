@@ -23,6 +23,20 @@ public sealed class ExamplesJourneyTests
     private static ExampleJourney Sample() => ExampleJourney.Read(Path.Combine(TestRoot(), "sample.json"));
 
     [Theory]
+    [InlineData(@"D:\scratch/tally", @"D:\scratch\tally", '\\', true)]
+    [InlineData(@"D:\scratch\tally", @"D:\scratch\tally", '\\', true)]
+    [InlineData(@"E:\scratch/tally", @"D:\scratch\tally", '\\', false)]
+    [InlineData(@"D:\scratch/Tally", @"D:\scratch\tally", '\\', false)]
+    [InlineData(@"D:\scratch/tally-copy", @"D:\scratch\tally", '\\', false)]
+    [InlineData(@"D:\scratch/other/../tally", @"D:\scratch\tally", '\\', false)]
+    [InlineData("/scratch/tally", "/scratch/tally", '/', true)]
+    [InlineData(@"/scratch\tally", "/scratch/tally", '/', false)]
+    public void TallyCheckoutAllowsAlternateSeparatorsOnly(string checkout, string root, char directorySeparator, bool expected)
+    {
+        Assert.Equal(expected, TallyReleaseJourney.IsScratchCheckout(checkout, root, directorySeparator));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void BothDriversRunTheSameJourneyFromFreshState(bool process)
