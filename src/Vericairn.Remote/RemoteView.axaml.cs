@@ -77,6 +77,8 @@ public partial class RemoteView : UserControl
         else if (announced.GetValueOrDefault(property) != message)
         {
             announced[property] = message;
+            if (property == nameof(RemoteViewModel.InterventionMessage))
+                Dispatcher.UIThread.Post(BringInterventionOutcomeIntoView, DispatcherPriority.Loaded);
             RemoteApp.AnnounceSigningStatus?.Invoke(message);
         }
     }

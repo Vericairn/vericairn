@@ -111,9 +111,12 @@ authorized person can resume the goal. **Cancel** asks the run's worker to termi
 period. **Containment** requests the same run's launch boundary with no added grace before escalation. You can review
 containment of a run whose earlier Remote cancel is still in progress. The review pins that earlier cancel.
 
-**Request reviewed action** reads the target again. The runtime prepares the exact record and checks the reviewed active
+Scroll through the operation, pinned revision, expected effect, acting account and runtime to enable **Request reviewed
+action**. The request reads the target again. The runtime prepares the exact record and checks the reviewed active
 goal status or run operation revision when the phone submits its signature. The phone signs with your admitted presence
-key. **Preparing…**, **Waiting for your presence…** and **Submitting…** appear beside the request as it advances. If signing or submission is refused, Remote explains why there. Inspect the current state and use **Continue in Workbench**
+key. **Preparing…**, **Waiting for your presence…** and **Submitting…** appear beside the request as it advances.
+Remote brings the completed outcome or refusal into view beside the action and announces it to screen readers.
+Inspect the current state and use **Continue in Workbench**
 to prepare a desktop handoff if the intervention is still needed.
 
 The phone keeps the original request after signing and before submission, including across restarts. The result shows the

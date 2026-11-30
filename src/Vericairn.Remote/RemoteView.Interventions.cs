@@ -24,7 +24,7 @@ public partial class RemoteView
         visibleEvidence.Clear();
         evidenceSize = default;
         this.GetControl<Button>("InterventionAction").IsEnabled = false;
-        this.GetControl<TextBlock>("InterventionEvidenceHint").IsVisible = true;
+        this.GetControl<Panel>("InterventionEvidenceHint").IsVisible = true;
         if (model?.Intervention is not null)
             this.GetControl<ScrollViewer>("InterventionScroll").Offset = default;
     }
@@ -75,7 +75,19 @@ public partial class RemoteView
         if (top <= rounding && bottom >= size.Height - rounding)
         {
             request.IsEnabled = true;
-            this.GetControl<TextBlock>("InterventionEvidenceHint").IsVisible = false;
+            this.GetControl<Panel>("InterventionEvidenceHint").IsVisible = false;
         }
+    }
+
+    private void BringInterventionOutcomeIntoView()
+    {
+        var outcome = this.GetControl<TextBlock>("InterventionOutcome");
+        if (!outcome.IsEffectivelyVisible)
+            return;
+
+        var scroll = this.GetControl<ScrollViewer>("InterventionScroll");
+        // At large text sizes, start with the first screen of an outcome that needs scrolling.
+        double height = Math.Min(outcome.Bounds.Height, scroll.Viewport.Height);
+        outcome.BringIntoView(new Rect(0, 0, outcome.Bounds.Width, height));
     }
 }

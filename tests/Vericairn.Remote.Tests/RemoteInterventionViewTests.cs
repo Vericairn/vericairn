@@ -7,6 +7,7 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Rendering.Composition;
 using Avalonia.VisualTree;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 
@@ -15,9 +16,10 @@ namespace Vericairn.Remote.Tests;
 public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
 {
     [Theory]
-    [InlineData(915, false)]
-    [InlineData(235, true)]
-    public async Task OneTouchAfterTheExactPauseEvidenceEntersViewSignsAndRecordsOnce(int height, bool needsScroll)
+    [InlineData(915, false, false)]
+    [InlineData(235, true, false)]
+    [InlineData(620, true, true)]
+    public async Task OneTouchAfterReviewShowsAndAnnouncesTheObservedPauseOutcome(int height, bool longNames, bool refused)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
@@ -31,7 +33,8 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             await RemoteInspectionSeed.Pair(connections, clock);
             connections.Kept[0] = connections.Kept[0] with
             {
-                EstateName = string.Concat(Enumerable.Repeat("Long estate\n", 15)) + "Name",
+                EstateName = longNames ? string.Concat(Enumerable.Repeat("Long estate\n", 15)) + "Name" : "Test estate",
+                PrincipalName = longNames ? string.Concat(Enumerable.Repeat("Long account\n", 8)).TrimEnd() : "Test operator",
             };
             var model = new RemoteViewModel(connections, clock);
             await model.RefreshCommand.ExecuteAsync();
@@ -42,6 +45,9 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var enteringPresence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finishPresence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var announcements = new List<string>();
+            Action<string>? previousAnnouncer = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announcements.Add;
             int signingAttempts = 0;
             int submittedRequests = 0;
             CancellationToken cancellation = TestContext.Current.CancellationToken;
@@ -54,7 +60,14 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             connections.DispatchSignedIntervention = submit =>
             {
                 Interlocked.Increment(ref submittedRequests);
-                return submit();
+                return refused
+                    ? WriteOutcome.Fail(new("refused",
+                        "The runtime refused the reviewed request.\nThe goal remains active.", [
+                            new("error", "current-status", "goal-status", "The runtime checked the active goal status against the signed request."),
+                            new("error", "review-basis", "goal-status", "The signed request no longer matches the live review basis."),
+                            new("error", "fresh-review", "goal-status", "Inspect the active goal and review its current operation before requesting another pause."),
+                        ]))
+                    : submit();
             };
             model.PropertyChanged += (_, args) =>
             {
@@ -76,13 +89,15 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 var scroll = view.GetControl<ScrollViewer>("InterventionScroll");
                 var estateName = Assert.Single(scroll.GetVisualDescendants().OfType<SelectableTextBlock>(),
                     block => block.Text == model.Selected!.Name);
+                var runtimeAddress = Assert.Single(scroll.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    block => block.Text == model.Selected!.Connection.Address);
                 Button action = view.GetControl<Button>("InterventionAction");
                 Assert.True(action.IsEffectivelyVisible);
-                Assert.Equal(needsScroll, !action.IsEffectivelyEnabled);
                 double evidenceTop = evidence.TranslatePoint(default, scroll)!.Value.Y;
                 Assert.True(evidenceTop < estateName.TranslatePoint(default, scroll)!.Value.Y);
-                Assert.Equal(needsScroll, evidenceTop + evidence.Bounds.Height > scroll.Viewport.Height);
-                if (needsScroll)
+                bool needsScroll = evidenceTop + evidence.Bounds.Height > scroll.Viewport.Height;
+                Assert.Equal(!needsScroll, action.IsEffectivelyEnabled);
+                if (height == 235)
                 {
                     Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(),
                         block => block.IsEffectivelyVisible && block.Text?.StartsWith("Scroll through the operation", StringComparison.Ordinal) == true);
@@ -99,13 +114,28 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                     window.UpdateLayout();
                     Assert.False(action.IsEffectivelyEnabled);
 
+                    Assert.True(model.NavigateBack());
+                    await model.ReviewPauseCommand.ExecuteAsync();
+                    RemotePhoneLayoutTests.Settle(window);
+                    Assert.False(action.IsEffectivelyEnabled);
+                    runtimeAddress = Assert.Single(scroll.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                        block => block.Text == model.Selected!.Connection.Address);
+                }
+
+                if (needsScroll)
+                {
                     // Walk through the evidence a partial screen at a time so even material taller than the viewport can be seen.
                     double step = scroll.Viewport.Height / 2;
                     Assert.True(step > 0);
+                    bool sawRuntimeAddress = false;
                     for (double offset = 0; offset <= evidenceTop + evidence.Bounds.Height && !action.IsEffectivelyEnabled; offset += step)
                     {
                         scroll.Offset = new Vector(0, offset);
                         window.UpdateLayout();
+                        double addressTop = runtimeAddress.TranslatePoint(default, scroll)!.Value.Y;
+                        sawRuntimeAddress |= addressTop >= 0 && addressTop + runtimeAddress.Bounds.Height <= scroll.Viewport.Height;
+                        if (!refused && !sawRuntimeAddress)
+                            Assert.False(action.IsEffectivelyEnabled, "The request became enabled before the acting runtime was visible.");
                     }
                 }
 
@@ -127,12 +157,21 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 Assert.Equal(1, Volatile.Read(ref signingAttempts));
                 Assert.Equal(1, Volatile.Read(ref submittedRequests));
                 RemoteInterventionReceipt receipt = Assert.Single(model.Interventions);
-                Assert.Equal("completed", receipt.State);
+                Assert.Equal(refused ? "rejected" : "completed", receipt.State);
                 RecordEnvelope[] history = estate.Load().About(goal.Id, "goal-status").ToArray();
-                Assert.Equal(2, history.Length);
+                Assert.Equal(refused ? 1 : 2, history.Length);
                 Assert.Contains(history, status => status.Id == active.Id);
-                RecordEnvelope paused = Assert.Single(history, status => status.Body.GetProperty("status").GetString() == "paused");
-                Assert.Equal(receipt.Record, paused.Id);
+                if (!refused)
+                {
+                    RecordEnvelope paused = Assert.Single(history, status => status.Body.GetProperty("status").GetString() == "paused");
+                    Assert.Equal(receipt.Record, paused.Id);
+                }
+
+                RemotePhoneLayoutTests.Settle(window);
+                var outcome = view.GetControl<TextBlock>("InterventionOutcome");
+                Assert.Equal(receipt.Observation, outcome.Text);
+                RemotePhoneLayoutTests.AssertInViewport(outcome, scroll);
+                Assert.Single(announcements, message => message == receipt.Observation);
 
                 async Task<Point> RequestPointAsync()
                 {
@@ -152,6 +191,7 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             finally
             {
                 finishPresence.TrySetResult();
+                RemoteApp.AnnounceSigningStatus = previousAnnouncer;
                 window.Close();
             }
             return true;

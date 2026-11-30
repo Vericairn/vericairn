@@ -378,29 +378,31 @@
                 <ItemsControl ItemsSource="{Binding InterventionTargetFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
               </StackPanel>
             </Border>
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="heading" Text="Estate and acting account" AutomationProperties.HeadingLevel="2" />
+                <ItemsControl ItemsSource="{Binding InterventionDestinationFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+              </StackPanel>
+            </Border>
           </StackPanel>
-          <Border Classes="card">
-            <StackPanel Spacing="8">
-              <TextBlock Classes="heading" Text="Estate and acting account" AutomationProperties.HeadingLevel="2" />
-              <ItemsControl ItemsSource="{Binding InterventionDestinationFields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
-            </StackPanel>
-          </Border>
           <TextBlock Text="{Binding InterventionUncertainty}" />
           <TextBlock Text="{Binding InterventionStorageProblem}" AutomationProperties.LiveSetting="Polite"
                      IsVisible="{Binding InterventionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
           <TextBlock Text="{Binding InterventionReadiness}"
                      IsVisible="{Binding InterventionReadiness, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-          <Panel IsVisible="{Binding HasIntervention}">
-            <TextBlock x:Name="InterventionEvidenceHint" Classes="muted"
-                       Text="Scroll through the operation, pinned revision and expected effect to enable the request." />
-          </Panel>
-          <Button x:Name="InterventionAction" IsEnabled="False" Classes="primary" HorizontalAlignment="Stretch" MinHeight="48"
-                  Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
-                  Command="{Binding SubmitInterventionCommand}"
-                  AutomationProperties.Name="{Binding InterventionActionLabel}"
-                  AutomationProperties.HelpText="Send this exact reviewed intervention once." />
-          <TextBlock x:Name="InterventionOutcome" Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite"
-                     IsVisible="{Binding InterventionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <StackPanel Spacing="8">
+            <Panel x:Name="InterventionEvidenceHint">
+              <TextBlock Classes="muted" IsVisible="{Binding HasIntervention}"
+                         Text="Scroll through the operation, pinned revision, expected effect, acting account and runtime to enable the request." />
+            </Panel>
+            <Button x:Name="InterventionAction" IsEnabled="False" Classes="primary" HorizontalAlignment="Stretch" MinHeight="48"
+                    Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
+                    Command="{Binding SubmitInterventionCommand}"
+                    AutomationProperties.Name="{Binding InterventionActionLabel}"
+                    AutomationProperties.HelpText="Send this exact reviewed intervention once." />
+            <TextBlock x:Name="InterventionOutcome" Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite"
+                       IsVisible="{Binding InterventionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
           <Border Classes="card">
             <StackPanel Spacing="8">
               <TextBlock Classes="heading" Text="Intervention requests" AutomationProperties.HeadingLevel="2" />
