@@ -484,6 +484,35 @@ The phone heads are in `src/Vericairn.Mobile.slnx`, not in `Vericairn.slnx`, bec
 - Android: the .NET `android` workload (workload set `10.0.404`), an Android SDK and JDK 17.
   `dotnet build src/Vericairn.Remote.Android/Vericairn.Remote.Android.csproj -p:AndroidSdkDirectory=<sdk> -p:JavaSdkDirectory=<jdk>`.
 
+### iPhone developer build
+
+In Xcode 26.6, use a temporary iOS App project named `RemoteSigning` to let Xcode provision
+`com.vericairn.remote` for the unlocked, trusted iPhone with Developer Mode enabled. Set `IPHONE_UDID` and
+`DEVELOPMENT_TEAM` in your local shell to the device identifier and the operator's Apple Development team.
+Run this from the directory containing `RemoteSigning.xcodeproj`:
+
+```zsh
+xcodebuild -project RemoteSigning.xcodeproj -scheme RemoteSigning -configuration Debug \
+  -sdk iphoneos -destination "platform=iOS,id=${IPHONE_UDID:?}" \
+  -derivedDataPath "$PWD/SigningBuild" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  CODE_SIGN_STYLE=Automatic "DEVELOPMENT_TEAM=${DEVELOPMENT_TEAM:?}" \
+  PRODUCT_BUNDLE_IDENTIFIER=com.vericairn.remote build
+
+remote_profile=$(security cms -D -i "$PWD/SigningBuild/Build/Products/Debug-iphoneos/RemoteSigning.app/embedded.mobileprovision" \
+  | plutil -extract UUID raw -o - -)
+```
+
+From the Remote source root in the same shell, build for the device. The .NET iOS workload uses the development profile
+Xcode selected for that team and bundle identifier. The device restore may update the dependency lock in the build copy.
+
+```zsh
+dotnet build src/Vericairn.Remote.iOS/Vericairn.Remote.iOS.csproj -c Release \
+  -p:RuntimeIdentifier=ios-arm64 -p:RestoreLockedMode=false "-p:CodesignProvision=${remote_profile:?}"
+```
+
+The signed bundle is `artifacts/bin/Vericairn.Remote.iOS/release_ios-arm64/Vericairn.Remote.iOS.app`.
+Keep the temporary signing project, team and provisioning details local.
+
 From 0.9.5 (CI-12), continuous integration builds both heads in the merge queue's full gate, which every change passes
 before it merges, rather than on each pull request: iOS on macOS, Android on Linux. Installing on a real iPhone needs
 your own Apple signing; Remote is not distributed through the App Store or Google Play.
