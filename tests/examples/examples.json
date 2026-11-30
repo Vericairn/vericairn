@@ -14,8 +14,32 @@
         }
       ],
       "previousReleases": [
-        { "version": "0.9.3", "commit": "0416289d5e5061baa739e107f29d0364d0bc4c35" },
-        { "version": "0.9.4", "commit": "2b45bff0855eb454710e2ae70f1e084e325691a0" }
+        {
+          "version": "0.9.3",
+          "commit": "0416289d5e5061baa739e107f29d0364d0bc4c35",
+          "releaseRecord": "01M7D71HQ4TAD2EY07QVG16QBM",
+          "archiveDigests": {
+            "linux-arm64": "sha256:2a436567eb748ed5740ac31c6509943e0f2f427871d6b7958f58d6966a6d1514",
+            "linux-x64": "sha256:d22385960671e76565cbe90c2150cb7e2667c871984e7a2e8cbf110a63e570a4",
+            "osx-arm64": "sha256:d14e3eb6d59c1dcedd220f9f787615dfeccf0a7f721168cce38b1a21407e770d",
+            "osx-x64": "sha256:1b69528a6df7d181231897a458e82221632647d05b7965f1dfc88e5b5423cecc",
+            "win-arm64": "sha256:be3256440ce8ce9d5ea3a03900151478fd64a940f22fc3c5d229d48c1e74b825",
+            "win-x64": "sha256:4ab5da1cc29726276c77334bad52b5a69676199ea04841f0a264de1111eb63ba"
+          }
+        },
+        {
+          "version": "0.9.4",
+          "commit": "2b45bff0855eb454710e2ae70f1e084e325691a0",
+          "releaseRecord": "01M85J11PSYZGYGEE6H75BVNGA",
+          "archiveDigests": {
+            "linux-arm64": "sha256:f890dcb2d2bdf0d66e0da7d56c7f565f06594057616afce0bd6ee22eb1c69612",
+            "linux-x64": "sha256:b9a0839bb93a536da441aa857563f623b290763b8dd2b61501b7695b0d2bc14a",
+            "osx-arm64": "sha256:9c2645b67c6bc9fcf168db747f6ca543a1123a9cf3b667498a2d0f7029e31cc1",
+            "osx-x64": "sha256:03a66aaf949fd5d7e274409271becd240926a1512ecb36ae4dfadd3768b3d3b7",
+            "win-arm64": "sha256:9f9df0e4aec5a7affb6ea6f0318ce7ae052b55e793e0bfaa4a282cba232fcc7b",
+            "win-x64": "sha256:6cba400a22fb7ccef2f9958825b38d7001b0744bc7ef966c09633a43fceabd23"
+          }
+        }
       ],
       "guideRegion": "docs/software.md",
       "repositories": [

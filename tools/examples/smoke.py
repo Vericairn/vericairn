@@ -26,11 +26,13 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "tests/examples/examples.json"
 COMMIT = re.compile(r"[0-9a-f]{40}")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 REPOSITORY = re.compile(r"Vericairn/vericairn-example-[a-z0-9-]+")
 RELEASE_TAG = "https://github.com/Vericairn/vericairn/releases/tag/v"
 RELEASE_DOWNLOAD = "https://github.com/Vericairn/vericairn/releases/download/v"
 PLATFORM = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
+RIDS = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64")
 
 
 class SmokeFailure(Exception):
@@ -67,6 +69,11 @@ def examples():
         for previous in entry.get("previousReleases", []):
             if not VERSION.fullmatch(previous["version"]) or not COMMIT.fullmatch(previous["commit"]):
                 raise SmokeFailure(f"Invalid previous release pin for {entry['key']}.")
+            digests = previous.get("archiveDigests")
+            if not isinstance(digests, dict) or set(digests) != set(RIDS) or any(
+                not isinstance(digest, str) or not DIGEST.fullmatch(digest) for digest in digests.values()
+            ):
+                raise SmokeFailure(f"Previous release {previous['version']} for {entry['key']} needs a digest for each CLI archive.")
     return entries
 
 
@@ -222,12 +229,12 @@ def archive_name(version, rid):
     return f"vericairn-{version}-{rid}.{extension}"
 
 
-def offline_inputs(dist, directory, version, rid, commit):
+def offline_inputs(dist, directory, version, rid, commit, *, recorded_digest=None):
     selected = archive_name(version, rid)
-    sums = dist / "SHA256SUMS"
+    sums = (dist / "SHA256SUMS").read_bytes()
     archives = []
     checksums = {}
-    for line in sums.read_text(encoding="utf-8").splitlines():
+    for line in sums.decode("utf-8").splitlines():
         matched = re.fullmatch(r"([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)", line)
         if not matched or matched[2] in checksums:
             raise SmokeFailure("Malformed or duplicate SHA256SUMS entry.")
@@ -240,9 +247,14 @@ def offline_inputs(dist, directory, version, rid, commit):
     with (dist / selected).open("rb") as source, archive.open("wb") as output:
         shutil.copyfileobj(source, output)
     with archive.open("rb") as input_file:
-        if hashlib.file_digest(input_file, "sha256").hexdigest() != checksums[selected]:
-            raise SmokeFailure(f"{selected} differs from SHA256SUMS.")
-    shutil.copyfile(sums, directory / "SHA256SUMS")
+        digest = hashlib.file_digest(input_file, "sha256").hexdigest()
+    if digest != checksums[selected]:
+        raise SmokeFailure(f"{selected} differs from SHA256SUMS.")
+    # For a predecessor, the release record pins the archive digest and commit together. Authenticate the bytes before
+    # generating the offline metadata that names that commit. The candidate's archive comes from this workflow's build.
+    if recorded_digest is not None and f"sha256:{digest}" != recorded_digest:
+        raise SmokeFailure(f"{selected} differs from the pinned release digest.")
+    (directory / "SHA256SUMS").write_bytes(sums)
     tag = "v" + version
     write_json(directory / "release.json", {
         "tag_name": tag, "draft": False, "prerelease": False, "published_at": "2000-01-01T00:00:00Z",
@@ -301,7 +313,8 @@ def journey_upgrade_inputs(scratch, environment, selected, version, rid, candida
 
     old_inputs = scratch / "previous-inputs"
     old_inputs.mkdir()
-    previous_archive = offline_inputs(previous_dist, old_inputs, old_version, rid, previous["commit"])
+    previous_archive = offline_inputs(previous_dist, old_inputs, old_version, rid, previous["commit"],
+                                      recorded_digest=previous["archiveDigests"][rid])
     previous_cli = bundled_cli(previous_archive, scratch / "previous")
     environment.update(VERICAIRN_EXAMPLES_PREVIOUS_BINARY=str(previous_cli), VERICAIRN_EXAMPLES_PREVIOUS_INPUTS=str(old_inputs),
                        VERICAIRN_EXAMPLES_PREVIOUS_VERSION=old_version, VERICAIRN_EXAMPLES_CANDIDATE_INPUTS=str(candidate_inputs),
@@ -404,6 +417,11 @@ def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=N
         report["readRegressions"] = "passed" if regression.returncode == 0 else "failed"
         if regression.returncode:
             raise SmokeFailure("The read leg regression tests failed: " + regression.stderr)
+        regression = execute([sys.executable, "-B", str(ROOT / "tests/examples/test_smoke_upgrade.py")],
+                             ROOT, regression_environment)
+        report["archiveRegressions"] = "passed" if regression.returncode == 0 else "failed"
+        if regression.returncode:
+            raise SmokeFailure("The archive leg regression tests failed: " + regression.stderr)
         journey_upgrade_inputs(scratch, environment, selected, version, rid, inputs, previous_dist)
         journey_leg(cli, scratch, environment, selected, report, started)
     if not report["examples"]:
@@ -415,7 +433,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--rid", required=True, choices=("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64"))
+    parser.add_argument("--rid", required=True, choices=RIDS)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--local-source", type=Path, help="Offline test input for the pinned estate.")
