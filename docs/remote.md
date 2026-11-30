@@ -112,9 +112,10 @@ Remote in the background or closing it stops the live watch. This build has no A
 scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subject to the runtime's delivery rules. Open
 **Attention** for current state.
 
-Confirm the diagnosis of the November 30 notification failure on the phone. A category-only save previously left delivery
-off, and the original session did not capture the saved opt-in, the stream response or when Android granted permission.
-For the re-run, use `adb logcat -v threadtime 'VericairnRemote:I' '*:S'` to check the saved opt-in, permission and channel
+The November 30 Android rerun found the account had saved categories with delivery off, which kept Remote from opening
+the event stream. Enabling delivery and granting Android permission connected the stream, posted the three pending asks
+and delivered a new ask. Saving categories alone leaves the account's delivery setting as it is.
+Use `adb logcat -v threadtime 'VericairnRemote:I' '*:S'` to check the saved opt-in, permission and channel
 state, stream activity, the last event category and posts to the Android notification manager. Stream diagnostics include
 the attempt number and reason category for a lost connection, each retry and a resumed connection.
 
