@@ -210,15 +210,19 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         return [.. given.Select(ProgressTrigger.Parse).Distinct()];
     }
 
-    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null) => new(() =>
+    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null)
     {
-        if (runtime is not null) return runtime.Session.Load();
-        using EstateSession session = EstateSession.Open(root, readOnly: true);
-        return session.Load();
-    }, ProviderRegistry.Current, ProgressTargetStore.Of(root))
-    {
-        Dispatch = runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(by, effect, composed, send),
-    };
+        string? caller = runtime?.ResolveProgressEffectCaller(by);
+        return new ProgressTargetRunner(() =>
+        {
+            if (runtime is not null) return runtime.Session.Load();
+            using EstateSession session = EstateSession.Open(root, readOnly: true);
+            return session.Load();
+        }, ProviderRegistry.Current, ProgressTargetStore.Of(root))
+        {
+            Dispatch = runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(caller!, effect, composed, send),
+        };
+    }
 
     // The comments a person should check: those whose outcome is uncertain, and those with no outcome when no follower holds the target
     // (one stopped before saving it). While a follower holds it, an entry with no outcome is one it is sending.

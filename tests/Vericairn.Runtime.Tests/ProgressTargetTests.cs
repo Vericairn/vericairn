@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Progress;
 using Vericairn.Runtime.Providers;
@@ -82,22 +83,40 @@ public sealed class ProgressTargetTests : IDisposable
         {
             Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(by, effect, composed, send),
         };
-        var ambiguous = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
-        {
-            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(null, effect, composed, send),
-        };
-
-        Assert.Equal("refused", ambiguous.Refresh("status").Action);
+        Assert.Throws<InvalidOperationException>(() => run.Service.ResolveProgressEffectCaller(null));
         ProgressOutcome effect = runner.Refresh("status");
 
         Assert.Equal("stopped", effect.Action);
-        Assert.Equal(["locate", "locate"], adapter.Calls);
+        Assert.Equal(["locate"], adapter.Calls);
         RecordEnvelope intent = Assert.Single(run.Estate.Load().Current("operation"));
         Assert.Equal(by, intent.By);
         Assert.Equal(run.BuilderDevice, Assert.Single(intent.Signatures).Device);
         Assert.Contains(intent.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(), fact =>
             fact.GetProperty("name").GetString() == "effect origin" && fact.GetProperty("kind").GetString() == "reads"
             && fact.GetProperty("source").GetString()!.Contains(by, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ASelectedProgressCallerCannotBeReplacedByAnotherLocalSigner()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        var keys = new FileKeyStore(VericairnHome.Path());
+        keys.Remove(run.BuilderDevice);
+        string selected = run.Service.ResolveProgressEffectCaller(null);
+        Assert.Equal(run.Estate.OperatorId, selected);
+        Configure("private");
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(selected, effect, composed, send),
+        };
+        string newSigner = RunEstate.Ok(run.Service.DeviceCreate(new(run.Estate.BuilderId, "Replacement device", "file"))).Id;
+        RunEstate.Ok(run.Service.DeviceAdmit(new(newSigner, run.Estate.OperatorId, "The replacement is admitted.")));
+        keys.Remove(run.OperatorDevice);
+        Assert.Equal(run.Estate.BuilderId, run.Service.ResolveProgressEffectCaller(null));
+
+        Assert.Equal("refused", runner.Refresh("status").Action);
+        Assert.Equal(["locate"], adapter.Calls);
+        Assert.Empty(run.Estate.Load().Current("operation"));
     }
 
     [Theory]
