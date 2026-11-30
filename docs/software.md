@@ -632,8 +632,8 @@ In the people variant, record that evidence with the CLI. For `docs-set`, the re
 `manifest` and `notes`. For `release-commit`, record the `frozen-index` output from the release checkout.
 Supply each output's hash and media type. Use that exact checkout commit and the product hash for the gate.
 
-When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer reads the resulting
-candidate through MCP `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
+When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer uses their MCP
+session to read the candidate with `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
 with the passing review as the basis. The publication command appears once `publish` is next.
 
 To withdraw in the agents variant, delete the draft at the provider and close the request. Copy the withdrawal operation's
@@ -762,7 +762,7 @@ vericairn release submit --provider github-releases --product '${product}' --ver
 vericairn goal show '${goal}'
 vericairn release observe --version 0.2.0 --repository Example/tally --by '${operator}' --qualified linux-x64 --limitation 'The workflow and draft use a test provider.'
 vericairn goal show '${goal}'
-# MCP: record_get '${reviewer}' '${candidate}'
+# MCP: record_get {"id":"${candidate}"}
 vericairn records new review --by '${reviewer}' --body '${scratch}/review-candidate.json' --subject 'release:${candidate}:${candidateHash}'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}'
 vericairn goal show '${goal}'

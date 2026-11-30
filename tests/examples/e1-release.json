@@ -2855,7 +2855,7 @@
       "arguments": [
         "record_get",
         "${reviewer}",
-        "${candidate}"
+        "{\"id\":\"${candidate}\"}"
       ],
       "expect": {
         "exitCode": 0,

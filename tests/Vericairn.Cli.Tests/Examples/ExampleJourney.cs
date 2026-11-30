@@ -103,8 +103,17 @@ internal sealed record ExampleJourney(string Format, DateTimeOffset StartsAt, Jo
                 guide.Append("```sh\n");
                 previous = step.Variant;
             }
-            guide.Append(step.Guide switch { "shell" => "", "mcp" => "# MCP: ", _ => "vericairn " })
-                .AppendJoin(' ', step.Arguments.Select(Quote));
+            if (step.Guide == "mcp")
+            {
+                if (step.Arguments is not [var tool, _, var arguments])
+                    throw new InvalidDataException($"The MCP guide step {step.Id} needs a tool, session principal and arguments object.");
+                guide.Append("# MCP: ").Append(tool).Append(' ').Append(arguments);
+            }
+            else
+            {
+                if (step.Guide != "shell") guide.Append("vericairn ");
+                guide.AppendJoin(' ', step.Arguments.Select(Quote));
+            }
             if (step.Guide == "json") guide.Append(" --json");
             if (step.SaveOutput is not null) guide.Append(" > ").Append(Quote("${scratch}/" + step.SaveOutput));
             guide.Append('\n');

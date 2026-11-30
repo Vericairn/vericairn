@@ -49,6 +49,14 @@ public sealed class ExamplesRegionTests
     }
 
     [Fact]
+    public void TallyCandidateReadShowsOnlyTheMcpToolArguments()
+    {
+        string journey = Path.Combine(RepositoryRoot(), "tests", "examples", "e1-release.json");
+        Assert.Contains("# MCP: record_get {\"id\":\"${candidate}\"}\n",
+            ExampleJourney.Guide(ExampleJourney.Read(journey)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void J163_TheWorkedSectionCannotAddAnUntestedCommandBlock()
     {
         const string block = "```sh\nvericairn status\n```\n";

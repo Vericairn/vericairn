@@ -45,7 +45,7 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         ["provider", "complete", var repository, var version, var commit] => Complete(command, repository, version, commit),
         ["provider", "delete", var repository, var tag] => Delete(command, repository, tag),
         ["provider", "publish", var repository, var tag] => Publish(command, repository, tag),
-        ["record_get", var reviewer, var record] => ReadCandidate(command, reviewer, record),
+        ["record_get", var reviewer, var arguments] => ReadCandidate(command, reviewer, arguments),
         ["records", "show", _] => DeletionDispatch(command, invoke),
         _ => throw new InvalidDataException("Unknown tally release fixture action."),
     };
@@ -119,10 +119,11 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         return outcome;
     }
 
-    private static CliHarness.Outcome ReadCandidate(ExampleCommand command, string principal, string candidate)
+    private static CliHarness.Outcome ReadCandidate(ExampleCommand command, string principal, string arguments)
     {
         using EstateService api = EstateService.Open(command.Estate);
-        CliHarness.Outcome result = Call(Connect(api, principal), "record_get", new() { ["id"] = candidate });
+        JsonObject request = JsonNode.Parse(arguments) as JsonObject ?? throw new InvalidDataException("The MCP arguments must be an object.");
+        CliHarness.Outcome result = Call(Connect(api, principal), "record_get", request);
         return result.Code == 0 ? Json(result.Json.GetProperty("envelope")) : result;
     }
 
