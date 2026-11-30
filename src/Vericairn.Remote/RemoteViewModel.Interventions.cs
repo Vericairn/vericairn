@@ -133,8 +133,7 @@ public sealed partial class RemoteViewModel
 
     private async Task<IEstateApi?> CheckRuntimeAsync(RemoteEstate estate, bool allowPartial = false)
     {
-        ConnectionStatus status = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
-        estate.Connection = status.Connection;
+        ConnectionStatus status = await ProbeConnectionAsync(estate).ConfigureAwait(true);
         if (Selected != estate) return null;
         ShowNode(estate, status.State, status.Message);
         if (status.State == ConnectionStates.Current || (allowPartial && status.State == ConnectionStates.Partial))

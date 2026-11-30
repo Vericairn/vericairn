@@ -39,6 +39,13 @@ public partial class RemoteApp : Application
             });
     }
 
+    /// <summary>Refreshes the selected estate when the phone activity opens or returns to the foreground.</summary>
+    public static void ResumeConnection() => Dispatcher.UIThread.Post(() =>
+    {
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true)
+            model.ResumeConnection();
+    });
+
     private static void OpenPendingNotification()
     {
         if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null || model.Busy) return;
@@ -83,19 +90,19 @@ public partial class RemoteApp : Application
                     Dispatcher.UIThread.Post(OpenPendingNotification);
             };
 
-            // Returning after suspension refreshes access and reconnects a stopped watch.
-            if (TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+            // Android uses the activity's start callback, including its first launch.
+            if (!OperatingSystem.IsAndroid() && TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
             {
                 activatable.Activated += (_, args) =>
                 {
                     if (args.Kind == ActivationKind.Background)
-                        Dispatcher.UIThread.Post(model.ResumeNotifications);
+                        ResumeConnection();
                 };
             }
 
             Dispatcher.UIThread.Post(OpenPendingNotification);
             // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
-            if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
+            if (!OperatingSystem.IsAndroid()) ResumeConnection();
         }
 
         base.OnFrameworkInitializationCompleted();

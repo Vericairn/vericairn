@@ -131,10 +131,13 @@ public sealed partial class RemoteViewModel
     public void RefreshFreshness()
     {
         if (companionPage is not null) Raise(nameof(CompanionFreshness));
-        if (Selected?.Observation is not { } observation) return;
+        if (Selected is not { } estate) return;
+        if (ConnectionCheckExpired(estate, ConnectionState)) ShowNode(estate, ConnectionState, ConnectionMessage);
+        if (estate.Observation is not { } observation) return;
+        ShowHomeFreshness(estate);
         ObservationAge = RemoteFreshness.Age(observation.AsOf, clock);
         // Keep the selected list row and scroll position stable while the shared observation age advances.
-        Communication = $"{(Selected.Current ? "Observed" : "Cached")} {observation.AsOf}; {ObservationAge}\n" +
+        Communication = $"{(HomeObservationIsFresh(estate) ? "Observed" : "Cached")} {observation.AsOf}; {ObservationAge}\n" +
             CommunicationPresentation.Describe(observation.Communication) + "\nPreview\n" + CommunicationPresentation.Preview(observation.Communication);
         RaiseDetailFreshness();
     }

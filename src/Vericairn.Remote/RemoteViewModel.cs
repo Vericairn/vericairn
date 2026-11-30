@@ -29,6 +29,10 @@ public sealed class RemoteEstate(RuntimeConnection connection)
 
     internal bool Current { get; set; }
 
+    internal DateTimeOffset? LastConnectionCheck { get; set; }
+
+    internal DateTimeOffset? HomeReadAt { get; set; }
+
     internal string? DetailKey { get; set; }
 
     internal string? CacheProblem { get; set; }
@@ -183,6 +187,7 @@ public sealed partial class RemoteViewModel : Observable
             if (!Set(ref pairing, value)) return;
             if (value) StopNotifications();
             else if (Selected is { } estate) StartNotifications(estate, null);
+            if (!value) ScheduleConnectionRefresh();
             Raise(nameof(ShowHome));
             Raise(nameof(ShowAreas));
             Raise(nameof(HasHandoffForm));
@@ -220,6 +225,7 @@ public sealed partial class RemoteViewModel : Observable
             NotifyHandoffCommands();
             NotifyCompanionCommands();
             CheckWorkersCommand?.NotifyCanExecuteChanged();
+            if (!value) ScheduleConnectionRefresh();
         }
     }
 
@@ -487,14 +493,14 @@ public sealed partial class RemoteViewModel : Observable
         bool openingClient = false;
         try
         {
-            ConnectionStatus status = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
-            estate.Connection = status.Connection;
+            ConnectionStatus status = await ProbeConnectionAsync(estate).ConfigureAwait(true);
             if (status.State is ConnectionStates.Current or ConnectionStates.Partial)
             {
                 openingClient = true;
                 IEstateApi api = OpenClient(estate);
                 openingClient = false;
-                string observedAt = Now;
+                DateTimeOffset readAt = clock.GetUtcNow();
+                string observedAt = readAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
                 StatusResponse response = await api.StatusAsync(CancellationToken.None).ConfigureAwait(true);
                 IReadOnlyList<ProductItem> observedProducts = await ProductsAsync(api).ConfigureAwait(true);
                 AttentionResponse observedAttention = await api.AttentionGetAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
@@ -507,6 +513,7 @@ public sealed partial class RemoteViewModel : Observable
                     DesktopHandoffs = estate.Observation?.DesktopHandoffs,
                     HandoffsAsOf = estate.Observation?.HandoffsAsOf,
                 };
+                estate.HomeReadAt = readAt;
                 estate.Current = true;
                 Keep(estate);
                 StartNotifications(estate, observedAttention);
@@ -599,10 +606,10 @@ public sealed partial class RemoteViewModel : Observable
         Decisions = view?.Decisions ?? [];
         StopsAsOf = view?.StopsAsOf ?? string.Empty;
         History = view?.History ?? string.Empty;
-        Freshness = view is null ? "not observed yet" : estate!.Current ? $"current as of {view.AsOf}" : $"cached from {view.AsOf}; refresh before relying on it";
+        ShowHomeFreshness(estate);
         ObservationAge = observation is null ? "age unknown" : RemoteFreshness.Age(observation.AsOf, clock);
         Communication = observation is null ? "Communication settings have not been observed." :
-            $"{(estate!.Current ? "Observed" : "Cached")} {observation.AsOf}; {ObservationAge}\n" + CommunicationPresentation.Describe(observation.Communication) +
+            $"{(HomeObservationIsFresh(estate!) ? "Observed" : "Cached")} {observation.AsOf}; {ObservationAge}\n" + CommunicationPresentation.Describe(observation.Communication) +
             "\nPreview\n" + CommunicationPresentation.Preview(observation.Communication);
         WorkDetail = estate?.DetailKey is string key && observation?.Details.TryGetValue(key, out RemoteWorkDetail? detail) == true ? detail : null;
         RaiseDetailFreshness();
@@ -693,6 +700,11 @@ public sealed partial class RemoteViewModel : Observable
 
     private void ShowNode(RemoteEstate estate, string state, string message)
     {
+        if (ConnectionCheckExpired(estate, state))
+        {
+            state = estate.Observation is null ? ConnectionStates.Unavailable : ConnectionStates.Cached;
+            message = "The last connection check is out of date. Refresh to check again.";
+        }
         RuntimeConnection c = estate.Connection;
         SetConnectionPath(PathOf(estate));
         ConnectionState = state;

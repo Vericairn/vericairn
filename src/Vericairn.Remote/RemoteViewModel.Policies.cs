@@ -92,8 +92,7 @@ public sealed partial class RemoteViewModel
         NotifyPolicy();
         try
         {
-            ConnectionStatus connection = await connections.ProbeAsync(estate.Connection, CancellationToken.None).ConfigureAwait(true);
-            estate.Connection = connection.Connection;
+            ConnectionStatus connection = await ProbeConnectionAsync(estate).ConfigureAwait(true);
             if (connection.State is not (ConnectionStates.Current or ConnectionStates.Partial))
             {
                 SetClient(estate, null);
