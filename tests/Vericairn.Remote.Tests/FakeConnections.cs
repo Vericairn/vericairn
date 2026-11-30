@@ -482,7 +482,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         }
     }
 
-    public Func<NewRecordRequest, JsonElement>? RenderPreparedCut { get; set; }
+    public Func<RecordDraft, JsonElement>? RenderPreparedCut { get; set; }
 
     public async Task<WriteOutcome> WriteSignedAsync(RuntimeConnection connection, NewRecordRequest request, Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend,
         CancellationToken cancellationToken = default)
@@ -501,7 +501,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
         var draft = new RecordDraft(request.Type, request.By, request.Body, subject is null ? null : new(subject[0], subject[1], subject[2]),
             At: at, Id: Ulid.NewUlid(at).Value, Format: 3);
-        JsonElement? rendering = RenderPreparedCut?.Invoke(request);
+        JsonElement? rendering = RenderPreparedCut?.Invoke(draft);
         if (rendering is JsonElement material)
         {
             JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();

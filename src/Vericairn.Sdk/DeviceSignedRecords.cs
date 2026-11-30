@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
@@ -96,14 +97,45 @@ public static class DeviceSignedRecords
         if (plan.SigningDevice != device || plan.CutRendering is not { ValueKind: JsonValueKind.Object } rendering
             || !rendering.TryGetProperty("format", out JsonElement format)
             || format.ValueKind != JsonValueKind.String || format.GetString() != "vericairn.cut-rendering/1"
+            || !rendering.TryGetProperty("cut", out JsonElement cut) || cut.ValueKind != JsonValueKind.Object
             || CutHash(plan) is not { } renderedHash) return null;
         try
         {
             return ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering)) == renderedHash
                 && ContentHash.Sha256(CanonicalJson.SerializeUtf8(plan.Record, RecordParser.HashExcludedKeys)) == plan.Hash
+                && SameCutJudgment(plan.Record, cut)
                 ? renderedHash : null;
         }
         catch (CanonicalJsonException) { return null; }
+    }
+
+    private static bool SameCutJudgment(JsonElement record, JsonElement cut)
+    {
+        var unsigned = JsonNode.Parse(record.GetRawText())!.AsObject();
+        if (unsigned["type"]?.GetValueKind() != JsonValueKind.String || unsigned["by"]?.GetValueKind() != JsonValueKind.String)
+            return false;
+
+        var body = (JsonObject)unsigned["body"]!.DeepClone();
+        body.Remove("renderedHash");
+        var signedJudgment = new JsonObject
+        {
+            ["type"] = unsigned["type"]?.DeepClone(),
+            ["by"] = unsigned["by"]?.DeepClone(),
+            ["subject"] = unsigned["subject"]?.DeepClone(),
+            ["supersedes"] = unsigned["supersedes"]?.DeepClone(),
+            ["body"] = body,
+        };
+        var shownJudgment = JsonNode.Parse(cut.GetRawText())!.AsObject();
+        return CanonicalJudgment(signedJudgment) == CanonicalJudgment(shownJudgment);
+    }
+
+    // Optional envelope fields may be omitted in the signed record and sent as null in the rendering.
+    private static string CanonicalJudgment(JsonObject judgment)
+    {
+        if (!judgment.ContainsKey("subject")) judgment.Add("subject", null);
+        if (!judgment.ContainsKey("supersedes")) judgment.Add("supersedes", null);
+        if (judgment["subject"] is JsonObject subject && !subject.ContainsKey("hash")) subject.Add("hash", null);
+        return CanonicalJson.Serialize(JsonSerializer.SerializeToElement(judgment));
     }
 
     private static string? CutHash(RecordPrepared plan) =>

@@ -27,8 +27,8 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
-        JsonElement rendering = Render();
-        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, RenderPreparedCut = _ => rendering };
+        JsonElement rendering = default;
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, RenderPreparedCut = draft => rendering = Render(draft) };
 
         await fixture.UiAsync(async () =>
         {
@@ -87,15 +87,15 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         using var connections = new FakeConnections(estate.Root)
         {
             EnableSignedWrites = true,
-            RenderPreparedCut = _ => defect switch
+            RenderPreparedCut = draft => defect switch
             {
-                "repository" => RenderWithRepository(),
-                "binary" => Render("A binary payload with a \0 byte."),
-                _ => Render(),
+                "repository" => Render(draft, withRepository: true),
+                "binary" => Render(draft, "A binary payload with a \0 byte."),
+                _ => Render(draft),
             },
             ChangePrepared = plan => defect switch
             {
-                "changed-rendering" => plan with { CutRendering = Render("The payload was changed.") },
+                "changed-rendering" => plan with { CutRendering = ChangeText(plan.CutRendering!.Value) },
                 "other-device" => plan with { SigningDevice = estate.BuilderId },
                 _ => plan,
             },
@@ -123,6 +123,7 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
     [InlineData("no-review")]
     [InlineData("wrong-device")]
     [InlineData("changed-rendering")]
+    [InlineData("different-judgment")]
     public async Task SdkOnlySignsAndAcknowledgesAnExactReviewedRendering(string scenario)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -132,11 +133,14 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
         var request = new NewRecordRequest("review", estate.OperatorId,
             JsonSerializer.SerializeToElement(new { independence = "operator", outcome = "pass", summary = "The exact ask was read.", findings = Array.Empty<string>() }));
-        JsonElement rendering = Render();
+        var draft = new RecordDraft(request.Type, request.By, request.Body, ask.Reference, Format: 3);
+        JsonElement rendering = scenario == "different-judgment"
+            ? Render(draft with { Body = JsonSerializer.SerializeToElement(new { summary = "The phone was shown different words." }) })
+            : Render(draft);
         string hash = ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering));
         JsonObject body = JsonNode.Parse(request.Body.GetRawText())!.AsObject();
         body["renderedHash"] = hash;
-        AuthoredRecord authored = RecordAuthor.Create(new("review", request.By, JsonSerializer.SerializeToElement(body), ask.Reference, Format: 3));
+        AuthoredRecord authored = RecordAuthor.Create(draft with { Body = JsonSerializer.SerializeToElement(body) });
         using JsonDocument unsigned = JsonDocument.Parse(authored.Bytes);
         RecordEnvelope envelope = authored.Envelope;
 
@@ -144,7 +148,7 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         var state = (SigningApi)api;
         state.Plan = new("plan", envelope.Id, envelope.At, envelope.ComputedHash, envelope.At, unsigned.RootElement.Clone())
         {
-            CutRendering = scenario == "changed-rendering" ? Render("Changed words.") : rendering,
+            CutRendering = scenario == "changed-rendering" ? ChangeText(rendering) : rendering,
             SigningDevice = scenario == "wrong-device" ? Ulid.NewUlid().Value : device,
         };
         int reviews = 0;
@@ -192,19 +196,19 @@ public sealed class RemoteCutSigningTests(HeadlessFixture fixture)
         }
     }
 
-    private static JsonElement Render(string text = CompleteText) => JsonSerializer.SerializeToElement(new
+    private static JsonElement Render(RecordDraft draft, string text = CompleteText, bool withRepository = false) => JsonSerializer.SerializeToElement(new
     {
         format = "vericairn.cut-rendering/1",
+        cut = new { draft.Type, draft.By, draft.Subject, draft.Supersedes, draft.Body },
         files = new[] { new { name = "approval.txt", hash = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(text)), text } },
         records = Array.Empty<object>(),
-        repository = (object?)null,
-    });
+        repository = withRepository ? new { diff = CompleteText } : null,
+    }, ProtocolJson.Options);
 
-    private static JsonElement RenderWithRepository() => JsonSerializer.SerializeToElement(new
+    private static JsonElement ChangeText(JsonElement rendering)
     {
-        format = "vericairn.cut-rendering/1",
-        files = Array.Empty<object>(),
-        records = Array.Empty<object>(),
-        repository = new { diff = CompleteText },
-    });
+        var changed = JsonNode.Parse(rendering.GetRawText())!.AsObject();
+        changed["files"]![0]!["text"] = "The payload was changed.";
+        return JsonSerializer.SerializeToElement(changed);
+    }
 }
