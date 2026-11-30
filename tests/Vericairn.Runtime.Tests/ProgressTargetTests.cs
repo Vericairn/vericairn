@@ -46,6 +46,61 @@ public sealed class ProgressTargetTests : IDisposable
     private ProgressTargetStore Store => new(directory);
 
     [Theory]
+    [InlineData("create")]
+    [InlineData("replace")]
+    [InlineData("comment")]
+    public void AnEffectWithoutADispatcherNeverCallsTheProvider(string action)
+    {
+        Configure("private", refresh: ["none"], comment: ["record type=resource change=written"]);
+        if (action != "create")
+        {
+            Assert.Equal("created", Runner().Refresh("status").Action);
+            adapter.Calls.Clear();
+        }
+        if (action == "replace") adapter.OutsideEdit();
+        var noGate = new ProgressTargetRunner(estate.Load, registry, Store);
+
+        ProgressOutcome result = action == "comment"
+            ? Assert.Single(Take(noGate, Event("record", estate.Add("resource", estate.OperatorId, """
+                {"kind":"repository","name":"Sources","role":"The source repository.","location":{"github":"Example/widget"},"visibility":"private"}
+                """))))
+            : noGate.Refresh("status");
+
+        Assert.Equal("refused", result.Action);
+        Assert.Contains("outward-effect gate", result.Detail, StringComparison.Ordinal);
+        Assert.Equal(["locate"], adapter.Calls);
+        Assert.Empty(Store.State("status").Comments);
+    }
+
+    [Fact]
+    public void ProgressEffectsUseTheSelectedLocalCallerAndChargeItsSession()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = run.Estate.BuilderId;
+        Configure("private");
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(by, effect, composed, send),
+        };
+        var ambiguous = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(null, effect, composed, send),
+        };
+
+        Assert.Equal("refused", ambiguous.Refresh("status").Action);
+        ProgressOutcome effect = runner.Refresh("status");
+
+        Assert.Equal("stopped", effect.Action);
+        Assert.Equal(["locate", "locate"], adapter.Calls);
+        RecordEnvelope intent = Assert.Single(run.Estate.Load().Current("operation"));
+        Assert.Equal(by, intent.By);
+        Assert.Equal(run.BuilderDevice, Assert.Single(intent.Signatures).Device);
+        Assert.Contains(intent.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(), fact =>
+            fact.GetProperty("name").GetString() == "effect origin" && fact.GetProperty("kind").GetString() == "reads"
+            && fact.GetProperty("source").GetString()!.Contains(by, StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("create", false)]
     [InlineData("create", true)]
     [InlineData("replace", false)]
@@ -58,11 +113,11 @@ public sealed class ProgressTargetTests : IDisposable
         Configure("private", refresh: ["none"], comment: ["record type=resource change=written"]);
         var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
         {
-            Dispatch = run.Service.DispatchProgressEffect,
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(run.Estate.OperatorId, effect, composed, send),
         };
         if (action != "create")
         {
-            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store);
+            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store) { Dispatch = TestDispatch };
             Assert.Equal("created", initial.Refresh("status").Action);
             adapter.Calls.Clear();
         }
@@ -106,11 +161,11 @@ public sealed class ProgressTargetTests : IDisposable
         Configure(form, refresh: ["none"], comment: ["ask to=operator when=waiting"]);
         var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
         {
-            Dispatch = run.Service.DispatchProgressEffect,
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(run.Estate.OperatorId, effect, composed, send),
         };
         if (action != "create")
         {
-            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store);
+            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store) { Dispatch = TestDispatch };
             Assert.Equal("created", Assert.Single(initial.Take(initial.Resolve("status").Target!, [], look: true)).Action);
             adapter.Calls.Clear();
         }
@@ -652,7 +707,10 @@ public sealed class ProgressTargetTests : IDisposable
         Assert.False(Store.Remove("status"));
     }
 
-    private ProgressTargetRunner Runner(Func<ProgressEffect, string?>? stop = null) => new(() => estate.Load(), registry, Store) { Stop = stop };
+    internal static ProgressOutcome TestDispatch(ProgressEffect _, ProgressOutcome __, Func<ProgressOutcome> send) => send();
+
+    private ProgressTargetRunner Runner(Func<ProgressEffect, string?>? stop = null) =>
+        new(() => estate.Load(), registry, Store) { Stop = stop, Dispatch = TestDispatch };
 
     private ProgressTargetRunner.Target Target() => Runner().Resolve("status").Target!;
 

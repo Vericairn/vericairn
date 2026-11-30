@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -41,13 +40,11 @@ public sealed partial class EstateService
             var custody = new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home));
             GoalStepResponse[] steps = ProposalSteps(model, goal, Machine(model, custody)).Select(Inspect).ToArray();
             RunExposure inputs = runAdmission.ProposalInputs(model, goal);
-            JsonObject exposure = inputs.Document;
-            exposure["verdict"] = "pass";
-            problem = steps.Select(step => step.Problem).FirstOrDefault(refusal => refusal is not null);
+            problem = inputs.Refusal ?? steps.Select(step => step.Problem).FirstOrDefault(refusal => refusal is not null);
             string message = steps.Length == 0
                 ? "Checked the proposal's inputs. It has no reachable steps to check now. Nothing was recorded or dispatched."
                 : "Checked the proposal's inputs and reachable steps. Nothing was recorded or dispatched.";
-            return new GoalProposeCheckResponse(message, problem is null, Element(exposure), steps, problem);
+            return new GoalProposeCheckResponse(message, problem is null, Element(inputs.Document), steps, problem);
 
             GoalStepResponse Inspect(Taken step)
             {

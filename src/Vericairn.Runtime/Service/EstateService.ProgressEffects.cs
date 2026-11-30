@@ -17,7 +17,7 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    internal ProgressOutcome DispatchProgressEffect(ProgressEffect effect, ProgressOutcome composed, Func<ProgressOutcome> dispatch)
+    internal ProgressOutcome DispatchProgressEffect(string? principal, ProgressEffect effect, ProgressOutcome composed, Func<ProgressOutcome> dispatch)
     {
         string contentHash = ProgressEffectHash(effect.Text);
         string key = ProgressEffectHash(string.Join('\n', effect.Target, effect.Action, effect.Form, effect.Provider, effect.DestinationHash, contentHash, effect.CommentKey));
@@ -51,7 +51,14 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (model.CurrentEstate is not { } estate || model.RootOperator is not { } operatorId || !model.HasRole(operatorId, Roles.Operator))
                 return composed with { Action = "refused", Detail = "The progress effect needs the estate's operator to record its intent." };
-            by = operatorId;
+            string[] signers = Devices().Where(device => device.HeldHere && device.Admission == "admitted"
+                    && device.Purpose != "run" && device.Profiles?.Contains("token", StringComparer.Ordinal) != true)
+                .Select(device => device.Principal).Distinct(StringComparer.Ordinal).ToArray();
+            if (principal is null && (signers.Length != 1 || RunEnvironment.IsRunProcess))
+                return composed with { Action = "refused", Detail = "Name the acting principal with --by from a run or when there is no single local signer." };
+            by = principal ?? signers[0];
+            if (!signers.Contains(by, StringComparer.Ordinal))
+                return composed with { Action = "refused", Detail = "The acting principal needs an admitted signing device held on this machine." };
             subject = estate.Reference;
             RecordEnvelope? stopped = model.OfType("operation").FirstOrDefault(record =>
                 OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stoppedIdentity);

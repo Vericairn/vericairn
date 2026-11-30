@@ -308,7 +308,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         if (Stop?.Invoke(effect) is string stop)
             return composed with { Action = "stopped", Detail = stop };
 
-        return Dispatch is { } dispatch ? dispatch(effect, composed, Send) : Send();
+        return Dispatch is { } dispatch ? dispatch(effect, composed, Send) : MissingDispatcher(composed);
 
         ProgressOutcome Send()
         {
@@ -346,6 +346,12 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         }
     }
 
+    private static ProgressOutcome MissingDispatcher(ProgressOutcome composed) => composed with
+    {
+        Action = "refused",
+        Detail = "The progress effect needs the runtime's outward-effect gate. Nothing was sent.",
+    };
+
     private ProgressOutcome? Comment(Target target, EstateModel model, string key, Remark remark, DateTimeOffset at)
     {
         string name = target.Configuration.Name;
@@ -371,6 +377,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         Keep(name, place);
         ProgressEffect effect = Effect(target, "comment", form, body, charged, spec, place) with { CommentKey = key };
         if (Stop?.Invoke(effect) is string stop) return composed with { Action = "stopped", Detail = stop };
+        if (Dispatch is not { } dispatch) return MissingDispatcher(composed);
 
         string payloadHash = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
         var pending = new ProgressTargetComment(target.Configuration.Adapter, payloadHash, form, place.Id, place.Url);
@@ -383,7 +390,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         });
         if (!reserved) return null;
 
-        ProgressOutcome outcome = Dispatch is { } dispatch ? dispatch(effect, composed, Send) : Send();
+        ProgressOutcome outcome = dispatch(effect, composed, Send);
         store.Update(name, state => state.Comments.ContainsKey(key) ? state with
         {
             Comments = outcome.Action == "stopped"

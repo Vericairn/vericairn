@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
+using Vericairn.Records.Estate;
 using Vericairn.Runtime.Progress;
 using Vericairn.Runtime.Providers;
 using Vericairn.Sdk;
@@ -32,6 +33,35 @@ public sealed class ProgressTargetCommandTests : IDisposable
     {
         previous = ProviderRegistry.Current.Register(target);
         op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Progress journey.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
+        Admit(op, "Operator device");
+    }
+
+    [Fact]
+    public void ARefreshUsesTheNamedLocalDeviceWhenMoreThanOnePrincipalCanSign()
+    {
+        string builder = CliHarness.OkWithInput("""{"kind":"human","name":"Builder","roles":["builder"]}""", "--estate", root,
+            "--json", "records", "new", "principal", "--by", op, "--body", "-").Id;
+        string device = Admit(builder, "Builder device");
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "status", "--adapter", "github-discussions",
+            "--setting", "repository=Example/widget", "--form", "private");
+
+        CliHarness.Outcome ambiguous = CliHarness.Run("--estate", root, "progress", "target", "refresh", "status");
+        Assert.Equal(2, ambiguous.Code);
+        Assert.Null(target.Body);
+        JsonElement refreshed = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "status", "--by", builder).Json;
+
+        Assert.Equal("created", refreshed.GetProperty("action").GetString());
+        var operation = Assert.Single(EstateLoader.Load(root).Current("operation"));
+        Assert.Equal(builder, operation.By);
+        Assert.Equal(device, Assert.Single(operation.Signatures).Device);
+    }
+
+    private string Admit(string principal, string name)
+    {
+        string device = CliHarness.Ok("--estate", root, "--json", "devices", "create",
+            "--principal", principal, "--name", name, "--custody", "file").Id;
+        CliHarness.Ok("--estate", root, "devices", "admit", device, "--by", op, "--note", "Admit this fixture device.");
+        return device;
     }
 
     public void Dispose()

@@ -18,6 +18,25 @@ public sealed class MergeCoverageTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void MissingTargetHeadAndWorkspaceHistoryStopDirectAndQueuedMerges(bool queueRequired)
+    {
+        using var f = new Fixture(rangeEvidence: false);
+        f.SeedPull();
+        f.Provider.Memory.QueueRequired = queueRequired;
+
+        ChangeResponse stopped = f.Service.ChangesMerge(f.Merge);
+
+        Assert.False(stopped.Ok);
+        Assert.Equal("operation.range-review", stopped.Problem?.Code);
+        Assert.Equal("not-started", stopped.Status);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Null(f.Provider.MergedHead);
+        Assert.Null(f.Provider.EnqueuedHead);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void DirectAndQueuedMergesWaitForAnExactRenderedReviewOfTheIncomingCommits(bool queueRequired)
     {
         using var f = new Fixture(visibility: "public");

@@ -73,9 +73,11 @@ internal sealed class ProgressTargetCommand : Command
         var command = new Command("refresh", "Bring a progress target's text equal to the estate's progress now: locate its place, compose the text in the form its destination allows, and create the place once or replace its text when it differs. Names every record the text carries.");
         var name = new Argument<string>("name") { Description = "The target's name." };
         var dryRun = new Option<bool>("--dry-run") { Description = "Locate the place and compose the text, show it, and send nothing." };
+        Option<string?> by = Actor();
         command.Arguments.Add(name);
         command.Options.Add(dryRun);
-        command.SetAction(p => operations.Refresh(p.GetValue(context.EstateOption)!, p.GetValue(name)!, p.GetValue(dryRun), p.GetValue(context.JsonOption)));
+        command.Options.Add(by);
+        command.SetAction(p => operations.Refresh(p.GetValue(context.EstateOption)!, p.GetValue(name)!, p.GetValue(by), p.GetValue(dryRun), p.GetValue(context.JsonOption)));
         return command;
     }
 
@@ -84,9 +86,16 @@ internal sealed class ProgressTargetCommand : Command
         var command = new Command("follow", "Keep a progress target equal to the estate's progress: follow the event journal of the daemon serving this estate, refresh the target once the stream is open and again on each event its refresh triggers name, and add a comment on each event its comment triggers name, until interrupted. Resumes after the cursor it last reached on this machine.");
         var name = new Argument<string>("name") { Description = "The target's name." };
         var count = new Option<int?>("--count") { Description = "Stop after this many outcomes, each refresh (an unchanged one included) and each comment counting one. Follows until interrupted when omitted." };
+        Option<string?> by = Actor();
         command.Arguments.Add(name);
         command.Options.Add(count);
-        command.SetAction(p => operations.Follow(p.GetValue(context.EstateOption)!, p.GetValue(name)!, p.GetValue(count), p.GetValue(context.JsonOption)));
+        command.Options.Add(by);
+        command.SetAction(p => operations.Follow(p.GetValue(context.EstateOption)!, p.GetValue(name)!, p.GetValue(by), p.GetValue(count), p.GetValue(context.JsonOption)));
         return command;
     }
+
+    private static Option<string?> Actor() => new("--by")
+    {
+        Description = "Principal whose admitted local device signs each effect. Defaults to the sole principal with a local signer.",
+    };
 }

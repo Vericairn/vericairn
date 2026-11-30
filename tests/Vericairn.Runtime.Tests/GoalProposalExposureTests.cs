@@ -67,4 +67,33 @@ public sealed class GoalProposalExposureTests
             fact.GetProperty("kind").GetString() == "reads" && fact.GetProperty("source").GetString()!.Contains(outside.Id, StringComparison.Ordinal));
         Assert.Equal(records, run.Estate.Load().ById.Count);
     }
+
+    [Theory]
+    [InlineData("read", "pass")]
+    [InlineData("write", "operation.exposure-unknown")]
+    public void ProposalInputVerdictUsesTheExposureOfItsNamedSources(string access, string verdict)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = run.Estate.OperatorId;
+        RecordEnvelope basis = run.Estate.Load().ById[run.Goal];
+        RecordWritten outside = RunEstate.Ok(run.Service.GoalPropose(new(run.Estate.BuilderId, basis.Body)));
+        RecordWritten credential = RunEstate.Ok(run.Service.NewRecord(new("credential-reference", by, RunEstate.Json($$"""
+            {"name":"fixture-credential","purpose":"Exercise the input verdict.","kind":"other","holder":"{{by}}",
+             "store":"Fixture store","scopes":[],"status":"active","access":"{{access}}"}
+            """))));
+        var body = JsonNode.Parse(basis.Body.GetRawText())!.AsObject();
+        body["inputs"] = new JsonArray(
+            new JsonObject { ["type"] = "goal", ["id"] = outside.Id, ["hash"] = outside.Hash },
+            new JsonObject { ["type"] = "credential-reference", ["id"] = credential.Id, ["hash"] = credential.Hash });
+        int records = run.Estate.Load().ById.Count;
+        run.Service.BeforeSigningRecord = () => Assert.Fail("Checking a proposal cannot sign a record.");
+
+        GoalProposeCheckResponse proposal = run.Service.GoalProposeCheck(new(by, JsonSerializer.SerializeToElement(body)));
+
+        Assert.Equal(verdict, proposal.Exposure!.Value.GetProperty("verdict").GetString());
+        Assert.Equal(access == "read", proposal.Ok);
+        Assert.Equal(access == "read" ? null : verdict, proposal.Problem?.Code);
+        Assert.Empty(proposal.Steps!);
+        Assert.Equal(records, run.Estate.Load().ById.Count);
+    }
 }

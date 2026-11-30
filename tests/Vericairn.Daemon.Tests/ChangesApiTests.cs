@@ -6,6 +6,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Tests;
 using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
@@ -36,6 +37,7 @@ public sealed class ChangesApiTests
         TestContext.Current.TestOutputHelper!.WriteLine("The local daemon started.");
         host.Service.Providers = new() { PushAdapter = push, SecretScanner = push };
         host.Service.Providers.Register(provider);
+        host.Service.Providers.Register(new AlreadyCoveredMergeHistory());
         using var api = new VericairnClient(host.Endpoint);
         TestContext.Current.TestOutputHelper!.WriteLine("Checking the API's authority refusal.");
         Assert.False(api.ChangesPush(new(product, "work/change", Head, estate.BuilderId)).Ok);
@@ -47,6 +49,7 @@ public sealed class ChangesApiTests
         ChangeResponse opened = api.ChangesOpen(new(product, "work/change", Head, "Change", "Review it.", estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
+        provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = Head });
         ChangeResponse merged = api.ChangesMerge(new(product, opened.PullRequest!, Head, estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");
         Assert.Equal("observed-success", merged.Status);

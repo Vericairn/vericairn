@@ -145,13 +145,13 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         }
     }
 
-    public int Refresh(string root, string name, bool dryRun, bool json)
+    public int Refresh(string root, string name, string? by, bool dryRun, bool json)
     {
         if (!IsEstate(root)) return context.Fail(NotAnEstate(root));
         try
         {
             using EstateService? runtime = dryRun ? null : EstateService.Open(root);
-            ProgressOutcome outcome = Runner(root, runtime).Refresh(name, dryRun);
+            ProgressOutcome outcome = Runner(root, runtime, by).Refresh(name, dryRun);
             Write(outcome, json, dryRun);
             return Code(outcome);
         }
@@ -161,7 +161,7 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         }
     }
 
-    public int Follow(string root, string name, int? count, bool json)
+    public int Follow(string root, string name, string? by, int? count, bool json)
     {
         if (count is <= 0) return context.Fail("--count is a positive number of outcomes.");
         if (!IsEstate(root)) return context.Fail(NotAnEstate(root));
@@ -184,7 +184,7 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         try
         {
             using EstateService runtime = EstateService.Open(root);
-            Runner(root, runtime).FollowAsync(name, (after, filter) => client.WatchEventsAsync(after, filter, null, stop.Token), outcome =>
+            Runner(root, runtime, by).FollowAsync(name, (after, filter) => client.WatchEventsAsync(after, filter, null, stop.Token), outcome =>
             {
                 Write(outcome, json, dryRun: false);
                 context.Output.Flush();
@@ -210,14 +210,14 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         return [.. given.Select(ProgressTrigger.Parse).Distinct()];
     }
 
-    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null) => new(() =>
+    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null) => new(() =>
     {
         if (runtime is not null) return runtime.Session.Load();
         using EstateSession session = EstateSession.Open(root, readOnly: true);
         return session.Load();
     }, ProviderRegistry.Current, ProgressTargetStore.Of(root))
     {
-        Dispatch = runtime is null ? null : runtime.DispatchProgressEffect,
+        Dispatch = runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(by, effect, composed, send),
     };
 
     // The comments a person should check: those whose outcome is uncertain, and those with no outcome when no follower holds the target

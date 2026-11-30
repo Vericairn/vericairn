@@ -1114,8 +1114,11 @@ public sealed class ChangesFlowTests
         internal ChangesMergeRequest Merge => new(Product, "1", Head, Estate.OperatorId);
 
         // A clone, when given, is registered for the declared repository in place of the estate's own folder.
-        internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null)
+        private readonly bool rangeEvidence;
+
+        internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true)
         {
+            this.rangeEvidence = rangeEvidence;
             RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"{{visibility}}"}""");
             Product = Estate.Add("product", Estate.OperatorId, $$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
@@ -1150,6 +1153,11 @@ public sealed class ChangesFlowTests
             var service = EstateService.Open(Estate.Root);
             service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
+            if (rangeEvidence)
+            {
+                Provider.ObserveAlreadyCoveredTarget = true;
+                service.Providers.Register(new AlreadyCoveredMergeHistory());
+            }
             return service;
         }
         public void Dispose() { Service.Dispose(); Estate.Dispose(); }
@@ -1219,6 +1227,7 @@ public sealed class ChangesFlowTests
         internal bool Uncertain { get; set; }
         internal bool ReadUnavailable { get; set; }
         internal bool QueueUnavailable { get; set; }
+        internal bool ObserveAlreadyCoveredTarget { get; set; }
         internal int Calls { get; private set; }
         internal string? MergedHead { get; private set; }
         internal string? ObservedTarget { get; private set; }
@@ -1230,7 +1239,11 @@ public sealed class ChangesFlowTests
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)
-        { Read(); return Memory.Observe(destination, numberOrBranch); }
+        {
+            Read();
+            PullRequestObservation? pull = Memory.Observe(destination, numberOrBranch);
+            return ObserveAlreadyCoveredTarget && pull is { TargetHead: null } ? pull with { TargetHead = pull.Head } : pull;
+        }
         public ChangeReceipt Merge(string destination, string number, string head)
         { Effect("change-merge"); MergedHead = head; ChangeReceipt result = Memory.Merge(destination, number, head); AfterEffect?.Invoke(); return result; }
         public ChangeReceipt Merge(string destination, string number, string head, string message)

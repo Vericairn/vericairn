@@ -403,7 +403,7 @@ public sealed class PushCoverageTests : IDisposable
     {
         provider.Memory.Checks = [new("tests", head, "completed", "success")];
         provider.Memory.SetTarget(Destination, new("main", provider.Memory.MergeCommit, [new("tests", provider.Memory.MergeCommit, "completed", "success")]));
-        provider.Memory.Set(Destination, new("1", Branch, "main", head, "open", null, provider.Memory.Checks));
+        provider.Memory.Set(Destination, new("1", Branch, "main", head, "open", null, provider.Memory.Checks) { TargetHead = head });
         return Service.ChangesMerge(new(product.Id, "1", head, estate.OperatorId, reconciliation));
     }
 
@@ -469,6 +469,7 @@ public sealed class PushCoverageTests : IDisposable
         EstateService opened = EstateService.Open(estate.Root);
         opened.Providers = new() { PushAdapter = Adapter(), SecretScanner = scanner };
         opened.Providers.Register(provider);
+        opened.Providers.Register(new AlreadyCoveredMergeHistory());
         return opened;
     }
 

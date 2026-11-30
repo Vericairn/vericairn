@@ -30,7 +30,7 @@ public sealed class ProgressTargetStepTests
             var store = new ProgressTargetStore(directory);
             store.Save(new ProgressTargetConfiguration("status", "fake-target", ImmutableSortedDictionary.CreateRange(StringComparer.Ordinal, [KeyValuePair.Create("place", "the shelf")]),
                 "private", null, [], ProgressTrigger.DefaultComment));
-            var runner = new ProgressTargetRunner(() => run.Estate.Load(), registry, store);
+            var runner = new ProgressTargetRunner(() => run.Estate.Load(), registry, store) { Dispatch = ProgressTargetTests.TestDispatch };
             ProgressTargetRunner.Target target = runner.Resolve("status").Target!;
 
             // The first look: nothing waits on the operator yet, and nothing that already waited would be commented on.

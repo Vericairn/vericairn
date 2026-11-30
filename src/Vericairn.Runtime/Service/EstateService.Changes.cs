@@ -972,13 +972,13 @@ public sealed partial class EstateService
             if (claim.Body["target"]![field] is JsonNode value) intent["target"]![field] = value.DeepClone();
 
         OutwardEffectInputs? inputs = claim.ExposureInputs;
-        if (claim.Action == "change-merge" && inputs is not null && MergeRangeReview(model, claim, inputs) is { } range)
+        if (claim.Action == "change-merge" && MergeRangeReview(model, claim, inputs) is { } range)
         {
             string rangeIdentity = claim.Identity + ":range:" + (claim.MergeTargetHead ?? "unknown");
             if (claim.MergeTargetHead is { } targetHead) intent["target"]!["targetHead"] = targetHead;
             if (range.Base is { } mergeBase) intent["target"]!["base"] = mergeBase;
             intent["identity"] = rangeIdentity;
-            inputs = inputs with { RangeReviewSource = range.Source };
+            inputs = (inputs ?? new()) with { RangeReviewSource = range.Source };
         }
         Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
         if (problem is null)
@@ -1013,13 +1013,13 @@ public sealed partial class EstateService
 
     private sealed record MergeRangeHold(string Source, string? Base = null);
 
-    private MergeRangeHold? MergeRangeReview(EstateModel model, ChangeClaim claim, OutwardEffectInputs inputs)
+    private MergeRangeHold? MergeRangeReview(EstateModel model, ChangeClaim claim, OutwardEffectInputs? inputs)
     {
         string repository = claim.Configuration.Repository.Reference.ToString();
         if (claim.MergeTargetHead is not { } targetHead)
             return new(repository + " has no observed target head for " + claim.Head);
         string range = repository + " at " + targetHead + ".." + claim.Head;
-        if (inputs.History is not { Problem: null } history || history.Head != claim.Head
+        if (inputs?.History is not { Problem: null } history || history.Head != claim.Head
             || !RepositoryCommitCoverage.MatchesRepository(claim.Configuration.Repository, history))
             return new(range);
         WorkspaceHistory? target = history.Parents.ContainsKey(targetHead) ? history : inputs.HistoryOf?.Invoke(targetHead);
