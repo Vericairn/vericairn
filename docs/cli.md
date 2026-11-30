@@ -358,6 +358,7 @@ vericairn policies hash --body duty.json --json
 | `--json` | Return `{"definitionHash":"sha256:...","problem":null}`. Without this option, print only the hash and a newline. |
 | `--help`, `-h`, `-?`, `/?`, `/h` | Show command help. |
 | `--estate <root>`, `-e <root>` | Inherited root option. With `--retain`, select the estate that stores the definition. |
+| `--embedded` | Inherited root option. With `--retain`, use the runtime in this command to store the definition. |
 | `--recipient <id>` | Inherited presentation option; hashing does not use it. |
 | `--for-assignment <id>` | Inherited presentation option; hashing does not use it. |
 | `--depth <depth>` | Inherited presentation option; hashing always prints the same hash or JSON response. |
