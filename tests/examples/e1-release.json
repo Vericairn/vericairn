@@ -1324,7 +1324,8 @@
         }
       },
       "variant": "people",
-      "driver": "process"
+      "driver": "process",
+      "setup": true
     },
     {
       "id": "apply-archive-upgrade",
@@ -1349,7 +1350,8 @@
         }
       },
       "variant": "people",
-      "driver": "process"
+      "driver": "process",
+      "setup": true
     },
     {
       "id": "release-starts",

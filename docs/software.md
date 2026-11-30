@@ -594,7 +594,7 @@ complete it.
 ### Worked example of releasing tally 0.2.0
 
 Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. Its public estate records `tally` 0.1.0 and
-its later upgrade to Vericairn 0.9.3. This walkthrough uses Community's `goal step` to take the release one step at a time.
+its later upgrade to Vericairn 0.9.3. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
 [Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
 
 Start in a scratch estate with a registered Git clone, a product named `tally` with a published version 0.1.0,
@@ -694,18 +694,6 @@ vericairn records new roster --by '${operator}' --body '${scratch}/people-roster
 ```sh
 vericairn goal propose --by '${operator}' --title 'Release tally 0.2.0' --objective 'Release tally from reviewed work and guides.' --done '{"type":"acceptance","subject":"${carrier}"}' --done '{"type":"release","subject":"${product}","fields":{"version":"0.2.0","status":"published"}}' --done '{"evidence":"The notes describe what changed in tally.","check":"Read the notes against TALLY-1."}' --work-order '${carrier}' --budget wallMinutes=60 --budget attemptsPerStep=3 --flow 'vericairn.software/release@1.0.0' --subject 'carrier=${carrier}' --subject 'product=${product}' --subject version=0.2.0 --subject repository=Example/tally --flow-path 'docs/**' --sponsor '${sponsor}'
 vericairn goal activate '${goal}' --by '${sponsor}'
-```
-
-**People variant**
-
-```sh
-vericairn estate upgrade --to '${candidateVersion}' --from '${candidateInputs}' --check --by '${operator}'
-vericairn estate upgrade --to '${candidateVersion}' --from '${candidateInputs}' --one-way --by '${operator}'
-```
-
-**Both variants**
-
-```sh
 vericairn goal show '${goal}'
 vericairn docs pass 0.2.0 --before --documents '${scratch}/tally/docs/releases/documents.json' --product tally --record --by '${operator}'
 vericairn goal show '${goal}'
@@ -829,10 +817,14 @@ until review and acceptance. Open that candidate in the review workspace to see 
 The in-process journey uses a presence stand-in to record the baseline, range and instruction-file reviews.
 Its builder stand-in records through MCP and has no outward tool channels.
 The archive journey checks both agent routes against uncovered history and unreviewed instructions. It
-takes `docs-set` as a person to reach the preview of `release-commit`. Its people variant activates the release goal under the previous
-published command line and uses the candidate to preview and apply the upgrade on the same estate. The
-older command line predates `--flow-path`. The archived agents variant checks the candidate's typed paths
-and the refusal to activate with prose alone.
+takes `docs-set` as a person to reach the preview of `release-commit`. The archived agents variant checks the
+candidate's typed paths and the refusal to activate with prose alone.
+
+The archive test's people variant starts with the previous published CLI. Its setup omits `--flow-path`
+from the goal proposal and, for 0.9.3, `--repository` from the work assignment. After the sponsor activates
+the goal, the test switches to the candidate executable. It uses the supplied `candidateVersion` and
+`candidateInputs` to preview and apply the one-way upgrade of the same estate, then continues the people
+variant with the candidate CLI.
 
 Admission of a shell-capable build with no reads and the launched read-only review of its placed work
 are pending. The fixture's agent device enrollment carries outside-derived exposure. Single-record cuts
