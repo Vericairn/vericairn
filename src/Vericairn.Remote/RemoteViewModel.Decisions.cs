@@ -265,7 +265,7 @@ public sealed partial class RemoteViewModel
     private void NotifyDecision()
     {
         foreach (string property in new[] { nameof(Decision), nameof(HasDecisionReview), nameof(ShowAreas), nameof(DecisionTarget), nameof(DecisionIdentity),
-            nameof(DecisionQuestion), nameof(DecisionOptions), nameof(SelectedDecisionOption), nameof(DecisionMaterial), nameof(OriginalDecisionMaterial), nameof(IsAsk),
+            nameof(DecisionQuestion), nameof(SelectedDecisionOption), nameof(DecisionMaterial), nameof(OriginalDecisionMaterial), nameof(IsAsk),
             nameof(DecisionHeading), nameof(DecisionRecommendation), nameof(DecisionAlternatives), nameof(DecisionConsequence), nameof(OriginalDecisionIdentity),
             nameof(DecisionStatement), nameof(DecisionStake), nameof(DecisionBasis), nameof(MaterialReviewed), nameof(DecisionPreview),
             nameof(DecisionPreviewFields), nameof(DecisionReceipt) }) Raise(property);
@@ -288,7 +288,11 @@ public sealed partial class RemoteViewModel
     {
         RemoteDecisionDraft? previous = decision;
         decision = value;
-        if (!ReferenceEquals(previous?.Review, value?.Review)) Raise(nameof(DecisionMaterialCards));
+        if (!ReferenceEquals(previous?.Review, value?.Review))
+        {
+            Raise(nameof(DecisionOptions));
+            Raise(nameof(DecisionMaterialCards));
+        }
         if (!ReferenceEquals(previous?.Original, value?.Original)) Raise(nameof(OriginalDecisionMaterialCards));
     }
 

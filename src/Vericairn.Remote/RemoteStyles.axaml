@@ -45,7 +45,7 @@
     <Setter Property="Padding" Value="15" />
   </Style>
 
-  <Style Selector="Button, ToggleButton, TextBox, ComboBox, ComboBoxItem, CheckBox, ListBoxItem">
+  <Style Selector="Button, ToggleButton, TextBox, ComboBox, ComboBoxItem, CheckBox, RadioButton, ListBoxItem">
     <Setter Property="MinHeight" Value="{StaticResource RemoteTouchTarget}" />
     <Setter Property="MinWidth" Value="{StaticResource RemoteTouchTarget}" />
     <Setter Property="FontSize" Value="{DynamicResource ControlContentThemeFontSize}" />
@@ -119,9 +119,12 @@
     <Setter Property="ItemSpacing" Value="8" />
     <Setter Property="LineSpacing" Value="8" />
   </Style>
-  <Style Selector="CheckBox">
+  <Style Selector="CheckBox, RadioButton">
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+  </Style>
+  <Style Selector="Button.review-action TextBlock">
+    <Setter Property="TextAlignment" Value="Center" />
   </Style>
   <Style Selector="Expander /template/ ToggleButton">
     <Setter Property="MinHeight" Value="{StaticResource RemoteTouchTarget}" />

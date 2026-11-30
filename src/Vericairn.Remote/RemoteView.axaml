@@ -282,14 +282,29 @@
             </StackPanel>
           </Expander>
           <TextBlock Classes="heading" Text="Your answer or acceptance statement" AutomationProperties.HeadingLevel="2" />
-          <StackPanel Spacing="6" IsVisible="{Binding IsAsk}">
-            <TextBlock Text="Use an offered answer" />
-            <ComboBox x:Name="DecisionOptions" ItemsSource="{Binding DecisionOptions}" SelectedItem="{Binding SelectedDecisionOption}"
-                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch"
-                      AutomationProperties.Name="Use an offered answer" AutomationProperties.HelpText="Copies the exact words into the draft.">
-              <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate></ComboBox.ItemTemplate>
-            </ComboBox>
-          </StackPanel>
+          <GroupBox x:Name="DecisionOptions" IsVisible="{Binding IsAsk}" Padding="14,8"
+                    Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="1"
+                    AutomationProperties.Name="Choose an answer’s exact words" AutomationProperties.ControlTypeOverride="Group">
+            <GroupBox.Header>
+              <TextBlock FontWeight="SemiBold" Text="Choose an answer’s exact words" />
+            </GroupBox.Header>
+            <ItemsControl ItemsSource="{Binding DecisionOptions}" IsEnabled="{Binding CanEditDecision}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <RadioButton GroupName="DecisionOptions" IsCheckedChanged="ChooseDecisionOption"
+                               AutomationProperties.Name="{Binding}" AutomationProperties.HelpText="Copies the exact words into the draft.">
+                    <RadioButton.IsChecked>
+                      <MultiBinding Converter="{x:Static vm:RemoteDecisionLayout.IsOfferedAnswerSelected}">
+                        <Binding />
+                        <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).SelectedDecisionOption" />
+                      </MultiBinding>
+                    </RadioButton.IsChecked>
+                    <TextBlock Text="{Binding}" />
+                  </RadioButton>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </GroupBox>
           <StackPanel Spacing="6">
             <TextBlock x:Name="DecisionStatementLabel" Text="Your exact statement" />
             <TextBox x:Name="DecisionStatement" Text="{Binding DecisionStatement}" AutomationProperties.LabeledBy="{Binding #DecisionStatementLabel}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
@@ -351,13 +366,29 @@
           </Grid>
           <TextBlock x:Name="DecisionOutcome" Text="{Binding DecisionMessage}" AutomationProperties.LiveSetting="Polite"
                      IsVisible="{Binding DecisionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-          <WrapPanel Orientation="Horizontal">
-            <Button Content="Refresh review" Command="{Binding RefreshDecisionCommand}" AutomationProperties.HelpText="Read current material and keep the draft." />
-            <Button Content="Reconcile" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.HelpText="Read the outcome of the original submission." />
-            <Button Content="Defer" Command="{Binding DeferDecisionCommand}" AutomationProperties.HelpText="Acknowledge this notice." />
-            <Button Content="Request changes" Command="{Binding RequestDecisionChangesCommand}" AutomationProperties.HelpText="Show the desktop route for requesting changes." />
-            <Button Content="Continue in Workbench" Command="{Binding ComposeDecisionHandoffCommand}" AutomationProperties.HelpText="Compose a desktop task from this original decision and draft." />
-          </WrapPanel>
+          <UniformGrid x:Name="DecisionActions" ColumnSpacing="8" RowSpacing="8" AutomationProperties.Name="Other review actions">
+            <UniformGrid.Columns>
+              <MultiBinding Converter="{x:Static vm:RemoteDecisionLayout.DecisionActionColumns}">
+                <Binding Path="Bounds.Width" ElementName="DecisionScroll" />
+                <Binding Path="FontSize" ElementName="RefreshDecisionAction" />
+              </MultiBinding>
+            </UniformGrid.Columns>
+            <Button x:Name="RefreshDecisionAction" Classes="review-action" Command="{Binding RefreshDecisionCommand}" AutomationProperties.Name="Refresh review" AutomationProperties.HelpText="Read current material and keep the draft.">
+              <TextBlock Text="Refresh review" />
+            </Button>
+            <Button Classes="review-action" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.Name="Reconcile" AutomationProperties.HelpText="Read the outcome of the original submission.">
+              <TextBlock Text="Reconcile" />
+            </Button>
+            <Button Classes="review-action" Command="{Binding DeferDecisionCommand}" AutomationProperties.Name="Defer" AutomationProperties.HelpText="Acknowledge this notice.">
+              <TextBlock Text="Defer" />
+            </Button>
+            <Button Classes="review-action" Command="{Binding RequestDecisionChangesCommand}" AutomationProperties.Name="Request changes" AutomationProperties.HelpText="Show the desktop route for requesting changes.">
+              <TextBlock Text="Request changes" />
+            </Button>
+            <Button Classes="review-action" Command="{Binding ComposeDecisionHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a desktop task from this original decision and draft.">
+              <TextBlock Text="Continue in Workbench" />
+            </Button>
+          </UniformGrid>
           <SelectableTextBlock Classes="muted" Text="{Binding DecisionReceipt}" />
         </StackPanel>
       </ScrollViewer>

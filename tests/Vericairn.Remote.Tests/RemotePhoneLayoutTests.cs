@@ -158,6 +158,11 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                 Assert.True(fullHash.TextLayout.TextLines.Count > 1);
                 Assert.All(content, AssertWrapped);
                 AssertTouchTargets(scroll);
+                Assert.All(scroll.GetVisualDescendants().OfType<RadioButton>().Where(button => button.IsEffectivelyVisible),
+                    choice => Assert.True(choice.Bounds.Width >= 48 && choice.Bounds.Height >= 48));
+                var actions = view.GetControl<UniformGrid>("DecisionActions");
+                Assert.Equal(scale == 1 ? 2 : 1, actions.Columns);
+                Assert.Equal(5, actions.Children.Count);
 
                 var sign = view.GetControl<Button>("SignDecision");
                 sign.BringIntoView();

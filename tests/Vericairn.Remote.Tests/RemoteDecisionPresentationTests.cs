@@ -4,7 +4,10 @@
 using System.Text;
 using System.Text.Json;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -36,14 +39,26 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
                 TextBlock question = Assert.Single(controls.OfType<TextBlock>(), block => block.Text == "Which limit should apply?");
                 TextBlock subject = Assert.Single(controls.OfType<TextBlock>(), block => block.Text == "Exact subject");
                 TextBlock evidence = Assert.Single(controls.OfType<TextBlock>(), block => block.Text == "Complete review material, reviews and evidence");
-                ComboBox offeredAnswer = view.GetControl<ComboBox>("DecisionOptions");
+                Control offeredAnswer = view.GetControl<Control>("DecisionOptions");
                 Assert.Equal(1, AutomationProperties.GetHeadingLevel(question));
                 Assert.True(controls.IndexOf(question) < controls.IndexOf(subject));
                 Assert.True(controls.IndexOf(subject) < controls.IndexOf(evidence));
                 Assert.True(controls.IndexOf(evidence) < controls.IndexOf(offeredAnswer));
 
-                model.DecisionStatement = "Change the limit.";
-                window.UpdateLayout();
+                AutomationPeer group = RemotePhoneLayoutTests.Peer(offeredAnswer);
+                Assert.Equal("Choose an answer’s exact words", group.GetName());
+                Assert.Equal(AutomationControlType.Group, group.GetAutomationControlType());
+                RadioButton[] choices = offeredAnswer.GetVisualDescendants().OfType<RadioButton>().Where(button => button.IsEffectivelyVisible).ToArray();
+                Assert.Equal(["Keep the limit.", "Change the limit."], choices.Select(choice => RemotePhoneLayoutTests.Peer(choice).GetName()));
+                Assert.True(choices[0].IsChecked);
+                Assert.False(choices[1].IsChecked);
+                AutomationPeer choicePeer = RemotePhoneLayoutTests.Peer(choices[1]);
+                Assert.Equal(AutomationControlType.RadioButton, choicePeer.GetAutomationControlType());
+                Assert.IsAssignableFrom<ISelectionItemProvider>(choicePeer).Select();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Equal("Change the limit.", model.DecisionStatement);
+                Assert.False(choices[0].IsChecked);
+                Assert.True(choices[1].IsChecked);
                 CheckBox confirmation = Assert.Single(scroll.GetVisualDescendants().OfType<CheckBox>());
                 Assert.False(confirmation.IsChecked);
                 TextBlock reset = Assert.Single(scroll.GetVisualDescendants().OfType<TextBlock>(),

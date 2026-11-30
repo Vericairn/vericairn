@@ -5,6 +5,8 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Platform;
+using Avalonia.Data.Converters;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -13,6 +15,12 @@ namespace Vericairn.Remote;
 public partial class RemoteView
 {
     private IInputPane? overlayKeyboard;
+
+    private void ChooseDecisionOption(object? sender, RoutedEventArgs args)
+    {
+        if (sender is RadioButton { IsChecked: true, DataContext: string option } && model is { CanEditDecision: true } current)
+            current.SelectedDecisionOption = option;
+    }
 
     private void ConfigureKeyboardLayout()
     {
@@ -86,4 +94,15 @@ public partial class RemoteView
         }
         field.BringIntoView(fieldBounds);
     }
+}
+
+internal static class RemoteDecisionLayout
+{
+    public static IMultiValueConverter IsOfferedAnswerSelected { get; } =
+        new FuncMultiValueConverter<string, bool>((IReadOnlyList<string?> values) =>
+            values.Count == 2 && string.Equals(values[0], values[1], StringComparison.Ordinal));
+
+    public static IMultiValueConverter DecisionActionColumns { get; } =
+        new FuncMultiValueConverter<double, int>((IReadOnlyList<double> values) =>
+            values.Count == 2 && values[0] >= (2 * 145) * (values[1] / 16) + 8 ? 2 : 1);
 }
