@@ -38,25 +38,32 @@ public sealed class RemoteCheckBox : CheckBox
     /// <inheritdoc />
     protected override Type StyleKeyOverride => typeof(CheckBox);
     /// <inheritdoc />
-    protected override AutomationPeer OnCreateAutomationPeer() => new CheckStatePeer(this);
+    protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
+
+    // Android's bridge uses IValueProvider.Value as the node's text in place of its name.
+    internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
+        voiceOver ? new SpokenCheckStatePeer(this) : new CheckStatePeer(this);
 
     /// <inheritdoc />
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsCheckedProperty && ControlAutomationPeer.FromElement(this) is CheckStatePeer peer)
+        if (change.Property == IsCheckedProperty && ControlAutomationPeer.FromElement(this) is SpokenCheckStatePeer peer)
             peer.RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty,
-                CheckStatePeer.SpokenState(change.GetOldValue<bool?>()), CheckStatePeer.SpokenState(IsChecked));
+                SpokenCheckStatePeer.SpokenState(change.GetOldValue<bool?>()), SpokenCheckStatePeer.SpokenState(IsChecked));
     }
 
-    private sealed class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner), IValueProvider
+    private class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner)
     {
-        bool IValueProvider.IsReadOnly => true;
-        string IValueProvider.Value => SpokenState(owner.IsChecked);
-        void IValueProvider.SetValue(string? value) => throw new InvalidOperationException("Use the checkbox to change its state.");
-
         protected override string GetClassNameCore() => nameof(CheckBox);
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.CheckBox;
+    }
+
+    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider
+    {
+        bool IValueProvider.IsReadOnly => true;
+        string IValueProvider.Value => SpokenState(((RemoteCheckBox)Owner).IsChecked);
+        void IValueProvider.SetValue(string? value) => throw new InvalidOperationException("Use the checkbox to change its state.");
 
         internal static string SpokenState(bool? state) => state switch
         {

@@ -35,11 +35,20 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                 Assert.Equal(1, Peer(heading).GetHeadingLevel());
                 Assert.Equal(heading.Text + ", heading level 1", Peer(heading).GetName());
 
-                var checkbox = view.GetControl<CheckBox>("DecisionConfirmation");
-                Assert.Equal(AutomationControlType.CheckBox, Peer(checkbox).GetAutomationControlType());
-                var state = Assert.IsAssignableFrom<IValueProvider>(Peer(checkbox).GetProvider<IValueProvider>());
+                var checkbox = view.GetControl<RemoteCheckBox>("DecisionConfirmation");
+                var confirmation = Peer(checkbox);
+                Assert.Equal(AutomationControlType.CheckBox, confirmation.GetAutomationControlType());
+                Assert.Equal(AutomationProperties.GetName(checkbox), confirmation.GetName());
+                Assert.Null(confirmation.GetProvider<IValueProvider>());
+                var toggle = Assert.IsAssignableFrom<IToggleProvider>(confirmation.GetProvider<IToggleProvider>());
+                Assert.Equal(ToggleState.On, toggle.ToggleState);
+
+                var voiceOver = checkbox.CreateBridgePeer(voiceOver: true);
+                Assert.Equal(confirmation.GetName(), voiceOver.GetName());
+                var state = Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>());
                 Assert.Equal("Checked", state.Value);
                 model.MaterialReviewed = false;
+                Assert.Equal(ToggleState.Off, toggle.ToggleState);
                 Assert.Equal("Unchecked", state.Value);
                 return true;
             }
