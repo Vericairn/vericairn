@@ -251,6 +251,18 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                 Origin inherited = origin with { Source = retained + " via " + origin.Source };
                 if (counted.Add(new(inherited.Source, inherited.Holds, inherited.Reads, inherited.Unknown))) yield return inherited;
             }
+        // An ordinary answer still disposes of the ask. Without a rendering the answer also carries
+        // the outside material it answered, even when written before this runtime kept write receipts.
+        if (record.Type == "decision" && EstateModel.BodyString(record, CutRendering.Field) is null)
+            foreach (string id in EstateModel.AnswerIds(record).Distinct(StringComparer.Ordinal))
+            {
+                if (model.ById.GetValueOrDefault(id) is not { Type: "ask" } ask) continue;
+                foreach (Origin origin in Of(ask).Where(origin => origin.Reads))
+                {
+                    Origin inherited = origin with { Source = ask.Reference + " via " + origin.Source };
+                    if (counted.Add(new(inherited.Source, inherited.Holds, inherited.Reads, inherited.Unknown))) yield return inherited;
+                }
+            }
         foreach (Evidence evidence in WrittenEvidence?.Invoke(record) ?? [])
             if (counted.Add(evidence))
                 yield return new(evidence.Source, evidence.Holds, evidence.Reads, evidence.Unknown,

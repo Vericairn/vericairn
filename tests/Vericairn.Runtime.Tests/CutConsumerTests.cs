@@ -9,6 +9,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -61,6 +62,44 @@ public sealed class CutConsumerTests
         Assert.DoesNotContain(fixture.Service.OperatorAnswerCandidates(by).Items, item => item.Ask.Id == ask.Id);
         Assert.Equal(answer.Id, Assert.Single(Asks.State(model, ask).Answers).Id);
         Assert.Null(new ExposureOrigins(model, _ => null).Cut(ask));
+    }
+
+    [Fact]
+    public void AnAnswerFromThe094EstateSurvivesUpgradeAndRetainsTheAsksExposure()
+    {
+        using var fixture = new EstateLineFixture();
+        fixture.Follow(version: "0.9.4");
+        fixture.Publish("0.9.5");
+        TestEstate estate = fixture.Estate;
+        string by = estate.OperatorId;
+        RecordEnvelope ask = estate.Add("ask", estate.BuilderId, new JsonObject
+        {
+            ["to"] = by, ["question"] = "Use the report from the outside source?",
+            ["recommendation"] = "Read it before proceeding.", ["consequence"] = "The work waits.", ["state"] = "open",
+        }.ToJsonString());
+        JsonObject decision = Decision(estate);
+        decision["answers"] = new JsonArray(ask.Id);
+        RecordEnvelope answer = estate.Add("decision", by, decision.ToJsonString());
+
+        EstateModel before = estate.Load();
+        Assert.Equal("release 0.9.4", before.Manifest!.Describe());
+        Assert.Equal("answered", Asks.State(before, ask).State);
+        using EstateService service = EstateService.Open(estate.Root);
+        (UpgradeResponse? upgraded, Problem? problem) = service.Upgrade(new("0.9.5", by, false) { OneWay = true });
+        Assert.Null(problem);
+        Assert.True(upgraded!.Applied);
+
+        EstateModel after = service.Session.Load();
+        Assert.Equal("release 0.9.5", after.Manifest!.Describe());
+        Assert.Equal(answer.Reference, Assert.Single(Asks.State(after, ask).Answers).Reference);
+        Assert.Null(EstateModel.BodyString(after.ById[answer.Id], "renderedHash"));
+        var origins = new ExposureOrigins(after, _ => null);
+        Assert.Contains(origins.Of(ask), origin => origin.Reads);
+        Assert.Null(origins.Cut(ask));
+        using (service.ForMcpRequest(principal: by))
+        {
+            Assert.Throws<McpExposureRefusal>(() => service.Record(answer.Id));
+        }
     }
 
     [Fact]
@@ -159,12 +198,14 @@ public sealed class CutConsumerTests
         Assert.Contains(outcome.Problem!.Findings, finding => finding.Code == "policy.cut-approval");
     }
 
-    private static JsonObject Decision(RunEstate fixture) => new()
+    private static JsonObject Decision(RunEstate fixture) => Decision(fixture.Estate);
+
+    private static JsonObject Decision(TestEstate estate) => new()
     {
         ["title"] = "Exact decision", ["statement"] = "Approve the stated change.", ["summary"] = "Scope the approval.",
         ["synthesis"] = "The test decision accepts the stated material.",
         ["effects"] = new JsonArray("Adopt the stated change."), ["affects"] = new JsonArray(),
-        ["decidedBy"] = fixture.Estate.OperatorId, ["decidedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock),
+        ["decidedBy"] = estate.OperatorId, ["decidedAt"] = RecordParser.FormatTimestamp(estate.Clock),
         ["stake"] = "medium", ["notAuthorized"] = new JsonArray("Publication."),
     };
 

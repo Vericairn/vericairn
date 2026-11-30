@@ -538,7 +538,7 @@ public sealed class EstateModel
         .SelectMany(id => workOrdersByInput.Value[id]).DistinctBy(item => item.Position).OrderBy(item => item.Position)
         .Select(item => item.Record);
 
-    private static IEnumerable<string> AnswerIds(RecordEnvelope decision) =>
+    internal static IEnumerable<string> AnswerIds(RecordEnvelope decision) =>
         decision.Body.TryGetProperty("answers", out JsonElement answers) && answers.ValueKind == JsonValueKind.Array
             ? answers.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.String).Select(a => a.GetString()!) : [];
 
