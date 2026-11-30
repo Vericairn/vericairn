@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.VisualTree;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
 
@@ -72,6 +73,49 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                 toggleProvider.Toggle();
                 Assert.False(disclosure.IsExpanded);
                 Assert.EndsWith(", collapsed", peer.GetName(), StringComparison.Ordinal);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task VoiceOverAnswerChoicesExposeTheGroupAndAnActionableSelectedOption()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            RemoteDecisionSeed.Ready(model, "Keep the limit.");
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Settle(window);
+                var group = view.GetControl<GroupBox>("DecisionOptions");
+                RemoteAnswerRadioButton[] choices = group.GetVisualDescendants().OfType<RemoteAnswerRadioButton>().ToArray();
+                Assert.Equal(2, choices.Length);
+                var selected = Assert.Single(choices, choice => choice.IsChecked == true);
+                var alternative = Assert.Single(choices, choice => choice.IsChecked == false);
+                var selectedPeer = selected.CreateBridgePeer(voiceOver: true);
+                var alternativePeer = alternative.CreateBridgePeer(voiceOver: true);
+
+                Assert.Equal(AutomationControlType.Button, selectedPeer.GetAutomationControlType());
+                Assert.Equal("Choose an answer’s exact words, radio option, Keep the limit.", selectedPeer.GetName());
+                Assert.Equal("Choose an answer’s exact words, radio option, Change the limit.", alternativePeer.GetName());
+                var selectedItem = Assert.IsAssignableFrom<ISelectionItemProvider>(selectedPeer.GetProvider<ISelectionItemProvider>());
+                var alternativeItem = Assert.IsAssignableFrom<ISelectionItemProvider>(alternativePeer.GetProvider<ISelectionItemProvider>());
+                Assert.True(selectedItem.IsSelected);
+                Assert.False(alternativeItem.IsSelected);
+
+                alternativeItem.Select();
+                Settle(window);
+                Assert.Equal("Change the limit.", model.DecisionStatement);
+                Assert.True(alternativeItem.IsSelected);
+                Assert.False(selectedItem.IsSelected);
+                Assert.False(model.MaterialReviewed);
                 return true;
             }
             finally { window.Close(); }

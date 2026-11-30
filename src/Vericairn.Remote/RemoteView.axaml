@@ -296,16 +296,16 @@
             <ItemsControl ItemsSource="{Binding DecisionOptions}" IsEnabled="{Binding CanEditDecision}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="x:String">
-                  <RadioButton GroupName="DecisionOptions" IsCheckedChanged="ChooseDecisionOption"
+                  <vm:RemoteAnswerRadioButton GroupName="DecisionOptions" IsCheckedChanged="ChooseDecisionOption"
                                AutomationProperties.Name="{Binding}" AutomationProperties.HelpText="Copies the exact words into the draft.">
-                    <RadioButton.IsChecked>
+                    <vm:RemoteAnswerRadioButton.IsChecked>
                       <MultiBinding Converter="{x:Static vm:RemoteDecisionLayout.IsOfferedAnswerSelected}">
                         <Binding />
                         <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).SelectedDecisionOption" />
                       </MultiBinding>
-                    </RadioButton.IsChecked>
+                    </vm:RemoteAnswerRadioButton.IsChecked>
                     <TextBlock Text="{Binding}" />
-                  </RadioButton>
+                  </vm:RemoteAnswerRadioButton>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>

@@ -90,6 +90,9 @@ headings in its Headings rotor. The bridges convey numeric levels in spoken name
 from TalkBack's heading navigation. VoiceOver reads each checkbox's checked state as its value. Activate a picker or
 disclosure header to open it.
 
+In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
+with its selection state and omits the native radio role and separately named group.
+
 Opening the drawer hides the page from the screen reader and moves focus to the drawer heading. Navigation focuses the new
 screen's heading. Back restores focus to the original control when it is still available. From a list detail, focus returns to the
 original row’s Open action. On Android 13 and earlier, Remote

@@ -8,6 +8,7 @@ using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Automation.Peers;
 using Avalonia.Controls.Primitives;
+using Avalonia.VisualTree;
 
 namespace Vericairn.Remote;
 
@@ -151,6 +152,39 @@ public sealed class RemoteComboBox : ComboBox
         {
             if (owner.IsEffectivelyEnabled)
                 owner.SetCurrentValue(IsDropDownOpenProperty, !owner.IsDropDownOpen);
+        }
+    }
+}
+
+/// <summary>An offered answer that VoiceOver identifies as part of the answer group.</summary>
+public sealed class RemoteAnswerRadioButton : RadioButton
+{
+    /// <inheritdoc />
+    protected override Type StyleKeyOverride => typeof(RadioButton);
+    /// <inheritdoc />
+    protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
+
+    internal AutomationPeer CreateBridgePeer(bool voiceOver) => new AnswerPeer(this, voiceOver);
+
+    private sealed class AnswerPeer(RemoteAnswerRadioButton owner, bool voiceOver) : RadioButtonAutomationPeer(owner)
+    {
+        protected override string GetClassNameCore() => nameof(RadioButton);
+
+        // The iOS bridge maps RadioButton to Image. Button gives VoiceOver an actionable native trait
+        // and the selection provider still supplies the Selected trait and handles activation.
+        protected override AutomationControlType GetAutomationControlTypeCore() =>
+            voiceOver ? AutomationControlType.Button : base.GetAutomationControlTypeCore();
+
+        protected override string GetNameCore()
+        {
+            string name = base.GetNameCore() ?? string.Empty;
+            if (!voiceOver) return name;
+
+            // The named group is an accessibility container on iOS, so include its name on each choice.
+            GroupBox? group = owner.FindAncestorOfType<GroupBox>();
+            return group is not null && AutomationProperties.GetName(group) is { Length: > 0 } groupName
+                ? $"{groupName}, radio option, {name}"
+                : $"Radio option, {name}";
         }
     }
 }
