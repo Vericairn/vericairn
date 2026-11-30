@@ -1,5 +1,5 @@
 <!-- Remote's one view: pairing at first use, then the home's five areas for the selected estate. Every status is text, never colour
-     alone; every input and command has a screen-reader name; long text wraps rather than truncating. -->
+     alone; every input and command has a screen-reader name; full details are available in scrollable content. -->
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:converters="using:Avalonia.Data.Converters"
@@ -45,7 +45,9 @@
       </Grid>
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding ShowAreas}">
         <StackPanel VerticalAlignment="Center" Spacing="2">
-          <TextBlock FontWeight="SemiBold" Text="{Binding Selected.Name, FallbackValue=''}" />
+          <TextBlock x:Name="HeaderEstateName" FontWeight="SemiBold" Text="{Binding Selected.Name, FallbackValue=''}"
+                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1"
+                     AutomationProperties.Name="{Binding Selected.Name, FallbackValue=''}" />
           <TextBlock x:Name="StatusText" Text="{Binding StatusLine}" AutomationProperties.Name="{Binding StatusLine}" />
         </StackPanel>
         <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" />
@@ -719,7 +721,7 @@
                 </WrapPanel>
               </StackPanel>
             </Expander>
-            <TextBlock Classes="heading" Text="{Binding Node.Estate, FallbackValue=''}" />
+            <TextBlock x:Name="ConnectionEstateName" Classes="heading" Text="{Binding Node.Estate, FallbackValue=''}" />
             <TextBlock Text="{Binding Node.State, StringFormat='Connection: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.Address, StringFormat='Address: {0}', FallbackValue=''}" />
             <TextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" />
