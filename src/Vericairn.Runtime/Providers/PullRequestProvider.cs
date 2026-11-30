@@ -149,6 +149,9 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     /// <summary>The checks assigned to the next opening.</summary>
     public IReadOnlyList<ChangeCheck> Checks { get; set; } = [];
 
+    /// <summary>The current target head reported in pull request observations, when known.</summary>
+    public string? TargetHead { get; set; }
+
     /// <summary>The commit produced by the next merge.</summary>
     public string MergeCommit { get; set; } = new('b', 40);
 
@@ -174,9 +177,13 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     /// <inheritdoc />
     public PullRequestObservation? Observe(string destination, string numberOrBranch)
     {
-        lock (gate) return pulls.TryGetValue(destination + "#" + numberOrBranch, out PullRequestObservation? pull) ? pull
-            : pulls.Where(p => p.Key.StartsWith(destination + "#", StringComparison.Ordinal)).Select(p => p.Value)
-                .SingleOrDefault(p => p.Branch == numberOrBranch);
+        lock (gate)
+        {
+            PullRequestObservation? observation = pulls.TryGetValue(destination + "#" + numberOrBranch, out PullRequestObservation? pull) ? pull
+                : pulls.Where(p => p.Key.StartsWith(destination + "#", StringComparison.Ordinal)).Select(p => p.Value)
+                    .SingleOrDefault(p => p.Branch == numberOrBranch);
+            return observation is not null && TargetHead is not null ? observation with { TargetHead = TargetHead } : observation;
+        }
     }
 
     /// <summary>Supplies an observation, including a moved head or a failure.</summary>

@@ -12,6 +12,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -50,6 +51,57 @@ public sealed class OperatorRecordTests
         Assert.Equal(1, f.Local.Commits);
         Assert.Equal(1, f.Remote.Pushes);
         Assert.Equal(2, f.Remote.Memory.Effects);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AVerifiedOperatorCommitDoesNotCoverAnUnobservedOrUnverifiedParent(bool queued, bool missingTarget)
+    {
+        using var f = new Fixture();
+        f.Remote.Memory.QueueRequired = queued;
+        f.Remote.Read = pull => pull with { TargetHead = missingTarget ? null : Next };
+
+        OperatorRecordResponse result = f.Run();
+
+        Assert.False(result.Ok);
+        Assert.Equal("operation.range-review", result.Change!.Problem!.Code);
+        Assert.Equal(["open"], f.Events.Where(e => e is "open" or "merge" or "enqueue"));
+        Assert.Equal(1, f.Remote.Memory.Effects);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AVerifiedOperatorCommitDoesNotCoverItsUnreviewedAncestor(bool queued)
+    {
+        using var f = new Fixture();
+        f.Service.Providers.Register(new RewoundHistory());
+        f.Remote.Memory.QueueRequired = queued;
+        f.Remote.Read = pull => pull with { TargetHead = Next };
+
+        OperatorRecordResponse result = f.Run();
+
+        Assert.False(result.Ok);
+        Assert.Equal("operation.range-review", result.Change!.Problem!.Code);
+        Assert.DoesNotContain(f.Events, e => e is "merge" or "enqueue");
+        Assert.Equal(1, f.Remote.Memory.Effects);
+    }
+
+    [Fact]
+    public void EditedPullRequestTextCannotUseTheOperatorCommitProof()
+    {
+        using var f = new Fixture();
+        f.Remote.Read = pull => pull with { Body = "This text did not come from the operator action." };
+
+        OperatorRecordResponse result = f.Run();
+
+        Assert.False(result.Ok);
+        Assert.Equal("operation.range-review", result.Change!.Problem!.Code);
+        Assert.DoesNotContain("merge", f.Events);
+        Assert.Equal(1, f.Remote.Memory.Effects);
     }
 
     [Fact]
@@ -1272,6 +1324,29 @@ public sealed class OperatorRecordTests
         public void Dispose() { Service.Dispose(); Estate.Dispose(); }
     }
 
+    private sealed class RewoundHistory : IWorkspaceProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = new("git", IWorkspaceProvider.Contract, "implemented", [], []);
+
+        public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory) =>
+            throw new NotSupportedException();
+
+        public WorkspaceHistory CheckCommitHistory(string clone, string head)
+        {
+            Assert.Equal(Head, head);
+            return new(head, [Head, Basis, Next], [Next], null)
+            {
+                Remote = "https://github.com/Example/widget",
+                Parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+                {
+                    [Head] = [Basis],
+                    [Basis] = [Next],
+                    [Next] = [],
+                },
+            };
+        }
+    }
+
     private sealed class LocalAdapter(Fixture fixture) : IRecordCommitAdapter
     {
         internal bool Dirty { get; set; }
@@ -1341,6 +1416,10 @@ public sealed class OperatorRecordTests
             string path = file.Key;
             Assert.Equal(file.Value, ContentHash.Sha256(File.ReadAllBytes(Path.Combine(directory, path))));
         }
+        public bool HasRuntimeCommitMetadata(string directory, string head, string recordPath, int carriedCount, IReadOnlyList<string> trailers) =>
+            committed.Values.Any(commit => commit.Head == head && commit.Path == recordPath);
+
+        internal string ParentOf(string head) => committed.Values.Single(c => c.Head == head).Basis;
         // The operator returns the clone to another branch, for example main after the pull request merged.
         internal void Switch(string name, string head) { branch = name; Head = head; }
         private IEnumerable<string> Receipts() => fixture.Service.Session.Load().Records.Where(r => r.Type is "operation" or "ask").Select(r => r.ExpectedPath);
@@ -1365,7 +1444,12 @@ public sealed class OperatorRecordTests
         // The records' heads each preparation was given (FIX-154).
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
-        { Recorded.Add(recorded); return new(branch, target, head, Basis, null, Basis); }
+        {
+            Recorded.Add(recorded);
+            string basis = fixture.Local.ParentOf(head);
+            Memory.TargetHead = basis;
+            return new(branch, target, head, basis, null, basis);
+        }
         public SecretScan Scan(string directory, PushPlan plan)
         {
             fixture.Step("scan");

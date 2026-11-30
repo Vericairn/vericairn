@@ -199,6 +199,18 @@ public sealed class OperatorRecordGitTests : IDisposable
     }
 
     [Fact]
+    public void ARecoveredCommitCannotCarryAnUnrelatedMessage()
+    {
+        adapter.Branch(root, basis, "operator/example", RecordFiles);
+        WriteRecord();
+        string head = adapter.Commit(root, "operator/example", basis.Head, RecordFiles, NoReceipts);
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, head, RecordPath, 0, []));
+        Git("commit", "--amend", "--no-gpg-sign", "-m", "An unrelated message");
+        string amended = adapter.Commit(root, "operator/example", basis.Head, RecordFiles, NoReceipts);
+        Assert.False(adapter.HasRuntimeCommitMetadata(root, amended, RecordPath, 0, []));
+    }
+
+    [Fact]
     public void ChangedRecordBytesCannotBeCommittedOrAcceptedAsARecoveredCommit()
     {
         adapter.Branch(root, basis, "operator/example", RecordFiles);
@@ -358,7 +370,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
         string before = Git("rev-parse", "HEAD");
-        var remote = new RecordedRemote(before);
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main"));
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
@@ -415,7 +427,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
         string prepared = Git("rev-parse", "HEAD");
-        var remote = new RecordedRemote(prepared) { ScanPasses = true };
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
@@ -459,7 +471,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(service.DeviceAdmit(new(device, estate.OperatorId, "Admit the operator.")).Ok);
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
-        var remote = new RecordedRemote(Git("rev-parse", "HEAD")) { ScanPasses = true, TargetPending = true };
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true, TargetPending = true };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         OperatorRecordRequest Accept(RecordEnvelope order) => new("acceptance", estate.OperatorId,
@@ -625,7 +637,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(service.DeviceAdmit(new(device, estate.OperatorId, "Admit the operator.")).Ok);
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
-        var remote = new RecordedRemote(Git("rev-parse", "HEAD")) { ScanPasses = true };
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         return (service, remote, milestones);
@@ -686,7 +698,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("commit", "-m", "Prepare declared registers");
         string before = Git("rev-parse", "HEAD");
         commits = 0;
-        var remote = new RecordedRemote(before);
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main"));
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         string body = type == "decision" ? $$"""
@@ -804,7 +816,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(string basis) : IPushAdapter, ISecretScanner
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner
     {
         internal MemoryPullRequestProvider Memory { get; } = new();
         internal bool ScanPasses { get; set; }
@@ -818,6 +830,8 @@ public sealed class OperatorRecordGitTests : IDisposable
             Memory.Checks = [new("tests", head, "completed", "success")];
             Memory.SetTarget("Example/estate", new("main", Memory.MergeCommit, [TargetPending
                 ? new("tests", Memory.MergeCommit, "in_progress", null) : new("tests", Memory.MergeCommit, "completed", "success")]));
+            string basis = targetTip();
+            Memory.TargetHead = basis;
             return new(branch, target, head, basis, null, basis);
         }
         public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, ScanPasses ? "passed" : "unavailable", ScanPasses ? 0 : null);

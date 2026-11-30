@@ -38,6 +38,7 @@ public sealed partial class EstateService
         internal bool EffectMayHaveStarted { get; set; }
         internal OutwardEffectInputs? ExposureInputs { get; set; }
         internal string? MergeTargetHead { get; set; }
+        internal OperatorCommit? OperatorCommit { get; set; }
         internal byte[]? OpeningPayload { get; set; }
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
@@ -60,7 +61,7 @@ public sealed partial class EstateService
     /// </summary>
     public ChangeResponse ChangesPush(ChangesPushRequest request) => ChangesPush(request, stoppedOperation: null);
 
-    private ChangeResponse ChangesPush(ChangesPushRequest request, string? stoppedOperation)
+    private ChangeResponse ChangesPush(ChangesPushRequest request, string? stoppedOperation, OperatorCommit? operatorCommit = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
@@ -100,7 +101,7 @@ public sealed partial class EstateService
             // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
             // choose one (FIX-154).
             target["basis"] = basis;
-            claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead);
+            claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
             // The dispatch record precedes the push, which runs within its two-minute bound: the session must outlast it (ID-16).
             PresenceEffectAhead();
             DispatchChange(claim);
@@ -294,7 +295,7 @@ public sealed partial class EstateService
     /// <summary>Opens only from a recorded successful push of the same repository, branch and exact head.</summary>
     public ChangeResponse ChangesOpen(ChangesOpenRequest request) => ChangesOpen(request, stoppedOperation: null);
 
-    private ChangeResponse ChangesOpen(ChangesOpenRequest request, string? stoppedOperation)
+    private ChangeResponse ChangesOpen(ChangesOpenRequest request, string? stoppedOperation, OperatorCommit? operatorCommit = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes open", PresencePlan(request.By, () => OpenPresence("branch " + request.Branch)),
@@ -309,7 +310,7 @@ public sealed partial class EstateService
                 RecordEnvelope? push = ScannedPush(claim, request.Branch, request.Head);
                 if (push is null)
                     throw new ProviderRefusedException("No successful scanned push is recorded for this repository, branch and exact head.");
-                claim.ExposureInputs = ChangeCommitInputs(claim, request.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"));
+                claim.ExposureInputs = ChangeCommitInputs(claim, request.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"), operatorCommit: operatorCommit);
             }
             claim.Body["target"]!["contentHash"] = ContentHash.Sha256(openingPayload);
             PresenceEffectAhead();
@@ -327,7 +328,7 @@ public sealed partial class EstateService
     /// <summary>Records an exact-head observation, refuses every unmet check, merges with a head pin, then records the target run.</summary>
     public ChangeResponse ChangesMerge(ChangesMergeRequest request) => ChangesMerge(request, stoppedOperation: null);
 
-    private ChangeResponse ChangesMerge(ChangesMergeRequest request, string? stoppedOperation)
+    private ChangeResponse ChangesMerge(ChangesMergeRequest request, string? stoppedOperation, OperatorCommit? operatorCommit = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes merge", PresencePlan(request.By, () => MergePresence("pull request " + request.PullRequest)),
@@ -376,7 +377,11 @@ public sealed partial class EstateService
                 if (claim.MergeTargetHead != claim.Head)
                 {
                     string? targetHead = claim.MergeTargetHead ?? ChangeText(push.Body.GetProperty("target"), "targetHead");
-                    claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, targetHead);
+                    // The host can use the PR title and body in its merge commit. Only the runtime's own
+                    // opening text can accompany an operator-commit proof through this path.
+                    OperatorCommit? authored = operatorCommit is not null && pull.Title == operatorCommit.Title && pull.Body == operatorCommit.Body
+                        ? operatorCommit : null;
+                    claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, targetHead, operatorCommit: authored);
                     if (claim.MergeTargetHead is not null)
                         claim.ExposureInputs ??= new OutwardEffectInputs { Repository = claim.Configuration.Repository, Commits = [claim.Head] };
                 }
@@ -615,8 +620,18 @@ public sealed partial class EstateService
             && (!complete || PushCoverage.Complete(model, o, claim.Configuration.Target)));
     }
 
-    private OutwardEffectInputs? ChangeCommitInputs(ChangeClaim claim, string branch, string? targetHead, string? remoteHead = null)
+    private OutwardEffectInputs? ChangeCommitInputs(ChangeClaim claim, string branch, string? targetHead, string? remoteHead = null,
+        OperatorCommit? operatorCommit = null)
     {
+        if (operatorCommit is not null && operatorCommit.Head == claim.Head && operatorCommit.Branch == branch
+            && operatorCommit.RepositoryHash == claim.Configuration.Repository.ComputedHash)
+        {
+            claim.OperatorCommit = operatorCommit;
+            // An exact parent already on the target proves the entire incoming series without a history adapter.
+            if (operatorCommit.RuntimeMetadata && targetHead == operatorCommit.Parent)
+                return new() { Repository = claim.Configuration.Repository, Commits = [claim.Head], ExactOperatorCommitDelta = true };
+        }
+
         if (Providers.Workspace("git") is not { } workspace) return null;
         string clone = ChangeClone(claim.Configuration);
         WorkspaceHistory Read(string head) => workspace.CheckCommitHistory(clone, head);
@@ -995,6 +1010,22 @@ public sealed partial class EstateService
         if (claim.MergeTargetHead is { } observedTarget) intent["target"]!["targetHead"] = observedTarget;
 
         OutwardEffectInputs? inputs = claim.ExposureInputs;
+        if (claim.OperatorCommit is { } commit)
+        {
+            ExposureOrigins origins = runAdmission.Origins(model);
+            bool Clean(RecordReference pin, bool requireReceipt) =>
+                OutwardEffectInputs.Exact(model, pin) is { } record
+                && (origins.Cut(record) is not null || (!requireReceipt || ExposureWriteReceipts.Read(session.Home, session.Manifest.Estate, record) is not null)
+                    && !RunExposure.OutsideOriginal(record) && !origins.Of(record).Any(origin => origin.Reads));
+            bool clean = commit.RuntimeMetadata && commit.Records.All(entry => Clean(entry.Key, requireReceipt: true)
+                && session.LoadedFile(entry.Value.Path) is { } file && ContentHash.Sha256(file.Bytes) == entry.Value.Hash)
+                && commit.RegisterSources.Concat(commit.TrailerPolicies).All(pin => Clean(pin, requireReceipt: false));
+            inputs = (inputs ?? new()) with
+            {
+                Records = [.. commit.Records.Keys, .. commit.RegisterSources, .. commit.TrailerPolicies],
+                RuntimeAuthoredCommit = clean ? commit.Head : null,
+            };
+        }
         if (claim.Action == "change-merge" && MergeRangeReview(model, claim, inputs) is { } range)
         {
             string rangeIdentity = claim.Identity + ":range:" + (claim.MergeTargetHead ?? "unknown");
@@ -1092,6 +1123,8 @@ public sealed partial class EstateService
             return new(repository + " has no observed target head for " + claim.Head);
         // The observed target already holds this exact commit and every ancestor it carries.
         if (targetHead == claim.Head) return null;
+        string? authored = inputs?.RuntimeAuthoredCommit;
+        if (authored == claim.Head && targetHead == claim.OperatorCommit?.Parent) return null;
         string range = repository + " at " + targetHead + ".." + claim.Head;
         if (inputs?.History is not { Problem: null } history || history.Head != claim.Head
             || !RepositoryCommitCoverage.MatchesRepository(claim.Configuration.Repository, history))
@@ -1104,6 +1137,7 @@ public sealed partial class EstateService
         HashSet<string> targetCommits = RepositoryCommitCoverage.Ancestry(targetHead, target);
         var introduced = history.Commits.ToHashSet(StringComparer.Ordinal);
         introduced.ExceptWith(targetCommits);
+        if (authored is not null) introduced.Remove(authored);
         if (introduced.Count == 0) return null;
         ExposureOrigins origins = runAdmission.Origins(model);
         RepositoryCommitCoverage.Coverage coverage = RepositoryCommitCoverage.Check(model, claim.Configuration.Repository,

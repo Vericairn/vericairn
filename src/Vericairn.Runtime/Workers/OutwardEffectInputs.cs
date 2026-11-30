@@ -18,6 +18,8 @@ internal sealed record OutwardEffectInputs
     internal WorkspaceHistory? History { get; init; }
     internal Func<string, WorkspaceHistory?>? HistoryOf { get; init; }
     internal string? RangeReviewSource { get; init; }
+    internal string? RuntimeAuthoredCommit { get; init; }
+    internal bool ExactOperatorCommitDelta { get; init; }
 
     internal void Charge(EstateModel model, ExposureOrigins origins, RunExposure exposure, bool privateEstate, AgentRuns.Run? bound)
     {
@@ -110,6 +112,11 @@ internal sealed record OutwardEffectInputs
                 if (uncovered.Count == 0) break;
             }
         }
+        if (RuntimeAuthoredCommit is { } authored)
+        {
+            if (uncovered is null && ExactOperatorCommitDelta && carried.SetEquals([authored])) uncovered = new(StringComparer.Ordinal);
+            else uncovered?.Remove(authored);
+        }
         if (uncovered is null) exposure.Read("carried commit coverage", source, unknown: true);
         else if (Commits.FirstOrDefault(uncovered.Contains) is { } first) exposure.Read("uncovered carried commits", source + " at " + first);
         else exposure.Absent("reads", "uncovered carried commits", source);
@@ -164,7 +171,7 @@ internal sealed record OutwardEffectInputs
         }
     }
 
-    private static RecordEnvelope? Exact(EstateModel model, RecordReference pin) =>
+    internal static RecordEnvelope? Exact(EstateModel model, RecordReference pin) =>
         model.ById.TryGetValue(pin.Id, out RecordEnvelope? record) && record.Reference == pin && model.Counts(record) ? record : null;
 
     internal static void ChargeRun(RunExposure exposure, ExposureOrigins.Origin origin, string name, string? commit = null)

@@ -29,6 +29,11 @@
 > If it would introduce uncovered commits to the target or cannot verify the range, the merge stops
 > with `operation.range-review`. Inspect the recorded heads, render and review the incoming commits
 > on the runtime that will dispatch the merge, then retry with the reconciliation for the held attempt.
+> When `operator record` creates a commit, its checked change can account for that exact commit from
+> the verified parent, signed record, generated register members and any locally written receipts it carries.
+> The runtime uses its own Git identity for these commits and checks the exact message, opening text and
+> record exposure. Any other incoming commit still needs its own coverage before the runtime merges or
+> enqueues the change.
 
 ### In "8. Releases", after the paragraph beginning "`release submit` resolves the provider and settings"
 
