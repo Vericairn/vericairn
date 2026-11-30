@@ -11,6 +11,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -82,7 +83,7 @@ public sealed partial class EstateService
 
                     JsonObject repeat = JsonNode.Parse(original.Body.GetRawText())!.AsObject();
                     repeat["identity"] = stoppedIdentity;
-                    Problem? blocked = SetOutwardExposure(model, by, repeat, original.Subject!);
+                    Problem? blocked = SetOutwardExposure(model, by, repeat, original.Subject!, inputs: PackageEffectInputs(pinned));
                     if (blocked is null) return PackageIntentAnswer(original, prior);
                     if (repeat["exposure"]?["verdict"]?.GetValue<string>() != "stop") return PackageProblem(blocked.Message, blocked);
                     return WriteIntent(repeat, original.Subject!, blocked);
@@ -94,7 +95,7 @@ public sealed partial class EstateService
                         : "The account holder intends to deprecate this package version on nuget.org with the recorded metadata.",
                     ["target"] = target, ["status"] = "not-started", ["evidence"] = new JsonArray(),
                 };
-                Problem? exposure = SetOutwardExposure(model, by, body, selection.Subject.Reference);
+                Problem? exposure = SetOutwardExposure(model, by, body, selection.Subject.Reference, inputs: PackageEffectInputs(Element(target)));
                 if (exposure is not null && body["exposure"] is null)
                     return PackageProblem(exposure.Message, exposure);
                 return WriteIntent(body, selection.Subject.Reference, exposure);
@@ -255,6 +256,15 @@ public sealed partial class EstateService
         }
         else pins["reserved"] = selection.Version;
         return pins;
+    }
+
+    private static OutwardEffectInputs PackageEffectInputs(JsonElement target)
+    {
+        var pins = new List<RecordReference>();
+        foreach (string kind in new[] { "product", "release" })
+            if (PackageRecordRules.Text(target, kind) is { } id && PackageRecordRules.Text(target, kind + "Hash") is { } hash)
+                pins.Add(new(kind, id, hash));
+        return new() { Records = pins };
     }
 
     private static void AddDeprecation(JsonObject facts, PackageDeprecation details, bool intent)

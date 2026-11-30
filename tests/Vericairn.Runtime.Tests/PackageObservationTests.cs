@@ -42,7 +42,14 @@ public sealed class PackageObservationTests
         Assert.True(first.Ok, first.Message);
         Assert.Empty(f.Handler.Requests);
         Assert.Equal("not-started", first.Status);
-        Assert.Equal("pass", f.Service.Session.Load().ById[first.Intent!.Id].Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        EstateModel prepared = f.Service.Session.Load();
+        var exposure = prepared.ById[first.Intent!.Id].Body.GetProperty("exposure");
+        Assert.Equal("pass", exposure.GetProperty("verdict").GetString());
+        string packageProduct = prepared.ById[f.Unlist.Product].Reference.ToString();
+        Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("name").ValueEquals("carried record")
+            && fact.GetProperty("source").ValueEquals(packageProduct));
+        Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("name").ValueEquals("carried record")
+            && fact.GetProperty("source").ValueEquals(f.Release.Reference.ToString()));
         Assert.Contains("https://www.nuget.org/packages/example.widget/1.0.0/", first.Instruction, StringComparison.Ordinal);
         Assert.Contains(first.Intent!.Id, first.Instruction, StringComparison.Ordinal);
         f.Reopen();

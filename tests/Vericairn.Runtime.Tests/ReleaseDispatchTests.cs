@@ -3,13 +3,16 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -19,6 +22,9 @@ public sealed class ReleaseDispatchTests
     [InlineData("none")]
     [InlineData("before-intent")]
     [InlineData("before-dispatch")]
+    [InlineData("private-commit")]
+    [InlineData("carried-notes")]
+    [InlineData("changed-notes")]
     public void ReleaseDispatchRecordsExposureBeforeAnyProviderEffect(string exposureAt)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
@@ -26,7 +32,35 @@ public sealed class ReleaseDispatchTests
         run.Service.Providers.Register(provider);
         const string repository = "Example/widget";
         string commit = new('a', 40);
-        ReleaseGateSource.Prepare(run.Service, repository, commit);
+        RecordWritten? releaseRepository = null;
+        RecordEnvelope? noteSource = null;
+        byte[]? dispatchedNotes = null;
+        if (exposureAt == "private-commit")
+        {
+            RunEstate.Git(run.Clone, "remote", "add", "origin", "https://github.com/Example/widget.git");
+            File.WriteAllText(Path.Combine(run.Clone, "release-notes.md"), "A draft note from the work branch.\n");
+            RunEstate.Git(run.Clone, "add", "release-notes.md");
+            RunEstate.Git(run.Clone, "commit", "-q", "-m", "Compose the notes for the build");
+            commit = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+            releaseRepository = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", run.Estate.OperatorId, RunEstate.Json($$"""
+                {"kind":"repository","name":"Release source","role":"Holds the draft notes.","location":{"github":"{{repository}}"},"visibility":"private"}
+                """))));
+        }
+        if (exposureAt is "carried-notes" or "changed-notes")
+        {
+            const string question = "Should the widget keep the old input?";
+            string by = run.Estate.OperatorId;
+            RecordWritten written = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("ask", run.Estate.BuilderId, RunEstate.Json($$"""
+                {"to":"{{by}}","question":"{{question}}","recommendation":"Review the input.","consequence":"The input remains held.","state":"open"}
+                """))));
+            noteSource = run.Estate.Load().ById[written.Id];
+            byte[] notes = Encoding.UTF8.GetBytes(question + "\n");
+            ReleaseNoteExposure.Remember(run.Service.Session.Home, run.Service.Session.Manifest.Estate, notes, [noteSource.Reference]);
+            dispatchedNotes = exposureAt == "carried-notes" ? notes : Encoding.UTF8.GetBytes(question + "\nAdded wording.\n");
+        }
+        ReleaseGateSource.Prepare(run.Service, repository, commit, path => path == "docs/releases/1.0.0/release-notes.md" ? dispatchedNotes : null);
+        if (releaseRepository is not null)
+            RepositoryClones.Register(run.Service.Session.Manifest.Estate, releaseRepository.Id, run.Clone);
         RecordWritten product = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("product", run.Estate.OperatorId, RunEstate.Json("""
             {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}],
              "release":{"destination":{"provider":"github-releases","settings":{"repository":"Example/widget"}}}}
@@ -66,6 +100,16 @@ public sealed class ReleaseDispatchTests
         JsonElement exposure = original.Body.GetProperty("exposure");
         Assert.Equal(reading ? "stop" : "pass", exposure.GetProperty("verdict").GetString());
         Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("kind").ValueEquals("sends"));
+        if (releaseRepository is not null)
+            Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("name").ValueEquals("uncovered carried commits")
+                && fact.GetProperty("source").GetString()!.Contains(commit, StringComparison.Ordinal));
+        if (dispatchedNotes is not null)
+        {
+            string digest = ContentHash.Sha256(dispatchedNotes);
+            Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("source").GetString()!.Contains(digest, StringComparison.Ordinal));
+            Assert.Equal(exposureAt == "carried-notes", exposure.GetProperty("facts").EnumerateArray().Any(fact =>
+                fact.GetProperty("kind").ValueEquals("reads") && fact.GetProperty("source").GetString()!.Contains(noteSource!.Reference.ToString(), StringComparison.Ordinal)));
+        }
         if (reading)
         {
             RecordEnvelope stop = Assert.Single(model.Current("operator-request"), record => record.Subject == original.Reference);

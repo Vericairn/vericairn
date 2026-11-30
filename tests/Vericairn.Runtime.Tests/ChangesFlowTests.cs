@@ -11,6 +11,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -205,6 +206,86 @@ public sealed class ChangesFlowTests
         Assert.Equal(1, f.Adapter.Preparations);
         Assert.Equal(0, f.Adapter.Pushes);
         Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("change-push")]
+    [InlineData("change-open")]
+    [InlineData("change-merge")]
+    public void AChangeChargesTheUncoveredCommitItCarries(string action)
+    {
+        using var f = new Fixture();
+        if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        if (action == "change-merge") f.SeedPull();
+        int pushed = f.Adapter.Pushes;
+        f.Service.Providers.Register(new ChangeHistory());
+
+        ChangeResponse result = action switch
+        {
+            "change-push" => f.Service.ChangesPush(f.Push),
+            "change-open" => f.Service.ChangesOpen(f.Open),
+            _ => f.Service.ChangesMerge(f.Merge),
+        };
+
+        Assert.False(result.Ok);
+        Assert.Equal("operation.exposure", result.Problem?.Code);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope intent = model.ById[result.Operation!.Id];
+        JsonElement facts = intent.Body.GetProperty("exposure").GetProperty("facts");
+        Assert.Contains(facts.EnumerateArray(), fact => fact.GetProperty("kind").ValueEquals("reads")
+            && fact.GetProperty("source").GetString()!.Contains(Head, StringComparison.Ordinal));
+        Assert.DoesNotContain(facts.EnumerateArray(), fact => fact.GetProperty("kind").ValueEquals("reads")
+            && fact.GetProperty("source").GetString()!.Contains(Basis, StringComparison.Ordinal));
+        Assert.Equal(intent.Reference, Assert.Single(model.Current("operator-request")).Subject);
+        Assert.Equal(pushed, f.Adapter.Pushes);
+        Assert.Equal(0, f.Provider.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckedPushChargesReleaseNotesAtTheCarriedCommit(bool changed)
+    {
+        using var f = new Fixture(visibility: "public");
+        const string path = "docs/releases/1.0.0/release-notes.md";
+        byte[] notes = System.Text.Encoding.UTF8.GetBytes("A proposed change quoted from the estate.\n");
+        byte[] carried = changed ? System.Text.Encoding.UTF8.GetBytes("The note bytes changed.\n") : notes;
+        RecordEnvelope ask = f.Estate.Add("ask", f.Estate.BuilderId, $$"""
+            {"to":"{{f.Estate.OperatorId}}","question":"A proposed change.","recommendation":"Review the proposal.",
+             "consequence":"The release waits.","state":"open"}
+            """);
+        ReleaseNoteExposure.Remember(f.Service.Session.Home, f.Estate.Estate.Id, notes, [ask.Reference]);
+        f.Service.Providers.Register(new ChangeHistory());
+        f.Service.Providers.Register(new ReleaseGateSource(Head, file => file == path ? carried : null));
+        f.Adapter.Paths = new Dictionary<string, IReadOnlyList<string>> { [Head] = [path] };
+
+        ChangeResponse result = f.Service.ChangesPush(f.Push);
+
+        Assert.False(result.Ok);
+        Assert.StartsWith("operation.exposure", result.Problem?.Code, StringComparison.Ordinal);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope intent = model.ById[result.Operation!.Id];
+        Assert.Contains(intent.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(), fact =>
+            fact.GetProperty("kind").ValueEquals("reads") && fact.GetProperty("source").GetString()!.Contains(
+                changed ? ContentHash.Sha256(carried) : ask.Reference.ToString(), StringComparison.Ordinal));
+        Assert.Equal(intent.Reference, Assert.Single(model.Current("operator-request")).Subject);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    private sealed class ChangeHistory : IWorkspaceProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = new("test-history", IWorkspaceProvider.Contract, "implemented", [], []);
+
+        public WorkspaceHistory CheckCommitHistory(string clone, string head) => new(head,
+            head == Head ? [Head, Basis] : [Basis], [Basis], null)
+        {
+            Parents = head == Head ? new Dictionary<string, IReadOnlyList<string>> { [Head] = [Basis], [Basis] = [] }
+                : new Dictionary<string, IReadOnlyList<string>> { [Basis] = [] },
+            Remote = "https://github.com/Example/widget",
+        };
+
+        public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory) =>
+            throw new NotSupportedException();
     }
 
     [Fact]

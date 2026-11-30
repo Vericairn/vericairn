@@ -94,6 +94,49 @@ public sealed class ProgressTargetTests : IDisposable
         Assert.Equal(0, run.Service.Validate().Errors);
     }
 
+    [Theory]
+    [InlineData("create", "private")]
+    [InlineData("replace", "private")]
+    [InlineData("comment", "private")]
+    [InlineData("create", "public")]
+    [InlineData("comment", "public")]
+    public void AProgressEffectChargesTheExactAskTextItCarries(string action, string form)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        Configure(form, refresh: ["none"], comment: ["ask to=operator when=waiting"]);
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = run.Service.DispatchProgressEffect,
+        };
+        if (action != "create")
+        {
+            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store);
+            Assert.Equal("created", Assert.Single(initial.Take(initial.Resolve("status").Target!, [], look: true)).Action);
+            adapter.Calls.Clear();
+        }
+
+        const string question = "Should the example use the earlier report?";
+        string by = run.Estate.OperatorId;
+        RecordWritten written = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("ask", run.Estate.BuilderId, RunEstate.Json($$"""
+            {"to":"{{by}}","question":"{{question}}","recommendation":"Review the report.","consequence":"The report waits.","state":"open"}
+            """))));
+        RecordEnvelope ask = run.Estate.Load().ById[written.Id];
+        ProgressOutcome outcome = action == "comment"
+            ? Assert.Single(Take(runner, Event("ask", ask, change: "raised", to: by)))
+            : runner.Refresh("status");
+
+        bool carriesText = form == "private";
+        Assert.Equal(carriesText ? "stopped" : action == "comment" ? "commented" : "created", outcome.Action);
+        Assert.Equal(carriesText ? ["locate"] : new[] { "locate", action }, adapter.Calls);
+        Assert.Equal(carriesText, outcome.Text!.Contains(question, StringComparison.Ordinal));
+        Assert.Equal(carriesText, outcome.Carried.Contains(ask.Reference));
+        RecordEnvelope intent = Assert.Single(run.Estate.Load().OfType("operation"), record =>
+            record.Supersedes is null && EstateModel.BodyString(record, "action") == "progress-target-" + action);
+        Assert.Equal(carriesText, intent.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray()
+            .Any(fact => fact.GetProperty("kind").ValueEquals("reads") &&
+                fact.GetProperty("source").GetString()!.Contains(ask.Reference.ToString(), StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void ARefreshCreatesThePlaceOnceAndReplacesItsTextOnlyWhenItDiffers()
     {
@@ -252,7 +295,9 @@ public sealed class ProgressTargetTests : IDisposable
         // A target's own triggers replace the defaults: here a decision's record refreshes and comments, filtered by its change.
         Configure("private", refresh: ["record type=observation change=written"], comment: ["record type=observation"]);
         Assert.Empty(Take(Runner(), Event("record", candidate)));
-        Assert.Equal(["commented"], Take(Runner(), Event("record", decision, change: "found")).Select(o => o.Action));
+        ProgressOutcome metadata = Assert.Single(Take(Runner(), Event("record", decision, change: "found")));
+        Assert.Equal("commented", metadata.Action);
+        Assert.Empty(metadata.Carried);
         IReadOnlyList<ProgressOutcome> named = Take(Runner(), Event("record", decision));
         Assert.Equal(["unchanged", "commented"], named.Select(o => o.Action));
         Assert.Equal($"record written: observation {decision.Id}.", named[1].Text);

@@ -557,7 +557,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         string what = record is null ? $"{envelope.Subject.Type} {envelope.Subject.Id}"
             : record.Type == "work-order" ? $"work order {EstateModel.BodyString(record, "key")} {EstateModel.BodyString(record, "title")}"
             : $"{record.Type} {record.Id}";
-        return new Remark($"{envelope.Kind} {envelope.Change}: {what}.", record is null ? [] : [new RecordReference(record.Type, record.Id, record.ComputedHash)],
+        return new Remark($"{envelope.Kind} {envelope.Change}: {what}.", record is { Type: "work-order" } ? [record.Reference] : [],
             "The estate's progress changed; the text above is current.", []);
     }
 

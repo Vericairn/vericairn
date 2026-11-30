@@ -10,6 +10,7 @@ using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Progress;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -56,7 +57,7 @@ public sealed partial class EstateService
                 OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stoppedIdentity);
             if (stopped is not null) return Stop(stopped);
 
-            Problem? exposure = SetOutwardExposure(model, by, body, subject);
+            Problem? exposure = SetOutwardExposure(model, by, body, subject, inputs: new() { Records = effect.Carried });
             if (exposure is not null && body["exposure"] is null) return Refused(exposure);
             // A target can need a fresh repair at the same destination and content after an external edit.
             if (exposure is null) body["identity"] = stoppedIdentity + ":" + Ulid.NewUlid().Value;

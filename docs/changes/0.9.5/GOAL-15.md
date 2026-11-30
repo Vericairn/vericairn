@@ -8,6 +8,13 @@
 > If the effect holds private material and reads outside text, its exact intent goes to the operator queue and the
 > provider receives no write. This includes merge-queue enqueue. A grant does not release an exposure stop.
 > Use `vericairn status` or `vericairn operator list` to find the operation and request.
+>
+> The runtime accounts for the runs whose listed devices sign the effect, the producing step of a
+> bound run, and the recorded run ranges that overlap the commits the effect carries. Progress reports
+> account for the exact signed records whose text they include. Release dispatch accounts for the
+> pinned repository commit on which the workflow runs. Generated release notes use a local receipt
+> that identifies their exact bytes and the records quoted in them. Changed note bytes need a new
+> receipt from the renderer.
 
 ### In "8. Releases", after the paragraph beginning "`release submit` resolves the provider and settings"
 

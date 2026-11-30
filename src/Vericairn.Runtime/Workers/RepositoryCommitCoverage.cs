@@ -110,7 +110,7 @@ internal static class RepositoryCommitCoverage
         return CanonicalJson.Serialize(document.RootElement);
     }
 
-    private static HashSet<string> Ancestry(string head, WorkspaceHistory history)
+    internal static HashSet<string> Ancestry(string head, WorkspaceHistory history)
     {
         var commits = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Stack<string>();

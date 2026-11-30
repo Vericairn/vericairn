@@ -46,6 +46,14 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     internal bool IsOpenReadingRun(string id) => OpenReadingRuns(_ => false).Any(run => run.Id == id);
 
+    internal Origin OfRun(AgentRuns.Run run)
+    {
+        Interval? interval = intervals.FirstOrDefault(candidate => candidate.Run.Id == run.Id);
+        return interval is null || interval.Legacy
+            ? new(run.Intent.Reference.ToString(), true, true, true, run)
+            : new(run.Intent.Reference.ToString(), interval.Holds, interval.Reads, false, run);
+    }
+
     internal int OpenRuns => intervals.Count(interval => interval.OpenForReconciliation);
 
     internal string? UnreconciledLegacyRun => intervals.FirstOrDefault(interval => interval.Legacy && interval.OpenForReconciliation

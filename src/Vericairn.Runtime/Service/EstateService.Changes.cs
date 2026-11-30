@@ -13,6 +13,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
@@ -35,6 +36,7 @@ public sealed partial class EstateService
         internal string Action => Body["action"]!.GetValue<string>();
         internal string Status => Body["status"]!.GetValue<string>();
         internal bool EffectMayHaveStarted { get; set; }
+        internal OutwardEffectInputs? ExposureInputs { get; set; }
     }
 
     private sealed class ChangeWriteException(Problem problem) : Exception("The operation record could not be stored.")
@@ -91,6 +93,7 @@ public sealed partial class EstateService
             // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
             // choose one (FIX-154).
             target["basis"] = basis;
+            claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead);
             // The dispatch record precedes the push, which runs within its two-minute bound: the session must outlast it (ID-16).
             PresenceEffectAhead();
             DispatchChange(claim);
@@ -295,8 +298,10 @@ public sealed partial class EstateService
                 throw new ProviderRefusedException("An opening needs a title of at most 200 characters and a body of at most 20000.");
             lock (gate)
             {
-                if (!ScannedPush(claim, request.Branch, request.Head))
+                RecordEnvelope? push = ScannedPush(claim, request.Branch, request.Head);
+                if (push is null)
                     throw new ProviderRefusedException("No successful scanned push is recorded for this repository, branch and exact head.");
+                claim.ExposureInputs = ChangeCommitInputs(claim, request.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"));
             }
             claim.Body["target"]!["contentHash"] = contentHash;
             PresenceEffectAhead();
@@ -352,8 +357,10 @@ public sealed partial class EstateService
             // that the target does not hold, even when its pull request was opened elsewhere (FIX-154).
             lock (gate)
             {
-                if (!ScannedPush(claim, pull.Branch, request.Head, complete: true))
+                RecordEnvelope? push = ScannedPush(claim, pull.Branch, request.Head, complete: true);
+                if (push is null)
                     throw new ProviderRefusedException("No complete checked push of this exact head to the pull request's branch is recorded, one whose scan covered every commit it carries that the target does not hold; push it with vericairn changes push, which scans from the merge base or from the branch's last complete push, before merging.");
+                claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"));
             }
             (string? message, string? warned) = CheckMergeMessage(claim, pull, queue.Required || pinnedToQueue);
             claim.Body["target"]!["pullRequest"] = pull.Number;
@@ -579,14 +586,83 @@ public sealed partial class EstateService
 
     // A recorded push, observed at the remote after its scan of exactly the pushed commits passed, and, where asked, complete against the
     // declaration's current target: its scan began at the merge base or at an earlier complete push of the branch (FIX-154). Caller holds the gate.
-    private bool ScannedPush(ChangeClaim claim, string? branch, string head, bool complete = false)
+    private RecordEnvelope? ScannedPush(ChangeClaim claim, string? branch, string head, bool complete = false)
     {
         EstateModel model = session.Load();
-        return model.Current("operation").Any(o => EstateModel.BodyString(o, "action") == "change-push"
+        return model.Current("operation").LastOrDefault(o => EstateModel.BodyString(o, "action") == "change-push"
             && EstateModel.BodyString(o, "status") == "observed-success" && o.Body.TryGetProperty("target", out JsonElement t)
             && ChangeText(t, "repository") == claim.Configuration.Repository.Id && ChangeText(t, "branch") == branch
             && ChangeText(t, "head") == head && ChangeText(t, "destination") == claim.Configuration.Destination
             && (!complete || PushCoverage.Complete(model, o, claim.Configuration.Target)));
+    }
+
+    private OutwardEffectInputs? ChangeCommitInputs(ChangeClaim claim, string branch, string? targetHead, string? remoteHead = null)
+    {
+        if (Providers.Workspace("git") is not { } workspace) return null;
+        string clone = ChangeClone(claim.Configuration);
+        WorkspaceHistory Read(string head) => workspace.CheckCommitHistory(clone, head);
+        WorkspaceHistory history = Read(claim.Head);
+        var carried = history.Commits.ToHashSet(StringComparer.Ordinal);
+        foreach (string known in new[] { targetHead, remoteHead }.OfType<string>().Distinct(StringComparer.Ordinal))
+        {
+            if (history.Parents.ContainsKey(known))
+            {
+                carried.ExceptWith(RepositoryCommitCoverage.Ancestry(known, history));
+                continue;
+            }
+            WorkspaceHistory preceding = Read(known);
+            if (preceding.Problem is null && preceding.Head == known)
+                carried.ExceptWith(preceding.Commits);
+        }
+
+        // Missing ancestry cannot prove that commits have been covered or that the destination already holds them.
+        if (history.Problem is not null || history.Head != claim.Head || history.Commits.Count == 0) carried.Add(claim.Head);
+        return new OutwardEffectInputs
+        {
+            Repository = claim.Configuration.Repository,
+            History = history,
+            HistoryOf = Read,
+            Commits = [.. carried.Order(StringComparer.Ordinal)],
+            Notes = ChangeNoteInputs(claim, clone, branch, targetHead, remoteHead, carried),
+        };
+    }
+
+    private List<ReleaseNoteExposure.Source> ChangeNoteInputs(ChangeClaim claim, string clone, string branch,
+        string? targetHead, string? remoteHead, HashSet<string> carried)
+    {
+        if (carried.Count == 0 || targetHead is null || Providers.PushAdapter is not { } push || Providers.Source("git") is not { } source)
+            return [];
+        var plan = new PushPlan(branch, claim.Configuration.Target, claim.Head, remoteHead ?? targetHead, remoteHead, targetHead);
+        if (push.ChangedPaths(clone, plan) is not { } paths)
+            return [new("release note inventory at the change head", claim.Head, null)];
+        var notes = new List<ReleaseNoteExposure.Source>();
+        string home = session.Home;
+        string estate = session.Manifest.Estate;
+        foreach ((string commit, IReadOnlyList<string> names) in paths)
+        {
+            if (!carried.Contains(commit)) continue;
+            foreach (string path in names.Where(ReleaseNoteExposure.IsNotesPath))
+            {
+                ReleaseNoteExposure.Source? note = ReleaseNoteExposure.ReadCommitted(home, estate, source, clone, commit, path);
+                if (note is not null)
+                {
+                    notes.Add(note);
+                    continue;
+                }
+
+                // A deletion carries no new note. If the exact-byte reader failed while the note is present,
+                // there is no proof that the effect carries a rendered payload with known sources.
+                try
+                {
+                    if (push.ChangedFileText(clone, plan, commit, path) is not null) notes.Add(new(path, commit, null));
+                }
+                catch (ProviderRefusedException)
+                {
+                    notes.Add(new(path, commit, null));
+                }
+            }
+        }
+        return notes;
     }
 
     // The identity a change's effect is reconciled under. A head whose recorded push of the branch was not complete, as a push before
@@ -887,8 +963,23 @@ public sealed partial class EstateService
         foreach (string field in new[] { "branch", "pullRequest", "contentHash" })
             if (claim.Body["target"]![field] is JsonNode value) intent["target"]![field] = value.DeepClone();
 
-        Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference);
-        if (problem is null) return;
+        Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: claim.ExposureInputs);
+        if (problem is null)
+        {
+            // The preparation can first resolve the checked target and the commits the effect actually carries.
+            // Keep the signed initial verdict and retain any newly resolved facts before dispatch.
+            if (claim.ExposureInputs is not null && intent["exposure"]?["facts"] is JsonArray facts)
+            {
+                JsonArray? initial = claim.Body["exposure"]?["facts"]?.AsArray();
+                foreach (JsonNode fact in facts.OfType<JsonNode>())
+                    if (initial is null || !initial.Any(existing => JsonNode.DeepEquals(existing, fact)))
+                        claim.Body["evidence"]!.AsArray().Add(new JsonObject
+                        {
+                            ["summary"] = $"Exposure {fact["kind"]} {fact["name"]} is {fact["state"]} from {fact["source"]}.",
+                        });
+            }
+            return;
+        }
         if (problem.Code is not ("operation.exposure" or "operation.exposure-unknown"))
             throw new ProviderRefusedException(problem.Message);
 
