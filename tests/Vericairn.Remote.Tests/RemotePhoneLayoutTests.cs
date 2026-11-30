@@ -42,7 +42,7 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
 
                 var header = view.GetControl<TextBlock>("HeaderEstateName");
                 Assert.True(header.TextLayout.TextLines.Count > 1);
-                Assert.Equal(name, Peer(header).GetName());
+                Assert.Equal(name + ", heading level 1", Peer(header).GetName());
                 AssertWrapped(header);
 
                 model.SelectedArea = 3;
