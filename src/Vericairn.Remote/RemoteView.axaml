@@ -2,6 +2,7 @@
      alone; every input and command has a screen-reader name; long text wraps rather than truncating. -->
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:converters="using:Avalonia.Data.Converters"
              xmlns:vm="using:Vericairn.Remote"
              xmlns:p="using:Vericairn.Presentation"
              x:Class="Vericairn.Remote.RemoteView"
@@ -156,6 +157,30 @@
         <TextBlock Text="{Binding DecisionReceipt}" />
       </StackPanel>
     </ScrollViewer>
+
+    <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto" Margin="12">
+      <Grid.IsVisible>
+        <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+          <Binding Path="ShowHome" />
+          <Binding Path="ShowInterventionReview" />
+          <Binding Path="!HasHandoffForm" />
+          <Binding Path="!HasDecisionReview" />
+          <Binding Path="!HasPolicyDetail" />
+        </MultiBinding>
+      </Grid.IsVisible>
+      <Button Grid.Row="0" Content="Back to work detail" Command="{Binding CloseInterventionReviewCommand}"
+              AutomationProperties.Name="Return to the work detail" />
+      <ScrollViewer Grid.Row="1" Margin="0,8" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="heading" Text="Intervention review" />
+          <TextBlock Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite" />
+          <TextBlock Text="{Binding InterventionStorageProblem}" />
+          <TextBlock Text="{Binding InterventionReviewText}" />
+        </StackPanel>
+      </ScrollViewer>
+      <Button Grid.Row="2" MinHeight="48" Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
+              Command="{Binding SubmitInterventionCommand}" AutomationProperties.Name="Submit this exact reviewed intervention once" />
+    </Grid>
 
     <ScrollViewer Grid.Row="1" IsVisible="{Binding HasHandoffForm}">
       <StackPanel Margin="12" Spacing="10">
@@ -489,10 +514,6 @@
                       <Button Content="Review cancel" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review the effect of requesting this run to stop" />
                       <Button Content="Review containment" Command="{Binding ReviewContainCommand}" AutomationProperties.Name="Review the effect of requesting containment for this run" />
                     </WrapPanel>
-                    <StackPanel IsVisible="{Binding HasIntervention}" Spacing="6">
-                      <TextBlock Text="{Binding Intervention.Review}" />
-                      <Button Content="Request reviewed action" Command="{Binding SubmitInterventionCommand}" AutomationProperties.Name="Submit this exact reviewed intervention once" />
-                    </StackPanel>
                   </StackPanel>
                 </Expander>
               </StackPanel>

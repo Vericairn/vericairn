@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Rendering.Composition;
+using Avalonia.VisualTree;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+
+namespace Vericairn.Remote.Tests;
+
+public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
+{
+    [Fact]
+    public async Task OneTouchOfTheVisiblePauseRequestStartsSigningAndRecordsOnce()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
+        RecordEnvelope active = estate.Add("goal-status", estate.OperatorId, """{"status":"active","note":"Activated before the review."}""", goal.Reference);
+        RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate), goal);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAssignment = Assert.Single(model.Assignments);
+            await model.OpenAssignmentCommand.ExecuteAsync();
+            model.InterventionTarget = Assert.Single(model.InterventionTargets);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var enteringPresence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finishPresence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            connections.BeforeInterventionSignature = () =>
+            {
+                enteringPresence.TrySetResult();
+                finishPresence.Task.WaitAsync(TestTiming.HangTimeout, cancellation).GetAwaiter().GetResult();
+            };
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(model.Busy) && !model.Busy && model.Interventions.Count != 0)
+                    completed.TrySetResult();
+            };
+            try
+            {
+                window.Height = 620;
+                TabControl home = view.FindControl<TabControl>("Home")!;
+                home.SelectedItem = Assert.Single(home.Items.OfType<TabItem>(), tab => Equals(tab.Header, "Work"));
+                Expander section = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), expander => Equals(expander.Header, "Intervene on a run"));
+                section.IsExpanded = true;
+                window.UpdateLayout();
+                view.FindControl<ScrollViewer>("WorkScroll")!.ScrollToEnd();
+
+                await model.ReviewPauseCommand.ExecuteAsync();
+                window.UpdateLayout();
+                Assert.Contains(active.ComputedHash, model.Intervention!.Review, StringComparison.Ordinal);
+
+                Button action = Assert.Single(view.GetVisualDescendants().OfType<Button>(), candidate => Equals(candidate.Content, "Request reviewed action"));
+                Assert.True(action.IsEffectivelyEnabled);
+                Assert.True(action.IsEffectivelyVisible);
+                Point point = action.TranslatePoint(new Point(action.Bounds.Width / 2, action.Bounds.Height / 2), window)!.Value;
+                Assert.True(new Rect(window.ClientSize).Contains(point), $"The request center {point} is outside {window.ClientSize}.");
+                var visual = Assert.IsAssignableFrom<CompositionVisual>(ElementComposition.GetElementVisual(action));
+                await visual.Compositor.RequestCompositionBatchCommitAsync().Rendered.WaitAsync(TestTiming.HangTimeout, cancellation);
+                var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(point));
+                Assert.Contains(action, hit.GetSelfAndVisualAncestors());
+                using IHeadlessTouchPointer contact = window.TouchBegin(point);
+                window.TouchEnd(contact, point);
+                await enteringPresence.Task.WaitAsync(TestTiming.HangTimeout, cancellation);
+                Assert.Equal("Waiting for your presence…", action.Content);
+                Assert.False(action.IsEffectivelyEnabled);
+
+                finishPresence.TrySetResult();
+                await completed.Task.WaitAsync(TestTiming.HangTimeout, cancellation);
+                Assert.Equal("completed", Assert.Single(model.Interventions).State);
+                Assert.Single(estate.Load().Current("goal-status"), status => status.Body.GetProperty("status").GetString() == "paused");
+            }
+            finally
+            {
+                finishPresence.TrySetResult();
+                window.Close();
+            }
+            return true;
+        });
+    }
+}

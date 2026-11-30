@@ -15,7 +15,12 @@ namespace Vericairn.Remote.Tests;
 public static class TestApp
 {
     /// <summary>Called by the headless session.</summary>
-    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<RemoteApp>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true });
+    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<RemoteApp>().UseHeadless(new AvaloniaHeadlessPlatformOptions
+    {
+        UseHeadlessDrawing = true,
+        // Touch tests need the renderer's hit-test scene on the same dispatcher as layout.
+        ShouldRenderOnUIThread = true,
+    });
 }
 
 /// <summary>One headless Avalonia session for the assembly, with its own Vericairn home so no test touches the person's.</summary>

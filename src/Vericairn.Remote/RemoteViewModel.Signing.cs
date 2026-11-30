@@ -19,7 +19,11 @@ public sealed partial class RemoteViewModel
         get => signingStatus;
         private set
         {
-            if (Set(ref signingStatus, value)) Raise(nameof(SigningInProgress));
+            if (Set(ref signingStatus, value))
+            {
+                Raise(nameof(SigningInProgress));
+                Raise(nameof(InterventionActionLabel));
+            }
         }
     }
 

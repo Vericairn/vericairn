@@ -15,6 +15,7 @@ public sealed partial class RemoteViewModel
     private const string ContainRun = "Contain run";
     private RemoteInterventionTarget? interventionTarget;
     private RemoteIntervention? intervention;
+    private string interventionReviewText = "";
     private string interventionMessage = "";
     private IReadOnlyList<RemoteInterventionReceipt> interventions = [];
     private RemoteInterventionReceipt? selectedIntervention;
@@ -39,6 +40,15 @@ public sealed partial class RemoteViewModel
 
     /// <summary>Whether there is an operation to review before submission.</summary>
     public bool HasIntervention => intervention is not null;
+
+    /// <summary>The exact review remains on screen with the observed result after submission.</summary>
+    public string InterventionReviewText => interventionReviewText;
+
+    /// <summary>Whether the intervention review replaces the work areas.</summary>
+    public bool ShowInterventionReview => interventionReviewText.Length != 0;
+
+    /// <summary>The request button shows progress in place throughout signing.</summary>
+    public string InterventionActionLabel => SigningInProgress ? SigningStatus : "Request reviewed action";
 
     /// <summary>The latest refusal, request receipt or observation.</summary>
     public string InterventionMessage { get => interventionMessage; private set => Set(ref interventionMessage, value); }
@@ -68,6 +78,8 @@ public sealed partial class RemoteViewModel
     public AsyncCommand ReviewContainCommand { get; private set; } = null!;
     /// <summary>Send the reviewed request once after a live reread.</summary>
     public AsyncCommand SubmitInterventionCommand { get; private set; } = null!;
+    /// <summary>Returns to the work detail without submitting or losing an observed request.</summary>
+    public AsyncCommand CloseInterventionReviewCommand { get; private set; } = null!;
     /// <summary>Read the original outcome without resending.</summary>
     public AsyncCommand ReconcileInterventionCommand { get; private set; } = null!;
 
@@ -78,6 +90,7 @@ public sealed partial class RemoteViewModel
         ReviewCancelCommand = Command(() => ReviewInterventionAsync(CancelRun), CanReview);
         ReviewContainCommand = Command(() => ReviewInterventionAsync(ContainRun), CanReview);
         SubmitInterventionCommand = SigningCommand(SubmitInterventionAsync, () => CanReview() && HasIntervention);
+        CloseInterventionReviewCommand = Command(() => { SetIntervention(null); return Task.CompletedTask; }, () => !Busy && ShowInterventionReview);
         ReconcileInterventionCommand = Command(ReconcileInterventionAsync, () => !Busy && Selected?.Current == true && SelectedIntervention is not null);
     }
 
@@ -87,12 +100,18 @@ public sealed partial class RemoteViewModel
         ReviewCancelCommand?.NotifyCanExecuteChanged();
         ReviewContainCommand?.NotifyCanExecuteChanged();
         SubmitInterventionCommand?.NotifyCanExecuteChanged();
+        CloseInterventionReviewCommand?.NotifyCanExecuteChanged();
         ReconcileInterventionCommand?.NotifyCanExecuteChanged();
     }
 
-    private void SetIntervention(RemoteIntervention? value)
+    private void SetIntervention(RemoteIntervention? value, bool keepReview = false)
     {
         if (Set(ref intervention, value, nameof(Intervention))) Raise(nameof(HasIntervention));
+        if (!keepReview && Set(ref interventionReviewText, value?.Review ?? "", nameof(InterventionReviewText)))
+        {
+            Raise(nameof(ShowInterventionReview));
+            Raise(nameof(ShowAreas));
+        }
         NotifyInterventionCommands();
     }
 
@@ -232,7 +251,7 @@ public sealed partial class RemoteViewModel
         }
         finally
         {
-            if (Selected == estate) SetIntervention(null);
+            if (Selected == estate) SetIntervention(null, keepReview: true);
         }
     }
 
