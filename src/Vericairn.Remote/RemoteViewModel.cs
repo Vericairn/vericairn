@@ -490,7 +490,6 @@ public sealed partial class RemoteViewModel : Observable
         AccessDeviceMessage = "Checking your devices.";
         nodesCurrent = false;
         handoffsCurrent = false;
-        SetIntervention(null);
         detailCurrent = false;
         policyCurrent = false;
         NotifyPolicy();
@@ -533,6 +532,7 @@ public sealed partial class RemoteViewModel : Observable
                 Keep(estate);
                 StartNotifications(estate, observedAttention);
                 await ReadAccessDevicesAsync(estate).ConfigureAwait(true);
+                await RefreshInterventionReviewAsync(estate, api).ConfigureAwait(true);
             }
             else SetClient(estate, null);
             if (Selected == estate)

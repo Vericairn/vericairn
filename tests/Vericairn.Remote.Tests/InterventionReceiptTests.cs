@@ -2,8 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net;
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Avalonia.Controls;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -53,6 +57,66 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
             Assert.Empty(model.InterventionStorageProblem);
             Assert.Equal(2, estate.Load().About(goal.Id, "goal-status").Count());
             return true;
+        });
+    }
+
+    [Fact]
+    public async Task ForegroundRefreshKeepsTheOpenReviewAndItsOriginalReconcileControl()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
+        estate.Add("goal-status", estate.OperatorId, """{"status":"active","note":"Started for the phone check."}""", goal.Reference);
+        _ = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate), goal);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await OpenRun(connections);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await model.ReviewPauseCommand.ExecuteAsync();
+                connections.DispatchSignedIntervention = send =>
+                {
+                    Assert.True(send().Ok);
+                    throw new HttpRequestException("Response lost after write.");
+                };
+                await model.SubmitInterventionCommand.ExecuteAsync();
+                RemoteInterventionReceipt original = Assert.Single(model.Interventions);
+                Assert.Equal("uncertain", original.State);
+                string inlineOutcome = model.InterventionMessage;
+                string review = model.InterventionReviewText;
+                int opens = connections.ConnectionsMade;
+                var refreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnChanged(object? sender, PropertyChangedEventArgs args)
+                {
+                    if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy && connections.ConnectionsMade > opens)
+                        refreshed.TrySetResult();
+                }
+                model.PropertyChanged += OnChanged;
+                try
+                {
+                    model.ResumeConnection();
+                    Dispatcher.UIThread.RunJobs();
+                    await refreshed.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                }
+                finally { model.PropertyChanged -= OnChanged; }
+
+                RemotePhoneLayoutTests.Settle(window);
+                ScrollViewer scroll = view.GetControl<ScrollViewer>("InterventionScroll");
+                Assert.True(scroll.IsEffectivelyVisible);
+                Assert.Equal(review, model.InterventionReviewText);
+                Assert.Equal(inlineOutcome, model.InterventionMessage);
+                Assert.Contains(scroll.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == inlineOutcome);
+                Assert.Contains(scroll.GetVisualDescendants().OfType<Button>(), button =>
+                    Equals(button.Content, "Reconcile request") && button.IsEffectivelyVisible && button.IsEffectivelyEnabled);
+                Assert.Equal(original, model.SelectedIntervention);
+                Assert.True(model.CanReconcileReviewedIntervention);
+                await model.ReconcileInterventionCommand.ExecuteAsync();
+                Assert.Equal(original.Id, model.SelectedIntervention?.Id);
+                Assert.Equal("completed", model.SelectedIntervention?.State);
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 

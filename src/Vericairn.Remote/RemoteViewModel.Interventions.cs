@@ -210,6 +210,26 @@ public sealed partial class RemoteViewModel
         return null;
     }
 
+    private async Task RefreshInterventionReviewAsync(RemoteEstate estate, IEstateApi api)
+    {
+        if (Selected != estate || intervention is not { Run: string run } review) return;
+        RemoteIntervention? fresh;
+        try { fresh = await ReadInterventionAsync(api, review.Operation, run).ConfigureAwait(true); }
+        catch (Exception exception) when (InterventionReadFailure(exception)) { fresh = null; }
+        if (Selected != estate || intervention != review) return;
+
+        if (fresh is null)
+        {
+            SetIntervention(null, keepReview: true);
+            InterventionMessage = "The exact target could not be confirmed. Reopen the intervention review to check its current state.";
+            return;
+        }
+        interventionObservedAt = Now;
+        SetIntervention(fresh);
+        if (fresh != review)
+            InterventionMessage = "The target changed. Review the updated revision before requesting the action.";
+    }
+
     private async Task ReviewInterventionAsync(string operation)
     {
         if (Selected is not { Current: true } estate || InterventionTarget is not { } target) return;
