@@ -123,7 +123,8 @@
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
   </Style>
-  <Style Selector=":is(CheckBox):checked /template/ Path#CheckGlyph">
+  <Style Selector=":is(CheckBox):checked /template/ Path#CheckGlyph,
+                   :is(RadioButton):checked /template/ Ellipse#CheckGlyph">
     <Setter Property="Fill" Value="{DynamicResource BrandAccentText}" />
   </Style>
   <Style Selector="Button.review-action">

@@ -133,7 +133,7 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             await RemoteDecisionSeed.Open(model, ask);
-            RemoteDecisionSeed.Ready(model, "Keep the current limits while the independent check runs.");
+            RemoteDecisionSeed.Ready(model, "Keep the limit.");
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
@@ -182,6 +182,15 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                 Color fill = Assert.IsAssignableFrom<ISolidColorBrush>(checkBox.Background).Color;
                 double contrast = Contrast(checkmark, fill);
                 Assert.True(contrast >= 3, $"The checked indicator contrasts {contrast:F2}:1 with its fill.");
+                var selectedAnswer = Assert.Single(scroll.GetVisualDescendants().OfType<RadioButton>(),
+                    choice => choice.IsEffectivelyVisible && choice.IsChecked == true);
+                var radioParts = selectedAnswer.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Shape>().ToArray();
+                var radioGlyph = Assert.Single(radioParts, part => part.Name == "CheckGlyph");
+                var radioCircle = Assert.Single(radioParts, part => part.Name == "CheckOuterEllipse");
+                Color dot = Assert.IsAssignableFrom<ISolidColorBrush>(radioGlyph.Fill).Color;
+                Color circle = Assert.IsAssignableFrom<ISolidColorBrush>(radioCircle.Fill).Color;
+                double radioContrast = Contrast(dot, circle);
+                Assert.True(radioContrast >= 3, $"The selected answer indicator contrasts {radioContrast:F2}:1 with its fill.");
                 return true;
             }
             finally
