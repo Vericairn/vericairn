@@ -172,19 +172,23 @@
       </Grid.IsVisible>
       <Button Grid.Row="0" Content="Back to work detail" Command="{Binding CloseInterventionReviewCommand}"
               AutomationProperties.Name="Return to the work detail" />
-      <ScrollViewer Grid.Row="1" Margin="0,8" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer x:Name="InterventionScroll" Grid.Row="1" Margin="0,8" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="8">
           <TextBlock Classes="heading" Text="Intervention review" />
-          <TextBlock Text="{Binding Selected.Name, StringFormat='Estate: {0}', FallbackValue=''}" />
+          <TextBlock x:Name="InterventionEvidence" Text="{Binding InterventionReviewText}" />
           <TextBlock Text="{Binding Selected.Detail, StringFormat='Acting as: {0}', FallbackValue=''}" />
+          <TextBlock Text="{Binding Selected.Name, StringFormat='Estate: {0}', FallbackValue=''}" />
           <TextBlock Text="{Binding WorkDetail.Title, StringFormat='Work: {0}', FallbackValue=''}" />
           <TextBlock Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite" />
           <TextBlock Text="{Binding InterventionStorageProblem}" />
-          <TextBlock Text="{Binding InterventionReviewText}" />
         </StackPanel>
       </ScrollViewer>
-      <Button Grid.Row="2" MinHeight="48" Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
-              Command="{Binding SubmitInterventionCommand}" AutomationProperties.Name="Submit this exact reviewed intervention once" />
+      <StackPanel Grid.Row="2" Spacing="4" IsVisible="{Binding HasIntervention}">
+        <TextBlock x:Name="InterventionEvidenceHint" Classes="muted"
+                   Text="Scroll through the operation, pinned revision and expected effect to enable the request." />
+        <Button x:Name="RequestIntervention" MinHeight="48" Content="{Binding InterventionActionLabel}" IsEnabled="False"
+                Command="{Binding SubmitInterventionCommand}" AutomationProperties.Name="Submit this exact reviewed intervention once" />
+      </StackPanel>
     </Grid>
 
     <ScrollViewer Grid.Row="1" IsVisible="{Binding HasHandoffForm}">

@@ -21,11 +21,13 @@ public partial class RemoteView : UserControl
     {
         AvaloniaXamlLoader.Load(this);
         ConfigureKeyboardLayout();
+        ConfigureInterventionEvidence();
         DataContextChanged += (_, _) =>
         {
             if (model is not null) model.PropertyChanged -= DetailChanged;
             model = DataContext as RemoteViewModel;
             if (model is not null) model.PropertyChanged += DetailChanged;
+            ResetInterventionEvidence();
         };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => (DataContext as RemoteViewModel)?.RefreshFreshness();
@@ -46,6 +48,8 @@ public partial class RemoteView : UserControl
             Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("WorkScroll")!.Offset = default);
         if (args.PropertyName == nameof(RemoteViewModel.CompanionText))
             Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("ProductScroll")!.Offset = default);
+        if (args.PropertyName == nameof(RemoteViewModel.Intervention))
+            ResetInterventionEvidence();
         if (args.PropertyName == nameof(RemoteViewModel.Decision) && model?.Decision?.Review.Subject.Id is var subject && subject != reviewedSubject)
         {
             reviewedSubject = subject;
