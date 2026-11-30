@@ -77,7 +77,7 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task TheStakePickerUsesTheVisibleLabelAsItsAccessibleName()
+    public async Task TheStakePickerUsesItsVisibleLabelAndOpensThroughAccessibleActivation()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -93,9 +93,28 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                 TextBlock label = Assert.Single(scroll.GetVisualDescendants().OfType<TextBlock>(),
                     text => text.Text == "How much rides on this decision");
                 var field = Assert.IsAssignableFrom<StackPanel>(label.Parent);
-                ComboBox picker = Assert.Single(field.Children.OfType<ComboBox>());
+                RemoteComboBox picker = Assert.Single(field.Children.OfType<RemoteComboBox>());
                 Assert.Same(label, AutomationProperties.GetLabeledBy(picker));
-                Assert.Equal(label.Text, Peer(picker).GetName());
+                Assert.Null(Peer(picker).GetProvider<IInvokeProvider>());
+                var peer = picker.CreateBridgePeer(voiceOver: true);
+                Assert.Equal(label.Text, peer.GetName());
+                Assert.IsAssignableFrom<IExpandCollapseProvider>(peer.GetProvider<IExpandCollapseProvider>());
+                var activation = Assert.IsAssignableFrom<IInvokeProvider>(peer.GetProvider<IInvokeProvider>());
+                activation.Invoke();
+                Assert.True(picker.IsDropDownOpen);
+                activation.Invoke();
+                Assert.False(picker.IsDropDownOpen);
+                picker.SetCurrentValue(ComboBox.IsEnabledProperty, false);
+                activation.Invoke();
+                Assert.False(picker.IsDropDownOpen);
+                picker.SetCurrentValue(ComboBox.IsEnabledProperty, true);
+
+                activation.Invoke();
+                Settle(window);
+                var option = Assert.IsType<ComboBoxItem>(picker.ContainerFromIndex(0));
+                var choice = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(option).GetProvider<ISelectionItemProvider>());
+                choice.Select();
+                Assert.Equal(option.Content, model.DecisionStake);
                 return true;
             }
             finally { window.Close(); }

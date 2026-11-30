@@ -45,17 +45,17 @@
           <TextBlock Text="{Binding CacheMessage}" />
           <TextBlock IsVisible="{Binding ObservationUnavailable}" Text="This estate has not been observed. Refresh to check." />
           <TextBlock x:Name="EstatePickerLabel" Text="Paired estate and account" />
-          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
+          <vm:RemoteComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Estates}" SelectedItem="{Binding Selected}" IsEnabled="{Binding !Busy}"
                     AutomationProperties.LabeledBy="{Binding #EstatePickerLabel}">
-            <ComboBox.ItemTemplate>
+            <vm:RemoteComboBox.ItemTemplate>
               <DataTemplate x:DataType="vm:RemoteEstate">
                 <StackPanel>
                   <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
                   <TextBlock Classes="muted small" Text="{Binding Detail}" />
                 </StackPanel>
               </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
+            </vm:RemoteComboBox.ItemTemplate>
+          </vm:RemoteComboBox>
           <WrapPanel>
             <Button Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" />
             <Button Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Add, pair with another estate" />
@@ -317,7 +317,7 @@
           </StackPanel>
           <StackPanel IsVisible="{Binding IsAsk}" Spacing="6">
             <TextBlock x:Name="DecisionStakeLabel" Text="How much rides on this decision" />
-            <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding DecisionStake}"
+            <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding DecisionStake}"
                       IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.LabeledBy="{Binding #DecisionStakeLabel}" />
             <TextBlock Classes="muted" Text="Changing the stake updates the proposed record and clears your review confirmation." />
           </StackPanel>
@@ -710,7 +710,7 @@
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
-                  <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Each decision's stake" />
+                  <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Each decision's stake" />
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
                   <TextBlock Text="{Binding AnswerStakeReviewMessage}" IsVisible="{Binding AnswerStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
                              AutomationProperties.LiveSetting="Polite" />
@@ -730,14 +730,14 @@
                         <Border Classes="card">
                           <StackPanel Spacing="2">
                             <SelectableTextBlock MinHeight="24" Text="{Binding Label}" TextWrapping="Wrap" />
-                            <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Choice}" AutomationProperties.Name="Sign, wait or dismiss this item" />
+                            <vm:RemoteComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Choice}" AutomationProperties.Name="Sign, wait or dismiss this item" />
                             <TextBox Text="{Binding Reason}" PlaceholderText="Your reason, for a dismissal" AutomationProperties.Name="Your reason for dismissing this request" />
                           </StackPanel>
                         </Border>
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
-                  <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Each answer's decision stake" />
+                  <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Each answer's decision stake" />
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
                   <TextBlock Text="{Binding ActStakeReviewMessage}" IsVisible="{Binding ActStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
                              AutomationProperties.LiveSetting="Polite" />
@@ -897,19 +897,19 @@
               <Button Content="Continue in Workbench" Command="{Binding ComposeWorkHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a handoff for this exact work revision" />
               <vm:RemoteExpander Header="Intervene on a run" AutomationProperties.Name="Intervene on a run" AutomationProperties.HelpText="Review a pause, cancellation or containment request">
                 <StackPanel Spacing="8">
-                  <ComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
+                  <vm:RemoteComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
                             AutomationProperties.Name="Select the exact run to review" HorizontalAlignment="Stretch">
-                    <ComboBox.Styles>
+                    <vm:RemoteComboBox.Styles>
                       <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionTarget">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                       </Style>
-                    </ComboBox.Styles>
-                    <ComboBox.ItemTemplate>
+                    </vm:RemoteComboBox.Styles>
+                    <vm:RemoteComboBox.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteInterventionTarget">
                         <TextBlock Text="{Binding Label}" />
                       </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                  </ComboBox>
+                    </vm:RemoteComboBox.ItemTemplate>
+                  </vm:RemoteComboBox>
                   <WrapPanel Orientation="Horizontal">
                     <Button Content="Review pause" Command="{Binding ReviewPauseCommand}" AutomationProperties.Name="Review pause" AutomationProperties.HelpText="Review the effect of pausing the run’s goal" />
                     <Button Content="Review cancel" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review cancel" AutomationProperties.HelpText="Review the effect of requesting this run to stop" />
@@ -920,19 +920,19 @@
               <vm:RemoteExpander Header="Intervention requests" AutomationProperties.Name="Intervention requests" AutomationProperties.HelpText="Original requests and their observed results">
                 <StackPanel Spacing="6">
                   <TextBlock Text="{Binding InterventionStorageProblem}" />
-                  <ComboBox ItemsSource="{Binding Interventions}" SelectedItem="{Binding SelectedIntervention}"
+                  <vm:RemoteComboBox ItemsSource="{Binding Interventions}" SelectedItem="{Binding SelectedIntervention}"
                             HorizontalAlignment="Stretch" AutomationProperties.Name="Select an original intervention request">
-                    <ComboBox.Styles>
+                    <vm:RemoteComboBox.Styles>
                       <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionReceipt">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                       </Style>
-                    </ComboBox.Styles>
-                    <ComboBox.ItemTemplate>
+                    </vm:RemoteComboBox.Styles>
+                    <vm:RemoteComboBox.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteInterventionReceipt">
                         <TextBlock Text="{Binding Label}" />
                       </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                  </ComboBox>
+                    </vm:RemoteComboBox.ItemTemplate>
+                  </vm:RemoteComboBox>
                   <TextBlock Text="{Binding SelectedIntervention.Observation, FallbackValue=''}" />
                   <Button Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Reconcile request" AutomationProperties.HelpText="Read the original intervention outcome without resending" />
                 </StackPanel>
@@ -1090,7 +1090,7 @@
                   <vm:RemoteCheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}"
                             AutomationProperties.Name="Enable notifications for this account" />
                   <TextBlock x:Name="NotificationPrivacyLabel" Text="Notification privacy" />
-                  <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}"
+                  <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}"
                             SelectedItem="{Binding NotificationPrivacy, Mode=TwoWay}" HorizontalAlignment="Stretch"
                             AutomationProperties.LabeledBy="{Binding #NotificationPrivacyLabel}" />
                   <TextBlock Classes="muted" Text="Private uses generic text. Show category adds the category in Remote. Open Remote to check the event under current access." />

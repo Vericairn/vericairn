@@ -122,3 +122,25 @@ public sealed class RemoteExpander : Expander
         protected override string GetNameCore() => owner.NameWithState(owner.IsExpanded);
     }
 }
+
+/// <summary>A picker that can be opened by screen readers that activate through the invoke pattern.</summary>
+public sealed class RemoteComboBox : ComboBox
+{
+    /// <inheritdoc />
+    protected override Type StyleKeyOverride => typeof(ComboBox);
+    /// <inheritdoc />
+    protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
+
+    internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
+        voiceOver ? new PickerPeer(this) : new ComboBoxAutomationPeer(this);
+
+    private sealed class PickerPeer(RemoteComboBox owner) : ComboBoxAutomationPeer(owner), IInvokeProvider
+    {
+        // VoiceOver activation dispatches Invoke, but does not call ExpandCollapse.
+        void IInvokeProvider.Invoke()
+        {
+            if (owner.IsEffectivelyEnabled)
+                owner.SetCurrentValue(IsDropDownOpenProperty, !owner.IsDropDownOpen);
+        }
+    }
+}
