@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
@@ -217,6 +219,46 @@ public sealed class StoppedChangesTests
         ChangeResponse pushed = f.Service.ChangesObserve(resume);
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void ACloseCannotAuthorizeARetryThatFindsAnotherExposureSource()
+    {
+        using var f = new Fixture();
+        const string path = "docs/releases/1.0.0/release-notes.md";
+        byte[] notes = Encoding.UTF8.GetBytes("A proposed change quoted from the estate.\n");
+        RecordEnvelope ask = f.Estate.Add("ask", f.Estate.BuilderId, $$"""
+            {"to":"{{f.Estate.OperatorId}}","question":"A proposed change.","recommendation":"Review the proposal.",
+             "consequence":"The release waits.","state":"open"}
+            """);
+        f.Service.Providers.Register(new ChangeHistory());
+        f.Service.Providers.Register(new ReleaseGateSource(Head, file => file == path ? notes : null));
+        f.Adapter.Paths = new Dictionary<string, IReadOnlyList<string>> { [Head] = [path] };
+        ChangeResponse stop = f.Service.ChangesPush(f.Push);
+        Assert.StartsWith("operation.exposure", stop.Problem?.Code, StringComparison.Ordinal);
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer);
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+        f.Scanner.Result = new("scanner", "1.2.3", Basis + ".." + Head, "findings", 1);
+        Assert.Equal("known-failure", f.Service.ChangesObserve(resume).Status);
+
+        f.Scanner.Result = null;
+        ReleaseNoteExposure.Remember(f.Service.Session.Home, f.Estate.Estate.Id, notes, [ask.Reference]);
+        ChangeResponse widened = f.Service.ChangesObserve(resume);
+
+        Assert.False(widened.Ok);
+        Assert.StartsWith("operation.exposure", widened.Problem?.Code, StringComparison.Ordinal);
+        Assert.Contains(widened.Problem!.Findings, fact => fact.Location.Contains(ask.Reference.ToString(), StringComparison.Ordinal));
+        Assert.NotEqual(stop.Operation.Id, widened.Operation!.Id);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Contains(widened.Operation.Id, f.Service.ChangesObserve(resume).Message, StringComparison.Ordinal);
+        Assert.Equal(widened.Operation.Id, f.Service.ChangesPush(f.Push).Operation?.Id);
+        Assert.False(f.Service.ChangesObserve(resume with { Operation = widened.Operation.Id }).Ok);
+        Approve(f, widened.Operation.Id, signer);
+        ChangeResponse complete = f.Service.ChangesObserve(resume with { Operation = widened.Operation.Id });
+        Assert.True(complete.Ok, complete.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
     }
 
     [Fact]

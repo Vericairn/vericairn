@@ -143,12 +143,19 @@ public sealed partial class EstateService
         string stoppedIdentity = EstateModel.BodyString(stopped, "identity")!;
         if (changeEffects.Contains(stoppedIdentity) || changeEffects.Contains(identity))
             throw new ProviderRefusedException("This effect is already in progress.");
+        RecordEnvelope latestStop = LatestChangeStop(model, identity, stopped);
+        if (latestStop.Reference != stopped.Reference)
+            throw new ProviderRefusedException($"The exposure changed after review. Review and resume the new stop {latestStop.Id}.");
         // Dispatch-time stops have their own line because the first intent already records a passing verdict.
         if (stoppedIdentity != identity)
         {
-            RecordEnvelope? earlier = model.Current("operation").SingleOrDefault(candidate => EstateModel.BodyString(candidate, "identity") == identity);
-            if (earlier is null || EstateModel.BodyString(earlier, "status") != "known-failure"
-                || stoppedIdentity != identity + ":exposure:" + model.Chain(earlier)[0])
+            string prefix = ReplacementStopIdentity(identity, "");
+            string earlierId = stoppedIdentity.StartsWith(prefix, StringComparison.Ordinal) ? stoppedIdentity[prefix.Length..] : "";
+            if (!model.ById.TryGetValue(earlierId, out RecordEnvelope? earlier) || earlier.Supersedes is not null
+                || !ChangeOperationRulesForRuntime(earlier)
+                || EstateModel.BodyString(model.Latest(earlier), "status") != "known-failure"
+                || !(EstateModel.BodyString(earlier, "identity") == identity
+                    || OutwardExposure.IsStop(earlier) && EstateModel.BodyString(earlier, "identity")?.StartsWith(prefix, StringComparison.Ordinal) == true))
                 throw new ProviderRefusedException("The stopped attempt no longer matches the original change.");
         }
 
@@ -166,7 +173,21 @@ public sealed partial class EstateService
         if (EstateModel.BodyString(current, "status") == "known-failure")
             body["reconciliation"] = "The earlier attempt failed before dispatch. The operator's reviewed stop still pins this intent.";
         return new(configuration, by, body, new(current.ExpectedPath, current.Id, current.ComputedHash))
-            { StoppedIntent = stopped, StopApproval = approval, OpeningPayload = openingPayload };
+            { StoppedIntent = stopped, StopApproval = approval, StopBaseIdentity = identity, OpeningPayload = openingPayload };
+    }
+
+    private static string ReplacementStopIdentity(string identity, string earlierId) => identity + ":exposure:" + earlierId;
+
+    private static RecordEnvelope LatestChangeStop(EstateModel model, string identity, RecordEnvelope stopped)
+    {
+        var stops = model.OfType("operation").Where(candidate => OutwardExposure.IsStop(candidate)
+            && EstateModel.BodyString(candidate, "identity")?.StartsWith(ReplacementStopIdentity(identity, ""), StringComparison.Ordinal) == true)
+            .ToLookup(candidate => EstateModel.BodyString(candidate, "identity"));
+        // The signed operation identities are unique. Also bound the walk when inspecting invalid imported records.
+        var visited = new HashSet<string>(StringComparer.Ordinal) { stopped.Id };
+        while (stops[ReplacementStopIdentity(identity, stopped.Id)].FirstOrDefault(next => visited.Add(next.Id)) is { } next)
+            stopped = next;
+        return stopped;
     }
 
     private static bool IsStoppedChangeCancellation(EstateModel model, RecordEnvelope cancellation) =>

@@ -41,6 +41,7 @@ public sealed partial class EstateService
         internal byte[]? OpeningPayload { get; set; }
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
+        internal string? StopBaseIdentity { get; init; }
     }
 
     private sealed class ChangeWriteException(Problem problem) : Exception("The operation record could not be stored.")
@@ -844,10 +845,10 @@ public sealed partial class EstateService
                     RecordEnvelope? prior = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
                     RecordEnvelope? first = prior is null ? null : model.ById[model.Chain(prior)[0]];
                     string? exposureIdentity = first is null ? null : identity + ":exposure:" + first.Id;
-                    if (first is not null && OutwardExposure.IsStop(first)) return HeldChangeResponse(first, prior!);
+                    if (first is not null && OutwardExposure.IsStop(first)) return HeldChangeResponse(model, identity, first);
                     if (exposureIdentity is not null && model.OfType("operation").FirstOrDefault(o => OutwardExposure.IsStop(o)
                         && EstateModel.BodyString(o, "identity") == exposureIdentity) is { } held)
-                        return HeldChangeResponse(held, model.Latest(held));
+                        return HeldChangeResponse(model, identity, held);
                     if (changeEffects.Contains(identity) && prior is not null)
                         return ChangePriorRefusal(prior, "This effect is already in progress; observe it after it returns.");
                     if (prior is not null && EstateModel.BodyString(prior, "status") == "known-failure" && string.IsNullOrWhiteSpace(reconciliation)
@@ -1012,6 +1013,18 @@ public sealed partial class EstateService
                 claim.Body["target"] = JsonNode.Parse(model.ById[claim.Written.Id].Body.GetProperty("target").GetRawText());
                 throw new ProviderRefusedException("The stopped change's approval or pinned target changed. Nothing was dispatched.");
             }
+            if ((problem is null || problem.Code is "operation.exposure" or "operation.exposure-unknown")
+                && WidenedChangeExposure(stopped, intent))
+            {
+                intent["identity"] = ReplacementStopIdentity(claim.StopBaseIdentity!, stopped.Id);
+                intent["evidence"]!.AsArray().Add(new JsonObject
+                {
+                    ["summary"] = "This exposure finding adds facts to the stop the operator reviewed.",
+                    ["hash"] = stopped.ComputedHash, ["location"] = stopped.ExpectedPath,
+                });
+                FinishChange(claim, "known-failure", "The exposure changed after review. Review the new stop before dispatch.");
+                throw new ChangeExposureStopException(RecordChangeExposureStop(claim.Configuration, claim.By, intent, claim.OpeningPayload));
+            }
             if (problem?.Code is "operation.exposure" or "operation.exposure-unknown") problem = null;
             if (problem is null)
                 claim.Body["evidence"]!.AsArray().Add(new JsonObject
@@ -1048,6 +1061,26 @@ public sealed partial class EstateService
                 && EstateModel.BodyString(operation, "identity") == intent["identity"]!.GetValue<string>()) : null;
         throw new ChangeExposureStopException(existing is null
             ? RecordChangeExposureStop(claim.Configuration, claim.By, intent, claim.OpeningPayload) : ChangeExposureStop(existing));
+    }
+
+    private static bool WidenedChangeExposure(RecordEnvelope stopped, JsonObject intent)
+    {
+        JsonElement reviewed = stopped.Body.GetProperty("exposure");
+        JsonObject current = intent["exposure"]!.AsObject();
+        JsonArray facts = current["facts"]!.AsArray();
+        JsonNode[] reviewedFacts = reviewed.GetProperty("facts").EnumerateArray()
+            .Where(fact => !fact.GetProperty("state").ValueEquals("absent"))
+            .Select(fact => JsonNode.Parse(fact.GetRawText())!).ToArray();
+        if (!facts.OfType<JsonNode>().Any(fact => fact["state"]!.GetValue<string>() != "absent"
+            && !reviewedFacts.Any(earlier => JsonNode.DeepEquals(earlier, fact))))
+            return false;
+
+        // Keep the earlier reasons on the replacement, including those charged to the original actor.
+        foreach (JsonNode fact in reviewedFacts.Where(fact => !facts.Any(current => JsonNode.DeepEquals(current, fact))))
+            facts.Add(fact);
+        current["verdict"] = "stop";
+        current["code"] ??= StopCode(reviewed);
+        return true;
     }
 
     private sealed record MergeRangeHold(string Source, string? Base = null);
@@ -1224,6 +1257,12 @@ public sealed partial class EstateService
             : EstateModel.BodyString(current, "dispatchedAt") is not null
                 ? ChangePriorRefusal(current, "This stopped intent has already entered dispatch. Observe its original operation.")
                 : ChangeExposureStop(stopped);
+
+    private ChangeResponse HeldChangeResponse(EstateModel model, string identity, RecordEnvelope stopped)
+    {
+        RecordEnvelope latestStop = LatestChangeStop(model, identity, stopped);
+        return HeldChangeResponse(latestStop, model.Latest(latestStop));
+    }
 
     private ChangeResponse ChangeExposureStop(RecordEnvelope stopped)
     {

@@ -13,6 +13,10 @@
 > presence using `vericairn operator done <request> --by <operator>`. Then use
 > `vericairn changes observe --operation <operation> --by <operator> --resume` to dispatch the pinned intent
 > through the usual checks. Use `--cancel "<reason>"` on the same command to abandon it and record why.
+> A retry before dispatch can use the same close while it covers the exposure finding. If the runtime
+> finds added exposure facts, it records a new stop for review and the previous close cannot resume it.
+> If more than one request pins a stopped intent, `estate check` reports `operator-request.duplicate-stop`
+> and resume refuses until the duplicate is resolved.
 >
 > The runtime accounts for the runs whose listed devices sign the effect, the producing step of a
 > bound run, and the recorded run ranges that overlap the commits the effect carries. Progress reports
