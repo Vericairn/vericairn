@@ -23,12 +23,24 @@ namespace Vericairn.Runtime.Tests;
 public class FlowStepRoutingTests
 {
     [Fact]
-    public void APersonsFirstStepCanShareTheProposalAndActivationSecond()
+    public void APersonsFirstStepCanShareTheProposalAndActivationSecond() => CheckFirstStepInActivationSecond();
+
+    [Theory]
+    [InlineData(0xfd, true, true)]
+    [InlineData(0xfe, true, false)]
+    [InlineData(0xfd, false, false)]
+    public void ASameSecondStepHandlesAnActivationIdPastYear9999(byte lastByte, bool person, bool recorded) =>
+        CheckFirstStepInActivationSecond(lastByte, person, recorded);
+
+    private static void CheckFirstStepInActivationSecond(byte? lastByte = null, bool person = true, bool recorded = true)
     {
         using var run = new RunEstate(recordFormat: 3);
         string op = run.Estate.OperatorId;
         JsonObject body = Body(run, Setup(run, null), op);
-        body["roles"]!.AsArray()[0] = FlowFixture.Role("writer", op);
+        if (person)
+        {
+            body["roles"]!.AsArray()[0] = FlowFixture.Role("writer", op);
+        }
 
         // The proposal and activation arrive from another process, as they do in consecutive CLI calls.
         // Start beyond this process's last ULID, which earlier tests can move ahead of the wall clock.
@@ -37,6 +49,7 @@ public class FlowStepRoutingTests
         run.Service.AuthoringClock = clock;
         run.Service.FlowClock = clock;
         run.Service.PresenceHost = new PresenceSessionHost { Clock = clock };
+        run.Service.WorkerOptions = run.Service.WorkerOptions with { Clock = clock };
         var writer = new MonotonicUlidGenerator();
         string at = RecordParser.FormatTimestamp(second);
         RecordWritten proposal = RunEstate.Ok(run.Service.NewRecord(new("goal", op, JsonSerializer.SerializeToElement(body),
@@ -44,11 +57,30 @@ public class FlowStepRoutingTests
         byte[] activationId = writer.Next(clock.GetUtcNow()).ToBytes();
         // The activation and step share a millisecond. Make the activation sort last in that millisecond.
         activationId.AsSpan(6).Fill(byte.MaxValue);
+        if (lastByte is byte suffix)
+        {
+            // Use the maximum 48-bit timestamp, beyond year 9999, with one or two IDs left for the step.
+            activationId.AsSpan().Fill(byte.MaxValue);
+            activationId[^1] = suffix;
+        }
+
         RecordWritten activation = RunEstate.Ok(run.Service.NewRecord(new("goal-status", op,
             RunEstate.Json("""{"status":"active","note":"Activated by its sponsor."}"""), $"goal:{proposal.Id}:{proposal.Hash}",
             At: at, Id: Ulid.FromBytes(activationId).Value)));
+        int before = run.Estate.Load().ById.Count;
 
         GoalStepResponse step = run.Service.GoalStep(proposal.Id, new GoalStepRequest(op, run.Resource));
+
+        if (!recorded)
+        {
+            Assert.False(step.Ok);
+            Assert.Equal(person ? "person" : "agent", step.Route);
+            Assert.Equal("record.id-order", Assert.Single(step.Problem!.Findings).Code);
+            Assert.Null(step.Assignment);
+            Assert.Null(step.Ask);
+            Assert.Equal(before, run.Estate.Load().ById.Count);
+            return;
+        }
 
         Assert.True(step.Ok, $"{step.Message} {string.Join(" ", step.Problem?.Findings.Select(f => f.Code) ?? [])}");
         Assert.Equal(("ask", "draft", "person"), (step.Outcome, step.Step, step.Route));

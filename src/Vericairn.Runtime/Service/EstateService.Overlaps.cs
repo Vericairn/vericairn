@@ -314,7 +314,11 @@ public sealed partial class EstateService
         IReadOnlyList<string> held, IReadOnlyList<string> notices, string agentName, List<RecordDraft> stepDrafts)
     {
         body.Remove("routedWith");
-        RecordDraft assigning = FixedStepAssignment(model, goal, taken.Order, request.By, body);
+        if (FixedStepAssignment(model, goal, taken.Order, request.By, body) is not RecordDraft assigning)
+        {
+            return StepOrderingProblem(goal.Id, taken.Key, route);
+        }
+
         ExpectPresence(request.By, [DescribeRecord(assigning, model)], "the step is routed to an agent and recorded to run after the assignments it overlaps");
         stepDrafts.Add(assigning);
         WriteOutcome written = WriteLocked(SessionDraft(assigning), model);

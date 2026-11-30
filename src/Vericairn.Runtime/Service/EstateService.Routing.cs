@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -294,7 +295,11 @@ public sealed partial class EstateService
                     return SequencedStep(model, current, taken, route, request, routedBody, held, notices, agentName, stepDrafts);
                 }
 
-                RecordDraft assigning = FixedStepAssignment(model, current, taken.Order, request.By, routedBody);
+                if (FixedStepAssignment(model, current, taken.Order, request.By, routedBody, withRunIntent: true) is not RecordDraft assigning)
+                {
+                    return StepOrderingProblem(goalId, key, route, "The worker cannot order its run intent after this step's dependencies in the current recorded second.");
+                }
+
                 ExpectPresence(request.By, [DescribeRecord(assigning, model), OperationSignature(global::Vericairn.Records.Types.OperationType.AgentRun, "not-started", "agent run of " + key)], "the step is routed to an agent");
                 // Authored in advance and listed, the assignment is still a single signature: the run's intent is authored by the worker
                 // after its preflight, so it is in no list, and each keeps its own check (design/presence-sessions.md § 5).
@@ -481,20 +486,41 @@ public sealed partial class EstateService
         };
     }
 
-    private RecordDraft FixedStepAssignment(EstateModel model, RecordEnvelope goal, RecordEnvelope order, string by, JsonObject body)
+    private RecordDraft? FixedStepAssignment(EstateModel model, RecordEnvelope goal, RecordEnvelope order, string by, JsonObject body, bool withRunIntent = false)
     {
         RecordDraft draft = Fixed(new RecordDraft("assignment", by, Element(body), order.Reference), SessionNow());
         DateTimeOffset second = draft.At!.Value;
         string? prior = model.About(goal.Id, "goal-status").Append(goal).Append(order)
             .Where(record => record.AtTime == second).Select(record => record.Id).Max(StringComparer.Ordinal);
-        if (prior is not null && string.CompareOrdinal(draft.Id, prior) <= 0)
+        if (prior is null || string.CompareOrdinal(draft.Id, prior) > 0)
         {
-            // The monotonic generator only knows this process. Follow dependencies written by another process
-            // in the same millisecond, keeping the record's actual whole-second time.
-            draft = draft with { Id = Ulid.NewUlid(Ulid.Parse(prior).Timestamp.AddMilliseconds(1)).Value };
+            return draft;
         }
 
-        return draft;
+        // Keep ordinary IDs process-monotonic when the next millisecond fits, preserving the draft's recorded second.
+        long milliseconds = Ulid.Parse(prior).TimestampMilliseconds;
+        if (milliseconds < DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+        {
+            return draft with { Id = Ulid.NewUlid(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds + 1)).Value };
+        }
+
+        // Explicit IDs can exceed the date range. Allocate those successors without advancing the process generator.
+        // The worker generates its intent ID separately. A fallback assignment could sort after that intent.
+        return !withRunIntent && NextFreeStepId(model, prior) is string id ? draft with { Id = id } : null;
+    }
+
+    private static string? NextFreeStepId(EstateModel model, string prior)
+    {
+        byte[] bytes = Ulid.Parse(prior).ToBytes();
+        UInt128 value = BinaryPrimitives.ReadUInt128BigEndian(bytes);
+        while (value < UInt128.MaxValue)
+        {
+            BinaryPrimitives.WriteUInt128BigEndian(bytes, ++value);
+            string id = Ulid.FromBytes(bytes).Value;
+            if (!model.ById.ContainsKey(id)) return id;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -528,7 +554,11 @@ public sealed partial class EstateService
             // From 0.9.4 (CODE-73): the brief names its repository where it can, and an overlap a refuse-level policy holds records it after the earlier assignment.
             (JsonObject routedBody, notices, _) = Sequence(model, Routed(model, goal, step, "the repositories its scope names, on a work branch, named without machine paths", "ask"), request.Repository, key, step.Order);
             assigning = FixedStepAssignment(model, goal, step.Order, request.By, routedBody);
-            ExpectPresence(request.By, [DescribeRecord(assigning, model), new("ask", SubjectKey(model, step.Order.Reference), "records a question that waits on its principal")], "the step is routed to a person");
+            if (assigning is null)
+            {
+                return StepOrderingProblem(goal.Id, key, route);
+            }
+
             string id = assigning.Id!;
             // From 0.9.4 (PROC-19) a decision step its role decides is asked as a decision among its paths, recorded with goal decide.
             string? paths = step.Review is null && step.Step?.Step is { Decides: true, Transition: { } transition }
@@ -607,6 +637,17 @@ public sealed partial class EstateService
         {
             // The step's list, read at its first signature: the assignment and the ask, by exact hash, in the order they are signed.
             draft = Fixed(draft, assigning.At!.Value);
+            if (string.CompareOrdinal(draft.Id, assigning.Id) <= 0)
+            {
+                if (NextFreeStepId(model, assigning.Id!) is not string id)
+                {
+                    return StepOrderingProblem(goal.Id, key, route);
+                }
+
+                draft = draft with { Id = id };
+            }
+
+            ExpectPresence(request.By, [DescribeRecord(assigning, model), new("ask", SubjectKey(model, step.Order.Reference), "records a question that waits on its principal")], "the step is routed to a person");
             stepDrafts.AddRange([assigning, draft]);
             (AuthoredRecord? assignment, Problem? refusal) = AuthorLocked(SessionDraft(assigning), model);
             if (assignment is null)
@@ -769,6 +810,10 @@ public sealed partial class EstateService
 
     private static GoalStepResponse StepProblem(string goal, string code, string message, string? key = null, NextEligible.Route? route = null) =>
         new(goal, "none", message, false, key, route?.State, route?.Principal, Problem: new Problem(code, message, []));
+
+    private static GoalStepResponse StepOrderingProblem(string goal, string key, NextEligible.Route route,
+        string message = "There are too few unused record identifiers to order this step after its dependencies in the current recorded second.") =>
+        StepAuthoringProblem(goal, new Problem("rejected", message, [new("error", "record.id-order", goal, message)]), key, route);
 
     private static GoalStepResponse StepAuthoringProblem(string goal, Problem refusal, string key, NextEligible.Route route)
     {
