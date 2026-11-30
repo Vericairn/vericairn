@@ -20,6 +20,7 @@ public partial class RemoteView : UserControl
     public RemoteView()
     {
         AvaloniaXamlLoader.Load(this);
+        ConfigureKeyboardLayout();
         DataContextChanged += (_, _) =>
         {
             if (model is not null) model.PropertyChanged -= DetailChanged;

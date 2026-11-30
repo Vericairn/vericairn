@@ -6,6 +6,7 @@
              xmlns:p="using:Vericairn.Presentation"
              x:Class="Vericairn.Remote.RemoteView"
              x:DataType="vm:RemoteViewModel"
+             TopLevel.AutoSafeAreaPadding="True"
              Background="{DynamicResource BrandSurface}"
              FontSize="{DynamicResource ControlContentThemeFontSize}">
   <UserControl.Styles>
@@ -20,6 +21,9 @@
       <Setter Property="FontSize" Value="{DynamicResource RemoteHeadingFontSize}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="TextBox[AcceptsReturn=True]">
+      <Setter Property="MaxHeight" Value="160" />
+    </Style>
     <Style Selector="Border.card">
       <Setter Property="Background" Value="{DynamicResource BrandSurfaceRaised}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BrandOutline}" />
@@ -30,7 +34,7 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,*">
+  <Grid x:Name="Screen" RowDefinitions="Auto,*">
     <StackPanel Grid.Row="0" Margin="12,8,12,4" Spacing="6">
       <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding SigningInProgress}">
         <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding SigningInProgress}"

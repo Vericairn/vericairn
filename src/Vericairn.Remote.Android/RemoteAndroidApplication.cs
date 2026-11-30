@@ -74,6 +74,7 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
 
 /// <summary>Remote's one activity.</summary>
 [Activity(Label = "Remote", MainLauncher = true, Theme = "@style/Theme.AppCompat.DayNight.NoActionBar",
+    WindowSoftInputMode = global::Android.Views.SoftInput.AdjustResize,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public sealed partial class RemoteActivity : AvaloniaMainActivity
 {
