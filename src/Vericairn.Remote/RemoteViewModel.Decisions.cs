@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
@@ -24,7 +25,7 @@ public sealed partial class RemoteViewModel
     private string decisionStorageProblem = string.Empty;
     private bool decisionCurrent;
     private bool materialReviewed;
-    private bool stakeChangedSinceConfirmation;
+    private string decisionReviewReset = "";
     private int decisionEpoch;
     private string presenceCode = string.Empty;
     private string presenceMessage = string.Empty;
@@ -64,6 +65,62 @@ public sealed partial class RemoteViewModel
     /// <summary>The ask's recommendation precedes its question, alternatives and no-answer consequence.</summary>
     public string DecisionQuestion => decision is null ? "" : IsAsk ? "Recommendation: " + Field("recommendation") + "\nQuestion: " + Field("question") +
         "\nIf unanswered: " + Field("consequence") : "Accept this exact " + decision.Review.Subject.Type + " from the evidence below. Acceptance records a judgment; it dispatches no publication or other external action.";
+    /// <summary>The full ask question, or the acceptance being reviewed.</summary>
+    public string DecisionHeading => IsAsk ? Field("question") : decision is { } draft ? "Accept " + draft.Review.Subject.Type.Replace('-', ' ') : "";
+    /// <summary>The supplied recommendation and the consequence of leaving the ask unanswered.</summary>
+    public string DecisionRecommendation => IsAsk ? Field("recommendation") : "";
+    /// <summary>Every supplied alternative to the recommendation.</summary>
+    public string DecisionAlternatives => string.Join("\n", DecisionOptions.Where(option => option != DecisionRecommendation));
+    /// <summary>The supplied no-answer consequence or the effect of acceptance.</summary>
+    public string DecisionConsequence => IsAsk ? Field("consequence") : DecisionQuestion;
+    /// <summary>The reviewed subject and revision, with their own observation time.</summary>
+    public IReadOnlyList<RemoteReviewField> DecisionSubjectFields
+    {
+        get
+        {
+            if (decision is not { Review: { } review }) return [];
+            RecordResponse subject = review.Subject;
+            string type = subject.Type.Replace('-', ' ');
+            string revisionLabel = char.ToUpperInvariant(type[0]) + type[1..] + " revision";
+            string title = SubjectTitle(subject);
+            if (RemoteDecisionReader.Text(RemoteDecisionReader.Property(subject.Envelope, "subject"), "id") is string related &&
+                review.Material.FirstOrDefault(record => record.Id == related) is { } relatedRecord)
+                title = SubjectTitle(relatedRecord);
+            return
+            [
+                new("Subject", title),
+                new(revisionLabel, subject.Id, true),
+                new("Hash", subject.Hash, true),
+                new(decisionCurrent && Selected?.Current == true ? "Observed" : "Cached", review.AsOf),
+            ];
+        }
+    }
+    /// <summary>The name and exact identity of the estate, runtime and signer.</summary>
+    public IReadOnlyList<RemoteReviewField> DecisionSignerFields => Selected is { } estate
+        ? [.. ReviewDestination(estate),
+            new("Phone device", estate.Connection.Device, true),
+            new("Presence key", HasPresenceKey ? estate.Connection.PresenceDevice! : "No presence key on this phone", HasPresenceKey)]
+        : [];
+    /// <summary>Individually headed cards for every complete record, review and readable evidence item.</summary>
+    public IReadOnlyList<RemoteReviewMaterial> DecisionMaterialCards => decision is null ? [] : RemoteDecisionReader.MaterialCards(decision.Review, original: false);
+    /// <summary>A structured view of the retained original material, including each exact record and evidence item.</summary>
+    public IReadOnlyList<RemoteReviewMaterial> OriginalDecisionMaterialCards => decision is null ? [] : RemoteDecisionReader.MaterialCards(decision.Original, original: true);
+    /// <summary>The original revision, when and as it was observed.</summary>
+    public string OriginalDecisionIdentity => decision is { Original: { } original }
+        ? $"Original target {original.Subject.Type} {original.Subject.Id}\n{original.Subject.Hash}\nObserved {original.AsOf}" : "";
+
+    private static string SubjectTitle(RecordResponse record)
+    {
+        JsonElement body = RemoteDecisionReader.Body(record);
+        string? title = RemoteDecisionReader.Text(body, "title") ?? RemoteDecisionReader.Text(body, "name") ??
+            RemoteDecisionReader.Text(body, "summary");
+        return RemoteDecisionReader.Text(body, "key") is string key ? (title is null ? key : key + " · " + title) :
+            title ?? record.Type.Replace('-', ' ');
+    }
+
+    private static RemoteReviewField[] ReviewDestination(RemoteEstate estate) =>
+        [new("Estate", estate.Name), new("Runtime", RuntimeIdentityScheme.Fingerprint(estate.Connection.Identity), true),
+         new("Acting as", estate.Connection.PrincipalName is string name ? name + "\n" + estate.Connection.Principal : estate.Connection.Principal)];
     /// <summary>Every offered option, with the recommendation first when it is itself an option. None is selected automatically.</summary>
     public IReadOnlyList<string> DecisionOptions => !IsAsk ? [] : RemoteDecisionReader.Rows(RemoteDecisionReader.Body(decision!.Review.Subject), "options")
         .Select(o => o.GetString()!).OrderBy(o => o == Field("recommendation") ? 0 : 1).ToArray();
@@ -78,7 +135,16 @@ public sealed partial class RemoteViewModel
     /// <summary>An attempted original is immutable; only its outcome is reconciled.</summary>
     public bool CanEditDecision => decision is { Attempted: false } && !Busy;
     /// <summary>The operator's exact words, kept verbatim.</summary>
-    public string DecisionStatement { get => decision?.Statement ?? ""; set { if (decision is { Attempted: false } draft && value != draft.Statement) EditDecision(draft with { Statement = value }); } }
+    public string DecisionStatement
+    {
+        get => decision?.Statement ?? "";
+        set
+        {
+            if (decision is not { Attempted: false } draft || value == draft.Statement) return;
+            if (MaterialReviewed) DecisionReviewReset = "Changing the statement changed the proposed record. Review it and confirm again before signing.";
+            EditDecision(draft with { Statement = value });
+        }
+    }
     /// <summary>The person chooses the stake; the ask does not supply one.</summary>
     public string? DecisionStake
     {
@@ -86,12 +152,16 @@ public sealed partial class RemoteViewModel
         set
         {
             if (decision is not { Attempted: false } draft || value == draft.Stake) return;
-            stakeChangedSinceConfirmation |= MaterialReviewed;
+            if (MaterialReviewed) DecisionReviewReset = StakeChangeReviewMessage;
             EditDecision(draft with { Stake = value });
         }
     }
     /// <summary>The record format's decision stakes.</summary>
     public static IReadOnlyList<string> DecisionStakes => DecisionType.Stakes;
+    /// <summary>What cleared the confirmation, shown by its control.</summary>
+    public string DecisionReviewReset { get => decisionReviewReset; private set => Set(ref decisionReviewReset, value); }
+    /// <summary>Whether the currently accessible material can be confirmed.</summary>
+    public bool CanConfirmDecision => CanEditDecision && decisionCurrent && Selected?.Current == true && decision?.Review.Eligible == true;
     /// <summary>The estate basis the runtime supplied for an answer: its head commit, with no design document changed since. Never typed or inferred here.</summary>
     public string DecisionBasis => decision is null || !IsAsk ? "" : decision.Review.Head is string head
         ? "Estate head " + head + "\nNo design document changed since it, as the runtime observed at " + decision.Review.AsOf + ". The answer's change set uses this commit as its base and head and pins no documents; the runtime checks that basis again before it writes."
@@ -103,7 +173,7 @@ public sealed partial class RemoteViewModel
         set
         {
             if (!Set(ref materialReviewed, value && decisionCurrent && Selected?.Current == true && decision?.Review.Eligible == true)) return;
-            if (materialReviewed) stakeChangedSinceConfirmation = false;
+            if (materialReviewed) DecisionReviewReset = "";
             NotifyDecisionCommands();
         }
     }
@@ -116,11 +186,24 @@ public sealed partial class RemoteViewModel
         IsAsk && !DecisionStakes.Contains(DecisionStake, StringComparer.Ordinal) ? "Choose the decision's stake." :
         string.IsNullOrWhiteSpace(DecisionStatement) ? "Enter your own answer or acceptance statement; choosing an option copies its exact words." :
         DecisionStatement.Length > (IsAsk ? 2000 : 8000) ? "The complete statement exceeds this phone flow's record fields. Preserve it as a draft and decide on the desktop." :
-        stakeChangedSinceConfirmation ? StakeChangeReviewMessage :
-        !MaterialReviewed ? "Review the complete material and proposed record below, then confirm it before signing." : "Eligible for phone review. Signing asks for your presence; the runtime rechecks the record, its basis and the presence key's authority before writing.";
+        !MaterialReviewed && DecisionReviewReset.Length > 0 ? DecisionReviewReset :
+        !MaterialReviewed ? "Confirm the complete material and proposed record before signing." : "Eligible for phone review. Signing asks for your presence. The runtime rechecks the record, its basis and the presence key's authority before writing.";
     /// <summary>Exact proposed fields or the retained request body for an attempted original.</summary>
     public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(decision is { Attempted: true, Request: { } original }
         ? original.Body : CreateDecisionRequest(decision, "<answer time at submission>").Body);
+    /// <summary>Proposed envelope fields supplied with the same request as the displayed body.</summary>
+    public IReadOnlyList<RemoteReviewField> DecisionPreviewFields
+    {
+        get
+        {
+            if (decision is not { } draft) return [];
+            NewRecordRequest request = draft.Request ?? CreateDecisionRequest(draft, "<answer time at submission>");
+            var fields = new List<RemoteReviewField> { new("Record type", request.Type), new("Author", request.By, true) };
+            if (request.Subject is { } subject) fields.Add(new("Subject", subject, true));
+            if (request.Expected is { } expected) fields.Add(new("Expected revision hash", expected, true));
+            return fields;
+        }
+    }
     /// <summary>The prepared identity and any observed receipt, retained even if a later read contradicts it.</summary>
     public string DecisionReceipt => decision?.Prepared is not { } prepared ? "No signed submission attempted." :
         "Original record " + prepared.Id + "\n" + prepared.Hash + "\n" +
@@ -145,7 +228,7 @@ public sealed partial class RemoteViewModel
     private void InitializeDecisionCommands()
     {
         RefreshDecisionCommand = Command(() => OpenDecisionAsync(decision!.Review.Subject.Id), () => !Busy && Selected?.Current == true && decision is not null);
-        SubmitDecisionCommand = SigningCommand(SubmitDecisionAsync, CanSubmitDecision);
+        SubmitDecisionCommand = SigningCommand(SigningAction.Decision, SubmitDecisionAsync, CanSubmitDecision);
         ReconcileDecisionCommand = Command(ReconcileDecisionAsync, () => !Busy && Selected?.Current == true && decision?.Attempted == true);
         OpenDraftCommand = Command(() =>
         {
@@ -173,14 +256,17 @@ public sealed partial class RemoteViewModel
         RefreshDecisionCommand?.NotifyCanExecuteChanged(); SubmitDecisionCommand?.NotifyCanExecuteChanged(); ReconcileDecisionCommand?.NotifyCanExecuteChanged();
         OpenDraftCommand?.NotifyCanExecuteChanged(); CloseDecisionCommand?.NotifyCanExecuteChanged(); DeferDecisionCommand?.NotifyCanExecuteChanged();
         RequestDecisionChangesCommand?.NotifyCanExecuteChanged(); AddPresenceKeyCommand?.NotifyCanExecuteChanged();
-        Raise(nameof(DecisionEligibility)); Raise(nameof(CanEditDecision)); Raise(nameof(HasPresenceKey)); Raise(nameof(NeedsPresenceKey));
+        Raise(nameof(DecisionEligibility)); Raise(nameof(CanEditDecision)); Raise(nameof(CanConfirmDecision));
+        Raise(nameof(HasPresenceKey)); Raise(nameof(NeedsPresenceKey)); Raise(nameof(DecisionSignerFields)); Raise(nameof(DecisionSubjectFields));
     }
 
     private void NotifyDecision()
     {
         foreach (string property in new[] { nameof(Decision), nameof(HasDecisionReview), nameof(ShowAreas), nameof(DecisionTarget), nameof(DecisionIdentity),
             nameof(DecisionQuestion), nameof(DecisionOptions), nameof(SelectedDecisionOption), nameof(DecisionMaterial), nameof(OriginalDecisionMaterial), nameof(IsAsk),
-            nameof(DecisionStatement), nameof(DecisionStake), nameof(DecisionBasis), nameof(MaterialReviewed), nameof(DecisionPreview), nameof(DecisionReceipt) }) Raise(property);
+            nameof(DecisionHeading), nameof(DecisionRecommendation), nameof(DecisionAlternatives), nameof(DecisionConsequence), nameof(OriginalDecisionIdentity),
+            nameof(DecisionStatement), nameof(DecisionStake), nameof(DecisionBasis), nameof(MaterialReviewed), nameof(DecisionPreview),
+            nameof(DecisionPreviewFields), nameof(DecisionReceipt) }) Raise(property);
         NotifyDecisionCommands();
         NotifyHandoffCommands();
     }
@@ -189,11 +275,19 @@ public sealed partial class RemoteViewModel
     private void SetDecision(RemoteDecisionDraft? value)
     {
         Interlocked.Increment(ref decisionEpoch);
-        decision = value;
+        ReplaceDecision(value);
         materialReviewed = false;
-        stakeChangedSinceConfirmation = false;
+        DecisionReviewReset = "";
         decisionCurrent = false;
         NotifyDecision();
+    }
+
+    private void ReplaceDecision(RemoteDecisionDraft? value)
+    {
+        RemoteDecisionDraft? previous = decision;
+        decision = value;
+        if (!ReferenceEquals(previous?.Review, value?.Review)) Raise(nameof(DecisionMaterialCards));
+        if (!ReferenceEquals(previous?.Original, value?.Original)) Raise(nameof(OriginalDecisionMaterialCards));
     }
 
     private void RestoreDecisions()
@@ -338,8 +432,13 @@ public sealed partial class RemoteViewModel
         const int maxTitleLength = 200; // decision.title in the record format
         if (string.IsNullOrWhiteSpace(question)) return "Answer to ask";
         if (question.Length <= maxTitleLength) return question;
-        int end = maxTitleLength - 1;
-        if (char.IsHighSurrogate(question[end - 1])) end--;
+        int end = 0;
+        while (end < maxTitleLength - 1)
+        {
+            int next = end + StringInfo.GetNextTextElementLength(question.AsSpan(end));
+            if (next >= maxTitleLength) break;
+            end = next;
+        }
         return question[..end] + "…";
     }
 
@@ -438,7 +537,7 @@ public sealed partial class RemoteViewModel
             }
             if (Selected == estate && epoch == decisionEpoch)
             {
-                decision = retained; materialReviewed = false; decisionCurrent = changed is not null;
+                ReplaceDecision(retained); materialReviewed = false; decisionCurrent = changed is not null;
                 DecisionMessage = retained.Message; NotifyDecision();
             }
         }

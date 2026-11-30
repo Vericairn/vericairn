@@ -15,7 +15,8 @@ public sealed partial class RemoteViewModel
     private const string ContainRun = "Contain run";
     private RemoteInterventionTarget? interventionTarget;
     private RemoteIntervention? intervention;
-    private string interventionReviewText = "";
+    private RemoteIntervention? reviewedIntervention;
+    private string interventionObservedAt = "";
     private string interventionMessage = "";
     private IReadOnlyList<RemoteInterventionReceipt> interventions = [];
     private RemoteInterventionReceipt? selectedIntervention;
@@ -42,13 +43,63 @@ public sealed partial class RemoteViewModel
     public bool HasIntervention => intervention is not null;
 
     /// <summary>The exact review remains on screen with the observed result after submission.</summary>
-    public string InterventionReviewText => interventionReviewText;
+    public string InterventionReviewText => reviewedIntervention?.Review ?? "";
 
     /// <summary>Whether the intervention review replaces the work areas.</summary>
-    public bool ShowInterventionReview => interventionReviewText.Length != 0;
+    public bool ShowInterventionReview => reviewedIntervention is not null;
+
+    /// <summary>The action and effect from the exact review, retained with its outcome.</summary>
+    public string InterventionHeading => reviewedIntervention?.Operation ?? "";
+    /// <summary>The requested effect and its consequences.</summary>
+    public string InterventionEffect => reviewedIntervention?.Effect ?? "";
+    /// <summary>Whether the review is for a pause of future work on a goal.</summary>
+    public bool IsPauseReview => reviewedIntervention?.Operation == PauseGoal;
+    /// <summary>A labeled view of both the target and the run used to inspect dispatch.</summary>
+    public IReadOnlyList<RemoteReviewField> InterventionTargetFields
+    {
+        get
+        {
+            if (reviewedIntervention is not { } review) return [];
+            return review.Operation == PauseGoal
+                ? [new("Target goal", review.Target, true),
+                   new("Active goal revision", review.ReviewedSubject?.Hash ?? "Unavailable", true),
+                   new("Status revision", review.Revision, true),
+                   new("Goal status", review.GoalStatus ?? "Unavailable"),
+                   new("Run", review.Run ?? "Unavailable", true),
+                   new("Run state", review.DispatchState ?? review.KnownState)]
+                : [new("Target run", review.Target, true),
+                   new("Operation revision", review.ReviewedSubject?.Id ?? "Unavailable", true),
+                   new("Hash", review.Revision, true),
+                   new("Run state", review.DispatchState ?? review.KnownState)];
+        }
+    }
+    /// <summary>The acting account, runtime and freshness of this exact review.</summary>
+    public IReadOnlyList<RemoteReviewField> InterventionDestinationFields => Selected is { } estate && ShowInterventionReview
+        ? [.. ReviewDestination(estate), new("Runtime address", estate.Connection.Address),
+           new("Work", WorkDetail?.Title ?? "Unavailable"), new(estate.Current ? "Observed" : "Cached", interventionObservedAt)] : [];
+    /// <summary>What remains uncertain, and what the receipt can establish.</summary>
+    public string InterventionUncertainty => IsPauseReview
+        ? "The runtime must record the pause before new dispatch is blocked. This request does not establish what happens to an in-flight run."
+        : "A signed request is a receipt. Transmission, harness acknowledgment and observed containment are separate facts.";
+    /// <summary>Live eligibility and presence readiness beside the request.</summary>
+    public string InterventionReadiness => !ShowInterventionReview || !HasIntervention
+        ? "" : Selected?.Current != true ? "The runtime is unavailable. Reconnect and review the current target before requesting this action."
+        : InterventionStorageProblem.Length != 0 ? ""
+        : !HasPresenceKey ? "This phone needs an admitted presence key to sign. Add it with a new pairing code or continue in Workbench."
+        : intervention?.ReviewedSubject is null ? "The runtime did not provide the exact record revision for signing. Inspect this action in Workbench."
+        : "Signing asks for your presence and rechecks the exact target.";
+    /// <summary>The original request and its exact signed record when known.</summary>
+    public string InterventionReceipt => reviewedIntervention is not { } review ||
+        SelectedIntervention is not { } receipt || !receipt.Request.SameReviewedOperation(review)
+        ? "No request sent for this review."
+        : $"Original request {receipt.Id}\nState: {receipt.State}" +
+            (receipt.Record is null ? "" : $"\nRecord {receipt.Record}\n{receipt.RecordHash}");
+    /// <summary>Whether the current review has an original request to reconcile.</summary>
+    public bool CanReconcileReviewedIntervention => reviewedIntervention is { } review && SelectedIntervention is { } receipt &&
+        receipt.Request.SameReviewedOperation(review);
 
     /// <summary>The request button shows progress in place throughout signing.</summary>
-    public string InterventionActionLabel => SigningInProgress ? SigningStatus : "Request reviewed action";
+    public string InterventionActionLabel => InterventionSigningInProgress ? SigningStatus : "Request reviewed action";
 
     /// <summary>The latest refusal, request receipt or observation.</summary>
     public string InterventionMessage { get => interventionMessage; private set => Set(ref interventionMessage, value); }
@@ -64,11 +115,20 @@ public sealed partial class RemoteViewModel
     public RemoteInterventionReceipt? SelectedIntervention
     {
         get => selectedIntervention;
-        set { if (Set(ref selectedIntervention, value)) NotifyInterventionCommands(); }
+        set
+        {
+            if (!Set(ref selectedIntervention, value)) return;
+            Raise(nameof(InterventionReceipt)); Raise(nameof(CanReconcileReviewedIntervention));
+            NotifyInterventionCommands();
+        }
     }
 
     /// <summary>Why app storage cannot retain original requests, when unavailable.</summary>
-    public string InterventionStorageProblem { get => interventionStorageProblem; private set => Set(ref interventionStorageProblem, value); }
+    public string InterventionStorageProblem
+    {
+        get => interventionStorageProblem;
+        private set { if (Set(ref interventionStorageProblem, value)) Raise(nameof(InterventionReadiness)); }
+    }
 
     /// <summary>Read the run's goal and review a pause of future dispatch.</summary>
     public AsyncCommand ReviewPauseCommand { get; private set; } = null!;
@@ -89,7 +149,7 @@ public sealed partial class RemoteViewModel
         ReviewPauseCommand = Command(() => ReviewInterventionAsync(PauseGoal), CanReview);
         ReviewCancelCommand = Command(() => ReviewInterventionAsync(CancelRun), CanReview);
         ReviewContainCommand = Command(() => ReviewInterventionAsync(ContainRun), CanReview);
-        SubmitInterventionCommand = SigningCommand(SubmitInterventionAsync, () => CanReview() && HasIntervention);
+        SubmitInterventionCommand = SigningCommand(SigningAction.Intervention, SubmitInterventionAsync, () => CanReview() && HasIntervention);
         CloseInterventionReviewCommand = Command(() => { SetIntervention(null); return Task.CompletedTask; }, () => !Busy && ShowInterventionReview);
         ReconcileInterventionCommand = Command(ReconcileInterventionAsync, () => !Busy && Selected?.Current == true && SelectedIntervention is not null);
     }
@@ -102,15 +162,23 @@ public sealed partial class RemoteViewModel
         SubmitInterventionCommand?.NotifyCanExecuteChanged();
         CloseInterventionReviewCommand?.NotifyCanExecuteChanged();
         ReconcileInterventionCommand?.NotifyCanExecuteChanged();
+        Raise(nameof(InterventionReadiness));
+        Raise(nameof(InterventionDestinationFields));
     }
 
     private void SetIntervention(RemoteIntervention? value, bool keepReview = false)
     {
         if (Set(ref intervention, value, nameof(Intervention))) Raise(nameof(HasIntervention));
-        if (!keepReview && Set(ref interventionReviewText, value?.Review ?? "", nameof(InterventionReviewText)))
+        if (!keepReview && reviewedIntervention != value)
         {
+            reviewedIntervention = value;
+            interventionObservedAt = value is null ? "" : Now;
+            Raise(nameof(InterventionReviewText));
             Raise(nameof(ShowInterventionReview));
             Raise(nameof(ShowAreas));
+            Raise(nameof(InterventionHeading)); Raise(nameof(InterventionEffect)); Raise(nameof(IsPauseReview));
+            Raise(nameof(InterventionTargetFields)); Raise(nameof(InterventionUncertainty));
+            Raise(nameof(InterventionReceipt)); Raise(nameof(CanReconcileReviewedIntervention));
         }
         NotifyInterventionCommands();
     }
@@ -185,7 +253,8 @@ public sealed partial class RemoteViewModel
     {
         RunRow? run = (await api.RunsAsync().ConfigureAwait(true)).Runs.SingleOrDefault(r => r.Run == runId);
         if (run is null) return null;
-        string state = $"Run {run.Run}; {StateLanguage.Label("operation", run.Status)}.";
+        string dispatch = StateLanguage.Label("operation", run.Status);
+        string state = $"Run {run.Run}; {dispatch}.";
         if (operation == PauseGoal)
         {
             if (run.Goal is not string goalId || await api.GoalAsync(goalId).ConfigureAwait(true) is not { ActiveStatusHash: { } activeHash } goal)
@@ -198,6 +267,9 @@ public sealed partial class RemoteViewModel
                 "Prevents new dispatch for this goal. Runs already in flight continue. An authorized person can resume the goal.")
             {
                 ReviewedSubject = goalHash.Length == 0 ? null : new("goal", id, goalHash),
+                Run = run.Run,
+                DispatchState = dispatch,
+                GoalStatus = "active",
             };
         }
 
@@ -219,6 +291,8 @@ public sealed partial class RemoteViewModel
         {
             ExpectedStopReason = priorStop,
             ReviewedSubject = run.OperationRevision is { } revision ? new("operation", revision, operationHash) : null,
+            Run = run.Run,
+            DispatchState = priorStop is null ? dispatch : state,
         };
     }
 

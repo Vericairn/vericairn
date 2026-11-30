@@ -17,6 +17,18 @@ public sealed record RemoteIntervention(string Operation, string Target, string 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AttentionReference? ReviewedSubject { get; init; }
 
+    /// <summary>The run read for this review, including when the target is its goal.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Run { get; init; }
+
+    /// <summary>Dispatch state observed for that run.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DispatchState { get; init; }
+
+    /// <summary>Goal status observed before reviewing a pause.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GoalStatus { get; init; }
+
     /// <summary>The target, review basis and expected effect.</summary>
     [JsonIgnore]
     public string Review => $"{Operation}\nTarget {Target}\n{KnownState}\n{Effect}";

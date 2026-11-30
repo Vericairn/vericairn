@@ -134,7 +134,7 @@ public sealed partial class RemoteViewModel
     private void InitializeActCommands()
     {
         ReadActCommand = Command(ReadActAsync, () => !Busy && Selected?.Current == true);
-        SignActCommand = SigningCommand(SignActAsync, CanSignAct);
+        SignActCommand = SigningCommand(SigningAction.Act, SignActAsync, CanSignAct);
     }
 
     private bool CanSignAct() => !Busy && Selected?.Current == true && actCurrent && ActReviewed && HasPresenceKey && ActChoices.Any(c => c.Choice != "wait") &&

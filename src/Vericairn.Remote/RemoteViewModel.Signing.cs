@@ -11,6 +11,8 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const string PreparingSignature = "Preparing…";
+    private enum SigningAction { Decision, Intervention, Answers, Act }
+    private SigningAction signingAction;
     private string signingStatus = string.Empty;
 
     /// <summary>The current stage of a signed submission, or empty when none is in flight.</summary>
@@ -22,6 +24,10 @@ public sealed partial class RemoteViewModel
             if (Set(ref signingStatus, value))
             {
                 Raise(nameof(SigningInProgress));
+                Raise(nameof(DecisionSigningInProgress));
+                Raise(nameof(InterventionSigningInProgress));
+                Raise(nameof(AnswerSigningInProgress));
+                Raise(nameof(ActSigningInProgress));
                 Raise(nameof(InterventionActionLabel));
             }
         }
@@ -29,12 +35,21 @@ public sealed partial class RemoteViewModel
 
     /// <summary>Whether the signing progress indicator should be shown.</summary>
     public bool SigningInProgress => SigningStatus.Length != 0;
+    /// <summary>Progress belongs to the specific action that started it.</summary>
+    public bool DecisionSigningInProgress => SigningInProgress && signingAction == SigningAction.Decision;
+    /// <inheritdoc cref="DecisionSigningInProgress"/>
+    public bool InterventionSigningInProgress => SigningInProgress && signingAction == SigningAction.Intervention;
+    /// <inheritdoc cref="DecisionSigningInProgress"/>
+    public bool AnswerSigningInProgress => SigningInProgress && signingAction == SigningAction.Answers;
+    /// <inheritdoc cref="DecisionSigningInProgress"/>
+    public bool ActSigningInProgress => SigningInProgress && signingAction == SigningAction.Act;
 
-    private AsyncCommand SigningCommand(Func<Task> execute, Func<bool> canExecute) => Command(async () =>
+    private AsyncCommand SigningCommand(SigningAction action, Func<Task> execute, Func<bool> canExecute) => Command(async () =>
     {
         Busy = true;
         try
         {
+            signingAction = action;
             SigningStatus = PreparingSignature;
             await execute().ConfigureAwait(true);
         }

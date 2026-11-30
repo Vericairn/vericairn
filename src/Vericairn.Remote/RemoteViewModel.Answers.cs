@@ -112,7 +112,7 @@ public sealed partial class RemoteViewModel
     private void InitializeAnswerCommands()
     {
         ReadAnswersCommand = Command(ReadAnswersAsync, () => !Busy && Selected?.Current == true);
-        SignAnswersCommand = SigningCommand(SignAnswersAsync, CanSignAnswers);
+        SignAnswersCommand = SigningCommand(SigningAction.Answers, SignAnswersAsync, CanSignAnswers);
     }
 
     private bool CanSignAnswers() => !Busy && Selected?.Current == true && answersCurrent && AnswersReviewed && HasPresenceKey &&
