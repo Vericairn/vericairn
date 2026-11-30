@@ -4,6 +4,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Vericairn.Records.Model;
@@ -13,6 +14,88 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteKeyboardLayoutTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task TappingOutsideTheDecisionStatementClearsFocusAndPreservesTheDraft()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var field = view.GetControl<TextBox>("DecisionStatement");
+                var label = view.GetControl<TextBlock>("DecisionStatementLabel");
+                var scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                const string draft = "Keep the current limit for review.";
+                model.DecisionStatement = draft;
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.True(field.Focus());
+                view.SetKeyboardHeight(320);
+                RemotePhoneLayoutTests.Settle(window);
+                AssertInViewport(field, scroll);
+                AssertInViewport(label, scroll);
+
+                await RemoteDrawerTests.Tap(window, field);
+                Assert.True(field.IsFocused);
+                await RemoteDrawerTests.Tap(window, label);
+                Assert.False(field.IsFocused);
+                Assert.Equal(draft, model.DecisionStatement);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task AKeyboardInsetKeepsTheCaretVisibleInALongDecisionStatement()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            const string line = "The reviewed statement.\n";
+            model.DecisionStatement = string.Concat(Enumerable.Repeat(line, 44));
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
+                RemotePhoneLayoutTests.Settle(window);
+                var field = view.GetControl<TextBox>("DecisionStatement");
+                var scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                var presenter = Assert.Single(field.GetVisualDescendants().OfType<TextPresenter>());
+                Assert.True(field.Focus());
+                field.CaretIndex = line.Length * 24;
+                RemotePhoneLayoutTests.Settle(window);
+
+                double CaretBottom() => presenter.TranslatePoint(presenter.CursorRectangle.BottomLeft, scroll)!.Value.Y;
+                double oldViewportHeight = scroll.Viewport.Height;
+                scroll.Offset = new Vector(scroll.Offset.X, scroll.Offset.Y + CaretBottom() - oldViewportHeight + 32);
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.InRange(CaretBottom(), oldViewportHeight - 33, oldViewportHeight - 31);
+
+                view.SetKeyboardHeight(320);
+                RemotePhoneLayoutTests.Settle(window);
+
+                Assert.True(field.IsFocused);
+                Assert.True(field.Bounds.Height > scroll.Viewport.Height);
+                Assert.InRange(CaretBottom(), presenter.CursorRectangle.Height, scroll.Viewport.Height + 1);
+                return true;
+            }
+            finally
+            {
+                window.Close();
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 1);
+            }
+        });
+    }
+
     [Theory]
     [InlineData("pairing", "This phone's name on the estate")]
     [InlineData("decision", "Your exact statement, saved as a draft")]

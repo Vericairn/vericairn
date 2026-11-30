@@ -5,7 +5,9 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Platform;
+using Avalonia.Controls.Presenters;
 using Avalonia.Data.Converters;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -24,14 +26,15 @@ public partial class RemoteView
 
     private void ConfigureKeyboardLayout()
     {
+        AddHandler(TappedEvent, ClearFocusOutsideTextBox, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(GotFocusEvent, (_, _) =>
             Dispatcher.UIThread.Post(BringFocusedFieldIntoView, DispatcherPriority.Loaded));
-        this.GetControl<Grid>("Screen").SizeChanged += (_, args) =>
+        AddHandler(ScrollViewer.ScrollChangedEvent, (_, args) =>
         {
             // Focus can arrive before the keyboard has finished resizing the scroll viewport.
-            if (args.NewSize.Height < args.PreviousSize.Height)
+            if (args.ViewportDelta.Y < 0 && args.Source == ViewportFor(page))
                 Dispatcher.UIThread.Post(BringFocusedFieldIntoView, DispatcherPriority.Loaded);
-        };
+        });
 
         AttachedToVisualTree += (_, _) =>
         {
@@ -71,6 +74,15 @@ public partial class RemoteView
     internal void SetKeyboardHeight(double height) =>
         this.GetControl<Grid>("Screen").Margin = new Thickness(0, 0, 0, Math.Max(0, height));
 
+    private void ClearFocusOutsideTextBox(object? sender, TappedEventArgs args)
+    {
+        if (TopLevel.GetTopLevel(this)?.FocusManager is not { } focus ||
+            focus.GetFocusedElement() is not TextBox field || !this.IsVisualAncestorOf(field) ||
+            args.Source is not Visual target || target == field || field.IsVisualAncestorOf(target)) return;
+
+        focus.Focus(null);
+    }
+
     // Android normally consumes Back in the IME before routing it to Avalonia.
     private bool DismissKeyboard()
     {
@@ -83,11 +95,17 @@ public partial class RemoteView
     private void BringFocusedFieldIntoView()
     {
         if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not TextBox field ||
-            !this.IsVisualAncestorOf(field)) return;
+            !this.IsVisualAncestorOf(field) || field.FindAncestorOfType<ScrollViewer>() is not { } scroll) return;
         var fieldBounds = new Rect(field.Bounds.Size);
+        // A long statement can be taller than the viewport. Keep its editing position visible.
+        if (fieldBounds.Height > scroll.Viewport.Height &&
+            field.GetVisualDescendants().OfType<TextPresenter>().FirstOrDefault() is { } presenter)
+        {
+            presenter.BringIntoView(presenter.CursorRectangle);
+            return;
+        }
         if (AutomationProperties.GetLabeledBy(field) is Control label &&
             label.TranslatePoint(default, field) is { Y: < 0 } origin &&
-            field.FindAncestorOfType<ScrollViewer>() is { } scroll &&
             fieldBounds.Height - origin.Y <= scroll.Viewport.Height)
         {
             fieldBounds = new Rect(0, origin.Y, fieldBounds.Width, fieldBounds.Height - origin.Y);
