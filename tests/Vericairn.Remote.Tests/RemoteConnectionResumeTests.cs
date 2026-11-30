@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.ComponentModel;
+using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
@@ -23,20 +25,30 @@ public sealed class RemoteConnectionResumeTests(HeadlessFixture fixture)
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, clock);
             int calls = connections.ApiCalls;
             model.SelectedWork = Assert.Single(model.Work);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemotePhoneLayoutTests.Settle(window);
+                TextBlock status = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Name == "StatusText" && text.IsEffectivelyVisible);
 
-            clock.Advance(TimeSpan.FromSeconds(59));
-            model.RefreshFreshness();
-            Assert.Equal(ConnectionStates.Current, model.ConnectionState);
-            clock.Advance(TimeSpan.FromSeconds(1));
-            model.RefreshFreshness();
-            Assert.Equal(ConnectionStates.Cached, model.ConnectionState);
-            Assert.StartsWith("Connection cached", model.StatusLine, StringComparison.Ordinal);
-            Assert.StartsWith("cached from ", model.Freshness, StringComparison.Ordinal);
-            Assert.StartsWith("cached", model.Node!.State, StringComparison.Ordinal);
-            Assert.Equal("60 seconds old", model.ObservationAge);
-            Assert.Same(Assert.Single(model.Work), model.SelectedWork);
-            Assert.Equal(calls, connections.ApiCalls);
-            return true;
+                clock.Advance(TimeSpan.FromSeconds(59));
+                model.RefreshFreshness();
+                Assert.Equal(ConnectionStates.Current, model.ConnectionState);
+                Assert.StartsWith("Connection current", status.Text, StringComparison.Ordinal);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                model.RefreshFreshness();
+                Assert.Equal(ConnectionStates.Cached, model.ConnectionState);
+                Assert.StartsWith("Connection cached", status.Text, StringComparison.Ordinal);
+                Assert.Contains("60 seconds old", status.Text, StringComparison.Ordinal);
+                Assert.StartsWith("cached from ", model.Freshness, StringComparison.Ordinal);
+                Assert.StartsWith("cached", model.Node!.State, StringComparison.Ordinal);
+                Assert.Equal("60 seconds old", model.ObservationAge);
+                Assert.Same(Assert.Single(model.Work), model.SelectedWork);
+                Assert.Equal(calls, connections.ApiCalls);
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 

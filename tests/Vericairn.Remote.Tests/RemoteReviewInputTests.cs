@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 
@@ -31,35 +33,55 @@ public sealed class RemoteReviewInputTests(HeadlessFixture fixture)
             var read = readyItems ? model.ReadActCommand : model.ReadAnswersCommand;
             var sign = readyItems ? model.SignActCommand : model.SignAnswersCommand;
             await read.ExecuteAsync();
-            if (readyItems)
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
             {
-                model.ActReviewed = true;
-                Assert.True(sign.CanExecute(null));
-                model.ActStake = "high";
-                Assert.False(model.ActReviewed);
-            }
-            else
-            {
-                model.AnswersReviewed = true;
-                Assert.True(sign.CanExecute(null));
-                model.AnswerStake = "high";
-                Assert.False(model.AnswersReviewed);
-            }
-            Assert.False(sign.CanExecute(null));
-            Assert.Contains("Proposed title: " + title, readyItems ? model.ActReview : model.AnswerReview, StringComparison.Ordinal);
-            Assert.Contains("Changing the stake changed the proposed record", readyItems ? model.ActStakeReviewMessage : model.AnswerStakeReviewMessage, StringComparison.Ordinal);
-            Assert.Equal(0, connections.PreparedCalls);
+                model.SelectedArea = 0;
+                RemotePhoneLayoutTests.Settle(window);
+                string reviewHeading = readyItems ? "Ready items: one reviewed act" : "Answer asks with their recommendations";
+                var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), disclosure =>
+                    Equals(disclosure.Header, reviewHeading));
+                expander.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                var confirmation = Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(), box =>
+                    Equals(box.Content, readyItems ? "I reviewed each item and what its signature records" : "I reviewed each ask and recommendation shown"));
+                var review = Assert.IsType<StackPanel>(confirmation.Parent);
+                if (readyItems)
+                {
+                    model.ActReviewed = true;
+                    Assert.True(sign.CanExecute(null));
+                    model.ActStake = "high";
+                    Assert.False(model.ActReviewed);
+                }
+                else
+                {
+                    model.AnswersReviewed = true;
+                    Assert.True(sign.CanExecute(null));
+                    model.AnswerStake = "high";
+                    Assert.False(model.AnswersReviewed);
+                }
+                Assert.False(sign.CanExecute(null));
+                Assert.Contains("Proposed title: " + title, readyItems ? model.ActReview : model.AnswerReview, StringComparison.Ordinal);
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.True(confirmation.IsEffectivelyVisible);
+                Assert.False(confirmation.IsChecked);
+                var reset = Assert.IsType<TextBlock>(review.Children[review.Children.IndexOf(confirmation) - 1]);
+                Assert.True(reset.IsEffectivelyVisible);
+                Assert.Contains("Changing the stake changed the proposed record", reset.Text, StringComparison.Ordinal);
+                Assert.Equal(0, connections.PreparedCalls);
 
-            if (readyItems) model.ActReviewed = true;
-            else model.AnswersReviewed = true;
-            Assert.True(sign.CanExecute(null));
-            Assert.Empty(readyItems ? model.ActStakeReviewMessage : model.AnswerStakeReviewMessage);
-            await sign.ExecuteAsync();
+                if (readyItems) model.ActReviewed = true;
+                else model.AnswersReviewed = true;
+                Assert.True(sign.CanExecute(null));
+                Assert.False(reset.IsEffectivelyVisible);
+                await sign.ExecuteAsync();
 
-            RecordEnvelope decision = Assert.Single(estate.Load().Current("decision"));
-            Assert.Equal(title, decision.Body.GetProperty("title").GetString());
-            Assert.Equal("high", decision.Body.GetProperty("stake").GetString());
-            return true;
+                RecordEnvelope decision = Assert.Single(estate.Load().Current("decision"));
+                Assert.Equal(title, decision.Body.GetProperty("title").GetString());
+                Assert.Equal("high", decision.Body.GetProperty("stake").GetString());
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 
