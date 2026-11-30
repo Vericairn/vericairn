@@ -39,6 +39,8 @@ public sealed partial class EstateService
             && model.ById.GetValueOrDefault(requestPin.Id) is { } request && request.Reference == requestPin
             && EstateModel.BodyString(proposed, CutRendering.Field) is null && !RecordedCutCounts(model, proposed, request))
         {
+            if (InstructionClosureProblem(model, proposed) is string instructions)
+                return new("rejected", instructions, [new("error", "operator-request.instructions", proposed.ExpectedPath, instructions)]);
             const string reason = "Closing this exposure request requires the exact rendering and verified presence from its signing device.";
             return new("presence-required", reason, [new("error", "operator-request.cut-required", proposed.ExpectedPath, reason)]);
         }
