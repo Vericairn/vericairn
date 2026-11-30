@@ -86,6 +86,10 @@ In **Preferences and access**, choose **Enable notifications**, select the categ
 category in Remote** to add the category to the in-app notice. The system notification uses a generic message. A tap opens
 the notice through an authenticated read of the paired account.
 
+On Android 13 and later, Remote asks for system permission when you enable notifications. If you decline or turn off
+the channel, Remote shows that notifications are off. To allow them, open Android **Settings → Apps → Remote → Notifications**,
+then return to Remote.
+
 Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting
 Remote in the background or closing it stops the live watch. This build has no Android foreground service, background
 scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subject to the runtime's delivery rules. Open

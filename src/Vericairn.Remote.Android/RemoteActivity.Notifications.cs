@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Android.Content.PM;
+
 namespace Vericairn.Remote.Android;
 
 public sealed partial class RemoteActivity
@@ -18,5 +20,12 @@ public sealed partial class RemoteActivity
     {
         RemoteApp.SetNotificationForeground(false);
         base.OnStop();
+    }
+
+    /// <inheritdoc />
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == AndroidNotifications.PermissionRequest) RemoteApp.NotificationPermissionChanged();
     }
 }

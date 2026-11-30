@@ -69,6 +69,65 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingPhonePermissionStopsDeliveryUntilAndroidAllowsIt(bool optedInOnLaunch)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        if (optedInOnLaunch) connections.SaveNotificationPreferences(phone, new("Private", ["decision-needed"]));
+        var presenter = new TestPresenter { CanShow = false };
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        var subscribed = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connections.NotificationStream = (_, _, _, token) =>
+        {
+            subscribed.TrySetResult(token);
+            return arrivals.Reader.ReadAllAsync(token);
+        };
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            try
+            {
+                model.SetNotificationForeground(true);
+                await model.RefreshCommand.ExecuteAsync();
+                if (!optedInOnLaunch)
+                {
+                    Assert.Equal(0, presenter.LaunchRequests);
+                    model.NotificationDeliveryEnabled = true;
+                    await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                }
+
+                Assert.Equal(optedInOnLaunch ? 1 : 0, presenter.LaunchRequests);
+                Assert.Equal(optedInOnLaunch ? 0 : 1, presenter.Requests);
+                Assert.Contains("Notifications are off.", model.NotificationPermissionMessage, StringComparison.Ordinal);
+                Assert.Contains("Android Settings", model.NotificationPermissionMessage, StringComparison.Ordinal);
+                Assert.False(subscribed.Task.IsCompleted);
+                Assert.Null(connections.LoadNotificationCheckpoint(phone));
+
+                presenter.CanShow = true;
+                model.NotificationPermissionChanged();
+                CancellationToken watch = await subscribed.Task.WaitAsync(timeout);
+                var envelope = new EventEnvelope(EventVocabulary.Format, "ask", "cursor", "ask", "raised",
+                    "2026-11-30T00:00:00Z", new("ask", "private-subject"), [], phone.Principal, "decision-needed");
+                await arrivals.Writer.WriteAsync(new("cursor", envelope));
+                Assert.Equal("ask", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
+                Assert.Empty(model.NotificationPermissionMessage);
+
+                presenter.CanShow = false;
+                model.NotificationPermissionChanged();
+                Assert.True(watch.IsCancellationRequested);
+                Assert.Equal("cursor", connections.LoadNotificationCheckpoint(phone));
+                Assert.Contains("Notifications are off.", model.NotificationPermissionMessage, StringComparison.Ordinal);
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+    }
+
+    [Theory]
     [InlineData(ConnectionStates.Unavailable)]
     [InlineData(ConnectionStates.Denied)]
     [InlineData(ConnectionStates.Current)]
@@ -430,9 +489,12 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     private sealed class TestPresenter : IRemoteNotificationPresenter
     {
         public Channel<string> Deliveries { get; } = Channel.CreateUnbounded<string>();
+        public bool CanShow { get; set; } = true;
         public int Requests { get; private set; }
+        public int LaunchRequests { get; private set; }
         public string? Latest { get; private set; }
         public void RequestPermission() => Requests++;
+        public void RequestPermissionOnLaunch() => LaunchRequests++;
         public void Show(RemoteNotificationTap tap)
         {
             Latest = tap.Key;

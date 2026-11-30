@@ -11,6 +11,7 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
+    private const string NotificationsBlocked = "Notifications are off. Allow notifications for Remote in Android Settings to receive alerts.";
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
     private static readonly TimeSpan QueuedRecheckDelay = TimeSpan.FromSeconds(2);
     private readonly IRemoteNotificationPresenter? presenter;
@@ -31,6 +32,7 @@ public sealed partial class RemoteViewModel
     private RemoteNotification? selectedNotification;
     private string notificationPrivacy = "Off";
     private string notificationMessage = string.Empty;
+    private string notificationPermissionMessage = string.Empty;
     private string accessMessage = string.Empty;
     private bool confirmSignOut;
 
@@ -85,6 +87,13 @@ public sealed partial class RemoteViewModel
 
     /// <summary>What notification delivery or retrieval observed.</summary>
     public string NotificationMessage { get => notificationMessage; private set => Set(ref notificationMessage, value); }
+
+    /// <summary>Why the phone cannot post alerts even though the account opted in.</summary>
+    public string NotificationPermissionMessage
+    {
+        get => notificationPermissionMessage;
+        private set => Set(ref notificationPermissionMessage, value);
+    }
 
     /// <summary>Device recovery and the sign-out outcome.</summary>
     public string AccessMessage
@@ -178,6 +187,7 @@ public sealed partial class RemoteViewModel
             { NotificationMessage = "Notification preferences could not be read. Review and save them to start delivery."; }
         }
 
+        CheckNotificationPermission();
         NotificationPrivacy = notificationPreferences.Privacy;
         NotificationCategories = EventVocabulary.Categories.Select(category =>
             new RemoteNotificationCategory(category, notificationPreferences.Categories.Contains(category, StringComparer.Ordinal))).ToArray();
@@ -199,20 +209,23 @@ public sealed partial class RemoteViewModel
         StopNotifications();
         notificationPreferences = preferences;
         ClearNotifications();
-        if (preferences.Privacy != "Off" && preferences.Categories.Count > 0) presenter?.RequestPermission();
+        if (NotificationDeliveryRequested) presenter?.RequestPermission();
         StartNotifications(estate, null);
         return Task.CompletedTask;
     }
 
+    private bool NotificationDeliveryRequested => notificationPreferences.Privacy != "Off" && notificationPreferences.Categories.Count > 0;
+
     private void StartNotifications(RemoteEstate estate, AttentionResponse? observed)
     {
-        if (notificationWatch is not null || !notificationForeground || !estate.Current || Selected != estate || Pairing || estate.Client is not { } api) return;
-        if (notificationPreferences.Privacy == "Off" || notificationPreferences.Categories.Count == 0)
+        if (Selected != estate || !CheckNotificationPermission() || Pairing) return;
+        if (!NotificationDeliveryRequested)
         {
             NotificationMessage = "Notifications are off for this account.";
             return;
         }
 
+        if (notificationWatch is not null || !notificationForeground || !estate.Current || estate.Client is not { } api) return;
         string? savedCursor;
         try { savedCursor = connections.LoadNotificationCheckpoint(estate.Connection); }
         catch (Exception exception) when (StorageFailure(exception))
@@ -239,10 +252,33 @@ public sealed partial class RemoteViewModel
 
     internal void SetNotificationForeground(bool foreground)
     {
-        if (notificationForeground == foreground) return;
         notificationForeground = foreground;
         if (!foreground) StopNotifications();
-        else if (Selected is { } estate) StartNotifications(estate, null);
+        else
+        {
+            if (NotificationDeliveryRequested) presenter?.RequestPermissionOnLaunch();
+            NotificationPermissionChanged();
+        }
+    }
+
+    internal void NotificationPermissionChanged()
+    {
+        if (!CheckNotificationPermission() || !notificationForeground) return;
+        if (Selected is { } estate) StartNotifications(estate, null);
+    }
+
+    private bool CheckNotificationPermission()
+    {
+        if (NotificationDeliveryRequested && presenter?.CanShow == false)
+        {
+            StopNotifications();
+            NotificationPermissionMessage = NotificationMessage = NotificationsBlocked;
+            return false;
+        }
+
+        NotificationPermissionMessage = string.Empty;
+        if (NotificationMessage == NotificationsBlocked) NotificationMessage = string.Empty;
+        return true;
     }
 
     internal void ResumeNotifications()

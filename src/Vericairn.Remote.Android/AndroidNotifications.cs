@@ -11,6 +11,8 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
 {
     private const string Channel = "remote-attention";
     private const int Notification = 1;
+    internal const int PermissionRequest = 100;
+    private const string PermissionAsked = "notification-permission-asked";
     private const string EventKey = "vericairn.remote.event";
     private const string TapId = "vericairn.remote.tap";
     internal static WeakReference<RemoteActivity>? Activity { get; set; }
@@ -18,18 +20,38 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
     private static Context Context => global::Android.App.Application.Context;
     private static NotificationManager Manager => (NotificationManager)Context.GetSystemService(Context.NotificationService)!;
 
-    public void RequestPermission()
+    public bool CanShow
     {
-        if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
-            Context.CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted &&
-            Activity?.TryGetTarget(out RemoteActivity? activity) == true)
-            activity.RequestPermissions([global::Android.Manifest.Permission.PostNotifications], 100);
+        get
+        {
+            if (!PermissionGranted || !Manager.AreNotificationsEnabled()) return false;
+            using NotificationChannel? channel = Manager.GetNotificationChannel(Channel);
+            return channel is not null && channel.Importance != NotificationImportance.None;
+        }
+    }
+
+    public void RequestPermission() => RequestPermission(onlyFirstRequest: false);
+
+    public void RequestPermissionOnLaunch() => RequestPermission(onlyFirstRequest: true);
+
+    private static bool PermissionGranted => !OperatingSystem.IsAndroidVersionAtLeast(33) ||
+        Context.CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) == Permission.Granted;
+
+    private static void RequestPermission(bool onlyFirstRequest)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33) || PermissionGranted ||
+            Activity is not { } reference || !reference.TryGetTarget(out RemoteActivity? activity)) return;
+
+        using var preferences = activity.GetPreferences(FileCreationMode.Private);
+        if (onlyFirstRequest && preferences?.GetBoolean(PermissionAsked, false) == true) return;
+        using var editor = preferences?.Edit();
+        editor?.PutBoolean(PermissionAsked, true)?.Apply();
+        activity.RequestPermissions([global::Android.Manifest.Permission.PostNotifications], PermissionRequest);
     }
 
     public void Show(RemoteNotificationTap target)
     {
-        if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
-            Context.CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted) return;
+        if (!CanShow) return;
 
         using var intent = new Intent(Context, typeof(RemoteNotificationActivity));
         intent.SetData(global::Android.Net.Uri.Parse("vericairn-notification:" + target.Id));

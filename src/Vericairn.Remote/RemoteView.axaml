@@ -74,9 +74,10 @@
         <ScrollViewer MaxHeight="260">
           <StackPanel Spacing="8">
             <TextBlock Text="Local-network notifications for this account" />
-            <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}" />
+            <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}"
+                      AutomationProperties.Name="Enable notifications for this account" />
             <CheckBox Content="Show the category in Remote" IsChecked="{Binding ShowNotificationCategory, Mode=TwoWay}"
-                      IsEnabled="{Binding NotificationDeliveryEnabled}" />
+                      IsEnabled="{Binding NotificationDeliveryEnabled}" AutomationProperties.Name="Show the notification category in Remote" />
             <ItemsControl ItemsSource="{Binding NotificationCategories}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:RemoteNotificationCategory">
@@ -85,6 +86,7 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
             <Button Content="Save notification preferences" AutomationProperties.Name="Save this account’s notification preferences" Command="{Binding SaveNotificationPreferencesCommand}" />
+            <TextBlock Text="{Binding NotificationPermissionMessage}" AutomationProperties.LiveSetting="Polite" />
             <TextBlock Classes="heading" Text="Your devices" />
             <TextBlock Text="{Binding AccessDeviceMessage}" />
             <ListBox ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}" MaxHeight="140"

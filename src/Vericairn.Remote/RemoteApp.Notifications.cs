@@ -13,4 +13,11 @@ public partial class RemoteApp
         if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true)
             model.SetNotificationForeground(foreground);
     });
+
+    /// <summary>Rechecks Android notification permission after the system dialog closes.</summary>
+    public static void NotificationPermissionChanged() => Dispatcher.UIThread.Post(() =>
+    {
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true)
+            model.NotificationPermissionChanged();
+    });
 }
