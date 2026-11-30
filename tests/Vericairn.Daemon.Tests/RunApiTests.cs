@@ -7,6 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
@@ -44,17 +45,23 @@ public class RunApiTests
     }
 
     [Fact]
+    public void OpenApiDistinguishesLocalExposureFromRecordDerivedAttention()
+    {
+        using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);
+        string? summary = contract.RootElement.GetProperty("paths").GetProperty("/v1/status").GetProperty("get")
+            .GetProperty("summary").GetString();
+        Assert.Contains("attention references are derived from records alone", summary, StringComparison.Ordinal);
+        Assert.Contains("Run exposure intervals and stops also use this runtime's local evidence", summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ADaemonRunsTheWorkerAndTheApiListsLaunchersRunsAndStops()
     {
         using var estate = new TestEstate(recordFormat: 2);
         string scratch = Path.Combine(Path.GetTempPath(), "vericairn-run-api-" + Records.Identity.Ulid.NewUlid().Value);
         Directory.CreateDirectory(scratch);
         await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
-        var registry = new ProviderRegistry();
-        registry.Register(new ReportedLauncher(new StandInLauncher()));
-        registry.Register(new DirectoryWorkspaces());
-        host.Service.Providers = registry;
-        host.Service.WorkerOptions = new WorkerOptions { Heartbeat = TimeSpan.FromMilliseconds(100), Grace = TimeSpan.FromSeconds(1) };
+        ConfigureWorker(host.Service);
         ClientClock clock;
         string op = estate.OperatorId;
         string builder = estate.BuilderId;
@@ -62,16 +69,7 @@ public class RunApiTests
         try
         {
             using var api = new VericairnClient(host.Endpoint);
-            string operatorDevice = Ok(api.DeviceCreate(new DeviceCreateRequest(op, "Operator's laptop", "file"))).Id;
-            Ok(api.DeviceAdmit(new AdmitRequest(operatorDevice, op, "The first authority.")));
-            Ok(api.DeviceAdmit(new AdmitRequest(Ok(api.DeviceCreate(new DeviceCreateRequest(builder, "Builder's device", "file"))).Id, op, "The builder's.")));
-            new FileKeyStore(VericairnHome.Path()).Remove(operatorDevice);
-            string goal = Ok(api.GoalPropose(new GoalProposeRequest(op, Json($$$"""{"title":"Build the widget","objective":"Ship the widget.","completion":[{"evidence":"It ships.","check":"Read it."}],"constraints":[],"kind":"finite","sponsor":"{{{op}}}","budget":{"wallMinutes":60,"attemptsPerStep":3},"plan":{"policy":"proposed-by-planner","approval":"sponsor-approves"},"inputs":[]}""")))).Id;
-            Ok(api.GoalActivate(goal, new GoalActionRequest(op)));
-            Ok(api.NewRecord(new NewRecordRequest("work-order", op, Json($$"""{"key":"W-1","kind":"ordinary","title":"Build the widget","intent":"Build it.","scope":["widget"],"exitQuestion":"Does it build?","inputs":[{"type":"goal","id":"{{goal}}"}],"deliverables":["widget"]}"""))));
-            string assignment = Ok(api.Assign(new AssignRequest("W-1", builder, op, Json("""{"outcome":"A widget.","sources":[],"permittedChanges":["path:widget/"],"prohibitedEffects":[],"workspace":["widget"],"limits":[],"expectedOutputs":["widget"],"reviewCriteria":["it builds"],"recovery":"Record a result."}""")))).Id;
-            string resource = Ok(api.NewRecord(new NewRecordRequest("resource", op, Json("""{"kind":"repository","name":"widget","role":"Its source.","location":{"github":"Example/widget"},"visibility":"private"}""")))).Id;
-            RepositoryClones.Register(host.Service.Session.Manifest.Estate, resource, scratch);
+            (string assignment, string resource) = PrepareRun(api, host.Service.Session.Manifest.Estate, scratch, op, builder);
             // The controlled clock starts once setup has recorded the goal, so the run is never stamped before the records it relies on.
             clock = new ClientClock(DateTimeOffset.UtcNow);
             host.Service.WorkerOptions = host.Service.WorkerOptions with { Clock = clock };
@@ -97,7 +95,7 @@ public class RunApiTests
             Assert.Equal("Example/widget, branch work/w-1", started.Workspace);
             Assert.Equal(60, started.Cap!.Value.GetProperty("wallMinutes").GetInt64());
             // The stand-in holds SIGTERM off once it has reported, so the stop waits for the report.
-            RunRow row = await Until(host, scratch, api, started.Run, r => r.Observed && File.Exists(report));
+            RunRow row = await Until(host.Service, scratch, api, started.Run, r => r.Observed && File.Exists(report));
             Assert.Equal("dispatched", row.Status);
             Assert.Equal(60, row.Charged.GetProperty("wallMinutes").GetInt64());
             LedgerRow ledger = Assert.Single(api.Runs().Goals);
@@ -106,11 +104,11 @@ public class RunApiTests
             Assert.Equal("in-flight", api.RunSettle(started.Run, new(op)).Problem!.Code);
 
             Task<RunStopResponse> stopping = Task.Run(() => api.RunStop(started.Run, new RunStopRequest(op, "Through the API.", 1)), TestContext.Current.CancellationToken);
-            await Until(host, scratch, api, started.Run, r => r.Stop?.TransmittedAt is not null);
+            await Until(host.Service, scratch, api, started.Run, r => r.Stop?.TransmittedAt is not null);
             await AdvanceAsync(TimeSpan.FromSeconds(1));
             RunStopResponse stopped = await stopping.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
             Assert.True(stopped.Ok, stopped.Message);
-            row = await Until(host, scratch, api, started.Run, r => r.Status == "known-failure");
+            row = await Until(host.Service, scratch, api, started.Run, r => r.Status == "known-failure");
             Assert.NotNull(row.Stop!.ContainedAt);
             Assert.NotNull(row.Stop.TransmittedAt);
             Assert.Null(row.Stop.AcknowledgedAt);
@@ -127,9 +125,9 @@ public class RunApiTests
             RunResponse audited = api.RunStart(new RunStartRequest(assignment, "stand-in", builder, op, resource, Branch: "work/audit", Settings:
                 new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("watch-codex-audit", Path.Combine(scratch, "audit.jsonl")) }));
             Assert.True(audited.Ok, audited.Message);
-            await Until(host, scratch, api, audited.Run, r => r.Stop?.TransmittedAt is not null);
+            await Until(host.Service, scratch, api, audited.Run, r => r.Stop?.TransmittedAt is not null);
             await AdvanceAsync(TimeSpan.FromSeconds(1));
-            RunRow watched = await Until(host, scratch, api, audited.Run, r => r.Status == "known-failure");
+            RunRow watched = await Until(host.Service, scratch, api, audited.Run, r => r.Status == "known-failure");
             Assert.Contains(watched.Signals!, s => s.Code == "credentials" && s.Severity == "critical" && s.Attention is not null);
             Assert.NotNull(watched.Stop!.ContainedAt);
             Assert.Contains(api.Progress().Json.GetProperty("runSignals").EnumerateArray(), r => r.GetProperty("run").GetString() == audited.Run);
@@ -146,7 +144,7 @@ public class RunApiTests
                 Settings: new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("generic", Path.Combine(scratch, "recover.jsonl")) }));
             Assert.True(pending.Ok, pending.Message);
             var directory = new RunDirectory(host.Service.Session.Manifest.Estate, pending.Run);
-            await Until(host, scratch, api, pending.Run, _ => directory.Read() is { ExitedAt: not null, Problem: not null });
+            await Until(host.Service, scratch, api, pending.Run, _ => directory.Read() is { ExitedAt: not null, Problem: not null });
             Assert.Equal("unresolved", api.RunSettle(pending.Run, new(op)).Problem!.Code);
             host.Service.BeforeValidatingRecords = null;
             var bound = new CancellationBoundApi(api, TestContext.Current.CancellationToken);
@@ -163,9 +161,61 @@ public class RunApiTests
         }
     }
 
-    private static async Task<RunRow> Until(DaemonHost host, string scratch, VericairnClient api, string run, Func<RunRow, bool> condition)
+    [Fact]
+    public async Task ADaemonWorkspaceCanStartARunWithItsPreviewedHead()
     {
-        using var changed = new FileSignal(host.Service.Session.Root, scratch, new RunDirectory(host.Service.Session.Manifest.Estate, run).Path);
+        using var estate = new TestEstate(recordFormat: 2);
+        string scratch = Path.Combine(Path.GetTempPath(), "vericairn-run-api-" + Records.Identity.Ulid.NewUlid().Value);
+        Directory.CreateDirectory(scratch);
+        using var service = EstateService.Open(estate.Root);
+        ConfigureWorker(service);
+        try
+        {
+            string op = estate.OperatorId;
+            string builder = estate.BuilderId;
+            (string assignment, string resource) = PrepareRun(service, service.Session.Manifest.Estate, scratch, op, builder);
+            var settings = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["command"] = FakeHarness.Setting("generic", Path.Combine(scratch, "report.jsonl")),
+            };
+            RunResponse started = service.RunStart(new RunStartRequest(assignment, "stand-in", builder, op, resource, Settings: settings));
+            Assert.True(started.Ok, started.Message);
+            await Until(service, scratch, service, started.Run, row => row.Status == "observed-success");
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    private static void ConfigureWorker(EstateService service)
+    {
+        var registry = new ProviderRegistry();
+        registry.Register(new ReportedLauncher(new StandInLauncher()));
+        registry.Register(new DirectoryWorkspaces());
+        service.Providers = registry;
+        service.WorkerOptions = new WorkerOptions { Heartbeat = TimeSpan.FromMilliseconds(100), Grace = TimeSpan.FromSeconds(1) };
+    }
+
+    private static (string Assignment, string Resource) PrepareRun(IEstateApi api, string estate, string scratch, string op, string builder)
+    {
+        string operatorDevice = Ok(api.DeviceCreate(new DeviceCreateRequest(op, "Operator's laptop", "file"))).Id;
+        Ok(api.DeviceAdmit(new AdmitRequest(operatorDevice, op, "The first authority.")));
+        Ok(api.DeviceAdmit(new AdmitRequest(Ok(api.DeviceCreate(new DeviceCreateRequest(builder, "Builder's device", "file"))).Id, op, "The builder's.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(operatorDevice);
+        string goal = Ok(api.GoalPropose(new GoalProposeRequest(op, Json($$$"""{"title":"Build the widget","objective":"Ship the widget.","completion":[{"evidence":"It ships.","check":"Read it."}],"constraints":[],"kind":"finite","sponsor":"{{{op}}}","budget":{"wallMinutes":60,"attemptsPerStep":3},"plan":{"policy":"proposed-by-planner","approval":"sponsor-approves"},"inputs":[]}""")))).Id;
+        Ok(api.GoalActivate(goal, new GoalActionRequest(op)));
+        Ok(api.NewRecord(new NewRecordRequest("work-order", op, Json($$"""{"key":"W-1","kind":"ordinary","title":"Build the widget","intent":"Build it.","scope":["widget"],"exitQuestion":"Does it build?","inputs":[{"type":"goal","id":"{{goal}}"}],"deliverables":["widget"]}"""))));
+        string assignment = Ok(api.Assign(new AssignRequest("W-1", builder, op, Json("""{"outcome":"A widget.","sources":[],"permittedChanges":["path:widget/"],"prohibitedEffects":[],"workspace":["widget"],"limits":[],"expectedOutputs":["widget"],"reviewCriteria":["it builds"],"recovery":"Record a result."}""")))).Id;
+        string resource = Ok(api.NewRecord(new NewRecordRequest("resource", op, Json("""{"kind":"repository","name":"widget","role":"Its source.","location":{"github":"Example/widget"},"visibility":"private"}""")))).Id;
+        RepositoryClones.Register(estate, resource, scratch);
+
+        return (assignment, resource);
+    }
+
+    private static async Task<RunRow> Until(EstateService service, string scratch, IEstateApi api, string run, Func<RunRow, bool> condition)
+    {
+        using var changed = new FileSignal(service.Session.Root, scratch, new RunDirectory(service.Session.Manifest.Estate, run).Path);
         RunRow? row = null;
         await changed.UntilAsync(() => condition(row = Assert.Single(api.Runs().Runs, r => r.Run == run)),
             "the run's expected observation", TestContext.Current.CancellationToken);
@@ -216,12 +266,32 @@ public class RunApiTests
     /// <summary>A workspace that is a directory: no repository is needed to start the stand-in.</summary>
     internal sealed class DirectoryWorkspaces : IWorkspaceProvider
     {
+        private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
         public ProviderDescriptor Descriptor { get; } = new("directory", IWorkspaceProvider.Contract, "implemented", ["prepare"], ["A directory, for tests."]);
 
         public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory)
         {
             Directory.CreateDirectory(directory);
-            return new PreparedWorkspace(directory, branch, "0123456789abcdef0123456789abcdef01234567", false);
+            return new PreparedWorkspace(directory, branch, Commit, false);
         }
+
+        // Each branch in this stand-in starts in a fresh empty directory, with no prior checkout or Git objects.
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+        {
+            if (Directory.Exists(directory)) throw new ProviderRefusedException("The fixture requires a fresh branch directory.");
+            return Prepare(clone, branch, baseReference, directory);
+        }
+
+        public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            new(Commit, [Commit], [Commit], null)
+            {
+                Parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [Commit] = [] },
+                Remote = "https://github.com/Example/widget",
+                ReadInstructionFiles = _ => new(new Dictionary<string, byte[]>(StringComparer.Ordinal), null),
+            };
+
+        public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) =>
+            instructions.Count == 0 ? null : "The directory fixture contains no instruction files.";
     }
 }

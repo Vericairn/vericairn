@@ -190,7 +190,7 @@ public sealed partial class EstateService
         // and the one the device signed, or nothing is written.
         RecordDraft signed = draft with { At = plan.Draft.At, Id = plan.Draft.Id, Format = plan.Draft.Format };
         signing.Authorized = plan.Hash;
-        return WriteAuthoredLocked(signed, model, [new PresignedSigner(device.Device, plan.Hash, signing.Signature)]);
+        return WriteAuthoredLocked(WithPerRunReconciliationBasis(model, signed), model, [new PresignedSigner(device.Device, plan.Hash, signing.Signature)]);
     }
 
     /// <summary>
@@ -198,9 +198,12 @@ public sealed partial class EstateService
     /// signature, and the plan kept for that device alone until it lapses. Writes nothing. Caller holds the gate.
     /// </summary>
     private (RecordPrepared? Prepared, Problem? Problem) PrepareDraftLocked(EstateModel model, string device, RecordDraft draft, DateTimeOffset now,
-        string? signingDevice = null, bool allowLegacyAlternate = false)
+        string? signingDevice = null, bool allowLegacyAlternate = false, bool batchReconciliation = false)
     {
-        draft = draft with { Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
+        draft = WithPerRunReconciliationBasis(model, draft) with
+        {
+            Format = draft.Format ?? Math.Min(model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current),
+        };
         // Older record API clients name an alternate only at submission. They may prepare an unbound plan when an eligible
         // alternate exists. The actual signer always goes through the presence check again when the signature is submitted.
         if (RecordPresenceRefusal(model, draft, signingDevice ?? device) is Problem signerRefusal
@@ -221,7 +224,7 @@ public sealed partial class EstateService
         }
 
         // The same authoring path as every write, with no signature: the exact record the device will sign, or why there is none.
-        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, model, []);
+        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, model, [], batchReconciliation: batchReconciliation);
         if (record is null)
         {
             return (null, problem);
@@ -270,7 +273,7 @@ public sealed partial class EstateService
 
         string plan = Ulid.NewUlid(now).Value;
         DateTimeOffset expires = now + PreparedLifetime;
-        preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires, signingDevice);
+        preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires, signingDevice, batchReconciliation);
         using JsonDocument unsigned = JsonDocument.Parse(record.Bytes);
         return (new RecordPrepared(plan, record.Envelope.Id, record.Envelope.At, record.Envelope.ComputedHash, RecordParser.FormatTimestamp(expires), unsigned.RootElement.Clone()), null);
     }

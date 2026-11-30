@@ -7,6 +7,7 @@ using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
@@ -27,7 +28,7 @@ internal sealed class RunEstate : IDisposable
 
     private static readonly string[] GitIdentity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
 
-    public RunEstate(string budget = """{"wallMinutes":60,"attemptsPerStep":3}""", bool keepOperatorKey = false, WorkerOptions? options = null, string? brief = null, long recordFormat = 2)
+    public RunEstate(string budget = """{"wallMinutes":60,"attemptsPerStep":3}""", bool keepOperatorKey = false, WorkerOptions? options = null, string? brief = null, long recordFormat = 2, string workspaceVisibility = "private")
     {
         TestPrerequisites.RequireGit();
         Estate = new TestEstate(recordFormat);
@@ -72,7 +73,7 @@ internal sealed class RunEstate : IDisposable
         Git(Clone, "add", "README.md");
         Git(Clone, "commit", "-q", "-m", "The first commit");
         string root = Git(Clone, "rev-parse", "HEAD");
-        Resource = Ok(Service.NewRecord(new NewRecordRequest("resource", Estate.OperatorId, Json($$"""{"kind":"repository","name":"widget","role":"The widget's source.","location":{"rootCommit":"{{root}}"},"visibility":"private"}""")))).Id;
+        Resource = Ok(Service.NewRecord(new NewRecordRequest("resource", Estate.OperatorId, Json($$"""{"kind":"repository","name":"widget","role":"The widget's source.","location":{"rootCommit":"{{root}}"},"visibility":"{{workspaceVisibility}}"}""")))).Id;
         RepositoryClones.Register(Service.Session.Manifest.Estate, Resource, Clone);
         // From 0.9.4 (CODE-73) a format-3 brief with a path pattern names the repository its runs work in.
         Assignment = Ok(Service.Assign(new AssignRequest("W-1", Estate.BuilderId, Estate.OperatorId, Json(brief ?? Brief)) { Repository = Resource })).Id;
@@ -98,6 +99,31 @@ internal sealed class RunEstate : IDisposable
 
     /// <summary>A report file for the stand-in.</summary>
     public string Report(string name) => Path.Combine(Scratch, name + ".jsonl");
+
+    /// <summary>Simulates removing test keys from this machine and returns an idempotent restore action.</summary>
+    public static Action WithholdFixtureKeys(params string[] ids)
+    {
+        string directory = Path.Combine(VericairnHome.Path(), "keys");
+        (string Device, string Stashed)[] held = ids.Select(id =>
+        {
+            string device = Path.Combine(directory, id + ".p8");
+            return (device, device + ".withheld");
+        }).ToArray();
+        foreach (var (device, stash) in held) File.Move(device, stash);
+        return () =>
+        {
+            foreach (var (device, stash) in held)
+                if (File.Exists(stash)) File.Move(stash, device);
+        };
+    }
+
+    /// <summary>Runs a fixture action while the given keys are absent from the worker's home.</summary>
+    public static T WithFixtureKeysOffWorker<T>(Func<T> run, params string[] ids)
+    {
+        Action restore = WithholdFixtureKeys(ids);
+        try { return run(); }
+        finally { restore(); }
+    }
 
     /// <summary>Starts a run through a launcher with the stand-in in a scenario.</summary>
     public RunResponse Start(string launcher, string scenario, string report, long? wallMinutes = null, IReadOnlyDictionary<string, string>? settings = null, string? by = null, string? branch = null)
@@ -176,7 +202,17 @@ internal sealed class RunEstate : IDisposable
     public void Dispose()
     {
         Service.Dispose();
-        Estate.Dispose();
+        try
+        {
+            var keys = new FileKeyStore(VericairnHome.Path());
+            EstateModel model = Estate.Load();
+            foreach (RecordEnvelope device in model.Current("device"))
+                keys.Remove(model.Chain(device)[0]);
+        }
+        finally
+        {
+            Estate.Dispose();
+        }
         try
         {
             WorkspaceCleanup.Delete(Scratch);

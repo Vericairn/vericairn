@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Signing;
 
 namespace Vericairn.Cli.Tests;
 
@@ -81,6 +83,77 @@ public class SourceProgramIsolationTests
         {
             CliHarness.Delete(root);
         }
+    }
+
+    [Fact]
+    public void RenderingAnExactCommitRangeUsesTheRegisteredCloneAndRunsNoConfiguredProgram()
+    {
+        string root = CliHarness.TempDirectory("range-rendering");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Filter);
+        try
+        {
+            var initialized = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Range", "--slug", "range", "--purpose", "Review.",
+                "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json;
+            string op = initialized.GetProperty("operator").GetString()!;
+            string @base = probe.Git("rev-parse", "HEAD");
+            File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "the exact review text\n");
+            byte[] instructions = "Run the package tests.\n"u8.ToArray();
+            const string instructionPath = "example \u202E/AGENTS.md";
+            string instructionsFile = Path.Combine(probe.Repository, instructionPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(instructionsFile)!);
+            File.WriteAllBytes(instructionsFile, instructions);
+            probe.Git("add", "widget.dat", instructionPath);
+            probe.Git("commit", "-qm", "Review this exact change");
+            string head = probe.Git("rev-parse", "HEAD");
+            var resource = CliHarness.Ok("--estate", root, "--json", "sources", "adopt", probe.Repository,
+                "--by", op, "--name", "Widget", "--role", "Source to review").Json.GetProperty("resource");
+            string id = resource.GetProperty("id").GetString()!;
+            string hash = resource.GetProperty("hash").GetString()!;
+            CliHarness.Ok("--estate", root, "sources", "clone", probe.Repository, "--resource", id);
+            File.AppendAllText(Path.Combine(probe.Repository, "widget.dat"), "arrived after registration\n");
+            probe.Git("add", "widget.dat");
+            probe.Git("commit", "-qm", "A later change");
+            string later = probe.Git("rev-parse", "HEAD");
+            CliHarness.Ok("--estate", root, "sources", "clone", probe.Repository, "--resource", id);
+            probe.Arm();
+            int records = Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length;
+
+            var result = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--base", @base, "--head", head).Json;
+
+            Assert.Equal($"resource:{id}:{hash}", result.GetProperty("subject").GetString());
+            Assert.Equal(head, result.GetProperty("range").GetProperty("head").GetString());
+            Assert.Equal(@base, result.GetProperty("range").GetProperty("base").GetString());
+            Assert.StartsWith("sha256:", result.GetProperty("renderedHash").GetString(), StringComparison.Ordinal);
+            Assert.Contains("+the exact review text", result.GetProperty("rendering").GetProperty("patch").GetString(), StringComparison.Ordinal);
+            var files = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--instructions", "--head", head).Json;
+            Assert.Equal($"resource:{id}:{hash}", files.GetProperty("subject").GetString());
+            var pin = Assert.Single(files.GetProperty("files").EnumerateArray());
+            Assert.Equal(instructionPath, pin.GetProperty("path").GetString());
+            Assert.Equal(head, pin.GetProperty("commit").GetString());
+            Assert.Equal(ContentHash.Sha256(instructions), pin.GetProperty("hash").GetString());
+            Assert.Equal(instructions, Assert.Single(files.GetProperty("rendering").EnumerateArray()).GetProperty("bytes").GetBytesFromBase64());
+            string rendered = CliHarness.Ok("--estate", root, "sources", "render-review", id, "--instructions", "--head", head).Out;
+            Assert.Contains(System.Text.Json.JsonSerializer.Serialize(instructionPath), rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain(instructionPath, rendered, StringComparison.Ordinal);
+            var baseline = CliHarness.Ok("--estate", root, "--json", "sources", "render-review", id, "--head", head).Json;
+            Assert.Equal(head, baseline.GetProperty("range").GetProperty("head").GetString());
+            var refusal = CliHarness.Run("--estate", root, "sources", "render-review", id, "--head", later);
+            Assert.NotEqual(0, refusal.Code);
+            Assert.Contains("captured at registration or release adoption", refusal.Out + refusal.Err, StringComparison.Ordinal);
+            Assert.Contains($"--head {head}", refusal.Err, StringComparison.Ordinal);
+
+            string estate = initialized.GetProperty("estate").GetString()!;
+            string captures = Path.Combine(VericairnHome.Path(), "estates", estate, "repository-baselines");
+            File.WriteAllText(Assert.Single(Directory.GetFiles(captures)), $"{head}\u001b[31mtampered capture");
+            var tampered = CliHarness.Run("--estate", root, "sources", "render-review", id, "--head", later);
+            Assert.NotEqual(0, tampered.Code);
+            Assert.Empty(tampered.Out);
+            Assert.Contains("This machine has no readable baseline head", tampered.Err, StringComparison.Ordinal);
+            Assert.DoesNotContain("tampered capture", tampered.Err, StringComparison.Ordinal);
+            Assert.False(probe.Ran);
+            Assert.Equal(records, Directory.GetFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Length);
+        }
+        finally { CliHarness.Delete(root); }
     }
 
     [Theory]

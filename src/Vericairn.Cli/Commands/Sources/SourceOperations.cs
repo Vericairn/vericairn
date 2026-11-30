@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 using Vericairn.Packs.Software;
 using static Vericairn.Cli.CommandContext;
 
@@ -67,6 +68,7 @@ internal sealed class SourceOperations(CommandContext context)
                 return context.ReportOutcome(observed, json);
             }
 
+            RepositoryBaselines.Remember(api.Health().Estate, observation);
             if (json)
             {
                 context.Output.WriteLine(JsonSerializer.Serialize(new { resource = resource.Written, observation = observed.Written, commit = observation.Commit, clean = observation.Clean,
@@ -125,7 +127,10 @@ internal sealed class SourceOperations(CommandContext context)
                 return context.Fail($"That working tree is not the repository of resource {resource.Id}: its {(rootCommit is not null ? "root commit" : "GitHub remote")} differs.");
             }
 
-            RepositoryClones.Register(api.Health().Estate, resource.Id, path);
+            string estate = api.Health().Estate;
+            if (RepositoryClones.Find(estate, resource.Id) is null)
+                RepositoryBaselines.Remember(estate, observation);
+            RepositoryClones.Register(estate, resource.Id, path);
             if (json)
             {
                 context.Output.WriteLine(JsonSerializer.Serialize(new { resource = resource.Id, commit = observation.Commit,

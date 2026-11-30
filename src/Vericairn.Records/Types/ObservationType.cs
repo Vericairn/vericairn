@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Records.Updates;
 
 namespace Vericairn.Records.Types;
@@ -11,8 +12,10 @@ namespace Vericairn.Records.Types;
 /// <summary>Something reported or measured about an exact subject, with an as-of time; not health unless it says so.</summary>
 public sealed class ObservationType : IRecordType
 {
+    internal const string RunReconciliation = "run-reconciliation";
+
     /// <summary>What kinds of subject are observed so far.</summary>
-    public static readonly ImmutableArray<string> Kinds = ["repository", "release", "workflow-run", "estate", "package", "vericairn-release", "operator-request", SecurityReportRules.TriageKind, FlowDecisions.ObservationKind];
+    public static readonly ImmutableArray<string> Kinds = ["repository", "release", "workflow-run", "estate", "package", "vericairn-release", "operator-request", SecurityReportRules.TriageKind, FlowDecisions.ObservationKind, RunReconciliation];
 
     /// <inheritdoc />
     public string Name => "observation";
@@ -29,7 +32,7 @@ public sealed class ObservationType : IRecordType
     /// <inheritdoc />
     public IReadOnlyList<FieldDescription> Fields { get; } =
     [
-        new("kind", string.Join('|', Kinds), true, "What was observed; estate requires record format 2, a human author and an exact estate subject."),
+        new("kind", string.Join('|', Kinds), true, "What was observed; estate requires record format 2, a human author and an exact estate subject. Run-reconciliation requires format 3, a person and an exact estate subject. Its settlements fact pins each terminal agent-run revision, processesGone records the process liveness check, and priorClosures pins previous reconciliation records."),
         new("asOf", FieldKinds.Timestamp, true, "When the observation was made."),
         new("summary", "string", true, "The observation in a sentence."),
         new("facts", "object", true, "Flat facts: strings, numbers, booleans or arrays of strings; never machine paths. An estate observation requires records (count), recordSetHash, pinHash and statusHash. An operator-request observation requires outcome (done), destination, location and evidenceHash, and its signed exact request subject. Format-3 package facts pin provider, product, productHash, package and version, with either release and releaseHash or reserved (the same version declared reserved in that exact product, with no release pins). The subject is the exact release, reserved product declaration or original account-holder intent. A format-3 security-triage, by the operator only, pins the exact GitHub repository resource and carries exactly advisory (GHSA identifier), repository (owner/name), contentHash (the provider response's hash), disposition (security, duplicate or no-action) and reason (at most 500 characters, required for no-action); never the advisory's text. From 0.9.4 a format-3 flow-decision records a run's rule decision, or the default its deadline takes, as the runtime evaluated it: its subject is the exact goal revision, its author takes the run's steps, and its facts are step, paths (the one path the rule takes), rule (the rule's number from 1, default or deadline; or none, with no path, recording under rule-then-role that no rule held, so the role decides the round, by who takes the run's steps or the principal holding the step's assignment) and read (each record the rule read as its type, id and hash separated by spaces); asOf is when the rule read the records, the round's start, and only the first for a round counts."),
@@ -49,6 +52,7 @@ public sealed class ObservationType : IRecordType
         if (kind == "operator-request") OperatorRequestRules.Observation(context, facts, asOf);
         if (kind == SecurityReportRules.TriageKind) SecurityReportRules.Triage(context, facts);
         if (kind == FlowDecisions.ObservationKind) FlowDecisions.ValidateObservation(context, facts, asOf);
+        if (kind == RunReconciliation) ValidateRunReconciliation(context, facts);
         if (facts is not null)
         {
             if (kind == "vericairn-release") VericairnReleaseObservation.Validate(context, facts);
@@ -105,4 +109,49 @@ public sealed class ObservationType : IRecordType
             }
         }
     }
+
+    private static void ValidateRunReconciliation(ValidationContext context, BodyReader? facts)
+    {
+        const string code = "observation.run-reconciliation";
+        if (context.Record.Subject?.Type != "estate" || context.Record.Supersedes is not null
+            || context.Principal(context.Record.By) is not { } principal || EstateModel.BodyString(principal, "kind") != "human")
+            context.Error(code, "A person's original run reconciliation pins the estate charter.");
+        if (facts is null) return;
+
+        IReadOnlyList<string>? settlements = facts.StringArray("settlements", true, allowEmpty: false);
+        if (settlements is null) return;
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string pin in settlements)
+        {
+            int separator = pin.IndexOf('@', StringComparison.Ordinal);
+            if (!pin.StartsWith("operation:", StringComparison.Ordinal) || separator <= "operation:".Length
+                || !unique.Add(pin) || context.Find(pin["operation:".Length..separator]) is not RecordEnvelope operation
+                || operation.Reference.ToString() != pin || EstateModel.BodyString(operation, "action") != OperationType.AgentRun
+                || EstateModel.BodyString(operation, "status") is not ("observed-success" or "known-failure" or "canceled")
+                || !operation.Body.TryGetProperty("observed", out JsonElement observation) || observation.ValueKind != JsonValueKind.Object)
+                facts.Error(code, "settlements", "Each settlement pins a distinct terminal agent-run revision with an observation.");
+        }
+        if (facts.Flag("processesGone", false) is false)
+            facts.Error(code, "processesGone", "A batch reconciliation records that its process boundaries were observed gone.");
+        ValidateRunClosurePins(context, facts, "priorClosures");
+        if (facts.Element.EnumerateObject().Any(property => property.Name is not ("settlements" or "processesGone" or "priorClosures")))
+            facts.Error(code, "settlements", "A run reconciliation records the exact settlement pins, process liveness and prior closures.");
+    }
+
+    internal static void ValidateRunClosurePins(ValidationContext context, BodyReader body, string field)
+    {
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string pin in body.StringArray(field, false, allowEmpty: true) ?? [])
+        {
+            int colon = pin.IndexOf(':', StringComparison.Ordinal);
+            int at = pin.IndexOf('@', StringComparison.Ordinal);
+            if (colon < 0 || at <= colon || !unique.Add(pin)
+                || context.Find(pin[(colon + 1)..at]) is not { } record || record.Reference.ToString() != pin
+                || !(record.Type == "observation" && EstateModel.BodyString(record, "kind") == RunReconciliation
+                    || record.Type == "operation" && EstateModel.BodyString(record, "action") == OperationType.AgentRun
+                        && !string.IsNullOrWhiteSpace(EstateModel.BodyString(record, "reconciliation"))))
+                body.Error("observation.run-reconciliation", field, "Each prior closure pins a distinct reconciliation record.");
+        }
+    }
+
 }

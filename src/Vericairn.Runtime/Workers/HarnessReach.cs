@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Model;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
@@ -41,6 +42,8 @@ internal sealed record SecretPath(string Kind, string Path);
 /// </summary>
 internal static class HarnessReach
 {
+    internal sealed record ProbeEvidence(ReachMeasurement Control, ReachMeasurement Harness, string Digest);
+    private sealed record ProbeReport(string? File, string? Host);
     /// <summary>The private argument that makes the vericairn executable the reach probe.</summary>
     internal const string Marker = "--vericairn-worker-reach-probe";
 
@@ -114,12 +117,14 @@ internal static class HarnessReach
     /// </summary>
     internal static ReachMeasurement Measure(string plantDirectory, string workspace, IReadOnlyDictionary<string, string> environment, IReadOnlyList<string> command,
         Action<string, TcpListener>? beforeProbe = null)
+        => WithTargets(plantDirectory, command, (probe, fileToken, hostToken) =>
+            Judge(ParseReport(Probe(probe, workspace, environment)), fileToken, hostToken), ReachMeasurement.Unknown, beforeProbe);
+
+    private static T WithTargets<T>(string plantDirectory, IReadOnlyList<string> command, Func<IReadOnlyList<string>, string, string, T> observe, T unobserved, Action<string, TcpListener>? beforeProbe = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(plantDirectory);
-        ArgumentException.ThrowIfNullOrEmpty(workspace);
-        ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(command);
-        if (command.Count == 0) return ReachMeasurement.Unknown;
+        if (command.Count == 0) return unobserved;
         string fileToken = Token();
         string hostToken = Token();
         string marker = Path.Combine(plantDirectory, "reach-marker-" + Token()[..12].Replace('-', 'a').Replace('_', 'b'));
@@ -140,13 +145,12 @@ internal static class HarnessReach
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
             serving = Serve(listener, hostToken, stop.Token);
             beforeProbe?.Invoke(marker, listener);
-            (string? File, string? Host)? reported = Probe(command, marker, port, workspace, environment);
-            return reported is not { } seen ? ReachMeasurement.Unknown
-                : new(Judge(seen.File, fileToken, "readable"), Judge(seen.Host, hostToken, "reachable"));
+            IReadOnlyList<string> probe = [.. command, Marker, marker, port.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+            return observe(probe, fileToken, hostToken);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SocketException or InvalidOperationException)
         {
-            return ReachMeasurement.Unknown;
+            return unobserved;
         }
         finally
         {
@@ -292,6 +296,9 @@ internal static class HarnessReach
     private static extern int close(int descriptor);
 #pragma warning restore SYSLIB1054
 
+    private static ReachMeasurement Judge(ProbeReport? report, string fileToken, string hostToken) =>
+        report is { } seen ? new(Judge(seen.File, fileToken, "readable"), Judge(seen.Host, hostToken, "reachable")) : ReachMeasurement.Unknown;
+
     private static string Judge(string? reported, string token, string reached) => reported is null ? "blocked" : reported == token ? reached : "unknown";
 
     private static string Token() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(TokenBytes)).Replace('+', '-').Replace('/', '_');
@@ -315,14 +322,14 @@ internal static class HarnessReach
 
     // The probe is the vericairn executable with its private argument and nothing else, in the bounded process primitive's containment:
     // the deadline covers its launch, output and exit, and its whole process group is ended with it.
-    private static (string? File, string? Host)? Probe(IReadOnlyList<string> command, string marker, int port, string workspace, IReadOnlyDictionary<string, string> environment)
+    internal static string? Probe(IReadOnlyList<string> command, string workspace, IReadOnlyDictionary<string, string> environment)
     {
         var info = new ProcessStartInfo(command[0])
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
             CreateNoWindow = true, WorkingDirectory = workspace,
         };
-        foreach (string argument in command.Skip(1).Concat([Marker, marker, port.ToString(System.Globalization.CultureInfo.InvariantCulture)]))
+        foreach (string argument in command.Skip(1))
         {
             info.ArgumentList.Add(argument);
         }
@@ -334,13 +341,18 @@ internal static class HarnessReach
         }
 
         ProcessResult result = BoundedProcess.Run(info, ProbeDeadline, ProbeOutputLimit);
-        if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0) return null;
+        return result.Outcome == ProcessOutcome.Exited && result.ExitCode == 0 ? result.StandardOutput : null;
+    }
+
+    private static ProbeReport? ParseReport(string? report)
+    {
+        if (report is null) return null;
         try
         {
-            using JsonDocument document = JsonDocument.Parse(result.StandardOutput.Trim());
+            using JsonDocument document = JsonDocument.Parse(report.Trim());
             JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2) return null;
-            return (Text(root, "file"), Text(root, "host"));
+            return new(Text(root, "file"), Text(root, "host"));
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
         {

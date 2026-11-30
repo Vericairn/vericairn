@@ -161,6 +161,7 @@ public static class OpenApiDocument
         ("POST", "/v1/runs/drill"),
         ("POST", "/v1/runs/{id}/stop"),
         ("POST", "/v1/runs/{id}/settle"),
+        ("POST", "/v1/runs/reconcile"),
         ("POST", "/v1/work/{key}/move-plan"),
         ("POST", "/v1/releases/withdraw"),
         ("GET", "/v1/releases/{version}/review-brief"),
@@ -306,6 +307,17 @@ public static class OpenApiDocument
                     ["schema"] = new JsonObject { ["type"] = name is "favorites" or "includeUnavailable" ? "boolean" : "string" },
                 }).ToArray());
             }
+            if (method == "GET" && path == "/v1/status")
+                operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "runHistory", ["in"] = "query", ["required"] = false,
+                    ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "Include summaries of closed run exposure intervals." });
+
+            if (method == "GET" && path == "/v1/goals/{id}/next")
+                operation["parameters"] = new JsonArray(
+                    new JsonObject { ["name"] = "exposureStep", ["in"] = "query", ["required"] = false,
+                        ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "One step key or run id whose complete exposure facts are paged." },
+                    new JsonObject { ["name"] = "exposureOffset", ["in"] = "query", ["required"] = false,
+                        ["schema"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 }, ["description"] = "Zero-based fact offset in that step or run." });
+
             if (method == "GET" && path == "/v1/events")
                 operation["parameters"] = EventParameters();
 
@@ -777,11 +789,14 @@ public static class OpenApiDocument
             {
                 "/v1/runs/prepare" => "RunResponse: status prepared and the workspace's location on the runtime's machine, with no operation and no cap; a problem inside when it was refused.",
                 "/v1/runs" => "RunResponse: what was recorded and launched; a problem inside when nothing was launched.",
+                "/v1/runs/reconcile" => "RunReconcileResponse: the number of open unconfined runs and each eligible run's exit observation and process liveness, or the prepared or written record for the exact batch.",
                 "/v1/runs/{id}/settle" => "RunSettleResponse: the recorded settlement, or a problem explaining why recovery was refused or remains unresolved.",
                 _ => "RunStopResponse: the stop's facts as observed; a problem inside when no stop was asked.",
             } };
             if (path == "/v1/runs/{id}/settle")
                 responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/RunSettleResponse" } } };
+            if (path == "/v1/runs/reconcile")
+                responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("RunReconcileResponse") } };
             responses.Remove("404");
         }
         else if (method == "POST" && path == "/v1/goals/{id}/step/check")
@@ -988,6 +1003,12 @@ public static class OpenApiDocument
         actReceipt["properties"]!["record"] = Object(("path", "string"), ("id", "string"), ("hash", "string"));
         JsonObject actResponse = Object(("act", "string"), ("written", "array"), ("ok", "boolean"), ("problem", "object"));
         actResponse["properties"]!["written"]!["items"] = SchemaReference("OperatorActReceipt");
+        JsonObject reconcileRequest = Object(("by", "string"), ("settlements", "array"), ("presenceDevice", "string"));
+        reconcileRequest["properties"]!["settlements"]!["items"] = new JsonObject { ["type"] = "string" };
+        JsonObject reconcileResponse = Object(("by", "string"), ("runs", "array"), ("openRuns", "integer"), ("written", "object"), ("problem", "object"), ("ok", "boolean"));
+        reconcileResponse["properties"]!["runs"]!["items"] = SchemaReference("RunReconcileItem");
+        reconcileResponse["properties"]!["prepared"] = SchemaReference("RecordPrepared");
+
 
         JsonObject requestWrite = Object(("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("expected", "string"));
         requestWrite["required"] = new JsonArray("by", "body", "subject");
@@ -1118,7 +1139,7 @@ public static class OpenApiDocument
             ["PromptSelection"] = Object(("prompt", "string"), ("expected", "string"), ("values", "object")),
             ["PromptUseRequest"] = Object(("by", "string"), ("selection", "object"), ("assignment", "object"), ("run", "object"), ("ask", "string"), ("favor", "boolean")),
             ["PromptsResponse"] = Object(("prompts", "array"), ("problem", "object")),
-            ["ResourceRequest"] = Object(("kind", "string"), ("key", "string"), ("maxBytes", "integer"), ("recipient", "string"), ("assignment", "string"), ("form", "string"), ("estate", "string")),
+            ["ResourceRequest"] = Object(("kind", "string"), ("key", "string"), ("maxBytes", "integer"), ("recipient", "string"), ("assignment", "string"), ("form", "string"), ("estate", "string"), ("forSubscription", "boolean")),
             ["ResourceEntry"] = Object(("name", "string"), ("description", "string"), ("mimeType", "string"), ("request", "object")),
             ["ResourcesResponse"] = Object(("estate", "string"), ("resources", "array"), ("problem", "object")),
             ["ResourceResponse"] = Object(("content", "string"), ("mimeType", "string"), ("hash", "string"), ("sourceHash", "string"), ("problem", "object")),
@@ -1137,7 +1158,7 @@ public static class OpenApiDocument
             ["RecordPrepareResponse"] = Object(("ok", "boolean"), ("prepared", "object"), ("problem", "object")),
             ["RecordPrepared"] = Object(("plan", "string"), ("id", "string"), ("at", "string"), ("hash", "string"), ("expiresAt", "string"), ("record", "object")),
             ["SignedRecordRequest"] = Object(("plan", "string"), ("signature", "string"), ("device", "string")),
-            ["NewRecordRequest"] = Object(("type", "string"), ("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("at", "string"), ("id", "string"), ("expected", "string"), ("signingDevice", "string")),
+            ["NewRecordRequest"] = Object(("type", "string"), ("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("at", "string"), ("id", "string"), ("expected", "string"), ("signingDevice", "string"), ("fromRun", "boolean")),
             ["WorkNewRequest"] = workNewRequest,
             ["AssignRequest"] = Object(("workOrder", "string"), ("contributor", "string"), ("by", "string"), ("brief", "object"), ("note", "string"), ("prompt", "object"), ("repository", "string")),
             ["OverlapPreviewRequest"] = Object(("brief", "object"), ("repository", "string")),
@@ -1152,7 +1173,7 @@ public static class OpenApiDocument
             ["ResultReviewRequest"] = Object(("result", "string"), ("by", "string"), ("body", "object"), ("expected", "string")),
             ["AmendRequest"] = Object(("assignment", "string"), ("by", "string"), ("body", "object")),
             ["StandingOutputRequest"] = Object(("by", "string"), ("assignment", "string"), ("kind", "string"), ("body", "object")),
-            ["DeviceCreateRequest"] = Object(("principal", "string"), ("name", "string"), ("custody", "string"), ("profiles", "array"), ("presence", "boolean")),
+            ["DeviceCreateRequest"] = Object(("principal", "string"), ("name", "string"), ("custody", "string"), ("profiles", "array"), ("presence", "boolean"), ("purpose", "string")),
             ["AdmitRequest"] = Object(("device", "string"), ("by", "string"), ("note", "string"), ("recovery", "string"), ("passphrase", "string")),
             ["DeviceRenameRequest"] = Object(("device", "string"), ("name", "string")),
             ["DeviceRotateRequest"] = Object(("device", "string"), ("custody", "string"), ("presence", "boolean")),
@@ -1168,7 +1189,7 @@ public static class OpenApiDocument
             ["DocumentAdoptResponse"] = Object(("declaration", "object"), ("contentHash", "string"), ("proposedDeclaration", "object"), ("migrationRequired", "boolean"), ("migrationBasis", "string"), ("migrationPreview", "string"), ("retainedPins", "array"), ("problem", "object"), ("templateContent", "string"), ("preparedContent", "string"), ("pin", "object"), ("ok", "boolean")),
             ["TemplatesResponse"] = Object(("templates", "array"), ("problem", "object")),
             ["PresentationTemplateUse"] = Object(("template", "object"), ("adoption", "object"), ("depth", "string")),
-            ["TemplateRenderRequest"] = Object(("template", "object"), ("subject", "object"), ("depth", "string"), ("authored", "object"), ("explanation", "string"), ("maxBytes", "integer"), ("candidate", "string"), ("adoption", "object")),
+            ["TemplateRenderRequest"] = Object(("template", "object"), ("subject", "object"), ("depth", "string"), ("authored", "object"), ("explanation", "string"), ("maxBytes", "integer"), ("candidate", "string"), ("adoption", "object"), ("contextPins", "array")),
             ["TemplateRenderResponse"] = Object(("use", "object"), ("text", "string"), ("hash", "string"), ("bytes", "integer"), ("checks", "array"), ("problem", "object")),
             ["TemplateDto"] = Object(("pin", "object"), ("definition", "object")),
             ["TemplatePinDto"] = Object(("id", "string"), ("version", "string"), ("hash", "string")),
@@ -1223,7 +1244,7 @@ public static class OpenApiDocument
                     ["ok"] = new JsonObject { ["type"] = "boolean" },
                 },
             },
-            ["GoalProposeRequest"] = Object(("by", "string"), ("body", "object"), ("supersedes", "string")),
+            ["GoalProposeRequest"] = Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean")),
             ["GoalActionRequest"] = Object(("by", "string"), ("note", "string"), ("stopRuns", "boolean"), ("expectedActiveStatusHash", "string")),
             ["GoalEvaluateRequest"] = Object(("by", "string"), ("summary", "string"), ("verdicts", "array")),
             ["GoalVerdict"] = Object(("condition", "integer"), ("verdict", "string"), ("reason", "string"), ("read", "array")),
@@ -1231,8 +1252,8 @@ public static class OpenApiDocument
             ["GoalCloseRequest"] = Object(("by", "string"), ("reason", "string"), ("stepReasons", "array")),
             ["GoalDecideRequest"] = Object(("by", "string"), ("step", "string"), ("paths", "array"), ("reasons", "string"), ("evidence", "array")),
             ["GoalStepReason"] = Object(("step", "string"), ("reason", "string")),
-            ["GoalStepRequest"] = WithSearch(Object(("by", "string"), ("repository", "string"), ("settings", "object"), ("wallMinutes", "integer"), ("branch", "string"), ("base", "string"), ("configuration", "string"), ("execution", "object"), ("allocation", "object"), ("contextPackage", "string"), ("occurrence", "string"), ("now", "string"), ("check", "boolean"))),
-            ["GoalStepResponse"] = Object(("goal", "string"), ("outcome", "string"), ("message", "string"), ("ok", "boolean"), ("step", "string"), ("route", "string"), ("principal", "string"), ("assignment", "object"), ("ask", "object"), ("run", "object"), ("problem", "object"), ("request", "object"), ("decision", "object"), ("notices", "array"), ("permittedChanges", "array")),
+            ["GoalStepRequest"] = WithSearch(Object(("by", "string"), ("repository", "string"), ("settings", "object"), ("wallMinutes", "integer"), ("branch", "string"), ("base", "string"), ("configuration", "string"), ("execution", "object"), ("allocation", "object"), ("contextPackage", "string"), ("occurrence", "string"), ("now", "string"), ("check", "boolean"), ("basis", "object"))),
+            ["GoalStepResponse"] = Object(("goal", "string"), ("outcome", "string"), ("message", "string"), ("ok", "boolean"), ("step", "string"), ("route", "string"), ("principal", "string"), ("assignment", "object"), ("ask", "object"), ("run", "object"), ("problem", "object"), ("request", "object"), ("decision", "object"), ("notices", "array"), ("permittedChanges", "array"), ("routing", "object"), ("brief", "object"), ("exposure", "object"), ("basis", "object"), ("changedDependencies", "array")),
             ["TakeoverRequest"] = Object(("assignment", "string"), ("by", "string"), ("contributor", "string"), ("note", "string"), ("basis", "string")),
             ["TakeoverResponse"] = Object(("message", "string"), ("ok", "boolean"), ("assignment", "object"), ("stops", "array"), ("problem", "object")),
             ["DeviceRevocationReachReport"] = revocationReport,
@@ -1311,13 +1332,16 @@ public static class OpenApiDocument
             ["ContextResponse"] = Required(Object(("text", "string"), ("package", "object"), ("problem", "object")), "text"),
             ["BriefResponse"] = Required(Object(("markdown", "string"), ("json", "object"), ("markdownMeasurement", "object"), ("problem", "object"), ("jsonMeasurement", "object")), "markdown", "json"),
             ["RunStopRequest"] = Object(("by", "string"), ("reason", "string"), ("graceSeconds", "integer"), ("expectedOperationHash", "string"), ("expectedStopReason", "string")),
+            ["RunReconcileRequest"] = reconcileRequest,
+            ["RunReconcileItem"] = Object(("run", "string"), ("status", "string"), ("settlement", "string"), ("observedAt", "string"), ("observation", "string"), ("observedBy", "string"), ("liveness", "string")),
+            ["RunReconcileResponse"] = reconcileResponse,
             ["RunSettleRequest"] = Object(("by", "string"), ("recordsChecked", "boolean")),
             ["RunSettleResponse"] = Object(("run", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("problem", "object")),
-            ["HarnessQualifyRequest"] = Object(("launcher", "string"), ("by", "string"), ("settings", "object")),
+            ["HarnessQualifyRequest"] = Object(("launcher", "string"), ("by", "string"), ("settings", "object"), ("requireConfinement", "boolean")),
             ["RunResponse"] = Object(("run", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("cap", "object"), ("workspace", "string"), ("problem", "object"), ("notices", "array")),
             ["RunStopResponse"] = Object(("run", "string"), ("state", "string"), ("message", "string"), ("ok", "boolean"), ("stop", "object"), ("problem", "object")),
-            ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string")),
-            ["RunsResponse"] = Object(("runs", "array"), ("goals", "array")),
+            ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string"), ("retainedSourcePins", "array"), ("machine", "string")),
+            ["RunsResponse"] = Object(("runs", "array"), ("goals", "array"), ("readingRunsByMachine", "array"), ("exposureStops", "array"), ("exposureRefusals", "array")),
             ["ReleaseResponse"] = releaseResponse,
             ["ReleaseCheckDetails"] = releaseCheck,
             ["ReleaseObjection"] = Object(("code", "string"), ("location", "string"), ("message", "string"), ("nextAction", "string")),
@@ -1431,6 +1455,7 @@ public static class OpenApiDocument
         "/v1/harness-qualifications" => "HarnessQualifyRequest",
         "/v1/runs/{id}/stop" => "RunStopRequest",
         "/v1/runs/{id}/settle" => "RunSettleRequest",
+        "/v1/runs/reconcile" => "RunReconcileRequest",
         "/v1/work/{key}/move-plan" => "WorkMovePlanRequest",
         "/v1/releases/withdraw" => "ReleaseWithdrawRequest",
         "/v1/releases/{version}/review-brief" => "ReleaseReviewAssignRequest",
@@ -1514,7 +1539,7 @@ public static class OpenApiDocument
         ("POST", "/v1/communication") => "Replace or reset one scoped communication profile with its expected prior hash. Only its owner or an explicit delegate may change it; stale edits return conflict.",
         ("POST", "/v1/communication/delegations") => "A person grants or revokes permission to change one scope of their communication setting, with the expected prior hash.",
         ("GET", "/v1/health") => "The daemon's identity and what it serves.",
-        ("GET", "/v1/status") => "Current status: human text and canonical JSON, identical on every machine for the same records. Its compact attention references are derived from records alone.",
+        ("GET", "/v1/status") => "Current status as human text and canonical JSON. Its compact attention references are derived from records alone. Run exposure intervals and stops also use this runtime's local evidence.",
         ("POST", "/v1/status/observations") => "Record a person's explicit observation of estate status, with runtime-supplied timestamp and hashes of the record set, pin and status. Agents cannot author it; ordinary reads remain read-only.",
         ("POST", "/v1/resume") => "Compare a retained hand-over with current records, including every addition and supersession, missing or changed originals, the full estate pin and observed state. The world may have moved; grants no authority and restarts nothing.",
         ("GET", "/v1/handoff/desktop") => "DesktopHandoffsResponse: desktop handoffs prepared for this person, with observations of opening and current revision.",
@@ -1549,7 +1574,7 @@ public static class OpenApiDocument
         ("POST", "/v1/work/assign") => "Delegate a work order to a contributor under a brief.",
         ("POST", "/v1/work/attempt") => "Record the start of an attempt.",
         ("GET", "/v1/progress/{id}") => "Read the current agent claim, request and freshness for an attempt or run, beside worker liveness. Missing requested updates yield progress-overdue attention and never stop a run.",
-        ("POST", "/v1/work/progress") => "Publish the contributor's latest progress claim on its own attempt. Active notes replace local state; a completed phase is recorded once, and an identical completion retry returns its record. Claims never establish worker liveness, scope or acceptance.",
+        ("POST", "/v1/work/progress") => "Publish the contributor's latest progress claim on its own attempt. Active notes replace local state. A completed phase is recorded once, and an identical retry returns its record. For a withheld MCP completion, retry through the bound run, unbound stdio session or authenticated network device that wrote it. Claims never establish worker liveness, scope or acceptance.",
         ("POST", "/v1/work/result") => "Submit a result with exact duty proof bindings; a duty result requires the current attempt hash and an admitted signature.",
         ("GET", "/v1/release-bases/{hash}") => "Read retained exact release-admission inputs and findings; historical evidence grants no new authority.",
         ("POST", "/v1/work/review") => "Review the expected exact result revision with its evidence read, signed as the acting principal; no acceptance is recorded.",
@@ -1605,11 +1630,12 @@ public static class OpenApiDocument
         ("POST", "/v1/goals/{id}/close") => "From 0.9.4: close a goal's run that will not complete, recording each step it has not settled, neither done nor off, with its reason in a goal-status of closed; none of them counts as done. By who decides for the goal, a person; an agent's close is refused. Neither accepts nor stops the goal.",
         ("GET", "/v1/providers") => "The provider and adapter implementations available to the runtime on its machine, with their declared settings, destinations and served locations: release providers, source adapters, coding-agent launchers and workspace providers.",
         ("GET", "/v1/launchers") => "The coding-agent launchers available to the runtime on its machine, providers of vericairn.launcher.agent/1, with their settings and limitations; a generic launcher is labeled as not complete agent support.",
-        ("POST", "/v1/harness-qualifications") => "Machine-local only: an authorized human qualifies one exact installed native harness version from six local probe digests. Paired local-network devices are refused before probing; local socket and signed loopback retain their authority checks. No agent is launched and no raw probe output is recorded. Remote cannot qualify a harness.",
+        ("POST", "/v1/harness-qualifications") => "Machine-local only: an authorized human qualifies one exact installed native harness version from six local probe digests. From 0.9.5, the runtime can launch the harness with a synthetic confinement challenge. The confinement probe is diagnostic in 0.9.5. requireConfinement refuses for both shipped launchers while RUN-10 takes up the confinement redesign. Paired local-network devices are refused before probing; local socket and signed loopback retain their authority checks. Raw probe output stays out of the record. Remote cannot qualify a harness.",
         ("GET", "/v1/runs") => "The agent runs, each with its cap recorded before it started, its observed usage once settled, what it is charged (its cap for every unit not reported, and while in flight), a stop's facts and worker-observed signals with severity and attention references; and the ledger of every goal with a run or active now.",
         ("POST", "/v1/runs/prepare") => "Prepare a run's workspace alone, on the runtime's machine, so that a person can install dependencies before the agent starts: the same refusals as a run's start before anything is recorded, then the workspace prepared and registered with the brief exported, and nothing more: no harness probe, no setup command, no record, no dispatch. A later run of the same assignment and branch takes the workspace up and refuses before its intent when something changed there outside the assignment's permitted changes or a new link appeared. Refused over the local network.",
-        ("POST", "/v1/runs") => "Start a coding agent's run on an assignment (vericairn.worker/1): refused while the goal is not active or its budget is spent, while a device of an operator or of the goal's sponsor signs without presence on the runtime's machine and the sponsor recorded no custody exception in force for the goal, and before anything is recorded when the launcher cannot run; otherwise the workspace is prepared, the intent recorded with the cap, and the harness launched, then observed and settled. The principal recording the run (by) is the operator, the goal's sponsor when the sponsor is a person, or a principal with the local-engineering scope. Nothing is accepted.",
+        ("POST", "/v1/runs") => "Start a coding agent's run on an assignment (vericairn.worker/1): refused while the goal is not active or its budget is spent, when the worker can reach a person's unattended key or an unattended key whose owner is unknown, and before anything is recorded when the launcher cannot run. From 0.9.5, a custody exception leaves the launch guard in force. On admission, the runtime prepares the workspace, records the intent with the cap, launches the harness and observes and settles the run. The principal recording the run (by) is the operator, the goal's sponsor when the sponsor is a person, or a principal with the local-engineering scope. Nothing is accepted.",
         ("POST", "/v1/runs/{id}/stop") => "Ask a run to stop: the request, its transmission to the harness, the harness's acknowledgment, an escalation after the grace period and the observed containment are separate facts; a stop that is not observed is reported as requested.",
+        ("POST", "/v1/runs/reconcile") => "Omit settlements to preview open unconfined runs whose recorded processes the runtime observes gone. Each row reports the liveness check and who wrote the exit observation. Supply the complete exact list to reconcile under one verified presence check on a device unlisted by every open unconfined run. A paired client supplies its presenceDevice to prepare the exact observation for device signing.",
         ("POST", "/v1/runs/{id}/settle") => "Settle an exited run from the worker's retained local observation, by whoever may stop it. Records observed usage and releases the branch. In-flight and already-settled runs are refused; missing, unreadable or insufficient observations remain unresolved with a reason.",
         ("POST", "/v1/releases/check") => "Evaluate every submission objection and its next action at the exact commit and product hash. Signs, records, retains and dispatches nothing, and requires no presence. A check grants no submission authority.",
         ("POST", "/v1/releases/submit") => "Submit a release as intent before effect: the operation record is written, then the build is dispatched through the provider the request names or the product declares; nothing is published, and a provider with no implementation here is refused.",
@@ -1927,7 +1953,7 @@ public static class OpenApiDocument
         JsonObject schema = Object(("assignment", "string"), ("attempt", "string"), ("by", "string"), ("agent", "string"),
             ("run", "string"), ("claim", "object"), ("request", "object"), ("source", "object"), ("freshness", "string"),
             ("asOf", "string"), ("quietSeconds", "integer"), ("cadenceSeconds", "integer"), ("overdue", "boolean"),
-            ("closed", "boolean"), ("liveness", "object"), ("workerObserved", "boolean"), ("problem", "string"));
+            ("closed", "boolean"), ("liveness", "object"), ("workerObserved", "boolean"), ("problem", "string"), ("claimPin", "string"));
         schema["properties"]!["claim"] = new JsonObject { ["$ref"] = "#/components/schemas/WorkProgressClaim" };
         return schema;
     }

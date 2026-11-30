@@ -96,6 +96,20 @@ public static class EstateLoader
         return bodyFindings;
     }
 
+    /// <summary>Checks the stored form and references of a record kept outside the estate's readable set.</summary>
+    internal static FindingList CheckStoredRecord(EstateModel model, RecordEnvelope record)
+    {
+        var findings = new FindingList();
+        if (FindType(record, findings) is IRecordType type) ValidateStoredRecord(model, record, type, findings);
+        return findings;
+    }
+
+    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
+    {
+        ValidateSubject(model, record, type, findings);
+        type.Validate(new ValidationContext(model, record, findings));
+    }
+
     /// <summary>
     /// The records of a file set as identities only: each parsed record with its id, hash and body, supersession and the manifest,
     /// with parse findings alone. No record type, reference, authority, signature or admission is judged, no clock is read, and no
@@ -197,10 +211,14 @@ public static class EstateLoader
         var model = new EstateModel(root, records, byId, supersededBy, findings)
         {
             ObjectReader = objects ?? FileObjects(root),
+            AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
             AuthorityAtRecordTime = authorityAtRecordTime,
             Signatures = signatures,
             UnreadableLines = unreadable,
+            UnreadableAtExpectedPaths = unreadable.Count == 0 ? [] : read
+                .Where(item => item.Location == item.Record.ExpectedPath && !byId.ContainsKey(item.Record.Id))
+                .Select(item => item.Record).ToArray(),
         };
         if (!judge)
         {
@@ -216,6 +234,7 @@ public static class EstateLoader
         // read, and then the model's lookups keep only the records that count, before any rule reads them (design/signed-history.md § 6).
         var manifestFindings = new FindingList();
         EstateManifest? manifest = manifestBytes is null ? EstateManifest.Load(root, manifestFindings) : EstateManifest.Parse(manifestBytes, manifestFindings);
+        model.Manifest = manifest;
         EstateTrust trust = EstateTrust.Build(model, manifest, model.ObjectReader, model.FilePaths);
         IReadOnlySet<string> excluded = trust.NotCounting();
         // From 0.9.4 (FIX-159): while records are unread, a record counts only when every reading of them counts it, so no record counts
@@ -252,12 +271,16 @@ public static class EstateLoader
         IReadOnlyDictionary<string, IReadOnlyList<RecordEnvelope>> removedBeforeHistory = Types.PolicyAuthority.RemovedBeforeHistory(model);
         // From 0.9.4 (ID-07) a dispatcher's assignment outside its dispatch grant counts for nothing, and so does any step's work it records.
         IReadOnlySet<string> dispatched = Types.DispatchAuthority.Withheld(model);
-        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0)
+        // An inventory revision without the author's presence does not replace the upgrade's review requirements.
+        string[] withheldInventoryRevisions = model.OfType("operator-request")
+            .Where(request => InstructionReviewUpgrade.UnauthorizedRevision(model, request)).Select(request => request.Id).ToArray();
+        if (unauthorized.Count > 0 || removedBeforeHistory.Count > 0 || dispatched.Count > 0 || withheldInventoryRevisions.Length > 0)
         {
             var withheld = new HashSet<string>(excluded, StringComparer.Ordinal);
             withheld.UnionWith(unauthorized);
             withheld.UnionWith(dispatched);
             withheld.UnionWith(removedBeforeHistory.Keys);
+            withheld.UnionWith(withheldInventoryRevisions);
             model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
         }
 
@@ -269,21 +292,18 @@ public static class EstateLoader
             {
                 // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                 var own = new FindingList();
-                ValidateSubject(model, record, type, own);
-                type.Validate(new ValidationContext(model, record, own));
+                ValidateStoredRecord(model, record, type, own);
                 foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                 findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
                 continue;
             }
 
-            ValidateSubject(model, record, type, findings);
-            type.Validate(new ValidationContext(model, record, findings));
+            ValidateStoredRecord(model, record, type, findings);
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
 
-        model.Manifest = manifest;
         SignatureChecks.Run(model, findings);
         foreach (Finding finding in trust.History.Findings.Concat(trust.ClosingFindings))
         {
@@ -314,7 +334,9 @@ public static class EstateLoader
 
             foreach (RecordEnvelope record in records.Where(r => r.Format > model.Manifest.RecordFormat))
             {
-                if (ReferenceEquals(record, pending) && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, record)) continue;
+                if (pending is not null && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, pending)
+                    && (ReferenceEquals(record, pending) || InstructionReviewUpgrade.IsRequest(record)
+                        && record.Subject == pending.Reference && record.By == pending.By && record.Format == pending.Format)) continue;
                 findings.Error("record.format-ahead", record.ExpectedPath, $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
             }
         }
@@ -507,6 +529,7 @@ public static class EstateLoader
         var reading = new EstateModel(model.Root, records, byId, Successors(records, byId, new FindingList()), new FindingList())
         {
             ObjectReader = model.ObjectReader,
+            AndroidAttestation = model.AndroidAttestation,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
             Signatures = model.Signatures,

@@ -299,6 +299,7 @@ public sealed class JsonOutputContractTests : IDisposable
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in args) info.ArgumentList.Add(argument);
         info.Environment["PATH"] = path;
+        CliChildCustody.Isolate(info);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

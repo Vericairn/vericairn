@@ -82,6 +82,80 @@ public sealed class SourceWorkspaceContractTests
     }
 
     [Fact]
+    public void AnOlderWorkspaceProviderNeedsAnUpgradeBeforeItCanLaunch()
+    {
+        using var run = new RunEstate();
+        var legacy = new DirectoryWorkspaces(new string('a', 40), "vericairn.workspace/1");
+        run.Service.Providers.Register(legacy);
+        string report = run.Report("legacy-workspace");
+
+        RunResponse refused = run.Start("generic", "claude", report);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.workspace-contract", refused.Problem!.Code);
+        Assert.Contains("vericairn.workspace/1", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("vericairn.workspace/2", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("built-in Git workspace provider", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+
+        RunResponse prepared = run.Service.RunPrepare(PrepareOnlyWorkspaceTests.Request(run, report));
+        Assert.True(prepared.Ok, prepared.Message);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+    }
+
+    [Fact]
+    public void AWorkspaceProviderWithoutCheckHistoryRefusesBeforePreparing()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        var workspace = new NoWorkspaceHistory();
+        run.Service.Providers.Register(workspace);
+        string report = run.Report("incomplete-workspace");
+        string goal = FlowStepRoutingTests.Run(run);
+        int records = run.Estate.Load().ById.Count;
+        GoalStepResponse check = run.Service.GoalStep(goal, new GoalStepRequest(run.Estate.OperatorId, run.Resource) { Check = true });
+        Assert.False(check.Ok);
+        Assert.Equal("operation.workspace-contract", check.Problem!.Code);
+        Assert.Equal(records, run.Estate.Load().ById.Count);
+
+        RunResponse refused = run.Start("generic", "claude", report);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("operation.workspace-contract", refused.Problem!.Code);
+        Assert.Contains("CheckHistory", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("built-in Git workspace provider", refused.Message, StringComparison.Ordinal);
+        Assert.False(workspace.Prepared);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+    }
+
+    [Theory]
+    [InlineData("ReadInstructionFiles")]
+    [InlineData("CheckPreparedInstructions")]
+    public void AWorkspaceProviderWithoutAnInstructionMemberRefusesBeforePreparing(string missing)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string commit = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+        IncompleteDirectoryWorkspaces workspace = missing == "ReadInstructionFiles"
+            ? new NoInstructionInventory(commit) : new NoInstructionCheck(commit);
+        run.Service.Providers.Register(workspace);
+        string report = run.Report("incomplete-instruction-workspace");
+        string goal = FlowStepRoutingTests.Run(run);
+        GoalStepResponse check = run.Service.GoalStep(goal, new GoalStepRequest(run.Estate.OperatorId, run.Resource) { Check = true });
+        Assert.Equal("operation.workspace-contract", check.Problem?.Code);
+
+        RunResponse refused = run.Start("generic", "generic", report);
+
+        Assert.Equal("operation.workspace-contract", refused.Problem?.Code);
+        Assert.Contains(missing, refused.Message, StringComparison.Ordinal);
+        Assert.Contains(workspace.Descriptor.Id, refused.Message, StringComparison.Ordinal);
+        Assert.False(workspace.Prepared);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(report));
+    }
+
+    [Fact]
     public void SourceReplacementNeverSilentlyFallsBackToGitAndExplicitWorkspaceOverridesRemainAvailable()
     {
         var registry = new ProviderRegistry();
@@ -122,11 +196,44 @@ public sealed class SourceWorkspaceContractTests
         public RepositoryObservation Inspect(string path) => observations.Inspect(path);
     }
 
-    private sealed class DirectoryWorkspaces(string commit) : IWorkspaceProvider
+    private class IncompleteDirectoryWorkspaces : IWorkspaceProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = new("directory-incomplete", IWorkspaceProvider.Contract, "implemented", ["prepare"], []);
+
+        public bool Prepared { get; private set; }
+
+        public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory)
+        {
+            Prepared = true;
+            Directory.CreateDirectory(directory);
+            return new(WorkspacePaths.Canonical(directory), branch, new string('a', 40), false);
+        }
+
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            Prepare(clone, branch, baseReference, directory);
+    }
+
+    private sealed class NoWorkspaceHistory : IncompleteDirectoryWorkspaces;
+
+    private sealed class NoInstructionInventory(string commit) : IncompleteDirectoryWorkspaces, IWorkspaceProvider
+    {
+        public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            new(commit, [commit], [commit], null);
+
+        public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) => null;
+    }
+
+    private sealed class NoInstructionCheck(string commit) : IncompleteDirectoryWorkspaces, IWorkspaceProvider
+    {
+        public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            new(commit, [commit], [commit], null) { ReadInstructionFiles = _ => new(new Dictionary<string, byte[]>(), null) };
+    }
+
+    private sealed class DirectoryWorkspaces(string commit, string contract = IWorkspaceProvider.Contract) : IWorkspaceProvider
     {
         private readonly Dictionary<string, PreparedWorkspace> branches = new(StringComparer.Ordinal);
         private readonly HashSet<string> audited = new(StringComparer.Ordinal);
-        public ProviderDescriptor Descriptor { get; } = new("directory-recorded", IWorkspaceProvider.Contract, "implemented", ["prepare"], ["An empty workspace fixture, not a live scope auditor."]);
+        public ProviderDescriptor Descriptor { get; } = new("directory-recorded", contract, "implemented", ["prepare"], ["An empty workspace fixture, not a live scope auditor."]);
         public int Captures { get; private set; }
         public int Audits { get; private set; }
         public int Retentions { get; private set; }
@@ -139,6 +246,18 @@ public sealed class SourceWorkspaceContractTests
             branches.Add(branch, workspace);
             return workspace;
         }
+
+        public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+            => Prepare(clone, branch, baseReference, directory);
+
+        public WorkspaceHistory CheckHistory(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
+            new(commit, [commit], [commit], null)
+            {
+                Parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [commit] = [] },
+                ReadInstructionFiles = _ => new(new Dictionary<string, byte[]>(StringComparer.Ordinal), null),
+            };
+
+        public string? CheckPreparedInstructions(PreparedWorkspace workspace, IReadOnlyDictionary<string, string> instructions) => null;
 
         public WorkspaceSnapshot Capture(PreparedWorkspace workspace)
         {

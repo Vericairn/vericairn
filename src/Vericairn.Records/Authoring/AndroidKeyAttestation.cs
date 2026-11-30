@@ -5,11 +5,9 @@ using System.Buffers.Text;
 using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using Vericairn.Protocol;
-using Vericairn.Records.Authoring;
 using Vericairn.Records.Hashing;
 
-namespace Vericairn.Runtime.Service;
+namespace Vericairn.Records.Authoring;
 
 /// <summary>Verifies a key's Android Keystore attestation against the pinned Google trust anchors.</summary>
 internal class AndroidKeyAttestation(X509Certificate2Collection roots, TimeProvider clock, Func<IReadOnlySet<string>?> revokedSerials)
@@ -19,7 +17,7 @@ internal class AndroidKeyAttestation(X509Certificate2Collection roots, TimeProvi
     private static readonly int[] ContradictsPerUse = [503, 505, 506];
     private static readonly int[] DirectDeviceIdentifiers = [713, 714, 715, 720, 723];
 
-    internal static AndroidKeyAttestation Google { get; } = new(AndroidAttestationRoots.Load(), TimeProvider.System, AndroidAttestationStatus.Get);
+    internal static AndroidKeyAttestation Historical { get; } = new(AndroidAttestationRoots.Load(), TimeProvider.System, () => new HashSet<string>());
 
     internal AndroidAttestationEvidence? Verify(IReadOnlyList<string> certificates, string challenge, string publicKey, DateTimeOffset? at = null)
     {
@@ -59,36 +57,6 @@ internal class AndroidKeyAttestation(X509Certificate2Collection roots, TimeProvi
     }
 
     internal DateTimeOffset EnrollmentTime() => DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds());
-
-    // Only a new enrollment uses the current release's policy. Verify must also work on historical evidence.
-    internal static Problem? EnrollmentRefusal(AndroidAttestationEvidence evidence, DateTimeOffset at, out bool developmentBuild,
-        bool developmentBuildRecords)
-    {
-        developmentBuild = false;
-        if (evidence.SigningDigests.Any(digest => digest is not
-            (AndroidAttestationApplication.ReleaseSignerSha256 or AndroidAttestationApplication.DevelopmentSignerSha256)))
-        {
-            return new Problem("pairing.attestation-signer", "The attested Remote app has an unapproved signing certificate. Install a build signed by an approved Remote key and pair again. Nothing was recorded.", []);
-        }
-
-        // KeyMint reports the OS patch as YYYYMM. Use the earliest date the attestation can establish.
-        var patch = new DateOnly(evidence.OsPatchLevel / 100, evidence.OsPatchLevel % 100, 1);
-        DateOnly minimum = DateOnly.FromDateTime(at.UtcDateTime).AddMonths(-12);
-        if (patch < minimum)
-        {
-            string message = FormattableString.Invariant($"The phone's attested Android OS security patch is {patch:yyyy-MM}; the minimum patch date at enrollment is {minimum:yyyy-MM-dd}. Update Android and pair again. Nothing was recorded.");
-            return new Problem("pairing.attestation-patch", message, []);
-        }
-
-        if (evidence.SigningDigests.Contains(AndroidAttestationApplication.DevelopmentSignerSha256, StringComparer.Ordinal))
-        {
-            if (!developmentBuildRecords)
-                return new Problem("pairing.attestation-signer", "The attested Remote app is signed with the development key. Update Remote and pair again to enroll its presence key. Nothing was recorded.", []);
-
-            developmentBuild = true;
-        }
-        return null;
-    }
 
     internal virtual bool ChainIsTrusted(X509Certificate2Collection supplied, DateTimeOffset at)
     {

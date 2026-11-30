@@ -155,8 +155,15 @@ public static class VericairnHome
 #pragma warning restore CA2101
 #pragma warning restore SYSLIB1054
 
-    /// <summary>The platform's home when no explicit home or scope is set.</summary>
+    /// <summary>The platform's normal home, even when the active home is overridden.</summary>
     internal static string DefaultPath()
+    {
+        string? xdg = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? null : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        return string.IsNullOrWhiteSpace(xdg) ? PlatformDefaultPath() : System.IO.Path.GetFullPath(System.IO.Path.Combine(xdg, "vericairn"));
+    }
+
+    /// <summary>The regular user-profile location, independent of environment overrides.</summary>
+    internal static string PlatformDefaultPath()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -169,8 +176,7 @@ public static class VericairnHome
             return System.IO.Path.Combine(home, "Library", "Application Support", "Vericairn");
         }
 
-        string? xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        return System.IO.Path.Combine(string.IsNullOrWhiteSpace(xdg) ? System.IO.Path.Combine(home, ".config") : xdg, "vericairn");
+        return System.IO.Path.Combine(home, ".config", "vericairn");
     }
 
     /// <summary>The platform name recorded in device records.</summary>

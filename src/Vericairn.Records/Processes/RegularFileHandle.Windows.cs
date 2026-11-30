@@ -44,9 +44,9 @@ internal static partial class RegularFileHandle
             }
         }
 
-        private SafeFileHandle OpenWindowsRelativeFile(string leaf, string full, bool singleLink)
+        private SafeFileHandle OpenWindowsRelativeFile(string leaf, string full, bool singleLink, FileShare share)
         {
-            SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsGenericRead, share: 1, out WindowsFileInfo info);
+            SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsGenericRead, (uint)share, out WindowsFileInfo info);
             try
             {
                 RefuseWindowsReparsePoint(info, full);

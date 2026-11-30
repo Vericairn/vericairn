@@ -36,7 +36,7 @@ internal static class CompanionReader
         descriptor.Inputs.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value, StringComparer.Ordinal),
         descriptor.Audience, descriptor.RequiredPattern, descriptor.MaxMemberBytes, descriptor.SourceKinds.Contains("local-inspection"));
 
-    internal static CompanionResponse Read(EstateModel model, CompanionRequest request, bool render, Func<byte[]> readManifest)
+    internal static CompanionResponse Read(EstateModel model, CompanionRequest request, bool render, Func<byte[]> readManifest, Func<DocumentSourceSnapshot, bool>? canServe = null)
     {
         if (request.Audience != "Internal") return CompanionResponse.Unavailable("The requested reader scope is unavailable.");
         if (request.Page < 1 || string.IsNullOrWhiteSpace(request.Generator)) return Failure("error", "The reader selection is invalid.");
@@ -150,6 +150,8 @@ internal static class CompanionReader
                 context = new(DocumentGeneration.InterfaceVersion, descriptor, parameters.ToImmutableDictionary(StringComparer.Ordinal), mode, null, sources.Sources)
                 { SnapshotIdentity = request.Revision is null ? snapshot : null, Page = request.Page };
             }
+            if (canServe is not null && !context.Sources.All(canServe))
+                return CompanionResponse.Unavailable("mcp.exposure: A required companion source needs its exact context pin.");
             if (DocumentGeneration.ValidateSources(descriptor, context.Sources) is not null)
                 return CompanionResponse.Unavailable("The selected source basis could not be verified.");
             if (context.Parameters.Any(p => p.Key != "format" && (!descriptor.Inputs.TryGetValue(p.Key, out var allowed) || !DocumentInputs.Accepts(allowed, p.Value)))

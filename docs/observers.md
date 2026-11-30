@@ -76,8 +76,8 @@ lasts, and the event journal carries the notice to the operator alone when the s
 
 Human `vericairn status` ends with `Observers (this machine):`, one line for each observer with its kind, interval, grace,
 state and latest report: its outcome, reason, time and who reported it. `vericairn observers list` shows the same, and with
-`--json` the runtime's `ObserversResponse`. `status --json` stays the canonical document, identical on every machine for the
-same records, and holds no observer.
+`--json` the runtime's `ObserversResponse`. `status --json` includes machine-local exposure. Observer rows are available
+through `vericairn observers list --json`.
 
 ## What is kept, and where
 

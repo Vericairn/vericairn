@@ -151,9 +151,14 @@ public static class DeviceKeyStores
         };
     }
 
+    // In-process integration tests supply their own stores, including on Windows where Has queries CNG.
+    internal static Func<IReadOnlyList<IDeviceKeyStore>>? AllOverride { get; set; }
+
     /// <summary>Every store that could hold keys on this machine; a lookup by device asks each in turn, and none of them opens a keyring to answer.</summary>
     public static IReadOnlyList<IDeviceKeyStore> All()
     {
+        if (AllOverride is { } stores) return stores();
+
         if (OperatingSystem.IsWindows())
         {
             return [new CngKeyStore(), new FileKeyStore(VericairnHome.Path())];
@@ -305,7 +310,7 @@ public sealed class FileKeyStore : IAppDeviceKeyStore
 [SupportedOSPlatform("windows")]
 public sealed class CngKeyStore : IDeviceKeyStore
 {
-    private const string Prefix = "vericairn-device-";
+    private const string Prefix = WindowsDeviceInventory.DeviceNamePrefix;
     private readonly string aliases;
 
     /// <summary>Creates the store; rotated devices keep the name of their current key in an alias file under the home directory.</summary>

@@ -59,6 +59,20 @@ The setting is reread at Workbench's next hourly check or when it is reopened. S
 - Theme: the brand's token contract is bound in one resource (`Theme.axaml`): eight color roles in light and dark variants, four type roles, three scale roles and two motion roles. The first values were adopted on October 14, 2026 (design/brand.md revision 2): Inter for title, heading and body and JetBrains Mono for identifiers, both bundled under the SIL Open Font License, one accent blue, one attention amber used only for the attention kinds, neutral surfaces and outlines. The probe measures the contrast ratio of every pair the roles form in both variants (text and muted text on the surfaces at 4.5 or better, outlines at 3 or better) and reports it beside the target sizes. The mark and the wordmark (`brand/`) appear on the arrival page; the shell binds roles, never values.
 - Records: open any record by id.
 
+## Run exposure in Goals (0.9.5)
+
+The Goals workspace shows previews for steps with a current route to act and the latest recorded run
+per step. A card gives the verdict, counts and examples of holds, reads and sends with their sources,
+and a bounded list of the exact reviewed hand-offs. The launch card is an unprobed preview. Supply the
+intended repository and configuration to `goal step --check` for the admission verdict based on current
+records. Admission itself probes the launcher.
+A settled run's card shows the recorded intent facts and retained audit signals. If the reading interval
+is still open, it shows that and the worker installation when known.
+
+Use `goal next <goal> --exposure-step <step-or-run-id>` to inspect the paged facts behind a card.
+Continue with the reported `--exposure-offset`.
+[Full step check](holds-reads-sends.md#preview-and-act-on-a-refusal)
+
 ## Readable views (0.8.0)
 
 **Work → Readable views**, or Ctrl+Shift+V (Cmd+Shift+V on macOS), opens the installed

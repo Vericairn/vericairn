@@ -146,9 +146,9 @@ internal static partial class EstateFiles
         }, skipEntry: skipEntry, reportLink: reportLink);
     }
 
-    internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false) =>
+    internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false, bool singleLink = false) =>
         Visit(root, path, (parent, leaf, entry) => missingForDirectory && entry.Type == DirectoryMode
-            ? null : parent.OpenSharedRead(leaf, entry, out _), exactCase);
+            ? null : parent.OpenSharedRead(leaf, entry, out _, singleLink), exactCase);
 
     internal static bool Exists(string root, string path) => Visit(root, path, static (_, _, entry) => entry.Type == RegularMode);
 
@@ -207,8 +207,8 @@ internal static partial class EstateFiles
                 using OpenedDirectory child = parent.OpenDirectory(leaf);
                 foreach (string name in child.Names().Order(StringComparer.Ordinal))
                 {
-                    if (skipEntry?.Invoke(name) == true) continue;
                     string next = relative + "/" + name;
+                    if (skipEntry?.Invoke(next) == true) continue;
                     if (!SafeEstateName(name)) throw new IOException($"The estate path {JsonSerializer.Serialize(next)} has an unsafe name.");
                     try
                     {
@@ -288,7 +288,7 @@ internal static partial class EstateFiles
     private static EstatePathRefusedException RefuseType(string path) => new(path, "not a regular file or directory.");
 
     // Estate paths are split on '/'. On Unix a colon or backslash in a component is a literal filename character.
-    private static bool SafeEstateName(string name) => OperatingSystem.IsWindows() ? SafeName(name)
+    internal static bool SafeEstateName(string name) => OperatingSystem.IsWindows() ? SafeName(name)
         : name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(['/', '\0', '\ufffd']) < 0;
 
     private static bool IsMissing(Exception error) => error is FileNotFoundException or DirectoryNotFoundException;

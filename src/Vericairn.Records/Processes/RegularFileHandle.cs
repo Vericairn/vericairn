@@ -19,13 +19,17 @@ internal static partial class RegularFileHandle
         && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
         && (!OperatingSystem.IsWindows() || name[^1] is not ('.' or ' '));
 
-    internal static OpenedDirectory OpenUnredirectedRoot(string root)
+    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (OperatingSystem.IsMacOS()) full = ResolveMacSystemAlias(full);
         string filesystem = Path.GetPathRoot(full)!;
         bool windows = OperatingSystem.IsWindows();
-        var current = new OpenedDirectory(filesystem, windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem));
+        var current = new OpenedDirectory(filesystem,
+            windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem),
+            windowsRelativeEntries: windowsRelativeEntries,
+            // Anchored workspace reads retain the sharing of the previous path-based reads.
+            windowsRelativeFileShare: FileShare.ReadWrite | FileShare.Delete);
         try
         {
             // The caller has already resolved its boundary. Reject a replacement anywhere along its ancestry.
@@ -64,8 +68,32 @@ internal static partial class RegularFileHandle
         return OpenUnixFile(-1, full, full, singleLink: false, out _);
     }
 
+    // Case aliases are accepted only when the volume opens the very same file.
+    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
+    {
+        bool windows = OperatingSystem.IsWindows();
+        byte[] left = new byte[windows ? 24 : 256];
+        byte[] right = new byte[left.Length];
+        if (windows)
+        {
+            // FILE_ID_INFO includes the volume serial number and the 128-bit file id.
+            if (!GetFileInformationByHandleEx(first, 18, left, left.Length)
+                || !GetFileInformationByHandleEx(second, 18, right, right.Length))
+                throw new IOException("The observed file's identity is unavailable.");
+            return left.AsSpan().SequenceEqual(right);
+        }
+
+        int firstStatus = MacIntel ? FstatMac(first, left) : fstat(first, left);
+        int secondStatus = MacIntel ? FstatMac(second, right) : fstat(second, right);
+        if (firstStatus != 0 || secondStatus != 0)
+            throw new IOException("The observed file's identity is unavailable.");
+        int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
+        return left.AsSpan(0, deviceBytes).SequenceEqual(right.AsSpan(0, deviceBytes))
+            && left.AsSpan(8, 8).SequenceEqual(right.AsSpan(8, 8));
+    }
+
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
-        bool windowsRelativeEntries = false) : IDisposable
+        bool windowsRelativeEntries = false, FileShare windowsRelativeFileShare = FileShare.Read) : IDisposable
     {
         private int Descriptor => handle.DangerousGetHandle().ToInt32();
 
@@ -102,7 +130,7 @@ internal static partial class RegularFileHandle
             SafeFileHandle directory = !OperatingSystem.IsWindows() ? OpenUnix(Descriptor, leaf, directory: true, child)
                 : windowsRelativeEntries ? OpenWindowsRelativeDirectory(leaf, child)
                 : OpenWindows(child, directory: true);
-            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeEntries);
+            return new OpenedDirectory(child, directory, retainParent ? this : null, windowsRelativeEntries, windowsRelativeFileShare);
         }
 
         internal SafeFileHandle OpenFile(string leaf, Entry before, out int mode, bool singleLink = true)
@@ -111,13 +139,13 @@ internal static partial class RegularFileHandle
             string full = Path.Combine(path, leaf);
             if (!OperatingSystem.IsWindows()) return OpenUnixFile(Descriptor, leaf, full, singleLink, out mode);
             mode = RegularMode;
-            if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink);
+            if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink, windowsRelativeFileShare);
             return OpenWindows(full, directory: false, singleLink: singleLink);
         }
 
-        internal FileStream OpenSharedRead(string leaf, Entry before, out int mode)
+        internal FileStream OpenSharedRead(string leaf, Entry before, out int mode, bool singleLink = false)
         {
-            SafeFileHandle file = OpenFile(leaf, before, out mode, singleLink: false);
+            SafeFileHandle file = OpenFile(leaf, before, out mode, singleLink);
             UnixReadLock? share = null;
             try
             {

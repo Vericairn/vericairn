@@ -48,7 +48,7 @@ public sealed class OperationType : IRecordType
         new("action", "string", true, "The declared operation, for example dispatch-release-workflow."),
         new("identity", "string", true, "The original identity the effect is reconciled under; unique among current operations."),
         new("intent", "string", true, "The intended effect, in a sentence."),
-        new("target", "object", true, "Where the effect lands: repository, workflow, ref, version, product; for an agent run, its assignment, its principal, its workspace (a repository and branch, never a machine path), the goal it is charged to, the worker contract and, for a run launched under it, the sponsor's custody exception (custodyException); string values only. Format-3 package actions pin provider, product, productHash, package and version, with either release and releaseHash or reserved (the same version declared reserved in that exact product, with no release pins); the subject pins that release or product declaration."),
+        new("target", "object", true, "Where the effect lands: repository, workflow, ref, version, product; for an agent run, its assignment, its principal, its workspace (a repository and branch, never a machine path), the goal it is charged to, the worker contract, the format-3 worker's opaque installation id when known (machine) and, for a run launched under it, the sponsor's custody exception (custodyException); string values only. Format-3 package actions pin provider, product, productHash, package and version, with either release and releaseHash or reserved (the same version declared reserved in that exact product, with no release pins); the subject pins that release or product declaration."),
         new("status", string.Join('|', Statuses), true, "not-started, dispatched, observed-success, known-failure, canceled or uncertain."),
         new("dispatchedAt", FieldKinds.Timestamp, false, "When the dispatch was made; required once dispatched. Account-holder package actions never claim a dispatch and omit this field."),
         new("observed", "object", false, "summary, at, optional url and reference: what was observed; required for observed-success and known-failure. From 0.9.4, for an agent run's observed success the worker's reference names the completed or partial result its agent recorded during the run, which a standing agent's failure pause reads as its one sign of success."),
@@ -56,15 +56,18 @@ public sealed class OperationType : IRecordType
         new("evidence", "object[]", true, "summary, optional hash and location; may be empty."),
         new("checks", "object[]", false, "For repository changes: name, head, status and optional conclusion for every reported check. A merge admits only successful checks of its exact head.", 3),
         new("requiredChecks", "string[]", false, "The exact check names from the pinned product declaration; none guessed.", 3),
+        new("exposure", "object", false, "For an outward effect's intent: its holds, reads and sends with their sources, verdict pass or stop, and the refusal code when stopped.", 3),
         new("scan", "object", false, "For a push: tool, version, range, verdict and optional findingCount. Only aggregate scan facts; never matched text, findings or process output.", 3),
         new("cap", "object", false, "For an agent-run: what the run may spend, recorded before it starts and kept in every revision; wallMinutes is required. A run that names its goal starts only while the goal is active, with the units its budget grants, within what remains of them, its concurrency and its attempts per step. Units: " + Caps.Units + ".", 2),
         new("usage", "object", false, "For an agent-run once settled: what it spent as the harness reported it, and the units its cap states that were not reported (unreported), which are charged at the cap.", 2),
+        new("commits", "object", false, "For a settled agent run with verified commit observations: the workspace's exact base and final audited head. Absence establishes no reviewed commit coverage.", 3),
         new("scope", "object", false, "Worker scope audit at settlement: changed count, outsideCount, repository-relative outside paths (at most 1000), and optional problem when incomplete. Outside changes need attention, never acceptance.", 2),
         new("liveness", "object", false, "Worker-observed event-stream liveness: stallSeconds, lastEventAt, and optional attentionAt, attention (ask id), stoppedAt. Attention at one silence limit; stop at two.", 2),
         new("signals", "object[]", false, "Worker event-stream and settlement observations: code, severity (warning|critical), at, summary, optional fingerprint, count and attention (ask id). Raw invocation inputs never enter a record.", 2),
-        new("execution", "object", false, "Immutable admitted model, effort, provenance, disabled Adapter, environment inventory and context allocation, recorded before dispatch. From format 3, contextSelections holds each dispatch-time search of the run's package as a vericairn.search-selection/1 object: at most five, of at most 50 candidates, each omitting candidates every record reader cannot read. From 0.9.4 (CODE-82, format 3), reach records what the run could reach outside its workspace, measured before it started: outsideFile (readable, blocked or unknown) and testHost (reachable, blocked or unknown), read by a probe in the harness's place, and secretPaths, secretKinds and secretPathsComplete, the count and kinds of the secret-bearing paths its operating-system user can read, whose paths stay in the run's custody on the machine that ran it. From 0.9.4 (RUN-04, format 3), retrieval: public says the run's web tools retrieve public sources, which only the brief of the assignment revision it runs permits; only then may a component name the public-web route.", 2),
+        new("execution", "object", false, "Immutable admitted model, effort, provenance, disabled Adapter, environment inventory and context allocation, recorded before dispatch. From format 3, contextSelections holds each dispatch-time search of the run's package as a vericairn.search-selection/1 object: at most five, of at most 50 candidates, each omitting candidates every record reader cannot read. From 0.9.4 (CODE-82, format 3), reach records what the run could reach outside its workspace, measured before it started: outsideFile (readable, blocked or unknown) and testHost (reachable, blocked or unknown), read by a probe in the harness's place, and secretPaths, secretKinds and secretPathsComplete, the count and kinds of the secret-bearing paths its operating-system user can read, whose paths stay in the run's custody on the machine that ran it. From 0.9.4 (RUN-04, format 3), retrieval: public says the run's web tools retrieve public sources, which only the brief of the assignment revision it runs permits; only then may a component name the public-web route. From 0.9.5 (RUN-06, format 3), exposure records the admission facts and sources, listed device identities, checkout head, reviewed hand-offs and verdict.", 2),
         new("executionObserved", "object", false, "Harness reports at settlement, with discrepancies and facts still unknown; never inferred from the request.", 2),
         new("sourcesObserved", "object", false, "From 0.9.4 (RUN-04), for a settled agent run whose execution admitted retrieval: each web tool result the worker retained as an untrusted original, as the harness reported it to the agent: sources (at most 100, each its tool, its address (http or https, no user information) or query or withheld, at, retained, and the content's hash and bytes when received), count (every source observed), complete (false when the run's source log was missing, unreadable or overflowed) and digest (of every source entry, in order). The text stays in the run's custody on the machine that ran it, never in a record. Recorded at settlement only.", 3),
+        new("writtenObserved", "object", false, "For a settled agent run: records the run's bound MCP server logged, as a total count and at most 1,000 exact record references, with complete false if the log was incomplete.", 3),
         new("searchesObserved", "object", false, "For a settled agent-run: the searches its agent made through the run's MCP server, as that server logged them (not tamper-evident under a harness that does not sandbox the agent): selections (at most 100 vericairn.search-selection/1 objects, each omitting candidates and naming segments every record reader cannot read only as one Restricted entry), complete (whether every logged search is kept; false when the log is missing or unreadable) and digest (of every observed selection's hash, in order). Recorded at settlement only; a run whose log is empty records none.", 3),
         new("provenance", "object", false, ProducedBy.Description, 3),
         new("stop", "object", false, "For an agent-run that was stopped: requestedAt and requestedBy (a principal, or worker for a cap the run reached), optional reason, then each fact once observed: transmittedAt with transmission, acknowledgedAt with acknowledgment, escalatedAt with escalation, and containedAt, only in a settled revision. A stop not observed stays requested.", 2),
@@ -439,6 +442,13 @@ public sealed class OperationType : IRecordType
         }
 
         string? reconciliation = body.Text("reconciliation", false, 4000);
+        if (body.Since(3, "reconciliationBasis") && body.Has("reconciliationBasis"))
+        {
+            ObservationType.ValidateRunClosurePins(context, body, "reconciliationBasis");
+            if (EstateModel.BodyString(context.Record, "action") != AgentRun || string.IsNullOrWhiteSpace(reconciliation)
+                || status is not ("observed-success" or "known-failure" or "canceled"))
+                context.Error("operation.reconciliation", "Only a terminal agent-run reconciliation pins prior closures.");
+        }
         foreach (BodyReader evidence in body.NestedArray("evidence", true, allowEmpty: true) ?? [])
         {
             evidence.Text("summary", true, 2000);
@@ -470,6 +480,44 @@ public sealed class OperationType : IRecordType
             scope.NoOtherKeys();
         }
 
+        if (body.Since(3, "commits") && body.Nested("commits", false) is BodyReader commits)
+        {
+            string? @base = commits.Text("base", true, 64, Patterns.GitObjectId, "a lower-case Git commit id");
+            string? head = commits.Text("head", true, 64, Patterns.GitObjectId, "a lower-case Git commit id");
+            commits.NoOtherKeys();
+            if (EstateModel.BodyString(context.Record, "action") != AgentRun || status is not ("known-failure" or "observed-success") || dispatchedAt is null)
+                context.Error("operation.commits", "Workspace commits describe an observed settlement of a dispatched agent run.");
+            if (@base is not null && head is not null && @base.Length != head.Length)
+                context.Error("operation.commits", "The base and head use the same Git object format.");
+            if (context.Record.Body.TryGetProperty("execution", out JsonElement runExecution) && runExecution.ValueKind == JsonValueKind.Object
+                && runExecution.TryGetProperty("exposure", out JsonElement exposure) && exposure.ValueKind == JsonValueKind.Object
+                && exposure.TryGetProperty("workspaceBase", out JsonElement admittedBase) && admittedBase.ValueKind == JsonValueKind.String
+                && admittedBase.GetString() != @base)
+                context.Error("operation.commits", "The settlement's base is the exact commit admitted at intent.");
+        }
+
+        if (body.Since(3, "writtenObserved") && body.Nested("writtenObserved", false) is BodyReader writes)
+        {
+            long? count = writes.Number("count", true, 0, long.MaxValue);
+            writes.Flag("complete", false);
+            IReadOnlyList<BodyReader> references = writes.NestedArray("records", true, allowEmpty: true) ?? [];
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (BodyReader reference in references)
+            {
+                string? type = reference.Text("type", true, 64);
+                string? id = reference.Ulid("id", true);
+                reference.Hash("hash", true);
+                if (type is not null && RecordTypeRegistry.Find(type) is null || id is not null && !ids.Add(id))
+                    context.Error("operation.written-observed", "Each observed record has a known type and a distinct identity.");
+                reference.NoOtherKeys();
+            }
+
+            if (references.Count > 1000 || references.Count > count
+                || EstateModel.BodyString(context.Record, "action") != AgentRun || status is not ("known-failure" or "observed-success" or "canceled"))
+                context.Error("operation.written-observed", "Only a settled agent run reports observed writes, with at most 1,000 references and their total count.");
+            writes.NoOtherKeys();
+        }
+
         BodyReader? liveness = body.Since(2, "liveness") ? body.Nested("liveness", false) : null;
         if (liveness is not null)
         {
@@ -496,7 +544,9 @@ public sealed class OperationType : IRecordType
         var signalKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader signal in signals ?? [])
         {
-            string? code = signal.Enum("code", true, "network", "credentials", "scope", "scope-read", "audit-unverified", "burn-rate", "loop", "stall", "scope-settlement", "execution", "tool-inventory", "attempt-missing");
+            string? code = signal.Enum("code", true, "network", "credentials", "scope", "scope-read", "outside-read", "private-read", "audit-unverified", "burn-rate", "loop", "stall", "scope-settlement", "execution", "tool-inventory", "attempt-missing");
+            if (context.Format < 3 && code is "outside-read" or "private-read")
+                signal.Error("body.format", "code", "Observed MCP reads require record format 3.");
             string? severity = signal.Enum("severity", true, "warning", "critical");
             signal.Timestamp("at", true);
             signal.Text("summary", true, 2000);
@@ -521,6 +571,7 @@ public sealed class OperationType : IRecordType
             }
         }
 
+        OutwardExposure.Read(context);
         ChangeOperationRules.Read(context);
         PackageRecordRules.Operation(context);
         ExecutionRecord.Read(context, status);
@@ -589,6 +640,9 @@ public sealed class OperationType : IRecordType
                 context.Error("operation.identity", "A revision keeps the operation's identity and provider; a different effect is a different operation.");
             }
             else if (!(accountAction && previousStatus == "not-started" && status == "observed-success")
+                && !(EstateModel.BodyString(previous, "action") == AgentRun && status == previousStatus
+                    && status is "observed-success" or "known-failure" or "canceled" && !string.IsNullOrWhiteSpace(reconciliation)
+                    && context.Principal(context.Record.By) is { } reconciler && EstateModel.BodyString(reconciler, "kind") == "human")
                 && (!Transitions.TryGetValue(previousStatus, out string[]? allowed) || Array.IndexOf(allowed, status) < 0))
             {
                 context.Error("operation.transition", $"An operation does not go from {previousStatus} to {status}.");

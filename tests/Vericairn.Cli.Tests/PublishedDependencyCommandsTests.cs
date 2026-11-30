@@ -183,6 +183,7 @@ public sealed class PublishedDependencyCommandsTests
     {
         string download = CliHarness.TempDirectory("published-upgrade");
         using var estate = new TestEstate(2);
+        estate.AdmitFileSigner();
         using var fixture = new PublishedReleaseFixture();
         fixture.WriteDirectory(download);
         using var client = new HttpClient(fixture);

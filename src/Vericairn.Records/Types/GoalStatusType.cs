@@ -182,7 +182,7 @@ public sealed class GoalStatusType : IRecordType
             {
                 entry.Error("goal-status.unsettled", "instance", $"Step {key} runs once; it names no instance.");
             }
-            else if (step.Each is not null && (instance is null || !FlowRuns.Items(revision, step.Each).Contains(instance, StringComparer.Ordinal)))
+            else if (step.Each is not null && (instance is null || !FlowRuns.Items(context.Model, revision, step.Each).Contains(instance, StringComparer.Ordinal)))
             {
                 entry.Error("goal-status.unsettled", "instance", $"Step {key} runs once for each of the run's {step.Each}; it names one of them as its instance.");
             }

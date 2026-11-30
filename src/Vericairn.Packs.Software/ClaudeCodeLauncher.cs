@@ -8,6 +8,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using Vericairn.Records.Representation;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Packs.Software;
 
@@ -16,9 +17,15 @@ namespace Vericairn.Packs.Software;
 /// its constraints as the condition, in print mode with stream-json output, in auto permission mode within the workspace, and with the
 /// vericairn MCP server the worker configured as its only MCP server. Every flag is one claude --help lists.
 /// </summary>
-public sealed class ClaudeCodeLauncher : IAgentLauncher
+public sealed class ClaudeCodeLauncher : IAgentLauncher, IHarnessConfinementProbe
 {
     private static readonly string[] SetupTokenScopes = ["user:inference"];
+
+    /// <inheritdoc />
+    public bool? StandardToolsSend => true;
+
+    /// <inheritdoc />
+    public bool ShelllessToolSets => true;
 
     /// <inheritdoc />
     public RunCapabilities ExecutionCapabilities { get; } = new(RunSelection.Scopes, ["low", "medium", "high", "max"], ["anthropic"], ["anthropic-inference"], ["worker-user"], ProviderDefault: true, ClosedEnvironment: true) { Adapters = [RepresentationContract.LocalLossless] };
@@ -37,6 +44,25 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
         ArgumentNullException.ThrowIfNull(context);
         RefuseManagedSettings();
         return ClaudeCodeInventory.Establish(context, qualifying: true);
+    }
+
+    bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
+    bool IHarnessConfinementProbe.DiagnosticOnly => true;
+
+    string? IHarnessConfinementProbe.ConfinementProblem => OperatingSystem.IsWindows()
+        ? "Claude Code confinement qualification on Windows is unavailable because its local probe uses the POSIX Bash tool boundary."
+        : null;
+
+    ConfinementProbeReport? IHarnessConfinementProbe.ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge)
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return null;
+        // Probe the standard tool set as a superset of the local channels that narrower selections can use.
+        var probeContext = prepared with
+        {
+            Execution = JsonSerializer.SerializeToElement(new { requested = new { model = "qualification-probe", effort = "provider-default" } }),
+        };
+        return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => ClaudeCodeReachProbe.Run(probeContext, probe, Launch),
+            targets => ClaudeCodeReachProbe.ObserveFiles(probeContext, targets, Launch));
     }
 
     /// <inheritdoc />
@@ -70,6 +96,7 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
         "implemented",
         ["launch", "observe-usage"],
         [
+            HarnessConfinementRecord.DiagnosticLimitation,
             "Runs claude -p \"/goal <condition>\" --output-format stream-json --verbose --permission-mode auto --mcp-config <the worker's configuration> --strict-mcp-config in the workspace: Claude Code's own /goal, with the vericairn MCP server as its only MCP server.",
             "Stages an operator-provisioned pro or max sign-in in a fresh configuration for each run and qualification. Accepts the setup-token form with the operator's account type statement, or a provisioned OAuth credentials file.",
             "Watches provisional per-message tokens and settles tokens from the stream's complete final result; it reads no price, so a cap in currency is charged in full.",
@@ -240,7 +267,9 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<string> Command(LaunchContext context)
+    public IReadOnlyList<string> Command(LaunchContext context) => Launch(context, "/goal " + context.Condition);
+
+    private static IReadOnlyList<string> Launch(LaunchContext context, string prompt)
     {
         ArgumentNullException.ThrowIfNull(context);
         (string model, string effort) = HarnessSelection.Requested(context);
@@ -252,7 +281,7 @@ public sealed class ClaudeCodeLauncher : IAgentLauncher
             limits.AddRange(["--max-budget-usd", (amount / 100m).ToString("0.00", CultureInfo.InvariantCulture)]);
         }
 
-        return [.. HarnessProcess.Command(context.Settings, "claude"), "-p", "/goal " + context.Condition, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--mcp-config", context.McpConfiguration, "--strict-mcp-config", "--setting-sources", "", "--settings", ClaudeCodeInventory.SettingsFor(context), "--tools", ClaudeCodeInventory.ToolsFor(context), .. selection, .. limits];
+        return [.. HarnessProcess.Command(context.Settings, "claude"), "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--mcp-config", context.McpConfiguration, "--strict-mcp-config", "--setting-sources", "", "--settings", ClaudeCodeInventory.SettingsFor(context), "--tools", ClaudeCodeInventory.ToolsFor(context), .. selection, .. limits];
     }
 
     /// <summary>The stream's final result reports the run's usage: its input, cache and output tokens, read as one total.</summary>

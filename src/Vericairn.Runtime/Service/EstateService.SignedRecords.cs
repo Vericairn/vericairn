@@ -57,7 +57,8 @@ public sealed partial class EstateService
                 return new(false, Problem: presence);
             if (InterventionRefusal(model, draft) is { } intervention) return new(false, Problem: intervention);
             string? signingDevice = string.IsNullOrEmpty(request.SigningDevice) ? null : signer.Identity;
-            (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device, draft, now, signingDevice,
+            (RecordPrepared? prepared, Problem? problem) = PrepareDraftLocked(model, device.Device,
+                WithGoalInstanceNames(model, draft, request.FromRun, signer.Identity), now, signingDevice,
                 allowLegacyAlternate: request.SigningDevice is null);
             return prepared is null ? new(false, Problem: problem) : new(true, prepared);
         }
@@ -80,9 +81,9 @@ public sealed partial class EstateService
 
         lock (gate)
         {
-            // Hold the working-tree writer lock through the last live pin check, write and stop publication. Another runtime
-            // sharing this tree may have advanced the goal or run while this service waited to write.
-            return IsReviewedIntervention(plan.Draft)
+            // Hold the working-tree writer lock through the last clock and live pin checks, the write and any stop publication.
+            // Another runtime sharing this tree may have advanced the goal or run while this service waited to write.
+            return plan.BatchReconciliation || IsReviewedIntervention(plan.Draft)
                 ? UnderWriteLock(() => WritePreparedLocked(request, device, plan), WriteOutcome.Fail)
                 : WritePreparedLocked(request, device, plan);
         }
@@ -95,6 +96,9 @@ public sealed partial class EstateService
         DeviceStanding requester = Standing(model, device.Device)!;
         DeviceStanding? signer = PreparedSigner(model, requester, request.Device);
         if (signer is null) return WriteOutcome.Fail(ForeignPreparedSigner(request.Device!, device.Device));
+        if (plan.BatchReconciliation && (plan.SigningDevice != signer.Identity || !IsVerifiedPresenceSigner(model, signer.Identity, plan.Draft.By)))
+            return WriteOutcome.Fail(ReconciliationDeviceProblem());
+
         Problem? presence = RecordPresenceRefusal(model, plan.Draft, signer.Identity)
             ?? (requester.Identity == signer.Identity ? null : VerifiedPresenceRefusal(model, signer.Identity, plan.Draft.By));
         if (presence is not null)
@@ -104,6 +108,8 @@ public sealed partial class EstateService
 
         if (string.IsNullOrEmpty(request.Signature) || !RecordSigning.Verify(signer.PublicKey, RecordSigning.Digest(plan.Hash), request.Signature))
             return Refuse($"The signature does not verify with device {signer.Identity}'s key over the prepared record; nothing was written.");
+
+        var signed = new PresignedSigner(signer.Identity, plan.Hash, request.Signature);
 
         // The basis a decision states is observed again: the repository may have moved while the person reviewed and signed.
         if (DecisionBasisRefusal(plan.Draft) is string basis) return Refuse(basis + " Nothing was written.");
@@ -115,8 +121,10 @@ public sealed partial class EstateService
         if (plan.Draft.At is { } at && at.ToUnixTimeSeconds() > PreparedClock.GetUtcNow().ToUnixTimeSeconds())
             return Refuse("The runtime's clock moved behind the prepared record's time. Prepare the record again with the runtime's current time.");
 
+        if (plan.BatchReconciliation) return StoreReconciliationUnderLock(plan.Draft, signed);
+
         // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
-        WriteOutcome written = WriteLocked(plan.Draft, model, [new PresignedSigner(signer.Identity, plan.Hash, request.Signature)]);
+        WriteOutcome written = WriteLocked(plan.Draft, model, [signed]);
         if (!written.Ok || ReadStopRecord(plan.Draft) is not { } stop) return written;
 
         // Publishing uses the same stop path, without waiting under this gate or asking a runtime-side signer to settle a run.
@@ -148,5 +156,5 @@ public sealed partial class EstateService
 
     private static RecordPrepareResponse Unprepared(string code, string message) => new(false, Problem: new Problem(code, message, []));
 
-    private sealed record PreparedRecord(string Device, RecordDraft Draft, string Hash, DateTimeOffset ExpiresAt, string? SigningDevice);
+    private sealed record PreparedRecord(string Device, RecordDraft Draft, string Hash, DateTimeOffset ExpiresAt, string? SigningDevice, bool BatchReconciliation);
 }

@@ -13,6 +13,11 @@ internal sealed class GoalNextCommand : Command
         var operations = new GoalOperations(context);
         var shownArgument = new Argument<string?>("goal") { Description = "Goal record id (any revision); omit for the current goal.", Arity = ArgumentArity.ZeroOrOne };
         Arguments.Add(shownArgument);
-        SetAction(parseResult => operations.GoalNext(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(shownArgument), parseResult.GetValue(context.JsonOption)));
+        var exposureStep = new Option<string?>("--exposure-step") { Description = "Read the full exposure of one step or exact run, one page at a time." };
+        var exposureOffset = new Option<int>("--exposure-offset") { Description = "Start at this zero-based fact offset in the selected exposure." };
+        Options.Add(exposureStep);
+        Options.Add(exposureOffset);
+        SetAction(parseResult => operations.GoalNext(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(shownArgument),
+            parseResult.GetValue(context.JsonOption), parseResult.GetValue(exposureStep), parseResult.GetValue(exposureOffset)));
     }
 }

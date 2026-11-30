@@ -6,6 +6,7 @@ using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Vericairn.Records.Authoring;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;

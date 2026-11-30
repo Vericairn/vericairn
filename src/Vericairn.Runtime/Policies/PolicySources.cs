@@ -69,7 +69,7 @@ internal static class PolicySources
             ?? new(request.SourceCommit, repository.Revision, request.Paths, false))] };
     }
 
-    internal static PolicyRepository Estate(EstateModel model)
+    internal static PolicyRepository Estate(EstateModel model, IReadOnlySet<string>? withheld = null)
     {
         List<PolicyFile> files = [];
         bool complete = true;
@@ -85,7 +85,12 @@ internal static class PolicySources
                 {
                     byte[] bytes = EstateFiles.ReadAllBytes(file);
                     files.Add(new(path, ContentHash.Sha256(bytes), [.. bytes]));
-                }, static (path, _) => IsPolicySource(path), reportLink: _ =>
+                }, static (path, _) => IsPolicySource(path), skipEntry: path =>
+                {
+                    if (withheld?.Contains(path) != true) return false;
+                    complete = false;
+                    return true;
+                }, reportLink: _ =>
                 {
                     // An incomplete repository cannot substantiate a policy's file inputs.
                     complete = false;

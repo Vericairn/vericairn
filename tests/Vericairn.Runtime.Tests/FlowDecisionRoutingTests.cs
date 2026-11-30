@@ -75,7 +75,16 @@ public class FlowDecisionRoutingTests
                 break;
         }
 
-        WriteOutcome written = run.Service.Result(request);
+        WriteOutcome written;
+        try
+        {
+            written = run.Service.Result(request);
+        }
+        finally
+        {
+            // Disposal reloads the estate to remove the fixture's device keys.
+            if (linkTarget == "outside-at-admission") File.Delete(link);
+        }
         Assert.False(written.Ok, "The invalid decision was stored.");
         Assert.Equal(before, EstateLoader.EnumerateRecordFiles(run.Estate.Root).Count);
         if (expected == "refused")
@@ -239,6 +248,10 @@ public class FlowDecisionRoutingTests
         Assert.Equal(lyrics.Hash, result.Body.GetProperty("decision").GetProperty("evidence")[0].GetProperty("hash").GetString());
         JsonElement gate = Step(run, goal, "gate");
         Assert.Equal(("done", "taken", "person"), (gate.GetProperty("state").GetString(), gate.GetProperty("decision").GetProperty("state").GetString(), gate.GetProperty("decision").GetProperty("decidedBy").GetString()));
+
+        GoalStepResponse preview = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource) { Check = true });
+        Assert.Equal("release", preview.Step);
+        Assert.Contains(result.ComputedHash, preview.Exposure!.Value.GetRawText(), StringComparison.Ordinal);
 
         // goal step takes the path chosen; the path not chosen ends nothing, and a second decision is refused.
         GoalStepResponse next = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));

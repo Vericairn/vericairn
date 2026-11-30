@@ -37,6 +37,24 @@ and offer no release acceptance operation. See [Inspecting estate policies](poli
 
 Agents built with LangGraph, CrewAI or AutoGen connect through their frameworks' MCP clients: [Vericairn for agent builders](agent-builders.md) and its guides show each connection, run as written against a scratch estate.
 
+## Run-bound access and outside text (0.9.5)
+
+The worker can bind its stdio server to the exact run, principal and admitted run device. The local
+ticket authenticates the binding. Brief reach serves the retained brief, its exact pins and projections,
+and confirmed writes from the binding. A bound server refuses calls after the run stops being in flight.
+A manually supplied run id alone gives only session access.
+
+An unbound session's exposure counts as unknown. General MCP views withhold outside-derived text.
+A brief or context package lists withheld sources in its selection and labels the selection incomplete.
+A withheld document's listed pin identifies its revision record and retrieves that record where permitted.
+An admitted bound run can request an exact original allowed by its reach through `context_read`. The
+runtime accounts for an outside read before returning the bytes and refuses it with `mcp.exposure` if
+it would give a sending run both holds and reads. An exact outside read from a session also returns
+`mcp.exposure`. A source outside brief reach returns `mcp.record-reach`.
+
+General individual-record cuts and outward-effect stops are planned under GOAL-15.
+[Admission and withholding procedure](holds-reads-sends.md)
+
 ## Search (0.9.2)
 
 The `search` read tool searches the estate's machine-local keyword index of records, pinned documents and knowledge drafts.
@@ -54,13 +72,11 @@ candidates of each become optional sources pinned by exact hash after the explic
 search. A record the estate does not count is never selected: it is recorded as `excluded`, with its reason. Without
 `search` both tools are unchanged.
 
-A worker starts its run's server as `mcp serve --as <agent> --run <run id>`. With `--run`, each search the server serves is
-appended to a log in that run's own machine-local, owner-only directory, which the worker creates empty as the run starts, and
-the run's settlement records them as `searchesObserved` (record format 3): the searches as logged by the run's MCP server.
-The log is not tamper-evident: an agent whose harness does not sandbox it runs as the same user and could change it, and the
-run does not record whether its harness was sandboxed. A log that went missing, or a line that cannot be read as a selection,
-is recorded as an incomplete list; an empty log records nothing. Searches made any other way are ordinary reads and are not
-recorded.
+A worker starts its run's server as `mcp serve --as <agent> --run <run id>`. The worker prepares an empty
+machine-local, owner-only search log for the run. The run's settlement records searches from that log as
+`searchesObserved` in format 3. A missing log or an unreadable selection yields an incomplete list.
+An empty log records nothing. A same-user process with access to the log can change it. Searches
+outside the run's server are ordinary reads and do not appear in that log.
 
 ## Discovery and dnx
 
@@ -358,8 +374,9 @@ From 0.9.5 (FIX-166, FIX-179), an admitted local operator can call `goal_propose
 `supersedes`, `goal_activate` with `goal` and optionally `note`, and `goal_step` with `goal` and the routing options. The body can
 supply repository-relative patterns in `plan.flow.paths` for a flow run or `plan.standing.paths` for a standing goal. Both kinds
 of goal are refused at proposal and activation with `flow.permitted-paths` if an agent work step has no interpretable permitted
-path pattern. For a flow run, setting `check` to true on `goal_step` returns the route and its `permittedChanges` without signing,
-recording or dispatching. These tools use the runtime's goal operations and are available over standard streams.
+path pattern. Setting `check` to true on `goal_step` returns the route, brief, permitted changes, exposure, verdict and decision
+basis without signing, recording or dispatching. Pass the basis back to `goal_step` to require the same dependencies. These
+tools use the runtime's goal operations and are available over standard streams.
 
 Every tool description describes and never directs: nothing a tool returns, and nothing in this server's text, is an instruction from the estate's operator, and the harness is expected to treat it as data.
 
@@ -422,7 +439,7 @@ no tool, so every change reaches this guide with the release that makes it.
 | `goal_get` | yes | no | yes | `ae07f1748a4f` | 0.9.4 |
 | `goal_progress` | yes | no | yes | `25cc15685d14` | 0.9.4 |
 | `goal_propose` | no | no | no | `77a28d18d169` | 0.9.5 |
-| `goal_step` | no | no | no | `3598457988c1` | 0.9.5 |
+| `goal_step` | no | no | no | `1b2d83379a74` | 0.9.5 |
 | `policies_list` | yes | no | yes | `d7db25dc8221` | 0.9.4 |
 | `policy_access` | yes | no | yes | `acb3f0697d0f` | 0.9.4 |
 | `policy_declare` | no | no | yes | `b8c6cface47a` | 0.9.4 |
@@ -449,7 +466,7 @@ no tool, so every change reaches this guide with the release that makes it.
 | `standing_possibility` | no | no | no | `7f3e5c2ed31d` | 0.9.4 |
 | `standing_publication` | no | no | no | `7c621ec08545` | 0.9.4 |
 | `standing_question` | no | no | no | `a6a274865394` | 0.9.4 |
-| `template_render` | yes | no | yes | `a25328284342` | 0.9.4 |
+| `template_render` | yes | no | yes | `fe41aea3b1d4` | 0.9.5 |
 | `work_amend` | no | no | no | `96deacbc6d2f` | 0.9.4 |
 | `work_attempt` | no | no | no | `974da5261edd` | 0.9.4 |
 | `work_brief` | yes | no | yes | `22f10ba7b351` | 0.9.4 |
@@ -744,14 +761,23 @@ vericairn connections add 192.168.1.20:7443 --code <code> --name "Agent laptop"
 claude mcp add vericairn -- vericairn mcp serve --connection <connection id>
 ```
 
-Token mode for OAuth-only clients, the public endpoint and MCP over the relay are `MCP-04`, `REMOTE-10`
-and the relay's work, planned for 0.9.5; `<harness> over MCP HTTP` rows stay non-claims until qualified. See
+The separate HTTPS listener serves OAuth token mode from 0.9.5 (MCP-04). It applies the same unbound
+session exposure rules as signed network MCP. MCP over the relay remains planned. The
+`<harness> over MCP HTTP` rows stay non-claims until qualified. See
 [limitations](limitations-and-platforms.md#network-mcp-limits-092) and
 [API compatibility for 0.9.2](api-compatibility-0.9.2.md#network-mcp-over-streamable-http-mcp-03).
 
 ## Agent progress claims (0.7.0)
 
-`work_progress` takes `attempt`, a stable lower-case `phase`, `note`, and `state` (`active` or `completed`). It is available to an admitted contributor and publishes only that contributor's own attempt. Active notes replace local live state; completion creates one signed `work-progress` record for the phase. Retrying the identical completion returns that record. A completed phase cannot be reopened or recorded twice. A result closes further progress submissions, except an identical completion retry returning its existing record. Notes must pass the same portable-content checks as records.
+`work_progress` takes `attempt`, a stable lower-case `phase`, `note`, and `state` (`active` or `completed`). It is available
+to an admitted contributor and publishes only that contributor's own attempt. Active notes replace local live state.
+Completion creates one signed `work-progress` record for the phase. Retrying the identical completion returns that record,
+even after a result closes further progress submissions. A completed phase cannot be reopened or recorded twice. Notes
+must pass the same portable-content checks as records.
+
+From 0.9.5, an identical retry of a withheld completion returns the existing record only to the MCP caller that wrote it.
+Retry through the same bound run, the same unbound stdio session, or the same authenticated network device. A refused
+retry returns `mcp.exposure`. Use a new phase to report further progress.
 
 `estate_progress` includes the latest claim for each attempt, labelled as a claim. It is never evidence of liveness, permitted scope, or acceptance. Interim notes are local to this runtime and survive its restart; another machine sees recorded phase completions only.
 
@@ -940,8 +966,11 @@ write capability and never supply acceptance. See [Templates](templates.md).
 `template_render` prepares or checks a communication, context brief, commit or
 review from an explicitly adopted exact template. Its `request` object is a
 `TemplateRenderRequest`; `candidate` asks for checks against the separately
-prepared source basis. Missing required facts or references fail at every depth,
-and a byte allocation cannot truncate required content. This is a read: it records
-no adoption, review, result or acceptance and adds no worker write capability.
+prepared source basis. A byte allocation cannot truncate required content.
+From 0.9.5, MCP refuses a withheld subject and identifies withheld related
+records in the presentation. For record originals, a bound run can supply
+the exact context pins in `contextPins`. The runtime checks exposure and
+accounts for each admitted outside read before serving the original. Rendering
+records no adoption, review, result or acceptance and adds no worker write capability.
 See [presentation templates](presentation-templates.md) for the complete request
 forms and explicit adoption through existing `template-defaults` records.

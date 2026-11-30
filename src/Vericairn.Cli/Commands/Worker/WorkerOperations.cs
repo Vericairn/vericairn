@@ -59,10 +59,10 @@ internal sealed class WorkerOperations(CommandContext context)
     });
 
     /// <summary>Records a human's exact-version native harness qualification from local probes, without launching an agent.</summary>
-    public int WorkerQualify(string root, string launcher, string by, string[] options, bool json)
+    public int WorkerQualify(string root, string launcher, string by, string[] options, bool json, bool requireConfinement)
     {
         Dictionary<string, string>? settings = CommandSettings.Parse(options, out string? problem);
-        return settings is null ? context.Fail(problem!) : context.WithApi(root, api => context.ReportOutcome(api.QualifyHarness(new(launcher, by, settings)), json));
+        return settings is null ? context.Fail(problem!) : context.WithApi(root, api => context.ReportOutcome(api.QualifyHarness(new(launcher, by, settings) { RequireConfinement = requireConfinement }), json));
     }
 
     /// <summary>Reads the estate locally and runs the full native probes without touching its writable runtime.</summary>
@@ -233,7 +233,7 @@ internal sealed class WorkerOperations(CommandContext context)
         return response.Ok ? Clean : Failed;
     });
 
-    /// <summary>Lists the agent runs with their caps, usage, charges and stops, and the ledgers of their goals.</summary>
+    /// <summary>Lists agent runs with their exposure, usage and stops, and the ledgers of their goals.</summary>
     public int WorkerRuns(string root, bool json) => context.WithApi(root, api =>
     {
         RunsResponse response = api.Runs();
@@ -253,13 +253,35 @@ internal sealed class WorkerOperations(CommandContext context)
             RunConsole.PrintRun(context, row);
         }
 
+        if (response.ReadingRunsByMachine.Count > 0)
+        {
+            context.Output.WriteLine("Open reading runs by machine");
+            foreach (ReadingRunsRow machine in response.ReadingRunsByMachine) context.Output.WriteLine(RunExposurePresentation.ReadingRuns(machine));
+        }
+
+        if (response.ExposureStops.Count > 0)
+        {
+            context.Output.WriteLine("Exposure stops");
+            foreach (ExposureStopRow stop in response.ExposureStops)
+            {
+                context.Output.WriteLine(RunExposurePresentation.Stop(stop));
+                RunConsole.PrintExposure(context, stop.Exposure, "    ");
+            }
+        }
+
+        RunConsole.PrintRefusals(context, response.ExposureRefusals);
+
         foreach (LedgerRow ledger in response.Goals)
         {
             context.Output.WriteLine($"goal {ledger.Goal}  {ledger.Status}  {ledger.Title}");
             context.Output.WriteLine($"  budget {string.Join(", ", ledger.Units.Select(u => $"{u.Unit} {u.Spent} of {u.Budget}{(u.Currency is null ? string.Empty : " " + u.Currency)} charged, {u.Remaining} remain"))}; {ledger.InFlight} of {ledger.Concurrency} runs in flight; {ledger.AttemptsPerStep} attempts per step");
-            foreach (string fence in ledger.Fenced)
+            if (ledger.Refusals.Count > 0)
             {
-                context.Output.WriteLine($"  fenced: {fence}");
+                foreach (RunFence refusal in ledger.Refusals) context.Output.WriteLine($"  fenced: [{refusal.Code}] {refusal.Reason}");
+            }
+            else
+            {
+                foreach (string fence in ledger.Fenced) context.Output.WriteLine($"  fenced: {fence}");
             }
         }
 

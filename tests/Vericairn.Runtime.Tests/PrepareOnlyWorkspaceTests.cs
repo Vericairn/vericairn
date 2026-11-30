@@ -10,13 +10,13 @@ namespace Vericairn.Runtime.Tests;
 
 /// <summary>
 /// A run's workspace prepared alone (FIX-86, issue 238): prepared and registered as a run would, nothing recorded and nothing started,
-/// so that a person installs dependencies there; the run that follows takes it up after checking what changed since.
+/// for a person's inspection. The run that follows keeps the committed head and rebuilds the checkout.
 /// </summary>
 [Collection("home")]
 public sealed class PrepareOnlyWorkspaceTests
 {
     [Fact]
-    public void APreparationAloneRecordsNothingAndItsRunTakesTheWorkspaceUp()
+    public void APreparationAloneRecordsNothingAndItsRunStartsWithoutManuallyInstalledFiles()
     {
         using RunEstate run = Ignoring(new RunEstate());
         int records = run.Estate.Load().ById.Count;
@@ -39,7 +39,7 @@ public sealed class PrepareOnlyWorkspaceTests
         Assert.False(checkpoint.StartsWith(workspace, StringComparison.Ordinal));
         if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(checkpoint));
 
-        // A person installs where the repository ignores it. Preparing again checks that, as the run will, and keeps the checkpoint.
+        // Preparing again keeps the inspection checkpoint. Its ignored files do not survive a later launch.
         Install(workspace);
         string saved = File.ReadAllText(checkpoint);
         RunResponse again = run.Service.RunPrepare(Request(run, report));
@@ -54,7 +54,7 @@ public sealed class PrepareOnlyWorkspaceTests
         RunRow settled = run.Settled(started.Run);
         Assert.Equal("observed-success", settled.Status);
         Assert.Equal(HarnessWorkspace.Canonical(workspace), HarnessWorkspace.Canonical(FakeHarness.Reports(report)[^1]["directory"]!.GetValue<string>()));
-        Assert.True(File.Exists(Path.Combine(workspace, "node_modules", "left-pad", "index.js")));
+        Assert.False(File.Exists(Path.Combine(workspace, "node_modules", "left-pad", "index.js")));
         Assert.Empty(settled.Scope!.Outside);
         Assert.False(File.Exists(checkpoint));
     }
@@ -64,7 +64,7 @@ public sealed class PrepareOnlyWorkspaceTests
     [InlineData("untracked", "notes.txt")]
     [InlineData("committed", "docs/notes.md")]
     [InlineData("link", "node_modules/.bin/left-pad")]
-    public void AChangeOutsideThePermittedPathsOrANewLinkSincePreparingRefusesTheRunAndNamesIt(string change, string named)
+    public void ARepeatedInspectionStillNamesChangesOutsidePathsOrNewLinks(string change, string named)
     {
         using RunEstate run = Ignoring(new RunEstate());
         RunResponse prepared = run.Service.RunPrepare(Request(run, run.Report("prepared")));
@@ -92,7 +92,7 @@ public sealed class PrepareOnlyWorkspaceTests
         }
 
         int records = run.Estate.Load().ById.Count;
-        RunResponse refused = run.Start("claude-code", "claude", run.Report("refused"));
+        RunResponse refused = run.Service.RunPrepare(Request(run, run.Report("refused")));
 
         Assert.False(refused.Ok);
         Assert.Equal("refused", refused.Problem!.Code);

@@ -14,5 +14,6 @@ internal sealed class SourcesCommand : Command
         Subcommands.Add(new SourcesAdoptCommand(context));
         Subcommands.Add(new SourcesObserveCommand(context));
         Subcommands.Add(new SourcesCloneCommand(context));
+        Subcommands.Add(new SourcesRenderReviewCommand(context));
     }
 }

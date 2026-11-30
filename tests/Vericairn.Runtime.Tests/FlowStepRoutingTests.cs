@@ -110,6 +110,10 @@ public class FlowStepRoutingTests
         Assert.Equal("draft", next.Json.GetProperty("next").GetString());
         Assert.Equal("example/song", next.Json.GetProperty("flow").GetProperty("pin").GetProperty("id").GetString());
         Assert.Equal("agent", Route(next, "draft").GetProperty("state").GetString());
+        JsonElement launchedCard = Assert.Single(next.Json.GetProperty("runCards").EnumerateArray());
+        Assert.Equal("unprobed", launchedCard.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Contains(launchedCard.GetProperty("exposure").GetProperty("labels").EnumerateArray(),
+            label => label.GetString()!.Contains("goal step --check", StringComparison.Ordinal));
         Assert.Contains("Next steps of goal Release the song", next.Text, StringComparison.Ordinal);
 
         // goal step: draft's assignment names its step, carries the flow's never lines, and its run starts.

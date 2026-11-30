@@ -25,6 +25,15 @@ worker observations and prepare desktop tasks for Workbench.
     them, the operator's next reserved step among them, as canonical status gives them, as of the estate's newest record and
     without its command, which a live read shows. Remote carries none of them out;
     a reserved act stays the operator's ([stops](operator-guide.md#stops-and-their-surfaces-092)).
+    From 0.9.5 (CODE-86), Attention also shows the open reading intervals by worker installation and
+    recorded exposure stops from the latest status observation. Each stop gives the operation and operator
+    request by exact reference, its reason and any available exposure facts. Remote explains when it cannot
+    render a stop. If either record line is unreadable, reconcile the line before reviewing a close or
+    terminal operation revision. Clearing a readable stop requires the addressed operator's authentic
+    signature with verified presence and a clean origin observed by the runtime. Generalized stop approval
+    is **planned in GOAL-15**. The runtime accepts verified Android presence signatures on instruction-file
+    reviews and run reconciliations through the SDK. Remote in 0.9.5 offers neither action. Phone support
+    for both is **planned in REMOTE-13**. [Exposure views](holds-reads-sends.md)
     From 0.9.4 (OPS-22), below them, the possible todos: the optional operator requests status shows in their own section, each
     with its recommendation, destination, guide and the commands that fetch its kit and close it on a machine with the estate; they
     hold nothing, and Remote closes none of them in this build.

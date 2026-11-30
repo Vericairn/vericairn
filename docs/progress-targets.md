@@ -180,8 +180,8 @@ answered. A creation `gh` could not confirm is reconciled by locating the discus
 
 ## Outward effects
 
-Each refresh and comment is an outward effect. Under the accepted holds, reads and sends design (§ 7 there), it is
-charged with every record whose text it carries, which `--json` lists as `carried`, and an effect whose exposure holds and reads
-stops for a person. From 0.9.4 every effect is offered to that stop before it is sent, with its target, action, form, exact text
-and the records it carries; deriving an effect's exposure, recording it on the effect's operation and holding it for a person are
-planned for 0.9.5 (`GOAL-15`), so until then no refresh or comment is stopped for its exposure.
+Each refresh and comment is an outward effect. From 0.9.4, the runtime passes its target, action, form, exact
+text and contributing records to the outward-effect boundary before sending. The JSON response lists the
+contributing records as `carried`. A generalized exposure stop that derives and records those facts and holds a
+refresh or comment for a person is planned under GOAL-15. The 0.9.5 runtime can display recorded exposure stops.
+[Holds, reads and sends](holds-reads-sends.md)

@@ -72,7 +72,7 @@ internal static class HarnessInventory
     public static string McpEvidence(LaunchContext context, string method) => Digest(new
     {
         method, server = "vericairn", transport = "stdio", binary = Binary(context, context.McpServer),
-        environment = context.McpEnvironment.Keys.Order(StringComparer.Ordinal).ToArray(), authority = "acting-principal", count = 1,
+        environment = context.McpEnvironment.Keys.Where(name => name != RunMcpBinding.TicketVariable).Order(StringComparer.Ordinal).ToArray(), authority = "acting-principal", count = 1,
     });
 
     public static void Flags(string executable, string help, params string[] required)

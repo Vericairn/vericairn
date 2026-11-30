@@ -17,7 +17,7 @@ public sealed class OperatorRequestType : IRecordType
     /// <inheritdoc />
     public string Name => "operator-request";
     /// <inheritdoc />
-    public string Summary => "An action requested of an operator: why, recommendation, exact content by hash, destination and the work or release it serves. A changed draft supersedes the request; a signed close or observation preserves its outcome.";
+    public string Summary => "An action requested of an operator: why, recommendation, exact content by hash, destination and the work or release it serves. A changed draft supersedes the request; a signed close or observation preserves its outcome. A request for a stopped outward effect pins its exact operation intent.";
     /// <inheritdoc />
     public string? SubjectType => null;
     /// <inheritdoc />
@@ -88,8 +88,15 @@ public sealed class OperatorRequestType : IRecordType
             context.Error("operator-request.to", "A request is put to a human operator.");
         if (context.Principal(context.Record.By) is null)
             context.Error("operator-request.author", "The requester must be a known principal.");
-        if (context.Record.Subject?.Type is not ("work-order" or "release"))
-            context.Error("operator-request.subject", "A request pins the work order or release it serves.");
+        if (context.Record.Subject?.Type == "migration")
+            InstructionReviewUpgrade.Validate(context, to);
+        else if (context.Record.Subject?.Type == "operation")
+        {
+            if (context.Find(context.Record.Subject.Id) is not { } operation || !OutwardExposure.IsStop(operation))
+                context.Error("operator-request.subject", "A request pins an operation only when its exact intent records an exposure stop.");
+        }
+        else if (context.Record.Subject?.Type is not ("work-order" or "release"))
+            context.Error("operator-request.subject", "A request pins the work order, release, qualifying instruction-review upgrade or exposure stop it serves.");
 
         RecordEnvelope? previous = context.Find(context.Record.Supersedes);
         if (previous is { Type: "operator-request" })
@@ -179,7 +186,7 @@ public sealed class OperatorRequestType : IRecordType
         FlowStep? declared = flow.Step(key);
         if (declared?.Reserved is null)
             context.Error("operator-request.flow-step", declared is null ? $"Flow {flow.Pin.Id} has no step '{key}'." : $"Step {key} is not a reserved act; only a reserved step waits on the operator as a request.");
-        else if (declared.Each is not null && (instance is null || !FlowRuns.Items(current, declared.Each).Contains(instance, StringComparer.Ordinal)))
+        else if (declared.Each is not null && (instance is null || !FlowRuns.Items(context.Model, current, declared.Each).Contains(instance, StringComparer.Ordinal)))
             context.Error("operator-request.flow-step", $"Step {key} runs once for each of the run's {declared.Each}; the request names one of them as its instance.");
         else if (declared.Each is null && instance is not null)
             context.Error("operator-request.flow-step", $"Step {key} runs once; its request names no instance.");

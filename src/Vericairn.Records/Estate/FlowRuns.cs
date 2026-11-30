@@ -17,6 +17,9 @@ namespace Vericairn.Records.Estate;
 /// </summary>
 public static class FlowRuns
 {
+    internal const int MaxInstanceNameLength = 24;
+    private const int LegacyInstanceNameLength = 100;
+
     /// <summary>The policy rule kind by which an estate policy requires named steps of a flow (design/flow.md § 5).</summary>
     public const string PolicyKind = "vericairn.estate/flow-steps";
 
@@ -538,7 +541,7 @@ public static class FlowRuns
 
         foreach ((string name, string type) in resolved.SubjectFields)
         {
-            Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"));
+            Bind(context, subject, name, type, TJson.Text(TJson.Array(resolved.Subject, "fields").First(f => TJson.Text(f, "name") == name), "recordType"), Plan);
         }
 
         string? product = Product(context.Model, context.Record, resolved);
@@ -599,7 +602,7 @@ public static class FlowRuns
     }
 
     /// <summary>Validates one subject binding against the field the flow declares: a record reference of its type, a text value, or a list of instance names.</summary>
-    internal static void Bind(ValidationContext context, BodyReader subject, string name, string type, string? recordType)
+    internal static void Bind(ValidationContext context, BodyReader subject, string name, string type, string? recordType, Func<RecordEnvelope, JsonElement> plan)
     {
         if (!subject.Has(name))
         {
@@ -634,7 +637,15 @@ public static class FlowRuns
         }
         else
         {
-            IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: 100, itemPattern: Patterns.Slug, patternHint: "an instance name");
+            // Stored goals use the historical length limit. A draft can retain an existing long name.
+            IReadOnlyList<string> retained = context.CheckingBody && context.Find(context.Record.Supersedes) is { Type: "goal" } previous
+                ? TJson.Strings(TJson.Object(plan(previous), "subject"), name).ToArray() : [];
+            int limit = !context.CheckingBody || retained.Any(item => item.Length > MaxInstanceNameLength)
+                ? LegacyInstanceNameLength : MaxInstanceNameLength;
+            IReadOnlyList<string>? names = subject.StringArray(name, true, allowEmpty: true, maxItemLength: limit,
+                itemPattern: Patterns.Slug, patternHint: "an instance name");
+            if (context.CheckingBody && names?.Any(item => item.Length > MaxInstanceNameLength && !retained.Contains(item, StringComparer.Ordinal)) == true)
+                subject.Error("body.length", name, $"New instance names must be 1 to {MaxInstanceNameLength} characters.");
             if (names is not null && names.Distinct(StringComparer.Ordinal).Count() != names.Count)
             {
                 subject.Error("flow.subject", name, "Each instance of a list field is named once.");
@@ -703,8 +714,10 @@ public static class FlowRuns
     }
 
     /// <summary>The instances a run's subject list field names, in order.</summary>
-    internal static IReadOnlyList<string> Items(RecordEnvelope goal, string field) =>
-        TJson.Strings(TJson.Object(Plan(goal), "subject"), field).ToList();
+    internal static IReadOnlyList<string> Items(EstateModel model, RecordEnvelope goal, string field)
+    {
+        return TJson.Strings(TJson.Object(Plan(goal), "subject"), field).ToArray();
+    }
 
     /// <summary>A predicate with the run's bindings put in; a binding the run does not have leaves a value no record holds.</summary>
     internal static JsonElement Bind(JsonElement predicate, IReadOnlyDictionary<string, string> bindings)
@@ -1014,6 +1027,15 @@ public static class FlowRuns
             context.Error("assignment.step", $"Step {declared.Key}'s transition is decided by a rule in this run, from the records; it is assigned to no one.");
         }
 
+        foreach (JsonElement supplied in TJson.Array(step.Element, "inputs"))
+        {
+            if (TJson.Text(supplied, "name") is not string name) continue;
+            string? projected = TJson.Text(supplied, "projection");
+            string? expected = declared.Inputs.FirstOrDefault(input => input.Name == name)?.Projection;
+            if (projected != expected)
+                context.Error("assignment.step", $"Input {name} must use the projection declared by the exact flow, or its exact record when no projection is declared.");
+        }
+
         // A reserved act and a person's role are never an agent's (design/flow.md §§ 8 and 13).
         string? contributor = EstateModel.BodyString(context.Record, "contributor");
         if (contributor is not null && context.Principal(contributor) is RecordEnvelope holder && EstateModel.BodyString(holder, "kind") != "human")
@@ -1033,7 +1055,7 @@ public static class FlowRuns
             }
         }
 
-        if (declared.Each is not null && (item is null || !Items(run, declared.Each).Contains(item, StringComparer.Ordinal)))
+        if (declared.Each is not null && (item is null || !Items(context.Model, run, declared.Each).Contains(item, StringComparer.Ordinal)))
         {
             context.Error("assignment.step", $"Step {declared.Key} runs once for each of the run's {declared.Each}; the assignment names one of them as its instance.");
         }

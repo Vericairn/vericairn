@@ -142,6 +142,7 @@ public class AdapterMeasurementTests
         public string? Harness => inner.Harness;
         public IReadOnlyList<string> EnvironmentNames => inner.EnvironmentNames;
         public RunCapabilities ExecutionCapabilities => inner.ExecutionCapabilities;
+        public bool? StandardToolsSend => inner.StandardToolsSend;
         public RunConfiguration? Configuration => inner.Configuration! with
         { AdapterPermission = new() { Adapter = RepresentationContract.LocalLossless, Launchers = [inner.Launcher] } };
         public LaunchContext Prepare(LaunchContext context) => inner.Prepare(context);

@@ -22,8 +22,8 @@ public sealed class DeviceType : IRecordType
     /// <summary>Whether each signature needs the owner's presence, from record format 2.</summary>
     public static readonly ImmutableArray<string> Presences = ["required", "declared", "none"];
 
-    /// <summary>What a device is for, from record format 2: ordinary signing, or the operator's offline recovery.</summary>
-    public static readonly ImmutableArray<string> Purposes = ["signing", "recovery"];
+    /// <summary>Ordinary signing, the operator's offline recovery, or a launched agent's run device (format 3).</summary>
+    public static readonly ImmutableArray<string> Purposes = ["signing", "recovery", "run"];
 
     /// <inheritdoc />
     public string Name => "device";
@@ -50,7 +50,7 @@ public sealed class DeviceType : IRecordType
         new("presence", string.Join('|', Presences), true, "Whether each signature needs the owner's presence, or the device only declared that it does. Required or declared only for a person's device.", 2),
         new("presenceVerification", DeviceRecords.AndroidKeyAttestation, false, "How the runtime verified that a paired presence key requires per-use hardware authentication.", 2),
         new(DeviceRecords.DevelopmentBuildField, "boolean", false, "True for an attested Android presence key enrolled by a Remote build signed with the allowed development certificate. Omitted otherwise.", 2),
-        new("purpose", string.Join('|', Purposes), true, "signing for ordinary work; recovery for the operator's offline recovery device.", 2),
+        new("purpose", string.Join('|', Purposes), true, "Signing for ordinary work, recovery for the operator's offline recovery device, or run for an agent run device (format 3).", 2),
     ];
 
     /// <inheritdoc />
@@ -68,7 +68,7 @@ public sealed class DeviceType : IRecordType
         string? presence = body.Since(2, "presence") ? body.Enum("presence", true, Presences) : null;
         string? presenceVerification = body.Since(2, "presenceVerification") ? body.Enum("presenceVerification", false, DeviceRecords.AndroidKeyAttestation) : null;
         bool? developmentBuild = body.Since(2, DeviceRecords.DevelopmentBuildField) ? body.Flag(DeviceRecords.DevelopmentBuildField, false) : null;
-        string? purpose = body.Since(2, "purpose") ? body.Enum("purpose", true, Purposes) : null;
+        string? purpose = body.Since(2, "purpose") ? body.Enum("purpose", true, context.Format >= 3 ? Purposes : ["signing", "recovery"]) : null;
         body.NoOtherKeys();
         if (publicKey is not null && !RecordSigning.IsPublicKey(publicKey))
         {
@@ -111,6 +111,16 @@ public sealed class DeviceType : IRecordType
         if (presence is "required" or "declared" && owner is not null && EstateModel.BodyString(owner, "kind") != "human")
         {
             context.Error("device.presence", "An agent's or a service's device signs unattended and never claims presence.");
+        }
+
+        if (purpose == "run" && (owner is null || EstateModel.BodyString(owner, "kind") != "agent"))
+        {
+            context.Error("device.purpose", "A run device belongs to an agent.");
+        }
+
+        if (purpose == "run" && (profiles ?? []).Any(profile => profile is not ("embedded" or "local-socket")))
+        {
+            context.Error("device.purpose", "A run device has only embedded or local-socket profiles.");
         }
 
         if (presenceVerification is not null && (presence != "required" || platform != "android" || custody != DeviceKeyStores.AndroidKeystoreKind))

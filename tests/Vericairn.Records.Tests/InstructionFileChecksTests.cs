@@ -412,6 +412,21 @@ public sealed class InstructionFileChecksTests
         }
     }
 
+    [Fact]
+    public void AnInstructionWithAUnicodeFoldedNameIsReportedAsUntrustedInput()
+    {
+        using var estate = new TestEstate();
+        RecordEnvelope repository = estate.Add("resource", estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""");
+        string clone = Path.Combine(estate.Root, "fixture-clone");
+        Directory.CreateDirectory(clone);
+        const string name = "AGENT\u017F.md";
+        File.WriteAllText(Path.Combine(clone, name), "# Widget\n");
+        RepositoryClones.Register(estate.Estate.Id, repository.Id, clone);
+
+        Finding warning = Assert.Single(EstateChecks.Run(estate.Load()), f => f.Code == "instructions.repository");
+        Assert.Equal($"resource:{repository.Id}/{System.Text.Json.JsonSerializer.Serialize(name)}", warning.Location);
+    }
+
     // Twenty-four letters and digits, at least one of each.
     private static string Value() => "Q7" + Convert.ToHexString(RandomNumberGenerator.GetBytes(11));
 

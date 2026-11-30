@@ -65,3 +65,15 @@ Unique exact evidence references for a result review&#46; Optional&#44; and neve
 - Read&#91;4&#93;: Exact record reference retirement 01M57TPYPRHGXRPZF8H21Y11B8 at sha256&#58;89a2e0492b6535dabfe8a8878839e7e6bfcea945de068127e501bba0e59c43d1.
 
 - Read&#91;5&#93;: Exact record reference discharge 01M57TPYPZ8PW162RQ4EB1EKJ3 at sha256&#58;d8e9efd9a7ccf9a9fc989e2204e8070b9f8e483e11d1c5f19621123e0459e5ff.
+
+## Range
+
+For a person&#39;s review of a repository resource&#58; base and head commits&#46; The repository&#39;s one baseline omits base and supplies its root and remote &#40;remote absent for a local repository&#41;&#46;
+
+Not recorded in this revision. Absence supplies no inferred value or permission.
+
+## Rendered Hash
+
+Hash of the runtime&#39;s canonical rendering of what the presence&#45;backed repository range review judges&#46;
+
+Not recorded in this revision. Absence supplies no inferred value or permission.

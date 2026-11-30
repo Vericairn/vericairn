@@ -182,6 +182,8 @@ public class StandingAgentJourneyTests
         string scratch = CliHarness.TempDirectory("stepped-asks-scratch");
         try
         {
+            // The stand-in worker cannot share a home with other journeys' unattended person keys.
+            using var home = new CliHarness.IsolatedHome(scratch);
             // The builder took the goal's steps under local-engineering and wrote its renewal and failure-pause asks; a helper carried the runs.
             using var fixture = new SteppedAsksFixture();
             string decidedAt = RecordParser.FormatTimestamp(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()));
@@ -223,6 +225,8 @@ public class StandingAgentJourneyTests
         string scratch = CliHarness.TempDirectory("carrier-result-scratch");
         try
         {
+            // The stand-in worker sees only the estate's fixture devices, with the human key removed before launch.
+            using var home = new CliHarness.IsolatedHome(scratch);
             // A helper carried three runs that ended with blocked results, and the builder's goal step put the failure pause's ask to the operator.
             using var fixture = new SteppedAsksFixture();
             JsonElement Due() => CliHarness.RunWithApi(fixture.Service, null, "--estate", fixture.Root, "--json", "goal", "due", fixture.Goal).Json;

@@ -8,7 +8,7 @@ namespace Vericairn.Cli;
 internal sealed class WorkerRunCommand : Command
 {
     public WorkerRunCommand(CommandContext context)
-        : base("run", "Run a coding agent on an assignment: refused while the goal is not active or its budget is spent, while a device of an operator or the goal's sponsor signs here without presence and the sponsor recorded no custody exception in force for the goal, or when the launcher cannot run; otherwise the workspace is prepared, the intent recorded with the cap, the harness launched with the brief and the MCP server, observed, and its usage recorded once it exits.")
+        : base("run", "Run a coding agent on an assignment. The worker checks the active goal and its budget, this machine's device custody, and the run's holds, reads and sends before preparing a workspace and recording the intent. It launches the harness with the brief and MCP server, then observes the run and records its usage.")
     {
         var operations = new WorkerOperations(context);
         var assignmentArgument = new Argument<string>("assignment") { Description = "The assignment the agent carries, whose contributor it is." };
@@ -21,7 +21,7 @@ internal sealed class WorkerRunCommand : Command
         var baseOption = new Option<string?>("--base") { Description = "What a new work branch starts from; the clone's HEAD when omitted." };
         var wallMinutesOption = new Option<long?>("--wall-minutes") { Description = "The run's cap in wall minutes; what remains of the goal's budget when omitted, and never more." };
         var settingOption = new Option<string[]>("--setting") { Description = "A launcher setting as name=value, for example command=<executable or JSON array>; repeatable.", AllowMultipleArgumentsPerToken = false };
-        var prepareOnlyOption = new Option<bool>("--prepare-only") { Description = "Prepare and register the workspace as a run would, print its location and exit: no harness probe, setup command, record or launch. Install dependencies there, in ignored paths and without links; the next run of the assignment on that branch takes it up after checking what changed." };
+        var prepareOnlyOption = new Option<bool>("--prepare-only") { Description = "Prepare and register a workspace for inspection, print its location and exit. This runs no harness probe or setup command and records and launches nothing. A subsequent run replaces uncommitted and ignored files and runs its configured setup command." };
         var detachOption = new Option<bool>("--detach") { Description = "Return once the harness is launched, leaving the run to the daemon that serves the estate; without it the command waits until the run settles, and Ctrl+C asks it to stop." };
         Arguments.Add(assignmentArgument);
         Options.Add(launcherOption);

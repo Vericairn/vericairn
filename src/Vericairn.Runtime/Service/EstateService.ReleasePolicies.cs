@@ -89,9 +89,49 @@ public sealed partial class EstateService
             ReleaseBasisEvidence? evidence = JsonSerializer.Deserialize<ReleaseBasisEvidence>(bytes, ProtocolJson.Options);
             return evidence is { Format: CopiedBasisFormat, Basis: not null, Policies: not null,
                 Records: not null, Repositories: not null, Objects: not null, Documents: not null, ExcludedOperationRevisions: not null }
-                ? new(hash, evidence) : InvalidBasis(hash);
+                ? ReadCopiedReleaseBasis(hash, evidence) : InvalidBasis(hash);
         }
         catch (JsonException) { return format is CommittedBasisFormat or ReferencedBasisFormat or CopiedBasisFormat || joined ? InvalidBasis(hash) : null; }
+    }
+
+    private ReleaseBasisResponse ReadCopiedReleaseBasis(string hash, ReleaseBasisEvidence evidence)
+    {
+        if (!McpActive) return new(hash, evidence);
+
+        lock (gate)
+        {
+            EstateModel judged = session.Load();
+            EstateModel visible = McpReadView(judged);
+            // A copied record is safe to return only when the estate can still judge that exact envelope.
+            List<JsonElement> records = [.. evidence.Records.Where(record => PolicyInputs.Text(record, "id") is { } id
+                && visible.ById.TryGetValue(id, out RecordEnvelope? original)
+                && JsonElement.DeepEquals(record, JsonSerializer.SerializeToElement(original, ProtocolJson.Options)))];
+            return records.Count != evidence.Records.Count || ReleaseBasisWithheld(judged, visible,
+                evidence.Repositories.Select(repository => (repository.Identity, repository.Files.Select(file => file.Path))), evidence.ExcludedOperationRevisions)
+                ? WithheldReleaseBasis(hash, evidence.Format, evidence.Basis, records)
+                : new(hash, evidence);
+        }
+    }
+
+    private bool ReleaseBasisWithheld(EstateModel judged, EstateModel visible, IEnumerable<(string Identity, IEnumerable<string> Paths)> repositories,
+        IReadOnlyList<PolicyRecordReference> excluded)
+    {
+        if (mcpRequest.Value is not { Closed: false, WithheldPaths: { } paths }) return false;
+
+        bool Withheld(string id) => judged.ById.TryGetValue(id, out RecordEnvelope? record)
+            && (!visible.ById.ContainsKey(id) || !visible.ById.ContainsKey(judged.Latest(record).Id));
+
+        return excluded.Any(record => Withheld(record.Id)) || repositories.Any(repository =>
+            Withheld(repository.Identity) || repository.Paths.Any(path => McpWithheldLocation(paths, path)));
+    }
+
+    private static ReleaseBasisResponse WithheldReleaseBasis(string hash, string format, PolicyBasisDto basis, IReadOnlyList<JsonElement> records)
+    {
+        // Historical findings, comparisons and source bytes can duplicate text from any retained input. Without the
+        // complete inputs they cannot be treated as the original evaluation, so only the visible exact records remain.
+        PolicyBasisDto identity = basis with { Submission = null, Repositories = [], Objects = [] };
+        var policies = new PolicyResponse("Some release basis evidence is withheld.", identity, [], [], [], [], [], false, 0);
+        return new(hash, new(format, identity, records, [], [], policies, [], [])) { Withheld = true };
     }
 
     // A split basis's problem in the basis reader's terms: a part is named by its place and hash, the joined whole by its digest, and
@@ -143,7 +183,12 @@ public sealed partial class EstateService
                 r.Files.Any(f => f is null || f.Path is null || f.Hash is null)) ||
             stored.Objects.Any(o => o is null || o.Hash is null)) return InvalidBasis(hash);
         EstateModel model;
-        lock (gate) model = session.Load();
+        EstateModel visible;
+        lock (gate)
+        {
+            model = session.Load();
+            visible = McpReadView(model);
+        }
         List<RecordEnvelope> resolved = [];
         List<FindingDto> failures = [];
         foreach (StoredRecord reference in stored.Records)
@@ -167,13 +212,18 @@ public sealed partial class EstateService
         if (failures.Count == 0 && PolicyBasis.DigestOf(resolved) != stored.Basis.RecordDigest)
             failures.Add(new("error", "release-basis.record-digest-mismatch", "record-set:" + stored.Basis.RecordDigest,
                 "The referenced record set, including signatures, does not match its retained digest."));
-        List<JsonElement> records = resolved.Select(r => JsonSerializer.SerializeToElement(r, ProtocolJson.Options)).ToList();
+        List<JsonElement> records = resolved.Where(record => visible.ById.ContainsKey(record.Id))
+            .Select(record => JsonSerializer.SerializeToElement(record, ProtocolJson.Options)).ToList();
+        if (records.Count != resolved.Count || ReleaseBasisWithheld(model, visible,
+            stored.Repositories.Select(repository => (repository.Identity, repository.Files.Select(file => file.Path))), stored.ExcludedOperationRevisions))
+            return failures.Count == 0 ? WithheldReleaseBasis(hash, stored.Format, stored.Basis, records)
+                : UnresolvedBasis(hash, failures) with { Withheld = true };
         // Each exact commit is read once, as the gate read it; its files then answer by path, and by content for any reference.
         var committed = new Dictionary<StoredRepository, Dictionary<string, PolicyFile>?>(ReferenceEqualityComparer.Instance);
         var byContent = new Dictionary<string, PolicyFile>(StringComparer.Ordinal);
         foreach (StoredRepository repository in stored.Repositories.Where(r => ReleaseBasisRetention.AtExactCommit(r.Revision) && r.Files.Any(f => f.Available)))
         {
-            Dictionary<string, PolicyFile>? read = Committed(model, repository.Identity, repository.Revision);
+            Dictionary<string, PolicyFile>? read = Committed(visible, repository.Identity, repository.Revision);
             committed[repository] = read;
             if (read is not null) foreach (PolicyFile file in read.Values) byContent.TryAdd(file.Hash, file);
         }
@@ -302,7 +352,10 @@ public sealed partial class EstateService
         PolicyKindRegistry registry = PolicySources.Registry();
         PolicyBasis basis = PolicySnapshot(model, registry, RecordParser.FormatTimestamp(PolicyClock.GetUtcNow()), submission, live: true);
         PolicyEvaluation evaluation = PolicyEvaluator.Evaluate(basis, registry);
-        List<FindingDto> objections = model.Findings.Concat(RepositoryChecks(model)).Concat(ReleaseBatchFindings()).Where(f => f.Severity == Severity.Error).Distinct().Select(PolicyDiagnostic).ToList();
+        IEnumerable<Finding> repository = RepositoryChecks(model);
+        if (mcpRequest.Value is { Closed: false, WithheldPaths: { } withheld } mcp && ReferenceEquals(mcp.ReadView, model))
+            repository = repository.Where(finding => !McpWithheldLocation(withheld, finding.Location));
+        List<FindingDto> objections = model.Findings.Concat(repository).Concat(ReleaseBatchFindings()).Where(f => f.Severity == Severity.Error).Distinct().Select(PolicyDiagnostic).ToList();
         foreach (Finding diagnostic in evaluation.Diagnostics.Where(d => d.Severity == Severity.Error).Except(model.Findings)) objections.Add(PolicyDiagnostic(diagnostic));
         foreach (PolicyFinding finding in evaluation.Findings.Where(f => f.ReleaseHold))
             objections.Add(new("warning", "policy." + finding.Verdict, "policy:" + finding.PolicyKey + "/" + finding.Rule,

@@ -69,6 +69,21 @@ with `brief.json`:
 
 `work assign` prints the assignment's id. The agent's device key is held on this machine, so its records are signed by its own key when your code runs `vericairn mcp serve --as <agent id>`.
 
+## Worker admission
+
+From 0.9.5, `worker run` checks what the run holds, reads and can send before workspace preparation, at
+intent and before dispatch. Its refusal names the facts and their sources. Unknown facts count toward
+the rule. Uncovered commit history counts as outside text. The custody guard also checks known device
+stores on the worker, including keys for other estates, and refuses unattended person keys and unattended
+keys of unknown ownership.
+
+A worker launch starts with a clean checkout of its branch's committed head. Its configured setup command runs again after checkout. `goal step --check` previews the route, brief, exposure and the basis for the decision. Give that basis to `goal step` to catch a changed dependency before the step acts.
+
+The worker requires reviews of exact repository instruction bytes. Confinement observations are diagnostic
+for all shipped launchers in 0.9.5. An admitted agent device created with `devices create --purpose run`
+binds local MCP calls to that run. Brief reach and triage require the binding.
+[Refusal remedies and review procedure](holds-reads-sends.md)
+
 ## After your agent records its result
 
 Another principal reviews the exact result, and the operator accepts it or returns it:

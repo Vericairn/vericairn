@@ -11,6 +11,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Objects;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Store;
 
@@ -260,7 +261,11 @@ public sealed class EstateSession : IDisposable
         string databasePath = EstateLocations.LiveStorePath(root, manifest.Estate, manifest.Profile, home);
         // The home and every directory down to the live store's are owner-only whichever process opens the estate first, a daemon or a
         // command without one. A read-only opening creates and changes nothing here.
-        if (!readOnly) OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(databasePath)!, home);
+        if (!readOnly)
+        {
+            MachineDeviceInventory.RegisterHome(home);
+            OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(databasePath)!, home);
+        }
         // The writer lock is taken before the store opens, so no session opens a cache while it is being rebuilt.
         FileStream? writerLock = readOnly ? null : LiveStoreRecovery.ShareWriterLock(databasePath);
         LiveStore? live = null;
@@ -603,7 +608,7 @@ public sealed class EstateSession : IDisposable
             Live.Put(record.RelativePath, record.Bytes);
         }
 
-        Written?.Invoke(record.Envelope.Id);
+        Written?.Invoke(record.Envelope);
         return record.RelativePath;
     }
 
@@ -613,8 +618,8 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     internal long Writes { get; private set; }
 
-    /// <summary>Told the id of each record this session stores, once it is stored: what the event journal calls written here (0.9.2).</summary>
-    internal Action<string>? Written { get; set; }
+    /// <summary>Told each exact record this session stores, once it is stored: what the event journal calls written here (0.9.2).</summary>
+    internal Action<RecordEnvelope>? Written { get; set; }
 
     /// <summary>Removes a record that was just written and turned out to make the estate invalid.</summary>
     public void Discard(AuthoredRecord record)

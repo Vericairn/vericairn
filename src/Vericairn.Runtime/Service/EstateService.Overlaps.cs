@@ -85,7 +85,7 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = McpReadView(session.Load());
             return (model, View(model));
         }
     }

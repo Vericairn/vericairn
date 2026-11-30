@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+
+namespace Vericairn.Records.Types;
+
+internal static class OutwardExposure
+{
+    internal static bool IsStop(RecordEnvelope operation) =>
+        operation.Type == "operation" && operation.Supersedes is null
+        && operation.Body.TryGetProperty("exposure", out JsonElement exposure) && exposure.ValueKind == JsonValueKind.Object
+        && exposure.TryGetProperty("verdict", out JsonElement verdict) && verdict.ValueKind == JsonValueKind.String && verdict.ValueEquals("stop");
+
+    internal static void Read(ValidationContext context)
+    {
+        if (!context.Body.Since(3, "exposure") || context.Body.Nested("exposure", false) is not { } exposure) return;
+        string? verdict = exposure.Enum("verdict", true, "pass", "stop");
+        exposure.Enum("code", verdict == "stop", "operation.exposure", "operation.exposure-unknown");
+        foreach (BodyReader fact in exposure.NestedArray("facts", true, allowEmpty: verdict == "pass") ?? [])
+        {
+            fact.Enum("kind", true, "holds", "reads", "sends");
+            fact.Text("name", true, 120);
+            fact.Text("source", true, 1000);
+            fact.Enum("state", true, "present", "unknown", "absent");
+            fact.Flag("unprobed", false);
+            fact.NoOtherKeys();
+        }
+        exposure.NoOtherKeys();
+        if (EstateModel.BodyString(context.Record, "action") == OperationType.AgentRun)
+            context.BodyError("operation.exposure", "An agent run records its exposure in execution.");
+        if (context.Record.Supersedes is not null && (context.Find(context.Record.Supersedes) is not { } previous
+            || !previous.Body.TryGetProperty("exposure", out JsonElement prior) || !JsonElement.DeepEquals(prior, exposure.Element)))
+            context.BodyError("operation.exposure", "An outward effect fixes its exposure at intent.");
+    }
+}

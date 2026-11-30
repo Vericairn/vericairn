@@ -188,6 +188,7 @@ public class McpPackageTests
         info.Environment["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true";
         info.Environment["DOTNET_NOLOGO"] = "1";
         info.Environment["NUGET_CERT_REVOCATION_MODE"] = "offline";
+        CliChildCustody.Isolate(info);
         return info;
     }
 

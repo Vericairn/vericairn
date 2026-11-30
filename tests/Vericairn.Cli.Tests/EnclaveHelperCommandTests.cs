@@ -567,8 +567,8 @@ public sealed class EnclaveHelperCommandTests
     {
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in args) info.ArgumentList.Add(argument);
-        info.Environment["HOME"] = home;
         info.Environment[VericairnHome.EnvironmentVariable] = home;
+        CliChildCustody.Isolate(info, profile: home);
         info.Environment[SecureEnclaveCustody.HelperVariable] = helper;
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);

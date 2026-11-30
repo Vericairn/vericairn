@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Diagnostics;
 using System.Text.Json;
-using Vericairn.Records.Signing;
+using System.Text.Json.Nodes;
+using Vericairn.Cli;
+using Vericairn.Daemon;
+using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Runtime.Workers;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
-/// <summary>The built CLI and daemon use only their stock composition and native-protocol stand-ins.</summary>
+/// <summary>The CLI and daemon load local configuration before dispatch to a qualified native-protocol stand-in.</summary>
 [Collection("cli")]
 public class WorkerConfigurationJourneyTests
 {
@@ -17,43 +25,61 @@ public class WorkerConfigurationJourneyTests
     [InlineData(true, "high")]
     [InlineData(false, "max")]
     [InlineData(true, "max")]
-    public async Task StockWorkerLoadsLocalConfigurationBeforeDispatch(bool daemon, string effort)
+    public async Task WorkerLoadsLocalConfigurationBeforeDispatchToAQualifiedHarness(bool daemon, string effort)
     {
         _ = CliHarness.Run("--help");
         string scratch = CliHarness.TempDirectory("stock-worker");
         string root = Path.Combine(scratch, "estate");
-        string home = Path.Combine(scratch, "home");
         string user = Path.Combine(scratch, "user");
         string report = Path.Combine(scratch, "dispatch.json");
         Directory.CreateDirectory(user);
-        string? previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
-        Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, home);
+        using var home = new CliHarness.IsolatedHome(scratch);
         try
         {
+            if (daemon) CliHarness.RequireDaemonTransport(tls: false);
             (string op, string agent, _, string assignment, string repository) = WorkerJourneyTests.Estate(root, scratch);
-            if (daemon)
+            // The unconfined stock launcher can send while holding a private workspace with uncovered history.
+            // Qualify the stand-in's exact version as confined. Keep the shipped adapter's native probes and command line.
+            var launcher = new ConfinedFixtureLauncher();
+            var registry = new ProviderRegistry();
+            Composition.Register(registry);
+            registry.Register(launcher);
+            await using DaemonHost? host = daemon
+                ? await DaemonHost.StartAsync(root, loopback: false, cancellationToken: TestContext.Current.CancellationToken)
+                : null;
+            using EstateService? embedded = daemon ? null : EstateService.Open(root);
+            EstateService service = host?.Service ?? embedded!;
+            using VericairnClient? client = host is null ? null : new VericairnClient(host.Endpoint);
+            IEstateApi api = client is null ? service : client;
+            service.Providers = registry;
+            service.WorkerOptions = new WorkerOptions
             {
-                CliHarness.RequireDaemonTransport();
-                Success(await Binary("runtime", "start"));
-            }
+                Environment = new Dictionary<string, string>(WorkerEnvironment.Current(), WorkerEnvironment.Names)
+                {
+                    ["HOME"] = user, ["USERPROFILE"] = user, ["CODEX_HOME"] = Path.Combine(user, "codex"),
+                },
+                Vericairn = [CliHarness.BuiltExecutable],
+            };
+            launcher.Qualify(service, op);
+            CliHarness.Outcome Run(params string[] arguments) => CliHarness.RunWithApi(api, null, ["--estate", root, .. arguments]);
             string[] run = ["worker", "run", assignment, "--launcher", "codex", "--agent", agent, "--by", op, "--repository", repository,
                 "--setting", "command=" + FakeHarness.Setting("native-codex", report)];
-            CliHarness.Outcome missing = await Binary([.. run, "--execution", "model=model-a", "--execution", "effort=high"]);
+            CliHarness.Outcome missing = Run([.. run, "--execution", "model=model-a", "--execution", "effort=high"]);
             Assert.Equal(2, missing.Code);
             Assert.Contains("vericairn worker configure --launcher codex --model <model> --effort <effort>", missing.Err, StringComparison.Ordinal);
             Assert.False(File.Exists(report + ".probed"));
-            Assert.Empty((await Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
+            Assert.Empty(Run("--json", "worker", "runs").Json.GetProperty("runs").EnumerateArray());
 
-            Success(await Binary("worker", "configure", "--launcher", "codex", "--model", "model-a", "--effort", effort,
+            Success(Run("worker", "configure", "--launcher", "codex", "--model", "model-a", "--effort", effort,
                 "--allow-model", "model-a", "--allow-model", "model-b", "--allow-effort", effort));
-            Assert.Equal(2, (await Binary("worker", "configure", "--launcher", "codex", "--model", "model-a", "--effort", "unlimited")).Code);
-            JsonElement shown = Success(await Binary("--json", "worker", "configure", "--launcher", "codex")).Json;
+            Assert.Equal(2, Run("worker", "configure", "--launcher", "codex", "--model", "model-a", "--effort", "unlimited").Code);
+            JsonElement shown = Success(Run("--json", "worker", "configure", "--launcher", "codex")).Json;
             Assert.Equal("model-a", shown.GetProperty("model").GetString());
             Assert.Equal(effort, shown.GetProperty("effort").GetString());
             Assert.Equal(["model-a", "model-b"], shown.GetProperty("allowedModels").EnumerateArray().Select(v => v.GetString()));
             foreach (string choice in new[] { "model=model-c", "effort=low", "effort=unlimited", "destination=unapproved", "adapter=local-lossless" })
             {
-                Assert.Equal(2, (await Binary([.. run, "--execution", choice])).Code);
+                Assert.Equal(2, Run([.. run, "--execution", choice]).Code);
                 Assert.False(File.Exists(report + ".probed"));
             }
 
@@ -61,56 +87,71 @@ public class WorkerConfigurationJourneyTests
             foreach (string server in new[] { "ambient", "codex-server" })
             {
                 File.WriteAllText(report + ".behavior", JsonSerializer.Serialize(new { mcp = server }));
-                Assert.Equal(2, (await Binary(run)).Code);
+                Assert.Equal(2, Run(run).Code);
                 Assert.False(File.Exists(report));
-                Assert.Empty((await Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
+                Assert.Empty(Run("--json", "worker", "runs").Json.GetProperty("runs").EnumerateArray());
             }
             File.WriteAllText(report + ".behavior", JsonSerializer.Serialize(new { nativeTool = daemon ? "create_goal" : "list_mcp_resources" }));
 
-            Success(await Binary([.. run, "--execution", "model=model-b"]));
+            Success(Run([.. run, "--execution", "model=model-b"]));
             string[] arguments = JsonSerializer.Deserialize<string[]>(File.ReadAllText(report))!;
             Assert.Equal("model-b", arguments[Array.IndexOf(arguments, "--model") + 1]);
             Assert.Contains("model_reasoning_effort=\"" + effort + "\"", arguments);
-            JsonElement recorded = Assert.Single(Success(await Binary("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
+            JsonElement recorded = Assert.Single(Success(Run("--json", "worker", "runs")).Json.GetProperty("runs").EnumerateArray());
             Assert.Equal("observed-success", recorded.GetProperty("status").GetString());
             Assert.Equal(effort, recorded.GetProperty("execution").GetProperty("requested").GetProperty("effort").GetString());
             Assert.Equal("baseline", recorded.GetProperty("execution").GetProperty("harnessAdmission").GetProperty("kind").GetString());
             Assert.Contains("qualified-codex", recorded.GetProperty("execution").GetProperty("environment").GetProperty("policy").GetString(), StringComparison.Ordinal);
-            Assert.DoesNotContain(home, recorded.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(scratch, recorded.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories), f => Path.GetFileName(f) == "codex.json");
-            Success(await Binary("estate", "check"));
+            Success(Run("estate", "check"));
         }
         finally
         {
-            if (daemon) await Binary("runtime", "stop");
-            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
             CliHarness.Delete(scratch);
         }
+    }
 
-        async Task<CliHarness.Outcome> Binary(params string[] arguments)
+    private sealed class ConfinedFixtureLauncher : IAgentLauncher, IHarnessConfinementProbe
+    {
+        private const string Version = "0.159.0-alpha.12.1";
+        private static readonly HarnessProbeEvidence Evidence = new(Version, HarnessQualificationType.ProbeNames
+            .ToDictionary(probe => probe, _ => "sha256:" + new string('a', 64), StringComparer.Ordinal));
+        private readonly IAgentLauncher native = new CodexLauncher();
+
+        public string Launcher => native.Launcher;
+        public string? Harness => native.Harness;
+        public ProviderDescriptor Descriptor => native.Descriptor;
+        public RunCapabilities ExecutionCapabilities => native.ExecutionCapabilities;
+        public RunConfiguration? Configuration => native.Configuration;
+        public bool? StandardToolsSend => native.StandardToolsSend;
+        public IReadOnlyList<string> EnvironmentNames => native.EnvironmentNames;
+
+        internal void Qualify(EstateService service, string principal)
         {
-            var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
+            string platform = HarnessConfinementProbe.Platform;
+            var qualification = new JsonObject
             {
-                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                ["launcher"] = Launcher, ["version"] = Version, ["status"] = "qualified", ["probes"] = JsonSerializer.SerializeToNode(Evidence.Digests),
             };
-            foreach (string argument in new[] { "--estate", root }.Concat(arguments)) info.ArgumentList.Add(argument);
-            info.Environment[VericairnHome.EnvironmentVariable] = home;
-            info.Environment["HOME"] = user;
-            info.Environment["USERPROFILE"] = user;
-            info.Environment["CODEX_HOME"] = Path.Combine(user, "codex");
-            using Process process = Process.Start(info)!;
-            Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-            Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
-            try
-            {
-                await process.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
-                return new(process.ExitCode, await output, await error);
-            }
-            finally
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-            }
+            qualification["confinement"] = HarnessConfinementRecord.Create(qualification, platform, HarnessConfinementRecord.Checks(platform)
+                .ToDictionary(channel => channel, _ => "blocked", StringComparer.Ordinal));
+            WriteOutcome written = service.NewRecord(new NewRecordRequest("harness-qualification", principal, JsonSerializer.SerializeToElement(qualification)));
+            Assert.True(written.Ok, written.Problem?.Message);
         }
+
+        public string? Verify(IReadOnlyDictionary<string, string> settings, IReadOnlyDictionary<string, string> environment) => native.Verify(settings, environment);
+        public LaunchContext Prepare(LaunchContext context) => native.Prepare(context);
+        public IReadOnlyList<string> Command(LaunchContext context) => native.Command(context);
+        public RunPreflight Preflight(LaunchContext context)
+        {
+            RunPreflight observed = native.Preflight(context);
+            return observed.HarnessVersion == Version ? observed with { Probes = Evidence } : observed;
+        }
+        public HarnessSignal? Read(string line) => native.Read(line);
+        public HarnessExecution? ReadExecution(string line) => native.ReadExecution(line);
+        public ConfinementProbeReport? ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge) =>
+            throw new InvalidOperationException("The stand-in supplies recorded confinement evidence.");
     }
 
     private static CliHarness.Outcome Success(CliHarness.Outcome outcome)

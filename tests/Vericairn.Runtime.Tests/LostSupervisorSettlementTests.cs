@@ -24,7 +24,7 @@ public sealed class LostSupervisorSettlementTests
 {
     private const string Budget = """{"wallMinutes":60,"tokens":5000,"attemptsPerStep":3,"concurrency":2}""";
     private const string CurrencyBudget = """{"wallMinutes":60,"tokens":5000,"currency":{"amount":1000,"unit":"USD"},"attemptsPerStep":3,"concurrency":2}""";
-    private const string Draft = "uncommitted work for the next attempt\n";
+    private const string Draft = "uncommitted work kept for inspection\n";
 
     [Theory]
     [InlineData("stop")]
@@ -95,13 +95,13 @@ public sealed class LostSupervisorSettlementTests
         run.Restart(lost.Options);
         Assert.Equal(3, Revisions(run, lost.Run));
 
-        // The branch is free, and the next attempt runs in the kept workspace with its uncommitted file.
+        // The branch is free. The next run keeps the workspace path and replaces its uncommitted contents.
         string next = run.Report("next-attempt");
         RunResponse again = run.Start("generic", "generic", next, wallMinutes: 1);
         Assert.True(again.Ok, again.Message);
         Assert.Equal("observed-success", run.Settled(again.Run).Status);
         Assert.Equal(lost.Workspace, Assert.Single(FakeHarness.Reports(next))["directory"]!.GetValue<string>());
-        Assert.Equal(Draft, File.ReadAllText(draft));
+        Assert.False(File.Exists(draft));
         Assert.Equal(0, run.Service.Check().Errors);
     }
 

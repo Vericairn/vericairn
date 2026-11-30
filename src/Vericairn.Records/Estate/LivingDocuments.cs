@@ -195,7 +195,7 @@ public static class LivingDocuments
         {
             if (covered.Split('/').Any(Hidden)) continue;
             bool found = EstateFiles.IsSafeRelativePath(covered) && EstateFiles.VisitFiles(root, covered,
-                (relative, file) => lines.Add(Line(relative, SHA256.HashData(file))), skipEntry: Hidden);
+                (relative, file) => lines.Add(Line(relative, SHA256.HashData(file))), skipEntry: relative => Hidden(Path.GetFileName(relative)));
             if (!found) lines.Add(covered + "\tabsent");
         }
 

@@ -79,6 +79,18 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
         asyncHttp = AsyncTransport(chain, http.BaseAddress);
     }
 
+    /// <summary>The local host's request marker for an unlaunched MCP session. This carries no authority.</summary>
+    public const string McpScopeHeader = "Vericairn-Mcp-Scope";
+
+    /// <summary>Applies the runtime's MCP read boundary to every call by this local session.</summary>
+    internal void EnableMcpScope(string? principal = null)
+    {
+        string marker = "session:" + Guid.NewGuid().ToString("N");
+        if (global::Vericairn.Records.Identity.Ulid.IsValid(principal)) marker += ":" + principal;
+        http.DefaultRequestHeaders.Add(McpScopeHeader, marker);
+        asyncHttp.DefaultRequestHeaders.Add(McpScopeHeader, marker);
+    }
+
     private VericairnClient(DaemonEndpoint endpoint, LoopbackEndpoint loopback, IRequestSigner? signer)
     {
         Endpoint = endpoint;
@@ -158,6 +170,12 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                 ConnectCallback = (_, token) => Connect(classifyRefusal, token),
             }, connection);
         }
+    }
+
+    internal void SetRunMcpBinding(string header, string token)
+    {
+        http.DefaultRequestHeaders.Add(header, token);
+        asyncHttp.DefaultRequestHeaders.Add(header, token);
     }
 
     /// <summary>The endpoint this client talks to.</summary>
@@ -303,6 +321,11 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
 
     /// <inheritdoc />
     public StatusResponse Status() => Get<StatusResponse>("/v1/status")!;
+
+    /// <inheritdoc />
+    public StatusResponse Status(bool includeRunHistory) => Get<StatusResponse>(StatusPath(includeRunHistory))!;
+
+    private static string StatusPath(bool includeRunHistory) => includeRunHistory ? "/v1/status?runHistory=true" : "/v1/status";
 
     /// <inheritdoc />
     public WriteOutcome ObserveEstate(EstateObserveRequest request) => Post<EstateObserveRequest, WriteOutcome>("/v1/status/observations", request)!;
@@ -483,6 +506,17 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     public NextResponse? GoalNext(string goal) => Get<NextResponse>(GoalPath(goal, "next"), allowNotFound: true);
 
     /// <inheritdoc />
+    public NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) =>
+        Get<NextResponse>(GoalNextPath(goal, exposureStep, exposureOffset), allowNotFound: true);
+
+    private static string GoalNextPath(string goal, string? exposureStep, int exposureOffset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(exposureOffset);
+        return GoalPath(goal, "next") + (exposureStep is null ? string.Empty
+            : FormattableString.Invariant($"?exposureStep={Uri.EscapeDataString(exposureStep)}&exposureOffset={exposureOffset}"));
+    }
+
+    /// <inheritdoc />
     public GoalDueResponse? GoalDue(string goal, string? asOf = null) => Get<GoalDueResponse>(GoalPath(goal, "due") + (asOf is null ? string.Empty : "?asOf=" + Uri.EscapeDataString(asOf)), allowNotFound: true);
 
     /// <inheritdoc />
@@ -544,6 +578,10 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
 
     /// <inheritdoc />
     public RunStopResponse RunStop(string run, RunStopRequest request) => Post<RunStopRequest, RunStopResponse>("/v1/runs/" + Uri.EscapeDataString(run) + "/stop", request)!;
+
+    /// <inheritdoc />
+    public RunReconcileResponse RunReconcile(RunReconcileRequest request) =>
+        Post<RunReconcileRequest, RunReconcileResponse>("/v1/runs/reconcile", request)!;
 
     /// <inheritdoc />
     public RunSettleResponse RunSettle(string run, RunSettleRequest request) => Post<RunSettleRequest, RunSettleResponse>("/v1/runs/" + Uri.EscapeDataString(run) + "/settle", request)!;

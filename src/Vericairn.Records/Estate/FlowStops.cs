@@ -278,7 +278,7 @@ public static class FlowStops
             parts.Add("Its preconditions as they hold now: " + string.Join("; ", holding));
         }
 
-        List<string> handed = instance.Inputs.Where(i => i.Carrier is not null).Select(i => $"{i.Name}, {i.Source}, at {i.Hash} in {i.Carrier!.Type} {i.Carrier.Id}").ToList();
+        List<string> handed = instance.Inputs.Where(i => i.Carrier is not null && i.Projection is null).Select(i => $"{i.Name}, {i.Source}, at {i.Hash} in {i.Carrier!.Type} {i.Carrier.Id}").ToList();
         if (handed.Count > 0)
         {
             parts.Add("Its inputs exactly as handed on: " + string.Join("; ", handed));

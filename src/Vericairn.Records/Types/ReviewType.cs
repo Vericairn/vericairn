@@ -14,7 +14,7 @@ public sealed class ReviewType : IRecordType
     public string Name => "review";
 
     /// <inheritdoc />
-    public string Summary => "A review of an exact subject revision. Independence is checked against who authored the subject: self, independent-agent or operator. A review of a goal is its evaluation: a verdict on each completion condition with the records it read, by a principal who authored none of the goal's steps. A review of a result with duties is signed duty evidence: it needs the expected current result hash and an admitted device whose key the runtime holds; a review of any other result needs neither, read list or not.";
+    public string Summary => "A review of an exact subject revision. Independence is checked against who authored the subject: self, independent-agent, operator, or independent-person for repository instruction files without a commit range. A review of a goal is its evaluation: a verdict on each completion condition with the records it read, by a principal who authored none of the goal's steps. A review of a result with duties is signed duty evidence: it needs the expected current result hash and an admitted device whose key the runtime holds; a review of any other result needs neither, read list or not.";
 
     /// <inheritdoc />
     public string? SubjectType => null;
@@ -25,13 +25,16 @@ public sealed class ReviewType : IRecordType
     /// <inheritdoc />
     public IReadOnlyList<FieldDescription> Fields { get; } =
     [
-        new("independence", "self|independent-agent|operator", true, "self when the reviewer authored the subject; independent-agent for a different agent principal; operator for the operator."),
+        new("independence", "self|independent-agent|operator|independent-person", true, "self when the reviewer authored the subject; independent-agent for a different agent principal; operator for an operator; independent-person for a person who is neither an operator nor the resource author, on an instruction-file review without a commit range."),
         new("outcome", "pass|findings|fail", true, "The verdict."),
         new("summary", "string", true, "What was reviewed and how."),
         new("findings", "object[]", true, "severity (error|warning|info), summary, optional location; may be empty."),
         new("conditions", "object[]", false, "For a review of a goal, its evaluation, and only then: one entry per completion condition in the goal's order, each a verdict (" + string.Join('|', GoalRules.EvaluationVerdicts) + "), the reason and the records it read ({type, id, hash}); the outcome is pass when every verdict is met, fail when one is impossible, and findings otherwise.", 2),
         new("repositoryConfiguration", "object", false, "A human operator's signed review of the exact Git configuration of a repository resource, with the SHA-256 config and optional worktreeConfig hashes.", 3),
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
+        new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
+        new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. An instruction-file review needs a presence-backed signature and a clean origin to count. Only reviews without a commit range may use independent-person.", 3),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges.", 3),
     ];
 
     /// <inheritdoc />
@@ -40,7 +43,7 @@ public sealed class ReviewType : IRecordType
         ArgumentNullException.ThrowIfNull(context);
         BodyReader body = context.Body;
         DutyRecords.ReviewRead(context);
-        string? independence = body.Enum("independence", true, "self", "independent-agent", "operator");
+        string? independence = body.Enum("independence", true, "self", "independent-agent", "operator", "independent-person");
         string? outcome = body.Enum("outcome", true, "pass", "findings", "fail");
         body.Text("summary", true, 8000);
         IReadOnlyList<(BodyReader Reader, string? Verdict, int Read)>? conditions = body.Since(2, "conditions") ? Conditions(context, body.NestedArray("conditions", false, allowEmpty: false)) : null;
@@ -50,6 +53,16 @@ public sealed class ReviewType : IRecordType
             finding.Text("summary", true, 2000);
             finding.Text("location", false, 500);
             finding.NoOtherKeys();
+        }
+
+        RecordEnvelope? subject = context.Record.Subject is null ? null : context.Find(context.Record.Subject.Id);
+        RepositoryReviewRange.Validate(context, subject);
+        bool instructions = RepositoryInstructionReview.Validate(context, subject, independence);
+        if (body.Since(3, "renderedHash"))
+        {
+            string? rendered = body.Hash("renderedHash", false);
+            if (rendered is not null && RepositoryReviewRange.Of(context.Record) is null)
+                context.Error("review.range", "This version records a rendered hash only on a repository range review.");
         }
 
         BodyReader? configuration = body.Since(3, "repositoryConfiguration") ? body.Nested("repositoryConfiguration", false) : null;
@@ -64,7 +77,6 @@ public sealed class ReviewType : IRecordType
             return;
         }
 
-        RecordEnvelope? subject = context.Record.Subject is null ? null : context.Find(context.Record.Subject.Id);
         if (configuration is not null)
         {
             if (subject?.Type != "resource" || EstateModel.BodyString(subject, "kind") != "repository")
@@ -80,7 +92,7 @@ public sealed class ReviewType : IRecordType
             Evaluation(context, subject, conditions, outcome);
         }
 
-        if (subject is null || independence is null)
+        if (subject is null || independence is null || instructions)
         {
             return;
         }

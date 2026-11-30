@@ -2239,14 +2239,7 @@ Write `permittedChanges` as actual relative paths or globs (`*`, `?`, `**`), for
 
 Worker spending limits are soft. Wall-time, token and currency thresholds leave shutdown headroom, but a turn or failed shutdown can overrun it. Unknown usage remains charged, and an unobserved or uncontained run retains its reservation. A two-second heartbeat observes the process boundary. Silence on stdout produces an attention ask after `stallSeconds` and a stop request after twice that interval; the default is 600 seconds, with precedence goal, roster, launcher request setting, then default. Stderr and progress claims do not reset it. An ask records attention; it sends no external notification. Section 23 describes the additional command, loop and token-rate observations.
 
-Before unattended launch, the custody guard checks every locally held key of an operator or the goal's sponsor, including revoked devices, for the ability to sign without presence. A separate operating-system user can isolate those keys; Secure Enclave custody with presence can enforce a prompt. The accountable person can instead record a specific expiring exception:
-
-```sh
-vericairn goal custody-exception <goal> --by <sponsor or operator for an agent-sponsored goal> \
-  --reason "Why this goal may run here unattended." --expires <UTC timestamp>
-```
-
-The exception covers this goal revision, appears in each run's intent, and is checked again immediately before launch. It grants no extra spending or publication authority. A revised goal needs a fresh exception.
+Before every agent launch, the custody guard checks every person's key available to the worker's operating-system user, including keys of revoked devices. Launch is refused if any of those keys can sign without its owner's presence, or if the worker cannot establish safe custody. A separate operating-system user can isolate those keys. Secure Enclave custody with presence can enforce a prompt. A custody exception leaves the launch guard in force.
 
 From 0.9.4, each run's record shows what outside files and hosts it could reach (`execution.reach`), and the machine that ran it
 keeps the secret-bearing paths its operating-system user could read, by path and kind, never content, in

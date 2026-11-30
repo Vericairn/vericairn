@@ -26,6 +26,58 @@ public sealed class GoalStepProtocolTests
         Assert.Equal(2, handler.Previews);
     }
 
+    [Fact]
+    public async Task ACheckedBasisRoundTripsToTheExistingStepRoute()
+    {
+        using var http = new HttpClient(new BasisDaemon()) { BaseAddress = new Uri("http://fixture.invalid") };
+        using var client = new VericairnClient(http);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        GoalStepResponse check = await client.GoalStepAsync("goal", new GoalStepRequest("principal") { Check = true }, cancellation);
+
+        Assert.Equal("target-commit", check.Basis?.TargetHead);
+        GoalStepResponse action = await client.GoalStepAsync("goal", new GoalStepRequest("principal") { Basis = check.Basis }, cancellation);
+        Assert.Equal("operation.step-basis-changed", action.Problem?.Code);
+        Assert.Equal(["target head"], action.ChangedDependencies);
+    }
+
+    private sealed class BasisDaemon : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/v1/health")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new HealthResponse(ApiVersion.Current, "0.9.5", "estate", ".", "sample", 3, "2026-11-26T00:00:00Z", 1), options: ProtocolJson.Options),
+                };
+            }
+
+            Assert.Equal(HttpMethod.Post, request.Method);
+            GoalStepRequest body = Assert.IsType<GoalStepRequest>(await request.Content!.ReadFromJsonAsync<GoalStepRequest>(ProtocolJson.Options, cancellationToken));
+            var basis = new GoalStepBasis("roster-hash", new Dictionary<string, string> { ["grant"] = "grant-hash" }, new Dictionary<string, string>(), "target-commit", "config-hash");
+            GoalStepResponse response;
+            if (path == "/v1/goals/goal/step/check")
+            {
+                Assert.True(body.Check);
+                response = new GoalStepResponse("goal", "check", "Pass", true) { Basis = basis };
+            }
+            else
+            {
+                Assert.Equal("/v1/goals/goal/step", path);
+                Assert.False(body.Check);
+                Assert.Equal(basis.TargetHead, body.Basis?.TargetHead);
+                Assert.Equal("grant-hash", body.Basis?.Grants["grant"]);
+                response = new GoalStepResponse("goal", "none", "The target head changed.", false, Problem: new("operation.step-basis-changed", "The target head changed.", []))
+                {
+                    ChangedDependencies = ["target head"],
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(response, options: ProtocolJson.Options) };
+        }
+    }
+
     private sealed class OlderDaemon : HttpMessageHandler
     {
         public int Previews { get; private set; }

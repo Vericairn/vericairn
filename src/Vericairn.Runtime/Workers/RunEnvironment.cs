@@ -16,6 +16,8 @@ public static class RunEnvironment
     private static readonly string[] LocalDestinations = ["local", "estate"];
     private static readonly string[] RunVariables = ["VERICAIRN_RUN", "VERICAIRN_STOP_FILE", "VERICAIRN_BRIEF", "VERICAIRN_MCP_CONFIG", "VERICAIRN_CONDITION"];
 
+    internal static bool IsRunProcess => Environment.GetEnvironmentVariable("VERICAIRN_RUN") is not null;
+
     /// <summary>Records identities only after the observed inventory matches the configured admission policy.</summary>
     public static JsonObject Admit(RunEnvironmentPolicy? policy, RunPreflight preflight, IReadOnlyDictionary<string, string> environment,
         IReadOnlyList<string>? destinations = null, IReadOnlyList<string>? launcherNames = null)

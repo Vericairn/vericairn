@@ -21,6 +21,11 @@ if (Vericairn.Runtime.Workers.HarnessReach.TryRun(args) is int reachResult)
     return reachResult;
 }
 
+if (Vericairn.Runtime.Workers.ConfinementCanaries.TryRun(args) is int confinementResult)
+{
+    return confinementResult;
+}
+
 if (Vericairn.Runtime.Workers.StopDrill.TryRun(args) is int drillResult)
 {
     return drillResult;

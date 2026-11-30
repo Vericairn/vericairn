@@ -35,14 +35,17 @@ internal sealed partial class RunDispatchService(
 
     private readonly ConcurrentDictionary<string, (Task Task, CancellationTokenSource Abandon)> supervisions = new(StringComparer.Ordinal);
 
-    internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned)
+    internal RunResponse Start(RunStartRequest request, AuthoredRecord? routed, out RecordWritten? assigned, Func<Problem?>? checkBasis = null, Lazy<MachineDeviceInventory>? custody = null, string? step = null)
     {
         RecoverOrphanedClaudeConfigurations();
         FileStream? claudeConfigurationLease = null;
         try
         {
-            RunResponse? refusal = runAdmission.Prepare(request, routed, out RunAdmissionService.AdmittedRun? admitted, out assigned, out claudeConfigurationLease);
-            return refusal ?? Dispatch(admitted!, claudeConfigurationLease);
+            RunResponse? refusal = runAdmission.Prepare(request, routed, out RunAdmissionService.AdmittedRun? admitted, out assigned,
+                out claudeConfigurationLease, checkBasis: checkBasis, custody: custody);
+            if (refusal is null) return Dispatch(admitted!, claudeConfigurationLease);
+            RememberExposureRefusal(refusal.Problem, request.Goal, request.Assignment, step);
+            return refusal;
         }
         finally
         {
@@ -64,7 +67,6 @@ internal sealed partial class RunDispatchService(
         string run = admitted.Run;
         string where = admitted.Where;
         RecordWritten intent = admitted.Intent;
-        RunAdmissionService.Excepted? excepted = admitted.Excepted;
         RunResponse Refused(RunResponse response) => admitted.Refused(response);
         // The MCP server configured for the agent's principal, and the run's own files, outside the workspace; then the launch, and the
         // dispatch recorded. A harness that cannot start is a known failure that spent nothing.
@@ -118,14 +120,15 @@ internal sealed partial class RunDispatchService(
         {
             if (directory.RemoveHarnessConfiguration(launcher.Launcher) is string cleanup)
                 return Refused(RunProblemAfterCleanup(cleanup));
-            // Cancelled before dispatch: the record names the devices and the exception, never the reasons' words, which name this machine's user.
-            string ids = string.Join(", ", lapsed.Select(e => e.Device));
-            string devices = lapsed.Count == 1 ? $"device {ids} of an operator or of the goal's sponsor signed without its owner's presence" : $"devices {ids} of an operator or of the goal's sponsor signed without their owners' presence";
-            string named = excepted is null ? string.Empty : $", and the custody exception {excepted.Id} its intent named was no longer in force";
+            // The record names the exposed device identities. The refusal explains the custody evidence on this machine.
+            string[] ids = lapsed.Select(e => e.Device).Where(Ulid.IsValid).Distinct(StringComparer.Ordinal).ToArray();
+            string named = string.Join(", ", ids.Take(100));
+            string remainder = ids.Length > 100 ? $", and {ids.Length - 100} more" : "";
+            string devices = ids.Length == 0 ? "" : $" (devices {named}{remainder})";
             WriteOutcome canceled = Revise(run, request.By, previous =>
             {
                 previous["status"] = "canceled";
-                previous["observed"] = new JsonObject { ["summary"] = $"Cancelled before dispatch: when the harness was about to start, {devices} on the machine that ran the worker, with no custody exception in force for the goal{named}. Nothing was launched and nothing is charged.", ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow) };
+                previous["observed"] = new JsonObject { ["summary"] = $"Cancelled before dispatch: the final custody check refused launch{devices}. Nothing was launched and nothing is charged.", ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow) };
             });
             string refusal = RunAdmissionService.CustodyRefusal(plan.Goal, lapsed);
             string kept = canceled.Ok
@@ -154,11 +157,6 @@ internal sealed partial class RunDispatchService(
             finally { admitted.Efficiency?.Dispose(); }
         }), abandon);
         string generic = launcher.Generic ? $" The {launcher.Launcher} launcher is labeled: {IAgentLauncher.GenericLabel}." : string.Empty;
-        if (excepted is not null)
-        {
-            generic += $" It was launched under {excepted.Description}; without it the worker would refuse: {string.Join(" ", excepted.Exposed.Select(e => e.Reason))}";
-        }
-
         string recorded = dispatched.Ok ? string.Empty : $" Its dispatch could not be recorded ({dispatched.Problem?.Message}); the worker records what it observes when the run ends.";
         return new RunResponse(run, dispatched.Ok ? "dispatched" : "not-started", $"Run {run}: the intent was recorded with its cap before {launcher.Launcher} started as {plan.AgentName} in {where}; the worker observes it until it exits and records its usage. Its result is a claim another principal reviews; nothing is accepted.{generic}{recorded}", true, dispatched.Written ?? intent, Element(plan.Cap), where)
         {
@@ -190,7 +188,7 @@ internal sealed partial class RunDispatchService(
         }
     }
 
-    // Caller holds the service gate. Canonical status uses records alone; progress also reads this worker's observations.
+    // Caller holds the service gate. The exposure interval uses durable evidence; progress also reads live worker observations.
     internal RunsResponse Runs(EstateModel model, bool includeLocalObservations = true)
     {
         string estate = session.Manifest.Estate;
@@ -223,11 +221,12 @@ internal sealed partial class RunDispatchService(
                     unavailable.Add("The local stop request could not be read; no newer transmission or containment facts are available.");
                 }
             }
-            IReadOnlyList<RunSignal>? signals = run.Latest.Body.TryGetProperty("signals", out JsonElement recordedSignals)
-                ? JsonSerializer.Deserialize<RunSignal[]>(recordedSignals, ProtocolJson.Options) : observed?.Signals;
-            if (signals?.Any(s => s is null) == true)
+            bool hasRecordedSignals = run.Latest.Body.TryGetProperty("signals", out JsonElement recordedSignals);
+            IReadOnlyList<RunSignal>? signals = hasRecordedSignals ? RunExposureStatus.RecordedSignals(recordedSignals) : observed?.Signals;
+            if (hasRecordedSignals && (recordedSignals.ValueKind != JsonValueKind.Array || recordedSignals.GetArrayLength() != signals!.Count)
+                || signals?.Any(signal => signal is null) == true)
             {
-                signals = signals.Where(s => s is not null).ToArray();
+                signals = signals?.OfType<RunSignal>().ToArray();
                 unavailable.Add("The run observation contains unreadable signals; only the readable signals are shown.");
             }
             if (!run.InFlight && observed is { Settled: not null, Problem: string problem })
@@ -274,7 +273,12 @@ internal sealed partial class RunDispatchService(
                 signals,
                 run.Intent.Body.TryGetProperty("execution", out JsonElement execution) ? execution.Clone() : null,
                 run.Latest.Body.TryGetProperty("executionObserved", out JsonElement executionObserved) ? executionObserved.Clone() : observed?.Execution)
-            { OperationHash = includeLocalObservations ? run.Latest.ComputedHash : null, OperationRevision = includeLocalObservations ? run.Latest.Id : null });
+            {
+                Machine = RunExposureStatus.Machine(run),
+                RetainedSourcePins = includeLocalObservations ? ContextRetrieval.RetainedSources(run.Latest, session.Manifest.Estate) : null,
+                OperationHash = includeLocalObservations ? run.Latest.ComputedHash : null,
+                OperationRevision = includeLocalObservations ? run.Latest.Id : null,
+            });
         }
 
         var ledgers = new List<LedgerRow>();
@@ -289,11 +293,19 @@ internal sealed partial class RunDispatchService(
 
             List<LedgerUnit> units = AgentRuns.ChargedUnits.Where(ledger.Budget.ContainsKey)
                 .Select(u => new LedgerUnit(u, ledger.Budget[u], ledger.Spent.GetValueOrDefault(u), ledger.Remaining(u)!.Value, u == "currency" ? ledger.Currency : null)).ToList();
-            List<string> fenced = AgentRuns.StartRefusals(model, goal, null, Element(AgentRuns.CapFor(ledger))).Select(r => r.Message).ToList();
-            ledgers.Add(new LedgerRow(goal.Id, EstateModel.BodyString(goal, "title"), status, units, ledger.InFlight, ledger.Concurrency, ledger.AttemptsPerStep, fenced));
+            RunFence[] refusals = AgentRuns.StartRefusals(model, goal, null, Element(AgentRuns.CapFor(ledger)))
+                .Select(refusal => new RunFence(refusal.Code, refusal.Message)).ToArray();
+            ledgers.Add(new LedgerRow(goal.Id, EstateModel.BodyString(goal, "title"), status, units, ledger.InFlight, ledger.Concurrency,
+                ledger.AttemptsPerStep, refusals.Select(refusal => refusal.Reason).ToArray()) { Refusals = refusals });
         }
 
-        return new RunsResponse(rows, ledgers);
+        ExposureOrigins origins = runAdmission.Origins(model);
+        return new RunsResponse(rows, ledgers)
+        {
+            ReadingRunsByMachine = RunExposureStatus.ReadingRuns(origins),
+            ExposureStops = RunExposureStatus.Stops(model, origins),
+            ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],
+        };
     }
 
     /// <summary>Requests a stop and reports only the containment the worker has observed.</summary>
@@ -660,9 +672,23 @@ internal sealed partial class RunDispatchService(
         }
 
         RunScope scope;
+        WorkspaceCommits? commits = null;
+        string? observedCommit = null;
         try
         {
             scope = excluded is { Count: > 0 } ? workspaces.CheckScope(workspace, baseline, permitted, excluded) : workspaces.CheckScope(workspace, baseline, permitted);
+            if (scope.Problem is null && scope.OutsideCount == 0 && scope.Changed > 0 && outcome is { ExitCode: 0, Stop: null })
+            {
+                bool eligible;
+                lock (gate)
+                {
+                    EstateModel model = session.Load();
+                    eligible = AgentRuns.Find(model, run) is { InFlight: true } active && WorkerCommitObservation.Eligible(model, active.Intent);
+                }
+                if (eligible)
+                    observedCommit = workspaces.CommitCleanChanges(workspace, baseline, permitted, excluded ?? []);
+            }
+            if (scope.Problem is null) commits = workspaces.SettlementCommits(workspace);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException or RegexMatchTimeoutException)
         {
@@ -675,7 +701,7 @@ internal sealed partial class RunDispatchService(
                 $"The worker's final scope audit found {scope.OutsideCount.ToString(CultureInfo.InvariantCulture)} paths outside the brief{(scope.Problem is null ? "." : "; the audit is incomplete.")} The run's boundary has already exited; review its changes.");
             outcome = outcome with { Signals = [.. outcome.Signals ?? [], signal] };
         }
-        supervisor.RetainSettlement(outcome, scope);
+        supervisor.RetainSettlement(outcome, scope, commits);
         if (directory.RemoveHarnessConfiguration(launcher) is string cleanup)
         {
             supervisor.Settled(null, cleanup);
@@ -704,7 +730,7 @@ internal sealed partial class RunDispatchService(
                         "The run settled without the agent's attempt on its assignment during the run. A clean harness exit does not establish that the agent did the work.");
                     outcome = outcome with { Signals = [.. outcome.Signals ?? [], signal] };
                 }
-                supervisor.RetainSettlement(outcome, scope, prepared: true);
+                supervisor.RetainSettlement(outcome, scope, commits, prepared: true);
                 if (found is { Status: "not-started" })
                 {
                     WriteOutcome recovered = RecordDispatch(run, by, outcome.LaunchedAt);
@@ -719,12 +745,16 @@ internal sealed partial class RunDispatchService(
             lock (gate)
             {
                 string? status = null;
-                WriteOutcome settled = Revise(run, by, previous => status = Settle(previous, outcome, scope, result: seen)["status"]?.GetValue<string>());
+                WriteOutcome settled = Revise(run, by, previous => status = Settle(previous, outcome, scope, result: seen, commits: commits)["status"]?.GetValue<string>(),
+                    observedExit: true);
                 if (!settled.Ok)
                 {
                     supervisor.Settled(null, settled.Problem?.Message);
                     return;
                 }
+
+                if (observedCommit is not null && commits?.Head == observedCommit && settled.Written is { } observation)
+                    WorkerCommitObservation.Remember(session.Manifest.Estate, run, observation, observedCommit);
 
                 string? transferProblem;
                 try
@@ -760,7 +790,7 @@ internal sealed partial class RunDispatchService(
     /// The settlement of a run: its observed effect, its usage unit by unit, the units not reported, and a stop's facts; for an observed
     /// success, the result its agent recorded during the run, when the worker saw one at its exit, in observed.reference.
     /// </summary>
-    private JsonObject Settle(JsonObject body, RunOutcome outcome, RunScope scope, TimeSpan? minute = null, double? heartbeatSeconds = null, string? result = null)
+    private JsonObject Settle(JsonObject body, RunOutcome outcome, RunScope scope, TimeSpan? minute = null, double? heartbeatSeconds = null, string? result = null, WorkspaceCommits? commits = null)
     {
         JsonElement cap = body["cap"] is JsonNode node ? Element(node.AsObject()) : default;
         TimeSpan elapsed = outcome.Elapsed ?? (outcome.ExitedAt - outcome.LaunchedAt);
@@ -791,6 +821,10 @@ internal sealed partial class RunDispatchService(
             body["executionObserved"] = outcome.Execution is JsonElement facts ? JsonNode.Parse(facts.GetRawText()) : new RunExecutionObservation(Element(execution)).Snapshot();
         }
         body["scope"] = JsonSerializer.SerializeToNode(scope, RunRecordJson);
+        if (session.Manifest.RecordFormat >= 3 && commits is not null)
+        {
+            body["commits"] = new JsonObject { ["base"] = commits.Base, ["head"] = commits.Head };
+        }
         body["signals"] = JsonSerializer.SerializeToNode(outcome.Signals ?? [], RunRecordJson);
         body["observed"] = new JsonObject { ["summary"] = summary, ["at"] = RecordParser.FormatTimestamp(outcome.ExitedAt) };
         if (result is not null && body["status"]?.GetValue<string>() == "observed-success")
@@ -818,6 +852,39 @@ internal sealed partial class RunDispatchService(
 
         body["evidence"] = evidence;
         return body;
+    }
+
+    private void ObserveWritten(AgentRuns.Run run, JsonObject body)
+    {
+        if (session.Manifest.RecordFormat < 3
+            || body["status"]?.GetValue<string>() is not ("observed-success" or "known-failure" or "canceled")
+            || !run.InFlight) return;
+        RunDirectory directory = WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id);
+        try
+        {
+            ObservedMcpWrites.Observation observed = ObservedMcpWrites.Read(directory);
+            if (observed.Count > 0 || !observed.Complete)
+                body["writtenObserved"] = JsonSerializer.SerializeToNode(observed, ProtocolJson.Options);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            body["writtenObserved"] = JsonSerializer.SerializeToNode(new ObservedMcpWrites.Observation(0, [], false), ProtocolJson.Options);
+        }
+
+        if (ObservedMcpWrites.HasRead(directory))
+        {
+            JsonArray signals = body["signals"] as JsonArray ?? [];
+            signals.Add(new JsonObject { ["code"] = "outside-read", ["severity"] = "warning",
+                ["at"] = body["observed"]?["at"]?.DeepClone(), ["summary"] = "The run's bound MCP server served outside text by pin." });
+            body["signals"] = signals;
+        }
+        if (ObservedMcpWrites.HasHeld(directory))
+        {
+            JsonArray signals = body["signals"] as JsonArray ?? [];
+            signals.Add(new JsonObject { ["code"] = "private-read", ["severity"] = "warning",
+                ["at"] = body["observed"]?["at"]?.DeepClone(), ["summary"] = "The run's bound MCP server served a private record." });
+            body["signals"] = signals;
+        }
     }
 
     /// <summary>
@@ -877,7 +944,7 @@ internal sealed partial class RunDispatchService(
     }
 
     /// <summary>Writes the next revision of a run's operation from its latest, as the change makes it.</summary>
-    private WriteOutcome Revise(string run, string by, Action<JsonObject> change)
+    private WriteOutcome Revise(string run, string by, Action<JsonObject> change, bool observedExit = false)
     {
         lock (gate)
         {
@@ -890,6 +957,7 @@ internal sealed partial class RunDispatchService(
 
             JsonObject body = JsonNode.Parse(found.Latest.Body.GetRawText())!.AsObject();
             change(body);
+            ObserveWritten(found, body);
             ObserveSearches(found, body);
             ObserveSources(found, body);
             var draft = new RecordDraft("operation", by, Element(body), found.Latest.Subject, found.Latest.Id);
@@ -898,7 +966,13 @@ internal sealed partial class RunDispatchService(
                 return recordAccess.WriteLocked(draft, model);
             }
 
-            return SettleAttentionLocked(model, found, draft);
+            if (!observedExit) return SettleAttentionLocked(model, found, draft);
+
+            string settlement = Ulid.NewUlid().Value;
+            var prior = recordAccess.SupervisedExit;
+            recordAccess.SupervisedExit = (settlement, found.Intent.Reference);
+            try { return SettleAttentionLocked(model, found, draft with { Id = settlement }); }
+            finally { recordAccess.SupervisedExit = prior; }
         }
     }
 

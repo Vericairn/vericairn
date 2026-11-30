@@ -388,7 +388,7 @@ public sealed class McpServer
                 return Result(id, listed);
             case "resources/templates/list":
                 if (parameters?["cursor"] is not null) return Error(id, -32602, "Invalid params: this listing has no continuation cursor.");
-                return Result(id, ToolRegistry.ResourceTemplates());
+                return Result(id, tools.RunScope is { } scope && (scope.BriefOnly || !scope.Active()) ? new JsonObject { ["resourceTemplates"] = new JsonArray() } : ToolRegistry.ResourceTemplates());
             case "resources/read":
                 if (parameters?["uri"] is not JsonValue resourceUri || !resourceUri.TryGetValue(out string? selectedUri))
                     return Error(id, -32602, "Invalid params: resource uri is required.");

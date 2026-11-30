@@ -59,7 +59,7 @@ public sealed partial class EstateService
         if (identity is null || !model.ById.TryGetValue(identity, out RecordEnvelope? record) || record.Type != "device") return false;
         RecordEnvelope device = model.Latest(record);
         RecordEnvelope initial = model.ById[model.Chain(device)[0]];
-        return EstateModel.BodyString(device, "presence") == "declared" || IsPhone(device) || IsPhone(initial) || WasPaired(model, initial);
+        return EstateModel.BodyString(device, "presence") == "declared" || DevicePresence.IsPhoneOrPaired(model, device, initial);
     }
 
     private bool IsVerifiedPresenceSigner(EstateModel model, string device, string principal) =>

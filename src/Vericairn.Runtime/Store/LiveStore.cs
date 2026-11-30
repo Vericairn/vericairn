@@ -70,13 +70,16 @@ public sealed class LiveStore : IDisposable
     public string Path { get; }
 
     /// <summary>A metadata value, or null.</summary>
-    public string? Meta(string key) => Guard(() =>
+    public string? Meta(string key) => Guard(() => ReadMeta(key, null));
+
+    private string? ReadMeta(string key, SqliteTransaction? transaction)
     {
         using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT value FROM meta WHERE key = $key;";
         command.Parameters.AddWithValue("$key", key);
         return command.ExecuteScalar() as string;
-    });
+    }
 
     /// <summary>Every metadata key that starts with the prefix, in key order.</summary>
     internal IReadOnlyList<string> MetaKeys(string prefix) => Guard(() =>
@@ -91,14 +94,26 @@ public sealed class LiveStore : IDisposable
     });
 
     /// <summary>Sets a metadata value.</summary>
-    public void SetMeta(string key, string value) => Guard(() =>
+    public void SetMeta(string key, string value) => Guard(() => WriteMeta(key, value, null));
+
+    /// <summary>Updates one metadata value without losing a concurrent process's update.</summary>
+    internal void UpdateMeta(string key, Func<string?, string> update) => Guard(() =>
+    {
+        using SqliteTransaction transaction = connection.BeginTransaction();
+        int affected = WriteMeta(key, update(ReadMeta(key, transaction)), transaction);
+        transaction.Commit();
+        return affected;
+    });
+
+    private int WriteMeta(string key, string value, SqliteTransaction? transaction)
     {
         using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "INSERT INTO meta (key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
         command.Parameters.AddWithValue("$key", key);
         command.Parameters.AddWithValue("$value", value);
         return command.ExecuteNonQuery();
-    });
+    }
 
     /// <summary>Every record file held, in path order.</summary>
     public IReadOnlyList<RecordFile> Files() => Guard(() =>

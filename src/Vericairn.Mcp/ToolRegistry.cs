@@ -91,6 +91,13 @@ public sealed partial class ToolRegistry
         }
     }
 
+    /// <summary>The validated worker scope for this standard-input server, if it belongs to a launched run.</summary>
+    public RunToolScope? RunScope { get; init; }
+
+    private bool OffersInRun(ToolDefinition tool) => RunScope is not { } run
+        || (!run.Triage || !tool.Writes || tool.Name == "triage_record")
+            && (!run.BriefOnly || tool.Name is "work_brief" or "context_read" or "record_get" or "work_attempt" or "work_progress" or "work_result" or "triage_record");
+
     /// <summary>The principal writes are authored by, or null for a read-only connection.</summary>
     public string? ActingPrincipal => actingPrincipal;
 
@@ -112,7 +119,8 @@ public sealed partial class ToolRegistry
     {
         cancellationToken.ThrowIfCancellationRequested();
         return actingPrincipal is not null && (await api.DevicesAsync(cancellationToken).ConfigureAwait(false))
-            .Any(d => d.Principal == actingPrincipal && d.HeldHere && d.Admission.StartsWith("admitted", StringComparison.OrdinalIgnoreCase));
+            .Any(d => d.Principal == actingPrincipal && d.HeldHere && d.Admission.StartsWith("admitted", StringComparison.OrdinalIgnoreCase)
+                && (RunScope is null ? d.Purpose != "run" : d.Id == RunScope.Device && d.Purpose == "run"));
     }
 
     /// <summary>The tools this connection may use.</summary>
@@ -120,7 +128,7 @@ public sealed partial class ToolRegistry
     {
         try { return VisibleAsync().GetAwaiter().GetResult(); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or HttpRequestException or JsonException or OperationCanceledException or TimeoutException)
-        { return tools.Where(t => !t.Writes).ToList(); }
+        { return RunScope is null ? tools.Where(t => !t.Writes).ToList() : []; }
     }
 
     /// <summary>The tools this connection may use, after a cancellable admission check.</summary>
@@ -133,10 +141,12 @@ public sealed partial class ToolRegistry
             return tools.Where(t => OfferedOverNetwork(t) && (!t.Writes || network.Contribute)).ToList();
         }
 
+        if (RunScope is { } scope && !scope.Active()) return [];
         bool writes = await WritesVisibleAsync(cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<string> policyActions = writes ? await api.PolicyAccessAsync(actingPrincipal!, cancellationToken).ConfigureAwait(false) : [];
-        bool isOperator = writes && await IsOperatorAsync(cancellationToken).ConfigureAwait(false);
-        return tools.Where(t => !t.Writes || writes && (!t.OperatorOnly || isOperator) && (t.PolicyAction is null || policyActions.Contains(t.PolicyAction, StringComparer.Ordinal))).ToList();
+        IReadOnlyList<string> policyActions = writes && RunScope?.BriefOnly != true ? await api.PolicyAccessAsync(actingPrincipal!, cancellationToken).ConfigureAwait(false) : [];
+        bool isOperator = writes && RunScope is null && await IsOperatorAsync(cancellationToken).ConfigureAwait(false);
+        return tools.Where(t => OffersInRun(t) && (!t.Writes || writes && (!t.OperatorOnly || isOperator)
+            && (t.PolicyAction is null || policyActions.Contains(t.PolicyAction, StringComparer.Ordinal)))).ToList();
     }
 
     /// <summary>Calls a visible tool; an invisible or unknown tool is unknown to the caller.</summary>
@@ -162,8 +172,24 @@ public sealed partial class ToolRegistry
                 return answered.Unknown ? answered : answered with { Warning = (api as IDaemonVersion)?.DaemonVersionWarning };
             }
 
+            if (RunScope is { } run)
+            {
+                if (!run.Active()) return new ToolCallResult("mcp.binding: The run MCP binding has ended.", true);
+                if (tool is not null && !OffersInRun(tool))
+                    return new ToolCallResult(run.Triage && tool.Writes ? "operation.triage-scope: This write is unavailable to triage."
+                        : "mcp.record-reach: This tool is unavailable at brief record reach.", true);
+                if (run.BriefOnly && tool is not null)
+                {
+                    if (name == "work_brief")
+                        return arguments is not null && run.WorkOrder(arguments) ? new ToolCallResult(run.Brief(), false)
+                            : new ToolCallResult("mcp.record-reach: The run can read only its own brief.", true);
+                    if (!run.Permits(name, arguments))
+                        return new ToolCallResult("mcp.record-reach: The requested record is outside this run's brief.", true);
+                }
+            }
+
             if (tool is null || (tool.Writes && (!await WritesVisibleAsync(cancellationToken).ConfigureAwait(false) ||
-                tool.OperatorOnly && !await IsOperatorAsync(cancellationToken).ConfigureAwait(false) ||
+                tool.OperatorOnly && (RunScope is not null || !await IsOperatorAsync(cancellationToken).ConfigureAwait(false)) ||
                 tool.PolicyAction is { } action && !(await api.PolicyAccessAsync(actingPrincipal!, cancellationToken).ConfigureAwait(false)).Contains(action, StringComparer.Ordinal))))
             {
                 return new ToolCallResult(string.Empty, true, Unknown: true);

@@ -146,9 +146,11 @@ public class WorkerTests
         using var run = new RunEstate(keepOperatorKey: true);
         string backup = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(run.Estate.OperatorId, "Other operator device", "file"))).Id;
         RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(backup, run.Estate.OperatorId, "The operator still has authority.")));
-        Except(run, DateTimeOffset.UtcNow.AddHours(1), "Exercise a device-signed stop with a stand-in.");
         string report = run.Report("device-stop");
-        RunResponse started = run.Start("generic", "ack-stop", report);
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice, backup);
+        RunResponse started;
+        try { started = run.Start("generic", "ack-stop", report); }
+        finally { restore(); }
         Assert.True(started.Ok, started.Message);
         run.WaitUntil(() => File.Exists(report));
         var directory = new RunDirectory(run.Service.Session.Manifest.Estate, started.Run);
@@ -186,10 +188,14 @@ public class WorkerTests
         using var run = new RunEstate(keepOperatorKey: true, options: new WorkerOptions { Clock = clock, Heartbeat = TimeSpan.FromMilliseconds(50), Grace = TimeSpan.FromSeconds(1) });
         string backup = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(run.Estate.OperatorId, "Other operator device", "file"))).Id;
         RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(backup, run.Estate.OperatorId, "The runtime can still record its observations.")));
-        Except(run, DateTimeOffset.UtcNow.AddHours(1), "Exercise guarded worker writes with a stand-in.");
+        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice, backup);
         run.Service.WorkerOptions = run.Service.WorkerOptions with
         {
-            BeforeDispatchRecord = () => RunEstate.Ok(run.Service.DeviceRevoke(new RevokeRequest(run.OperatorDevice, run.Estate.OperatorId, "Revoked after launch and before dispatch storage."))),
+            BeforeDispatchRecord = () =>
+            {
+                restore();
+                RunEstate.Ok(run.Service.DeviceRevoke(new RevokeRequest(run.OperatorDevice, run.Estate.OperatorId, "Revoked after launch and before dispatch storage.")));
+            },
         };
         DeviceStanding device = run.Service.Standing(run.OperatorDevice)!;
         RunResponse started;
@@ -307,7 +313,7 @@ public class WorkerTests
     }
 
     [Fact]
-    public void TheStallLimitIsPinnedFromTheGoalCurrentWhenTheIntentIsRecorded()
+    public void AChangedGoalRefusesTheOldExposureBasisAndTheRetryUsesItsStallLimit()
     {
         var clock = new WorkerClock();
         using var run = new RunEstate(options: new WorkerOptions { Clock = clock, Heartbeat = TimeSpan.FromMilliseconds(50), Grace = TimeSpan.FromSeconds(1) });
@@ -319,6 +325,12 @@ public class WorkerTests
             RunEstate.Ok(run.Service.GoalActivate(revision, new GoalActionRequest(run.Estate.OperatorId)));
             return null;
         });
+        RunResponse stale = run.Start("claude-code", "silent-ignore", run.Report("stale-stall"));
+        Assert.Equal("operation.exposure-unknown", stale.Problem?.Code);
+        Assert.Empty(run.Service.Runs().Runs);
+        Assert.False(File.Exists(run.Report("stale-stall")));
+
+        HookedLauncher.Install(run);
         RunResponse started = run.Start("claude-code", "silent-ignore", run.Report("revised-stall"));
         Assert.True(started.Ok, started.Message);
         run.WaitUntil(() => File.Exists(run.Report("revised-stall")));
@@ -1181,8 +1193,8 @@ public class WorkerTests
         using var run = new RunEstate(keepOperatorKey: true);
         RunResponse refused = run.Start("claude-code", "claude", run.Report("guarded"));
         Assert.False(refused.Ok);
-        Assert.Contains("The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence", refused.Message, StringComparison.Ordinal);
-        Assert.Contains($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator ({run.Estate.OperatorId}), an operator: this machine holds its key in file-owner-only custody without its owner's presence", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("until it establishes that no person's device can sign unattended", refused.Message, StringComparison.Ordinal);
+        Assert.Contains($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator ({run.Estate.OperatorId}), a person of this estate: this machine holds its key in file-owner-only custody without its owner's presence", refused.Message, StringComparison.Ordinal);
         Assert.Contains($"the operating-system user {Environment.UserName}", refused.Message, StringComparison.Ordinal);
         Assert.Empty(run.Service.Records("operation"));
         Assert.False(File.Exists(run.Report("guarded")));
@@ -1194,128 +1206,44 @@ public class WorkerTests
     }
 
     [Fact]
-    public void TheSponsorsCustodyExceptionLetsARunLaunchUnattendedAndTheRunNamesIt()
+    public void AReadingRunRefusesWithASponsorsCustodyExceptionInForce()
     {
         using var run = new RunEstate(keepOperatorKey: true);
-        RoutingServiceTests.Routed(run);
-        RunResponse refused = run.Start("claude-code", "claude", run.Report("refused"));
-        Assert.False(refused.Ok);
-        Assert.Contains($"Or the goal's sponsor records a custody exception for the goal, with its reason and its expiry: vericairn goal custody-exception {run.Goal} --by <sponsor> --reason <why> --expires <time>.", refused.Message, StringComparison.Ordinal);
-        JsonElement custody = Route(run, "W-1").GetProperty("custody");
-        Assert.False(custody.GetProperty("allows").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, custody.GetProperty("exception").ValueKind);
-
-        // An agent never excepts its own runs.
         string hash = run.Service.Goal(run.Goal)!.Json.GetProperty("goal").GetProperty("hash").GetString()!;
         string expires = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(1));
         WriteOutcome byAgent = run.Service.NewRecord(new NewRecordRequest("custody-exception", run.Estate.BuilderId, RunEstate.Json($$"""{"reason":"I may.","expires":"{{expires}}"}"""), $"goal:{run.Goal}:{hash}"));
         Assert.Equal("rejected", byAgent.Problem!.Code);
-        Assert.Contains(byAgent.Problem.Findings, f => f.Code == "custody-exception.sponsor");
+        Assert.Contains(byAgent.Problem.Findings, finding => finding.Code == "custody-exception.sponsor");
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("custody-exception", run.Estate.OperatorId,
+            RunEstate.Json($$"""{"reason":"The machine is unattended overnight.","expires":"{{expires}}"}"""), $"goal:{run.Goal}:{hash}")));
 
-        // The sponsor's exception in force lifts the refusal: the view shows it, and the run launches unattended, names it and says what it lifted.
-        string exception = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("custody-exception", run.Estate.OperatorId, RunEstate.Json($$"""{"reason":"The build loop runs overnight on this machine.","expires":"{{expires}}"}"""), $"goal:{run.Goal}:{hash}"))).Id;
-        custody = Route(run, "W-1").GetProperty("custody");
-        Assert.True(custody.GetProperty("allows").GetBoolean());
-        Assert.Equal(exception, custody.GetProperty("exception").GetProperty("id").GetString());
-        Assert.Contains($"custody here: an unattended run is allowed under the custody exception {exception} that Test Operator recorded for the goal, in force until {expires}: The build loop runs overnight on this machine.; without it: Device {run.OperatorDevice}", run.Service.GoalNext(run.Goal)!.Text, StringComparison.Ordinal);
-        RunResponse started = run.Start("claude-code", "claude", run.Report("excepted"));
-        Assert.True(started.Ok, started.Message);
-        Assert.Contains($"It was launched under the custody exception {exception} that Test Operator recorded for the goal, in force until {expires}", started.Message, StringComparison.Ordinal);
-        Assert.Contains($"without it the worker would refuse: Device {run.OperatorDevice}", started.Message, StringComparison.Ordinal);
-        Assert.Equal("observed-success", run.Settled(started.Run).Status);
-        AgentRuns.Run recorded = AgentRuns.Find(run.Estate.Load(), started.Run)!;
-        Assert.Equal(exception, recorded.Target("custodyException"));
-        Assert.Contains(recorded.Intent.Body.GetProperty("evidence").EnumerateArray(), e => e.GetProperty("summary").GetString()!.StartsWith($"Launched unattended under the sponsor's custody exception {exception}, in force until {expires}, while device {run.OperatorDevice} of an operator", StringComparison.Ordinal));
-        Assert.Equal(0, run.Service.Check().Errors);
-    }
+        RunResponse refused = run.Start("claude-code", "claude", run.Report("excepted"));
 
-    [Fact]
-    public void ARunNamesTheCustodyExceptionInForceWhenItsIntentIsRecordedNotTheOneItsPreflightFound()
-    {
-        using var run = new RunEstate(keepOperatorKey: true);
-        RoutingServiceTests.Routed(run);
-        string first = Except(run, DateTimeOffset.UtcNow.AddHours(1), "The first window.");
-        string? second = null;
-
-        // While the worker verifies its launcher, after the preflight found the first exception, the sponsor replaces it with a second.
-        HookedLauncher.Install(run, () =>
-        {
-            second ??= Except(run, DateTimeOffset.UtcNow.AddHours(2), "A narrower window.", first);
-            return null;
-        });
-        RunResponse started = run.Start("claude-code", "claude", run.Report("replaced"));
-        Assert.True(started.Ok, started.Message);
-        Assert.NotNull(second);
-        Assert.Contains($"It was launched under the custody exception {second} that Test Operator recorded for the goal", started.Message, StringComparison.Ordinal);
-        Assert.Contains("A narrower window.", started.Message, StringComparison.Ordinal);
-        AgentRuns.Run recorded = AgentRuns.Find(run.Estate.Load(), started.Run)!;
-        Assert.Equal(second, recorded.Target("custodyException"));
-        Assert.Contains(recorded.Intent.Body.GetProperty("evidence").EnumerateArray(), e => e.GetProperty("summary").GetString()!.StartsWith($"Launched unattended under the sponsor's custody exception {second},", StringComparison.Ordinal));
-        Assert.Equal("observed-success", run.Settled(started.Run).Status);
-        Assert.Equal(0, run.Service.Check().Errors);
-    }
-
-    [Fact]
-    public void AnExceptionThatLapsesWhileARunIsPreparedLaunchesNothing()
-    {
-        var clock = new WorkerClock(DateTimeOffset.UtcNow.AddDays(1));
-        using var run = new RunEstate(keepOperatorKey: true, options: new WorkerOptions { Clock = clock });
-        RoutingServiceTests.Routed(run);
-        string first = Except(run, clock.GetUtcNow().AddHours(1), "The first window.");
-
-        // The sponsor replaces the exception with one that expires seconds later, and the preparation outlasts it.
-        Func<string?> replace = () =>
-        {
-            string expires = Except(run, clock.GetUtcNow().AddSeconds(3), "Only a moment.", first);
-            WaitPast(run, expires);
-            return null;
-        };
-        HookedLauncher.Install(run, replace);
-        RunResponse replaced = run.Start("claude-code", "claude", run.Report("replaced"));
-        Assert.False(replaced.Ok, replaced.Message);
-        Assert.StartsWith("The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence on this machine", replaced.Message, StringComparison.Ordinal);
-        Assert.EndsWith("Nothing was recorded.", replaced.Message, StringComparison.Ordinal);
-
-        // An exception in force when the preflight read it, and expired before the intent, launches nothing either.
-        string brief = Except(run, clock.GetUtcNow().AddSeconds(3), "A short window.");
-        HookedLauncher.Install(run, () =>
-        {
-            WaitPast(run, brief);
-            return null;
-        });
-        RunResponse expired = run.Start("claude-code", "claude", run.Report("expired"));
-        Assert.False(expired.Ok, expired.Message);
-        Assert.Contains($"Device {run.OperatorDevice} (Operator's laptop, admitted) of Test Operator", expired.Message, StringComparison.Ordinal);
-        Assert.EndsWith("Nothing was recorded.", expired.Message, StringComparison.Ordinal);
-        Assert.False(File.Exists(run.Report("replaced")));
-        Assert.False(File.Exists(run.Report("expired")));
+        Assert.False(refused.Ok, refused.Message);
+        Assert.Contains(run.OperatorDevice, refused.Message, StringComparison.Ordinal);
         Assert.Empty(run.Service.Records("operation"));
+        Assert.False(File.Exists(run.Report("excepted")));
         Assert.Equal(0, run.Service.Check().Errors);
     }
 
     [Fact]
-    public void AnExceptionThatLapsesAfterTheIntentCancelsTheRunBeforeItsDispatch()
+    public void AKeyThatArrivesDuringPreparationPreventsTheIntent()
     {
-        var clock = new WorkerClock(DateTimeOffset.UtcNow.AddDays(1));
-        using var run = new RunEstate(keepOperatorKey: true, options: new WorkerOptions { Clock = clock });
-        RoutingServiceTests.Routed(run);
-        string first = Except(run, clock.GetUtcNow().AddHours(1), "The first window.");
+        using var run = new RunEstate();
+        string? arrived = null;
+        HookedLauncher.Install(run, () =>
+        {
+            arrived ??= RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(run.Estate.OperatorId, "Spare laptop", "file"))).Id;
+            return null;
+        });
 
-        // The intent names the exception in force; then, before the launch, the sponsor replaces it with one that expires within seconds.
-        HookedLauncher.Install(run, command: () => WaitPast(run, Except(run, clock.GetUtcNow().AddSeconds(3), "Only a moment.", first)));
-        RunResponse canceled = run.Start("claude-code", "claude", run.Report("lapsed"));
-        Assert.False(canceled.Ok, canceled.Message);
-        Assert.Equal("canceled", canceled.Status);
-        Assert.StartsWith($"Run {canceled.Run} was cancelled before dispatch: The worker launches nothing while a device of an operator or of the goal's sponsor can sign without its owner's presence on this machine", canceled.Message, StringComparison.Ordinal);
-        Assert.EndsWith("Its intent is recorded as canceled; nothing was launched and nothing is charged.", canceled.Message, StringComparison.Ordinal);
-        AgentRuns.Run recorded = AgentRuns.Find(run.Estate.Load(), canceled.Run)!;
-        Assert.Equal(first, recorded.Target("custodyException"));
-        Assert.Equal(("canceled", false, false), (recorded.Status, recorded.InFlight, recorded.Charged));
-        string summary = recorded.Latest.Body.GetProperty("observed").GetProperty("summary").GetString()!;
-        Assert.Equal($"Cancelled before dispatch: when the harness was about to start, device {run.OperatorDevice} of an operator or of the goal's sponsor signed without its owner's presence on the machine that ran the worker, with no custody exception in force for the goal, and the custody exception {first} its intent named was no longer in force. Nothing was launched and nothing is charged.", summary);
-        Assert.False(File.Exists(run.Report("lapsed")));
-        Assert.Empty(run.Row(canceled.Run).Charged.EnumerateObject());
-        Assert.Equal(0, run.Service.Check().Errors);
+        RunResponse refused = run.Start("claude-code", "claude", run.Report("key-before-intent"));
+
+        Assert.False(refused.Ok, refused.Message);
+        Assert.NotNull(arrived);
+        Assert.Contains(arrived, refused.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Service.Records("operation"));
+        Assert.False(File.Exists(run.Report("key-before-intent")));
     }
 
     [Fact]
@@ -1332,38 +1260,11 @@ public class WorkerTests
         Assert.Contains($"Device {arrived} (Spare laptop, not admitted) of Test Operator", canceled.Message, StringComparison.Ordinal);
         AgentRuns.Run recorded = AgentRuns.Find(run.Estate.Load(), canceled.Run)!;
         Assert.Null(recorded.Target("custodyException"));
-        Assert.Equal($"Cancelled before dispatch: when the harness was about to start, device {arrived} of an operator or of the goal's sponsor signed without its owner's presence on the machine that ran the worker, with no custody exception in force for the goal. Nothing was launched and nothing is charged.", recorded.Latest.Body.GetProperty("observed").GetProperty("summary").GetString());
+        Assert.Equal($"Cancelled before dispatch: the final custody check refused launch (devices {arrived}). Nothing was launched and nothing is charged.", recorded.Latest.Body.GetProperty("observed").GetProperty("summary").GetString());
         Assert.False(File.Exists(run.Report("arrived")));
         Assert.Equal(0, Assert.Single(run.Service.Runs().Goals).InFlight);
         Assert.Equal(0, run.Service.Check().Errors);
     }
-
-    /// <summary>Records the operator's custody exception for the run estate's goal, or a revision of one; returns its id.</summary>
-    private static string Except(RunEstate run, DateTimeOffset expires, string reason, string? replaces = null)
-    {
-        string? authoredAt = null;
-        if (run.Service.WorkerOptions.Clock is WorkerClock clock)
-        {
-            clock.Advance(TimeSpan.FromSeconds(1));
-            authoredAt = RecordParser.FormatTimestamp(clock.GetUtcNow());
-        }
-        string hash = run.Service.Goal(run.Goal)!.Json.GetProperty("goal").GetProperty("hash").GetString()!;
-        string until = RecordParser.FormatTimestamp(expires);
-        return RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("custody-exception", run.Estate.OperatorId, RunEstate.Json($$"""{"reason":"{{reason}}","expires":"{{until}}"}"""), $"goal:{run.Goal}:{hash}", replaces, At: authoredAt))).Id;
-    }
-
-    /// <summary>Moves the controlled admission clock beyond the recorded expiry.</summary>
-    private static void WaitPast(RunEstate run, string exception)
-    {
-        DateTimeOffset expires = CustodyExceptions.Expires(run.Estate.Load().ById[exception])!.Value;
-        var clock = Assert.IsType<WorkerClock>(run.Service.WorkerOptions.Clock);
-        Assert.True(clock.GetUtcNow() <= expires, "The exception must be in force before simulating its expiry.");
-        clock.Advance(expires - clock.GetUtcNow() + TimeSpan.FromSeconds(1));
-        Assert.True(clock.GetUtcNow() > expires);
-    }
-
-    private static JsonElement Route(RunEstate run, string key) =>
-        Assert.Single(run.Service.GoalNext(run.Goal)!.Json.GetProperty("steps").EnumerateArray(), s => s.GetProperty("key").GetString() == key).GetProperty("route");
 
     private static string Toml(string value) => "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 }

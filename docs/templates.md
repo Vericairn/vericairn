@@ -944,13 +944,20 @@ directory for the JSON files and export. The legacy goal uses the same request
 and prose-scoped work order as the new proposal.
 
 The scheduler runs locally in your own coding-agent harness, using your own
-harness account. No hosted service takes part. Set `${launcherCommand}` to your
-worker launcher's executable or JSON argument array. The first draft step shows what
-happens when the worker can reach a scratch operator's file signing key. It
-refuses the launch. In an isolated scratch estate, the operator can record the
-shown exception, replacing `${custodyExpiry}` with a near-future UTC timestamp.
-With a presence-backed operator device, start at the draft step after the
-exception command.
+harness account. No hosted service takes part. The first `goal step --check`
+reports the draft route and typed paths and exits 2 when it cannot establish a
+matching explicit launcher configuration. Use `vericairn worker configure` to
+configure the launcher, and set `${launcherCommand}` to its executable or JSON
+argument array for the following check and launch.
+
+In the scratch replay the first launch refuses because the worker can reach
+the operator's unattended file signing key. The operator records a custody
+exception with a near-future UTC `${custodyExpiry}` and sees the same refusal
+on the retry. A custody exception leaves the launch guard in force. Use a
+presence-backed operator device or run the worker under an operating-system
+user that cannot use any person's unattended key. Once custody is clear, the
+configured `goal step --check` previews the draft without writing or
+launching. Take the draft step after the check passes.
 
 In the dispatched run, the scheduler records an attempt through MCP's
 `work_attempt`, creates the appointment, and records a completed result with
@@ -998,6 +1005,8 @@ vericairn goal step '${goal}' --by '${operator}' --repository '${workspaceResour
 vericairn goal show '${goal}'
 vericairn goal custody-exception '${goal}' --by '${operator}' --reason 'Only scratch fixture keys are held here.' --expires '${custodyExpiry}'
 vericairn goal step '${goal}' --by '${operator}' --repository '${workspaceResource}' --setting 'command=${launcherCommand}'
+vericairn goal step '${goal}' --by '${operator}' --repository '${workspaceResource}' --setting 'command=${launcherCommand}' --check
+vericairn goal step '${goal}' --by '${operator}' --repository '${workspaceResource}' --setting 'command=${launcherCommand}'
 vericairn records show '${draftRun}'
 vericairn records show '${draftAssignment}'
 vericairn goal show '${goal}'
@@ -1033,11 +1042,11 @@ same history. After restore, `recover inspect` lists both devices with their
 keys absent. The run position and exact approval survive the restore.
 See [export and restore](operator-guide.md#10-export-restore-recovery-and-divergence).
 
-The live worker qualification is pending RUN-06. It covers an isolated account,
-the operator's presence key, a workspace baseline and a worker-launched scheduler.
-The `operation.exposure` verdict for the draft preview is pending RUN-06 and
-GOAL-15. When both land, the draft preview must report the typed paths and the
-exposure verdict for uncovered workspace history.
+The live worker journey still needs a qualifying launcher and configuration, an isolated account,
+the operator's presence key and a workspace baseline. From 0.9.5, `goal step --check` reports the
+step's permitted paths and exposure using the intended repository and explicit launcher configuration.
+Uncovered workspace history counts as outside text. An exposure report on the goal proposal and generalized
+outward-effect stops are planned under GOAL-15. [Admission check](holds-reads-sends.md#preview-and-act-on-a-refusal)
 
 ## Client and extension contract
 

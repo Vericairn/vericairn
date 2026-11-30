@@ -264,6 +264,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Action? BeforePresenceSignature { get; set; }
     public Action? AfterWrite { get; set; }
     public Action<string>? BeforeApiCall { get; set; }
+    public Func<StatusResponse, StatusResponse>? RewriteStatus { get; set; }
     public Func<IEstateApi>? ConnectOverride { get; set; }
     public Func<CompanionRequest, bool>? CompanionRenditionUnavailable { get; set; }
     public Func<CompanionRequest, CompanionResponse, CompanionResponse>? TransformCompanionRendition { get; set; }
@@ -283,6 +284,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         ((CountingApi)client).Inner = service;
         ((CountingApi)client).Called = () => ApiCalls++;
         ((CountingApi)client).BeforeCall = name => BeforeApiCall?.Invoke(name);
+        ((CountingApi)client).StatusRead = status => RewriteStatus?.Invoke(status) ?? status;
         ((CountingApi)client).Companions = token => ReadCompanionAsync(connection, api => api.CompanionsAsync(token));
         ((CountingApi)client).RenderCompanion = (request, token) => RenderCompanionAsync(connection, request, token);
         ((CountingApi)client).CompanionSources = (request, token) => ReadCompanionAsync(connection, api => api.CompanionSourcesAsync(request, token));
@@ -348,6 +350,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<EventEnvelope?> EventRead { get; set; } = null!;
         public Func<AttentionResponse?> AttentionRead { get; set; } = null!;
         public Func<DecisionBasisResponse?> Basis { get; set; } = null!;
+        public Func<StatusResponse, StatusResponse> StatusRead { get; set; } = null!;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             ObjectDisposedException.ThrowIf(Disposals != 0, this);
@@ -364,6 +367,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             try
             {
                 object? result = targetMethod!.Invoke(Inner, args);
+                if (targetMethod.Name == nameof(IEstateApi.StatusAsync) && result is Task<StatusResponse> status) return ReadStatus(status);
                 if (targetMethod.Name == nameof(IEstateApi.RecordAsync) && result is Task<RecordResponse?> record) return ReadRecord(record);
                 return result switch
                 {
@@ -389,6 +393,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
             if (disposing) Disposals++;
         }
 
+        private async Task<StatusResponse> ReadStatus(Task<StatusResponse> response) => StatusRead(await response.ConfigureAwait(false));
         private async Task<RecordResponse?> ReadRecord(Task<RecordResponse?> response) => RecordRead(await response.ConfigureAwait(false));
         private async Task<T> WaitForListReplyAsync<T>(Task<T> response)
         {

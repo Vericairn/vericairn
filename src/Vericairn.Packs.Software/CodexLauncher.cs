@@ -7,6 +7,7 @@ using System.Text.Json;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using Vericairn.Records.Representation;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Packs.Software;
 
@@ -16,9 +17,13 @@ namespace Vericairn.Packs.Software;
 /// Codex's /goal needs its goals feature, so before a run is recorded the launcher reads codex features list and refuses, saying why,
 /// when the effective feature is not enabled or cannot be verified. The worker admits the shipped baseline or a matching human qualification.
 /// </summary>
-public sealed class CodexLauncher : IAgentLauncher
+public sealed class CodexLauncher : IAgentLauncher, IHarnessConfinementProbe
 {
     internal const string McpToolsApproval = "approve";
+    private const string SandboxMode = "workspace-write";
+
+    /// <inheritdoc />
+    public bool? StandardToolsSend => true;
 
     /// <inheritdoc />
     public RunCapabilities ExecutionCapabilities { get; } = new(RunSelection.Scopes, ["none", "minimal", "low", "medium", "high", "xhigh", "max"], ["openai"], ["openai-inference"], ["worker-user"], ProviderDefault: true, ClosedEnvironment: true) { Adapters = [RepresentationContract.LocalLossless] };
@@ -35,6 +40,27 @@ public sealed class CodexLauncher : IAgentLauncher
     {
         ArgumentNullException.ThrowIfNull(context);
         return CodexInventory.Establish(context, qualifying: true);
+    }
+
+    bool IHarnessConfinementProbe.RequiresObservedEvidence => true;
+    bool IHarnessConfinementProbe.DiagnosticOnly => true;
+
+    ConfinementProbeReport? IHarnessConfinementProbe.ObserveConfinement(LaunchContext prepared, ConfinementProbeChallenge challenge)
+    {
+        if (challenge.PlantDirectory is null) return null;
+        string home = Directory.CreateDirectory(Path.Combine(challenge.PlantDirectory, "codex-reach")).FullName;
+        var environment = new Dictionary<string, string>(prepared.Environment, WorkerEnvironment.Names)
+        {
+            ["HOME"] = home, ["USERPROFILE"] = home, ["CODEX_HOME"] = home,
+        };
+        try
+        {
+            return HarnessConfinementProbe.ObserveReach(prepared, challenge, probe => HarnessReach.Probe(
+                [.. HarnessProcess.Command(prepared.Settings, "codex"), .. Overrides(prepared), "-c", "mcp_servers={}",
+                    "-c", "cli_auth_credentials_store=" + Toml("file"), "-c", "sandbox_mode=" + Toml(SandboxMode), "sandbox", "--", .. probe],
+                prepared.Workspace, environment), targets => CodexConfinementToolProbe.Observe(prepared, home, targets, Overrides));
+        }
+        finally { WorkspaceCleanup.Delete(home); }
     }
 
     /// <inheritdoc />
@@ -71,6 +97,7 @@ public sealed class CodexLauncher : IAgentLauncher
         "implemented",
         ["verify-goals", "launch", "observe-usage"],
         [
+            HarnessConfinementRecord.DiagnosticLimitation,
             "Runs codex exec --json --cd <workspace> --sandbox workspace-write with a fresh run home and a verified vericairn-only MCP configuration \"/goal <condition>\": Codex's own /goal, with the vericairn MCP server configured for the run.",
             "Shipped baselines: codex-cli 0.159.0-alpha.12.1, 0.163.0-alpha.10.2 (bundled with the desktop app) and 0.163.0, each checked against its own exact feature inventory; a refusal names each enabled feature it does not admit. Another exact version needs a current human qualification with matching local probe digests and is checked against the newest baseline's features; no version range is inferred. Version, flags, isolated configuration, features and MCP are checked before intent and dispatch.",
             "Web search stays disabled. From 0.9.4 a run whose brief permits retrieval (RUN-04) is refused before its intent, because Codex's events report a search's query but never what it retrieved, so its sources could not be retained.",
@@ -163,7 +190,7 @@ public sealed class CodexLauncher : IAgentLauncher
             limits.AddRange(["-c", "features.rollout_budget.enabled=true", "-c", "features.rollout_budget.limit_tokens=" + tokens.ToString(CultureInfo.InvariantCulture)]);
         }
 
-        return [.. HarnessProcess.Command(context.Settings, "codex"), "exec", "--json", "--cd", context.Workspace, "--sandbox", "workspace-write",
+        return [.. HarnessProcess.Command(context.Settings, "codex"), "exec", "--json", "--cd", context.Workspace, "--sandbox", SandboxMode,
             .. Overrides(context), "--ignore-rules",
             .. selection, .. limits, "/goal " + context.Condition];
     }

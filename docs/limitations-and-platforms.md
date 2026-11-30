@@ -260,9 +260,7 @@ and gives the runtime's own asks a marker no agent can set.
 
 A person who is not an operator may decline or park a held finding, since a person disposes of each, and an operator who is a
 person can reopen it. Such a decline is only as strong as the custody of that person's key: the worker's custody guard refuses an
-unattended launch only while a key of an operator or of the goal's sponsor is held on the machine and signs without presence, so
-another person's file-custody key on a dispatching machine is within an agent's reach until RUN-06 (0.9.5) extends the guard to every
-person's key for every agent run.
+launch in 0.9.5 (RUN-06) if any person's key available to the worker can sign without its owner's presence.
 
 goal step writes the renewal, period-cap and failure-pause asks as its caller and signs them with the caller's key, and no record
 marks them as the runtime's: an ask in their words counts as the runtime's when its author may take the goal's steps. An agent
@@ -312,7 +310,7 @@ RUN-03 qualification is restricted to a human operator or a human explicitly gra
 
 Every run requires explicit model, effort, provider, destination and data boundary. The local launcher configuration, roster, goal, assignment and run choices have recorded precedence; restrictions accumulate. Missing required choices or unknown exact revisions refuse rather than using ambient defaults. The environment inventory must cover tools, skills, plugins, hooks, MCP servers, helpers, dependencies and effective configuration, with matching admitted identities and inherited environment limits. Requested execution is separate from observed execution; an absent actual fact remains unknown. The [local efficiency adapter](efficiency-adapter.md) is built, disabled by default and refused without the operator's machine admission of the adapter and launcher. 0.9.0's release security review covers it. Protected and unclassified payloads pass unchanged; eligible bytes are measured, with tokens unknown.
 
-The custody guard refuses unattended launch while a locally held key of an operator or the sponsor signs without presence, unless the accountable person recorded a current, expiring exception for the goal revision. Revoked and unadmitted keys count too, because possession still permits signatures. This guard does not isolate the harness from the operating-system user's files or credentials. Use a separate user when that isolation is needed.
+The custody guard refuses every agent launch while any person's key available to the worker can sign without its owner's presence, or when the worker cannot establish safe custody. Revoked and unadmitted keys count because possession still permits signatures. A custody exception leaves the launch guard in force. This guard does not isolate the harness from the operating-system user's files or credentials. Use a separate user when that isolation is needed.
 
 From 0.9.4 (FIX-165), on Windows a harness command, a workspace setup command or a `check run` command that is a batch program
 (`.cmd`, `.bat`) runs through the system directory's `cmd.exe`, which reads no percent sign and no line break or other control

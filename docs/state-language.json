@@ -52,7 +52,8 @@
     "review-independence": [
       "self",
       "independent-agent",
-      "operator"
+      "operator",
+      "independent-person"
     ],
     "review-outcome": [
       "pass",

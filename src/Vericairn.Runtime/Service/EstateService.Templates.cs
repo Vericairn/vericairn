@@ -10,6 +10,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Store;
@@ -39,8 +40,12 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is { } denied) return new(null, null, [], denied);
             RecordEnvelope? document = TemplateDocument(model, declaration);
-            return document is null ? new(null, null, [], new Problem("not-found", "No template instance matches this declaration or path.", []))
-                : new(document.Id, EstateModel.BodyString(document, "path"), TemplateDocuments.Sections(model, document, commit).Select(SectionDto).ToArray());
+            if (document is null) return new(null, null, [], new Problem("not-found", "No template instance matches this declaration or path.", []));
+            if (McpDocumentProblem(model, document) is { } exposure) return new(null, null, [], exposure);
+            IReadOnlyList<TemplateSectionState> sections = TemplateDocuments.Sections(model, document, commit);
+            if (McpTemplateSourcesProblem(model, sections.SelectMany(section => section.Sources)) is { } sources)
+                return new(null, null, [], sources);
+            return new(document.Id, EstateModel.BodyString(document, "path"), sections.Select(SectionDto).ToArray());
         }
     }
 
@@ -53,14 +58,16 @@ public sealed partial class EstateService
             if (RequestDeviceRefusal(model) is { } denied) return new(null, denied);
             RecordEnvelope? document = TemplateDocument(model, declaration);
             if (document is null) return new(null, new Problem("not-found", "No template instance matches this declaration or path.", []));
+            if (McpDocumentProblem(model, document) is { } exposure) return new(null, exposure);
             try
             {
                 TemplateSectionBrief brief = TemplateDocuments.Brief(model, document, section, maxBytes, commit, session.Files());
+                if (McpTemplateSourcesProblem(model, brief.Sources) is { } sources) return new(null, sources);
                 var response = new SectionBriefResponse(new(brief.Declaration, brief.DeclarationHash, new(brief.Template.Id, brief.Template.Version, brief.Template.Hash), brief.Section,
                     brief.Purpose, brief.Role, brief.RoleBrief, brief.Fidelity, brief.Quality, brief.Options, brief.Sources.Select(SourceDto).ToArray(),
                     brief.Cohesion.Select(CheckDto).ToArray(), brief.Bytes, brief.Complete, brief.Problem),
                     brief.Complete ? null : new Problem("incomplete", brief.Problem!, []));
-                if (!brief.Complete || PresentationUse(model, PresentationTemplates.Context) is not { } use) return response;
+                if (!brief.Complete || PresentationUse(McpReadView(model), PresentationTemplates.Context) is not { } use) return response;
                 var sections = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["basis"] = System.Text.Json.JsonSerializer.Serialize(new { brief.Declaration, brief.DeclarationHash, brief.Template, brief.Section, brief.Role, brief.RoleBrief, brief.Fidelity, brief.Quality, brief.Options }, ProtocolJson.Options),
@@ -80,6 +87,34 @@ public sealed partial class EstateService
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
             { return new(null, new Problem("unavailable", "The requested section and its complete evidence could not be read.", [])); }
         }
+    }
+
+    private Problem? McpDocumentProblem(EstateModel model, RecordEnvelope declaration)
+    {
+        if (!McpActive) return null;
+        if (McpRecordProblem(model, declaration) is { } problem) return problem;
+        string? path = EstateModel.BodyString(declaration, "path");
+        return McpViewProblem(model, model.Current("document-revision").Where(revision =>
+            EstateModel.BodyString(revision, "path") == path));
+    }
+
+    private Problem? McpTemplateSourcesProblem(EstateModel model, IEnumerable<TemplateSource> sources)
+    {
+        if (!McpActive) return null;
+        foreach (TemplateSource source in sources)
+        {
+            foreach (RecordReference reference in source.Records)
+                if (model.ById.TryGetValue(reference.Id, out RecordEnvelope? record) && McpRecordProblem(model, record) is { } problem)
+                    return problem;
+            if (source.Kind is "document" or "file" or "external")
+            {
+                Problem? fileProblem = McpViewProblem(model, model.Current("document-revision").Where(revision =>
+                    EstateModel.BodyString(revision, "path") is { } path && (source.Identity == path ||
+                        source.Kind == "external" && source.Identity.EndsWith(" at " + path, StringComparison.Ordinal))));
+                if (fileProblem is not null) return fileProblem;
+            }
+        }
+        return null;
     }
 
     /// <inheritdoc />
@@ -148,7 +183,7 @@ public sealed partial class EstateService
                 DocumentOutputChange[] outputs = [.. companions.Changes, new(request.Path, null, [.. bytes])];
                 GeneratedOutputStore.Validate(session.Root, outputs);
                 journal = BatchJournal.Begin(session, "Create a template instance and its declaration.", null, [record], outputs);
-                session.Write(record);
+                StoreWithExposure(record, model);
                 stored = true;
                 GeneratedOutputStore.Apply(session.Root, outputs, [], BeforePublishingDocuments);
                 journal.Close();
@@ -159,6 +194,7 @@ public sealed partial class EstateService
                 if (stored && record is not null) return new(new(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash), request.Path, hash,
                     new Problem("reconcile-required", "The instance declaration was stored; its original batch retains the document output. Reopen the estate to reconcile before retrying.", []));
                 journal?.Close();
+                if (error is ExposureWriteReceipts.WriteFailure receipt) return NewRefused(receipt.Message);
                 return NewRefused("The instance could not be prepared from its contract, overrides and complete sources; no declaration was stored.");
             }
         }

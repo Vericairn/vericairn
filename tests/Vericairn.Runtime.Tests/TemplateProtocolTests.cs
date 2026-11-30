@@ -7,10 +7,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Mcp;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
 
 namespace Vericairn.Runtime.Tests;
@@ -45,6 +49,164 @@ public sealed class TemplateProtocolTests
         Assert.Equal("failed-check", JsonSerializer.Deserialize<TemplateRenderResponse>(failed.Text, ProtocolJson.Options)!.Problem!.Code);
         Assert.Equal(count, service.Session.Load().Records.Count);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PresentationMcpRefusesAnOutsideSubjectInAnUnlaunchedSession(bool withPin)
+    {
+        using var estate = new TestEstate(3);
+        (RecordEnvelope result, _) = PresentationTemplateServiceTests.Source(estate);
+        TemplateRenderRequest request = CommunicationRequest(estate, result);
+        using EstateService service = EstateService.Open(estate.Root);
+        using IDisposable scope = service.ForMcpRequest();
+        if (withPin) request = request with { ContextPins = [RecordPin(estate, result)] };
+
+        TemplateRenderResponse response = await RenderMcp(service, estate.BuilderId, request);
+
+        Assert.Equal("mcp.exposure", response.Problem?.Code);
+        Assert.Null(response.Text);
+        Assert.Null(response.Use);
+    }
+
+    [Fact]
+    public async Task PresentationMcpNamesWithheldAncestryAndPinnedReferencesWithoutTheirOriginals()
+    {
+        using var estate = new TestEstate(3);
+        (RecordEnvelope result, _) = PresentationTemplateServiceTests.Source(estate);
+        RecordEnvelope other = TemplateFixture.Attempt(estate);
+        RecordEnvelope review = OperatorReview(estate, result, other);
+        TemplateRenderRequest request = CommunicationRequest(estate, review);
+        using EstateService service = EstateService.Open(estate.Root);
+        using IDisposable scope = service.ForMcpRequest();
+
+        TemplateRenderResponse response = await RenderMcp(service, estate.BuilderId, request);
+
+        Assert.Null(response.Problem);
+        Assert.Contains("The operator asks for more checks.", response.Text, StringComparison.Ordinal);
+        Assert.Contains(Convert.ToBase64String(Original(estate, review)), response.Text, StringComparison.Ordinal);
+        var sections = TemplateSections.Read(response.Text!, PresentationTemplates.Definitions.Single(d => d.Id == request.Template.Id).Elements);
+        foreach (RecordEnvelope withheld in new[] { result, other })
+        {
+            Assert.Contains(withheld.Id, sections["withheld"].Content, StringComparison.Ordinal);
+            Assert.DoesNotContain(Convert.ToBase64String(Original(estate, withheld)), response.Text, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PresentationMcpChecksExactPinsAndAccountsAnAdmittedRunsReads(bool sends)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        EstateService service = run.Service;
+        TestEstate estate = run.Estate;
+        string device = RunEstate.Ok(service.DeviceCreate(new(estate.BuilderId, "Fixture run device", "file") { Purpose = "run" })).Id;
+        RunEstate.Ok(service.DeviceAdmit(new(device, estate.OperatorId, "Admit the fixture run device.")));
+        var admitted = RunEstate.WithFixtureKeysOffWorker(
+            () => RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object())), run.OperatorDevice);
+        (RecordEnvelope result, _) = PresentationTemplateServiceTests.Source(estate);
+        TemplateRenderRequest request = CommunicationRequest(estate, result);
+        EstateModel model = estate.Load();
+        RecordEnvelope attempt = model.ById[result.Subject!.Id];
+        RecordEnvelope privateSource = model.ById[run.Resource];
+        RecordEnvelope intent = model.ById[admitted.Run];
+        estate.SetClock(intent.AtTime);
+        RecordEnvelope review = OperatorReview(estate, result, privateSource);
+        if (sends)
+        {
+            // No sending harness is launched. Exercise the serving boundary with the fixture's admitted run and device.
+            var body = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+            JsonNode exposure = body["execution"]!["exposure"]!;
+            exposure["facts"] = new JsonArray(
+                new JsonObject { ["kind"] = "holds", ["name"] = "Fixture custody", ["source"] = "Fixture intent", ["state"] = "present", ["unprobed"] = false },
+                new JsonObject { ["kind"] = "sends", ["name"] = "Fixture sends", ["source"] = "Fixture intent", ["state"] = "present", ["unprobed"] = false });
+            exposure["listedDevices"] = new JsonArray();
+            Assert.Empty(intent.Signatures);
+            AuthoredRecord revised = RecordAuthor.Create(new(intent.Type, intent.By, RunEstate.Json(body.ToJsonString()),
+                intent.Subject, intent.Supersedes, intent.AtTime, intent.Id, 3));
+            File.WriteAllBytes(Path.Combine(estate.Root, intent.ExpectedPath), revised.Bytes);
+        }
+        using IDisposable scope = Assert.IsAssignableFrom<IDisposable>(
+            service.ForRunMcp(File.ReadAllText(RunMcpBinding.TicketFile(admitted.Directory))));
+        TemplateFixture.AssertValid(estate);
+
+        // An exact record reference and a context pin for a different record both leave the subject withheld.
+        TemplateRenderResponse withoutPin = await RenderMcp(service, estate.BuilderId, request with { ContextPins = [RecordPin(estate, attempt)] });
+        Assert.True(withoutPin.Problem?.Code == "mcp.exposure", withoutPin.Problem?.Message);
+        Assert.Null(withoutPin.Text);
+        Assert.False(ObservedMcpWrites.HasRead(admitted.Directory));
+
+        TemplateRenderResponse withPin = await RenderMcp(service, estate.BuilderId, request with { ContextPins = [RecordPin(estate, result)] });
+        if (sends)
+        {
+            Assert.Equal("mcp.exposure", withPin.Problem?.Code);
+            Assert.Contains("can send and holds private material", withPin.Problem?.Message, StringComparison.Ordinal);
+            Assert.Null(withPin.Text);
+            Assert.False(ObservedMcpWrites.HasRead(admitted.Directory));
+            return;
+        }
+
+        Assert.Null(withPin.Problem);
+        Assert.Contains("The implementation is ready", withPin.Text, StringComparison.Ordinal);
+        Assert.Contains(Convert.ToBase64String(Original(estate, result)), withPin.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(Original(estate, attempt)), withPin.Text, StringComparison.Ordinal);
+        Assert.True(ObservedMcpWrites.HasRead(admitted.Directory));
+        TemplateRenderResponse both = await RenderMcp(service, estate.BuilderId,
+            request with { ContextPins = [RecordPin(estate, result), RecordPin(estate, attempt)] });
+        Assert.Null(both.Problem);
+        Assert.Contains(Convert.ToBase64String(Original(estate, attempt)), both.Text, StringComparison.Ordinal);
+
+        Assert.False(ObservedMcpWrites.HasHeld(admitted.Directory));
+        TemplateRenderResponse privateView = await RenderMcp(service, estate.BuilderId,
+            request with { Subject = new(review.Type, review.Id, review.ComputedHash) });
+        Assert.Null(privateView.Problem);
+        Assert.Contains(Convert.ToBase64String(Original(estate, privateSource)), privateView.Text, StringComparison.Ordinal);
+        Assert.True(ObservedMcpWrites.HasHeld(admitted.Directory));
+    }
+
+    private static RecordEnvelope OperatorReview(TestEstate estate, RecordEnvelope result, RecordEnvelope source) =>
+        estate.Add("review", estate.OperatorId, new JsonObject
+        {
+            ["independence"] = "operator", ["outcome"] = "findings", ["summary"] = "The operator asks for more checks.",
+            ["findings"] = new JsonArray(), ["read"] = new JsonArray(TemplateFixture.Reference(source)),
+        }.ToJsonString(), result.Reference);
+
+    private static TemplateRenderRequest CommunicationRequest(TestEstate estate, RecordEnvelope subject)
+    {
+        TemplateDefinition definition = PresentationTemplates.Definitions.Single(d => d.Id == PresentationTemplates.Communication);
+        PresentationTemplateTests.Adopt(estate, definition);
+        return PresentationTemplateServiceTests.Request(estate, definition, subject, "short");
+    }
+
+    private static async Task<TemplateRenderResponse> RenderMcp(EstateService service, string principal, TemplateRenderRequest request)
+    {
+        var registry = new ToolRegistry(service, principal);
+        ToolCallResult result = await registry.CallAsync("template_render",
+            new JsonObject { ["request"] = JsonSerializer.SerializeToNode(request, ProtocolJson.Options) }, TestContext.Current.CancellationToken);
+        var response = JsonSerializer.Deserialize<TemplateRenderResponse>(result.Text, ProtocolJson.Options)!;
+        Assert.Equal(response.Problem is not null, result.IsError);
+        return response;
+    }
+
+    private static byte[] Original(TestEstate estate, RecordEnvelope record) => File.ReadAllBytes(Path.Combine(estate.Root, record.ExpectedPath));
+
+    private static string RecordPin(TestEstate estate, RecordEnvelope record) => ContextRetrieval.Pin(
+        ContextAssembly.Record(record, new RecordFile(record.ExpectedPath, Original(estate, record)), true, "").Identity, estate.Estate.Id);
+
+    [Fact]
+    public void ATemplateRequestWithoutContextPinsKeepsTheExistingWireShape()
+    {
+        using var estate = new TestEstate(3);
+        (RecordEnvelope result, _) = PresentationTemplateServiceTests.Source(estate);
+        TemplateRenderRequest request = CommunicationRequest(estate, result);
+
+        Assert.False(JsonSerializer.SerializeToElement(request, ProtocolJson.Options).TryGetProperty("contextPins", out _));
+        string pin = RecordPin(estate, result);
+        JsonElement pinned = JsonSerializer.SerializeToElement(request with { ContextPins = [pin] }, ProtocolJson.Options);
+        Assert.Equal(pin, pinned.GetProperty("contextPins")[0].GetString());
+    }
+
     [Fact]
     public void EveryAddedInterfaceMemberHasADefaultAndOpenApiDescribesEveryContractProperty()
     {

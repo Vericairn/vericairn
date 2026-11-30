@@ -20,7 +20,14 @@ public sealed class RetrievalRecordTests
         var fixture = new PolicyFixture();
         (RecordEnvelope assignment, _) = Permitting(fixture);
         RecordEnvelope intent = fixture.Add("operation", RunReachRecordTests.Intent(assignment, Execution(retrieval: true), "retrieval-fixture-run"), subject: assignment.Reference);
-        Settle(fixture, assignment, intent, settled => settled["sourcesObserved"] = Sources());
+        Settle(fixture, assignment, intent, settled =>
+        {
+            settled["sourcesObserved"] = Sources();
+            RecordEnvelope attempt = fixture.Estate.Load().Current("attempt").Single();
+            settled["writtenObserved"] = new JsonObject { ["count"] = 1,
+                ["records"] = new JsonArray(new JsonObject { ["type"] = attempt.Type, ["id"] = attempt.Id, ["hash"] = attempt.ComputedHash }) };
+            settled["commits"] = new JsonObject { ["base"] = new string('a', 40), ["head"] = new string('b', 40) };
+        });
         return fixture;
     }
 

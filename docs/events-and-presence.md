@@ -428,16 +428,17 @@ ask after `reassignAfterSeconds`. Giving a step to a session dispatches it, so, 
 admitted nor launched, `goal step` gives no session a step, and records nothing, while the estate
 reports an error; it names the finding, which `vericairn estate check` lists.
 
-A live session's own holds, reads and sends are unseen by the runtime, so the session route never takes
-a step whose exposure reads (`design/holds-reads-sends.md` § 7). In this build that is judged
-conservatively from the records: a step is never routed to a session when its goal, a record the goal
-names among its inputs, its work order, a record the work order names among its inputs, a record the step
-pins (an earlier step's result, for a run of a flow) or, for a step already held, its assignments, their
-attempts and results and the reviews of those results, was written by any principal that is not a person
-(an agent or a service), is a conversation observation, or cannot be resolved here, since an unknown fact
-counts as present. The candidate's reasons in `goal next` name each such
-record. The full exposure algorithm, under which a reviewed hand-off clears what it reviewed and what a
-session writes is marked outside-derived, is planned for 0.9.5 (`RUN-06`).
+A live session's own holds, reads and sends are unknown, so the session route never takes a step
+whose exposure reads. In 0.9.4 the check uses the authors and types of the step's reachable records.
+From 0.9.5, the runtime bases the check on recorded origins and any cutting review it recognizes.
+An outside original, an outside-derived record or an unresolved input can hold that route. The
+candidate's reasons in `goal next` identify the records. Give the step to a person or use a launched run
+whose admission allows those inputs.
+
+At the serving runtime, writes from an unbound MCP session count as outside-derived. This runtime's
+write receipts preserve the session origin for a person's or service's MCP writes. A reader with only
+the signed records can still derive unknown origin for an agent write without evidence of a bound
+run. [Holds, reads and sends](holds-reads-sends.md)
 
 `routedWith: session` is additive in record format 3; a release before 0.9.4 refuses it.
 

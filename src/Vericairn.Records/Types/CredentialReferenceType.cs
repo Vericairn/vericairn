@@ -40,6 +40,7 @@ public sealed class CredentialReferenceType : IRecordType
         new("holder", "ulid", true, "The principal responsible for it.", 2),
         new("store", "string", true, "Where it is kept, described without its value or a machine path, for example a named keychain item or an Actions secret of a repository.", 2),
         new("scopes", "string[]", true, "What it permits; may be empty.", 2),
+        new("access", "read|write", false, "The effective access. Absence counts as write at admission.", 3),
         new("check", "string", false, "How its presence is checked without using it; a presence check is not authentication.", 2),
         new("status", string.Join('|', Statuses), true, "active, rotated (a successor reference replaces it), revoked or retired.", 2),
         new("rotatedAt", FieldKinds.Timestamp, false, "When it was last issued or rotated.", 2),
@@ -57,6 +58,7 @@ public sealed class CredentialReferenceType : IRecordType
         string? holder = body.Ulid("holder", true);
         body.Text("store", true, 500);
         body.StringArray("scopes", true, allowEmpty: true, maxItemLength: 200);
+        if (body.Since(3, "access")) body.Enum("access", false, "read", "write");
         body.Text("check", false, 1000);
         body.Enum("status", true, Statuses);
         string? rotatedAt = body.Timestamp("rotatedAt", false);

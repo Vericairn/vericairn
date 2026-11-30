@@ -20,7 +20,12 @@ public sealed class PresenceWorkerJourneyTests
         closing.Add("STEP-1");
         closing.Add("STEP-2");
         closing.Add("STEP-3");
-        var custody = new RecordingCustody(VericairnHome.Path(), SecureEnclaveCustody.Kind);
+        // Give operator close a fixture presence store without leaving an unattended test key in the worker's home.
+        string presenceHome = Path.Combine(worker.Scratch, "fixture-presence");
+        string presenceKeys = Directory.CreateDirectory(Path.Combine(presenceHome, "keys")).FullName;
+        string key = closing.Device + ".p8";
+        File.Move(Path.Combine(VericairnHome.Path(), "keys", key), Path.Combine(presenceKeys, key));
+        var custody = new RecordingCustody(presenceHome, SecureEnclaveCustody.Kind);
         var helpers = new List<PresenceHelperStandIn>();
         closing.Api.KeyStores = [custody];
         closing.Api.PresenceRequired = device => device == closing.Device;

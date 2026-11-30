@@ -56,8 +56,18 @@ opens only on a presence check and signs only its list, and while a run this mac
 the person's own operating-system user, records the person judges each ask their own check and only an action's mechanics
 share one. An agent the runtime did not start, such as one you run by hand under your own user, can still ask the runtime
 for an operator action on the local socket and cause a check, as it could cause a prompt before; read the dialog, and set
-per-signature presence where that matters. Planned for 0.9.5 under the accepted holds, reads and sends design: a person's
-signature with presence cuts a hand-off only from a phone, or from a Mac where no unconfined reading run is open.
+per-signature presence where that matters. From 0.9.5, a repository baseline, commit-range review or instruction-file
+review can cut when the runtime observes a person's verified-presence signature from a device outside the open
+unconfined reading intervals that would list it. Use a Mac with the Secure Enclave helper after clearing open
+reading runs. The runtime accepts verified Android presence signatures on instruction-file reviews and run
+reconciliations through the SDK. Remote in 0.9.5 offers neither. Phone support for both is **planned in
+REMOTE-13**. General cuts for individual records and outward effects are **planned in GOAL-15**.
+[Review procedure](holds-reads-sends.md)
+
+From 0.9.5, an MCP session the runtime did not launch has unknown exposure and cannot read outside text. The serving
+runtime marks a person's or service's session writes as outside-derived in its live store and owner-only write receipts.
+That evidence stays on the serving machine. A clone with only the records can still derive the unknown origin of an
+agent-signed record when it lacks evidence of an admitted run write.
 
 ```bash
 set -euo pipefail
@@ -296,11 +306,11 @@ who decides for the goal activates and funds it. The operator, a human sponsor o
 a principal holding `local-engineering` can dispatch an eligible step. Community
 dispatches one step per call; unattended multi-step scheduling is not built.
 
-Keep the operator's and sponsor's signing keys inaccessible to the worker account,
-or use custody that enforces their presence. The practice file keys above do not
-satisfy that separation. The worker refuses accessible keys that sign without
-presence unless the person responsible records an explicit, expiring custody
-exception. Do not infer an exception from this walkthrough. Spending limits are
+Keep every person's signing key inaccessible to the worker account or use
+custody that requires the owner's presence. The practice file keys above are
+usable without presence. The worker refuses launch if it can use any person's
+unattended key or cannot establish safe custody. A custody exception leaves
+the launch guard in force. Spending limits are
 soft, and unknown usage is charged at the run's cap. Agent claims and the worker's
 observed liveness, usage and settlement are different evidence.
 
@@ -331,6 +341,10 @@ check those facts before assuming a run ended. Nothing an agent writes removes
 the operator's authority. Follow the
 [worker's stop and custody rules](software.md#coding-agents-the-worker-and-its-launchers)
 when agents are running.
+
+## Run exposure (0.9.5)
+
+See [operating under holds, reads and sends](holds-reads-sends.md#operate-before-a-launcher-qualifies) for the worker's admission gate, repository baselines and when a person needs to take the step.
 
 ## Planned, not available
 

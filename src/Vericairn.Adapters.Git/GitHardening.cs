@@ -59,7 +59,8 @@ internal sealed class GitHardening : IDisposable
     /// <summary>Creates the owned directory; an <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> means no git may start.</summary>
     internal static GitHardening Create()
     {
-        string control = Path.Combine(Path.GetTempPath(), "vericairn-git-" + Guid.NewGuid().ToString("N"));
+        string temporary = WorkspacePaths.Canonical(Directory.CreateDirectory(Path.GetTempPath()).FullName);
+        string control = Path.Combine(temporary, "vericairn-git-" + Guid.NewGuid().ToString("N"));
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(control);
         else Directory.CreateDirectory(control, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var hardening = new GitHardening(control);

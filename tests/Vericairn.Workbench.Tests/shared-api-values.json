@@ -417,7 +417,8 @@
   ],
   "Vericairn.Records.Types.DeviceType.Purposes": [
     "signing",
-    "recovery"
+    "recovery",
+    "run"
   ],
   "Vericairn.Records.Types.DocumentReviewType.CheckOutcomes": [
     "passed",
@@ -517,7 +518,8 @@
     "vericairn-release",
     "operator-request",
     "security-triage",
-    "flow-decision"
+    "flow-decision",
+    "run-reconciliation"
   ],
   "Vericairn.Records.Types.OperationType.Statuses": [
     "not-started",

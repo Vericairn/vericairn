@@ -34,6 +34,8 @@ public class PolicyGoldenFixtureTests
         using PolicyFixture requests = OperatorRequestTests.RecordedFixture();
         // From 0.9.4 (OPS-16) a decision of the operator's act answers an ask with its recommendation.
         DecisionActTests.AddAct(requests);
+        // A stopped outward effect records its exposure and the request pins the exact intent.
+        ExposureStopFixture.Record(requests);
         EstateModel requestModel = requests.Estate.Load();
         Assert.False(requestModel.Findings.HasErrors, string.Join('\n', requestModel.Findings));
         using TestEstate firstParty = FirstPartyTemplateTests.RecordedFixture();
@@ -73,6 +75,23 @@ public class PolicyGoldenFixtureTests
             ["facts"] = new JsonObject { ["advisory"] = "GHSA-2c4m-9q7r-hx3v", ["repository"] = "Example/advisories", ["contentHash"] = "sha256:" + new string('d', 64), ["disposition"] = "no-action", ["reason"] = "Fixture reason." },
             ["limitations"] = new JsonArray(),
         }, subject: advisories.Reference);
+        lines.Add("credential-reference", new JsonObject
+        {
+            ["name"] = "read-fixture", ["purpose"] = "Read the fixture registry.", ["kind"] = "api-token",
+            ["holder"] = lines.Estate.OperatorId, ["store"] = "Fixture registry", ["scopes"] = new JsonArray("read"), ["status"] = "active", ["access"] = "read",
+        });
+        lines.Add("review", new JsonObject
+        {
+            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "Reviewed the fixture commit range.",
+            ["findings"] = new JsonArray(), ["range"] = new JsonObject { ["base"] = new string('a', 40), ["head"] = new string('b', 40) },
+            ["renderedHash"] = "sha256:" + new string('c', 64),
+        }, subject: advisories.Reference);
+        lines.Add("review", new JsonObject
+        {
+            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "Reviewed the fixture instructions.",
+            ["findings"] = new JsonArray(),
+            ["files"] = new JsonArray(new JsonObject { ["path"] = "AGENTS.md", ["hash"] = ContentHash.Sha256("fixture instructions"u8), ["commit"] = new string('b', 40) }),
+        }, subject: advisories.Reference);
         EstateModel lineModel = lines.Estate.Load();
         Assert.False(lineModel.Findings.HasErrors, string.Join('\n', lineModel.Findings));
         // A run's assignment names its flow step and pins its inputs.
@@ -108,12 +127,13 @@ public class PolicyGoldenFixtureTests
         JsonObject changed = PolicyFixture.ResultBody();
         changed["change"] = new JsonObject { ["repository"] = progress.Estate.Load().FirstEstate!.Id, ["base"] = new string('a', 40), ["head"] = new string('b', 40), ["target"] = "main" };
         progress.Estate.Add("result", progress.Estate.BuilderId, changed.ToJsonString(), progress.Attempt.Reference, supersedes: progressed.Id);
-        // From 0.9.4 (CODE-82) a qualification records what its reach probe found.
+        // A qualification may carry the ambient reach observation and the digest of its confinement probe.
         JsonObject qualification = JsonNode.Parse(HarnessQualificationTests.Body())!.AsObject();
         qualification["reach"] = new JsonObject { ["file"] = "readable", ["host"] = "reachable" };
         qualification["launcher"] = "claude-code";
         qualification["version"] = "2.1.322";
         qualification["login"] = new JsonObject { ["form"] = "setup-token", ["accountType"] = "pro", ["accountTypeSource"] = "operator-statement" };
+        qualification["confinement"] = HarnessConfinementTests.ConfinementFor(qualification, "linux-x64", "linuxSecretService");
         progress.Estate.Add("harness-qualification", progress.Estate.OperatorId, qualification.ToJsonString());
         // From 0.9.4 (GOAL-11) a person's hand-over cites the lapse ask about the agent's assignment it takes the step over from.
         RecordEnvelope lapseAsk = progress.Estate.Add("ask", progress.Assignment.By, $$"""{"to":"{{progress.Estate.OperatorId}}","question":"Session 0123456789abcdef0123456789abcdef of Test Builder, which holds assignment {{progress.Assignment.Id}} of W-1, lapsed at 2026-10-13T12:05:00Z: its transport renewed its lease no more. Hand the step to another principal of its role?","recommendation":"Hand it over, citing this ask.","consequence":"The step waits with the lapsed session.","state":"open"}""", progress.Assignment.Reference);

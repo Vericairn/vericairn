@@ -51,9 +51,10 @@ public class LocalCompanionTests
             Assert.Null(entry.List);
             Failed(LocalCompanions.Inspect(kind, JsonSerializer.SerializeToElement(new { }), At), DocumentGenerationStatus.Unavailable);
         }
-        // Recovery caches are storage internals: they duplicate selected observations and retain raw audit text
-        // and scope paths. Their bounded exclusion is exercised below without dropping any existing field.
-        string[] excluded = ["supervisor", "processId", "escalationFailure", "problem", "outcome", "scope", "settlementPrepared", "minuteTicks"];
+        // Process identities and their start times are machine-local liveness evidence. Recovery caches duplicate
+        // observations and retain raw audit text and scope paths. The signed settlement supplies the committed range.
+        string[] excluded = ["supervisor", "supervisorStartedUtcTicks", "processId", "processStartedUtcTicks",
+            "escalationFailure", "problem", "outcome", "scope", "commits", "settlementPrepared", "minuteTicks"];
         Assert.Equal(typeof(RunObservedState).GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).Order(StringComparer.Ordinal),
             LocalCompanionSchemas.All["run-state"].Select(f => f.Name).Concat(excluded).Order(StringComparer.Ordinal));
     }

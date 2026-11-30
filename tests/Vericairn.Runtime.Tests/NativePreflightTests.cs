@@ -148,6 +148,8 @@ public class NativePreflightTests
 /// <summary>Native launcher probes run the test executable, never an installed coding agent.</summary>
 internal sealed class NativeProbe : IDisposable
 {
+    private readonly bool previousCanaryCustodies;
+
     public NativeProbe(string harness, string? setupToken = null)
     {
         Root = Path.Combine(Path.GetTempPath(), "vn-" + Ulid.NewUlid().Value);
@@ -179,6 +181,8 @@ internal sealed class NativeProbe : IDisposable
             new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("native-" + harness, Report) }, environment,
             Execution: JsonSerializer.SerializeToElement(new { requested = new { model = "model-a", effort = "high" } }));
         if (setupToken is not null) Behavior("setupToken", "required");
+        previousCanaryCustodies = ConfinementCanaries.UseStandInCustodies.Value;
+        ConfinementCanaries.UseStandInCustodies.Value = true;
     }
 
     public string Root { get; }
@@ -193,5 +197,9 @@ internal sealed class NativeProbe : IDisposable
         behavior[key] = value;
         File.WriteAllText(Report + ".behavior", behavior.ToJsonString());
     }
-    public void Dispose() => WorkspaceCleanup.Delete(Root);
+    public void Dispose()
+    {
+        ConfinementCanaries.UseStandInCustodies.Value = previousCanaryCustodies;
+        WorkspaceCleanup.Delete(Root);
+    }
 }

@@ -199,6 +199,8 @@ public static class EstateStatus
         text.Append("Estate: ").Append(estate is null ? "(no charter)" : $"{EstateModel.BodyString(estate, "name")} ({EstateModel.BodyString(estate, "slug")})")
             .Append(" · record format ").Append((model.Manifest?.RecordFormat ?? RecordFormats.Current).ToString(CultureInfo.InvariantCulture)).Append(" · ").Append(model.Records.Count.ToString(CultureInfo.InvariantCulture)).Append(" records\n");
         text.Append("Vericairn: ").Append(model.Manifest?.Describe() ?? "(no manifest)").Append('\n');
+        if (model.Manifest?.RecordFormat >= 3)
+            text.Append(HarnessConfinementRecord.DiagnosticLimitation).Append('\n');
         // The history line (design/signed-history.md § 9), the same words Workbench and Remote show; a removed, altered or missing
         // witnessed record leads the status while it stands (§ 7).
         List<Finding> history = HistoryProblems(model);

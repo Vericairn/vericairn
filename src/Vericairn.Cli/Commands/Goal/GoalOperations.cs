@@ -10,6 +10,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
+using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
 
@@ -40,15 +41,17 @@ internal sealed class GoalOperations(CommandContext context)
     /// A goal's next steps routed from the runtime's machine: the one named, or the one goal neither achieved nor ended; with none or
     /// several, the list. It records and starts nothing.
     /// </summary>
-    public int GoalNext(string root, string? id, bool json) => context.WithApi(root, api =>
+    public int GoalNext(string root, string? id, bool json, string? exposureStep = null, int exposureOffset = 0) => context.WithApi(root, api =>
     {
+        if (exposureOffset < 0 || exposureStep is null && exposureOffset != 0)
+            return context.Fail("An exposure offset must be nonnegative and names a page of one --exposure-step.");
         id ??= OpenGoal(api, json);
         if (id is null)
         {
             return Clean;
         }
 
-        NextResponse? next = api.GoalNext(id);
+        NextResponse? next = exposureStep is null ? api.GoalNext(id) : api.GoalNext(id, exposureStep, exposureOffset);
         if (next is null)
         {
             return context.Fail($"No goal has id {id}.");
@@ -199,7 +202,10 @@ internal sealed class GoalOperations(CommandContext context)
                 }
             }
 
-            WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes));
+            WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes)
+            {
+                FromRun = RunEnvironment.IsRunProcess,
+            });
             int code = ReportGoalWrite(outcome, json);
             // A standing agent's preview: its triggers, what would be due and its caps, before its sponsor activates it.
             if (standing && outcome.Ok && !json && outcome.Written is RecordWritten written && api.GoalDue(written.Id) is GoalDueResponse due)
@@ -546,6 +552,27 @@ internal sealed class GoalOperations(CommandContext context)
             return context.Fail(problem!);
         }
 
+        GoalStepBasis? basis = null;
+        if (options.Basis is string basisFile)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(basisFile));
+                JsonElement value = document.RootElement;
+                if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("step", out JsonElement preview) && preview.ValueKind == JsonValueKind.Object)
+                {
+                    value = preview.GetProperty("basis");
+                }
+
+                basis = value.Deserialize<GoalStepBasis>(ProtocolJson.Options);
+                if (basis is not { Grants: not null, SourceRevisions: not null }) return context.Fail("The file does not contain a goal step check basis.");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException)
+            {
+                return context.Fail("Cannot read a goal step check basis from that file: " + exception.Message);
+            }
+        }
+
         return context.WithApi(root, api =>
         {
             if (options.Detach && !options.Check && !context.UsingDaemon)
@@ -560,7 +587,7 @@ internal sealed class GoalOperations(CommandContext context)
             }
 
             GoalStepResponse step = api.GoalStep(goal, new GoalStepRequest(options.By, options.Repository, settings.Count == 0 ? null : settings, options.WallMinutes, options.Branch, options.Base,
-                options.Choices?.Configuration, execution, allocation, options.Choices?.ContextPackage) { Search = options.Choices?.Search, Occurrence = options.Occurrence, Now = options.Now, Check = options.Check });
+                options.Choices?.Configuration, execution, allocation, options.Choices?.ContextPackage) { Search = options.Choices?.Search, Occurrence = options.Occurrence, Now = options.Now, Check = options.Check, Basis = basis });
             if (!step.Ok)
             {
                 // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
@@ -568,10 +595,13 @@ internal sealed class GoalOperations(CommandContext context)
                 {
                     return context.ReportOutcome(WriteOutcome.Fail(batch with { Message = step.Message }), json, runtimeProblem: true);
                 }
-                if (step.Run?.Problem is { Findings.Count: > 0 } rejected) return context.ReportOutcome(WriteOutcome.Fail(rejected), json, runtimeProblem: true);
-                if (step.Problem is { } stepProblem && (options.Check || stepProblem.Code == FlowPermissions.Code))
+                if (step.Run?.Problem is { Findings.Count: > 0 } rejected && step.ChangedDependencies is null)
+                    return context.ReportOutcome(WriteOutcome.Fail(rejected), json, runtimeProblem: true);
+                if (step.Problem is { } stepProblem && (options.Check || step.ChangedDependencies is not null
+                    || stepProblem.Code is FlowPermissions.Code or "operation.exposure" or "operation.exposure-unknown"))
                 {
                     if (json) context.Output.WriteLine(JsonSerializer.Serialize(new { step }, ProtocolJson.Options));
+                    else if (options.Check) PrintGoalStepCheck(step);
                     CommandContext.WriteRuntime(context.Error, $"{stepProblem.Code} {step.Message}");
                     return Failed;
                 }
@@ -590,17 +620,27 @@ internal sealed class GoalOperations(CommandContext context)
             {
                 context.Output.WriteLine(step.Step is null ? $"goal {step.Goal}  {step.Outcome}" : $"step {step.Step}  {step.Route}  {step.Outcome}{(step.Principal is null ? string.Empty : "  " + step.Principal)}");
                 context.Output.WriteLine("  " + step.Message);
-                if (options.Check && step.PermittedChanges is { Count: > 0 } paths)
-                {
-                    context.Output.WriteLine("  Permitted changes");
-                    foreach (string path in paths) context.Output.WriteLine("    " + path);
-                }
+                if (options.Check) PrintGoalStepCheck(step);
 
                 RunConsole.PrintSettled(context, row);
             }
 
             return step.Outcome != "run" || options.Detach || row?.Status == "observed-success" ? Clean : HasErrors;
         }, readOnly: options.Check);
+    }
+
+    private void PrintGoalStepCheck(GoalStepResponse step)
+    {
+        if (step.PermittedChanges is { Count: > 0 } paths)
+        {
+            context.Output.WriteLine("  Permitted changes");
+            foreach (string path in paths) context.Output.WriteLine("    " + path);
+        }
+
+        if (step.Routing is JsonElement routing) context.Output.WriteLine("  Routing " + JsonSerializer.Serialize(routing, ProtocolJson.Options));
+        if (step.Brief is JsonElement brief) context.Output.WriteLine("  Brief " + JsonSerializer.Serialize(brief, ProtocolJson.Options));
+        if (step.Exposure is JsonElement exposure) context.Output.WriteLine("  Exposure " + JsonSerializer.Serialize(exposure, ProtocolJson.Options));
+        if (step.Basis is GoalStepBasis basis) context.Output.WriteLine("  Basis " + JsonSerializer.Serialize(basis, ProtocolJson.Options));
     }
 
     /// <summary>Records a goal's evaluation from the evaluator's verdicts, n:verdict:reason, and the records read, n:id.</summary>

@@ -13,7 +13,7 @@ using Vericairn.Runtime.Workers;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>
-/// Workspaces with their own Git administration and objects acquired through an isolated view. The historical
+/// Workspaces with their own Git administration. The historical
 /// provider name is retained for compatibility. No agent-controlled Git configuration is loaded by the worker.
 /// </summary>
 public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
@@ -36,8 +36,8 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         "git-worktree", IWorkspaceProvider.Contract, "implemented", ["prepare"],
         [
             "Requires git on the PATH. The historical provider id is retained; new workspaces are independent repositories.",
-            "Keeps index, references and objects inside the workspace, acquiring the named base commit through an isolated view. The clone's working tree and index never change; the audited branch is fetched into it after settlement, with a guarded reference update.",
-            "Reuses a branch's workspace only inside the selected root. Workspaces stay for review; preserve work before deleting an independent workspace directory or removing a legacy linked worktree with git worktree remove.",
+            "Keeps index, references and objects inside the run workspace, fetching only its starting commit and ancestry. The clone's working tree and index never change; the audited branch is fetched into it after settlement, with a guarded reference update.",
+            "Reuses a branch's workspace path only inside the selected root. A run replaces its contents with a clean checkout. Save uncommitted work before starting another run.",
         ]);
 
     /// <inheritdoc />
@@ -45,98 +45,57 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         Prepare(clone, branch, baseReference, directory, Path.GetDirectoryName(Path.GetFullPath(directory))!);
 
     /// <inheritdoc />
-    public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot) =>
-        Prepare(clone, branch, baseReference, directory, workspaceRoot, []);
+    public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+        => Prepare(clone, branch, baseReference, directory, workspaceRoot, []);
 
     /// <inheritdoc />
     public PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot,
         IReadOnlyList<RepositoryConfigurationReview> configurationReviews)
+        => Prepare(clone, branch, baseReference, directory, workspaceRoot, configurationReviews, clean: false);
+
+    /// <inheritdoc />
+    public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot)
+        => PrepareClean(clone, branch, baseReference, directory, workspaceRoot, []);
+
+    /// <inheritdoc />
+    public PreparedWorkspace PrepareClean(string clone, string branch, string? baseReference, string directory, string workspaceRoot,
+        IReadOnlyList<RepositoryConfigurationReview> configurationReviews)
+        => Prepare(clone, branch, baseReference, directory, workspaceRoot, configurationReviews, clean: true);
+
+    private PreparedWorkspace Prepare(string clone, string branch, string? baseReference, string directory, string workspaceRoot, IReadOnlyList<RepositoryConfigurationReview> configurationReviews, bool clean)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clone);
-        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
-        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
-        using GitHardening hardening = GitHardening.Create();
-        AcquisitionGitView source;
-        AcquisitionConfiguration settings;
-        try { (source, settings) = new GitCommandAdapter().Acquire(hardening, clone, null); }
-        catch (ProviderRefusedException refusal)
-        {
-            throw new ProviderRefusedException("The registered clone is not a git repository that could be acquired safely. " + refusal.Message, refusal);
-        }
-
-        Reviewed(settings, configurationReviews);
-        string common = source.Common;
-        if (Git(source.Directory, out _, "check-ref-format", "refs/heads/" + branch) != 0 || branch.StartsWith('-'))
-            throw new ProviderRefusedException($"'{branch}' is not a branch name git accepts.");
-
-        string root = CanonicalRoot(workspaceRoot);
-        RefuseCheckedOut(source, branch);
-        string registration = Registration(common, branch);
-        Location? registered = null;
-        if (File.Exists(registration))
-        {
-            try
-            {
-                registered = JsonSerializer.Deserialize<Location>(WorkspaceGitScope.Read(registration, 65536))
-                    ?? throw new JsonException();
-                if (string.IsNullOrWhiteSpace(registered.Path) || !Path.IsPathFullyQualified(registered.Path)
-                    || registered.CloneHead is not null && !WorkspaceGitScope.ObjectId(registered.CloneHead)
-                    || registered.Preparation is not null && !Guid.TryParseExact(registered.Preparation, "N", out _)) throw new JsonException();
-            }
-            catch (JsonException exception)
-            {
-                throw new ProviderRefusedException("The local workspace registration is unreadable; preserve the workspace and repair its registration before retrying.", exception);
-            }
-            if (Directory.Exists(registered.Path)) directory = registered.Path;
-        }
-
-        bool catalogued = registered is not null && Directory.Exists(registered.Path);
-
-        string? expected = CloneHead(source.Directory, branch);
-        RefuseLink(directory);
-        bool reused = Directory.Exists(directory);
+        using GitHardening source = GitHardening.Create();
+        using GitHardening existing = GitHardening.Create();
+        Checkout checkout = Locate(source, existing, clone, branch, baseReference, directory, workspaceRoot, configurationReviews);
+        directory = checkout.Directory;
+        bool reused = checkout.Reused;
+        string? expected = checkout.CloneHead;
+        string registration = checkout.Registration;
+        bool isolated = clean;
         WorkspaceSnapshot? unused = null;
-        if (reused)
+        if (!reused || clean)
         {
-            directory = WorkspacePaths.Canonical(directory);
-            if (!Within(root, directory))
-                throw new ProviderRefusedException($"Branch {branch} already has a workspace at '{directory}', outside the selected workspace root. Preserve its work, then remove that workspace directory, or configure a root containing it.");
-            OwnRepository(directory, branch, catalogued);
-            using GitHardening existing = GitHardening.Create();
-            (_, AcquisitionConfiguration workspaceSettings) = new GitCommandAdapter().Acquire(existing, directory, null);
-            Reviewed(workspaceSettings, configurationReviews);
-        }
-        else
-        {
-            // Check the eventual physical parent before creating any directories, including dangling-link destinations.
-            string planned = CanonicalRoot(Path.GetFullPath(directory));
-            if (!Within(root, planned)) throw new ProviderRefusedException("The workspace resolves outside the selected workspace root.");
             Directory.CreateDirectory(Path.GetDirectoryName(directory)!);
             string parent = WorkspacePaths.Canonical(Path.GetDirectoryName(directory)!);
-            if (!Within(root, parent) && !Same(root, parent)) throw new ProviderRefusedException("The workspace parent resolves outside the selected workspace root.");
-            string reference = (string.IsNullOrWhiteSpace(baseReference) ? "HEAD" : baseReference) + "^{commit}";
-            string baseline = expected ?? WorkspaceGitCommand.Require(source.Directory, "rev-parse", "--verify", "--end-of-options", reference);
-            string? baseCommit = expected is null ? baseline
-                : Git(source.Directory, out string resolved, "rev-parse", "--verify", "--end-of-options", reference) == 0 ? resolved.Trim() : null;
-            if (!WorkspaceGitScope.ObjectId(baseline)) throw new ProviderRefusedException("The prepared baseline is not a commit.");
+            if (!Within(checkout.Root, parent) && !Same(checkout.Root, parent))
+                throw new ProviderRefusedException("The workspace parent resolves outside the selected workspace root.");
 
-            // Fetch the named commit through the disposable object view. The checkout is created only in the worker-owned workspace.
-            // Publish only a complete checkout, so a failed preparation cannot be mistaken for a reusable workspace.
-            // Only this fresh, worker-created repository is ever passed to Git as a working repository.
+            // Publish only a complete checkout. Only a fresh worker-created repository is passed to Git as a working repository.
             string preparing = Path.Combine(parent, ".vericairn-preparing-" + Guid.NewGuid().ToString("N"));
             try
             {
-                WorkspaceGitCommand.Require(parent, "init", "--quiet", "--template=", "--object-format=" + (baseline.Length == 64 ? "sha256" : "sha1"), preparing);
+                WorkspaceGitCommand.Require(parent, "init", "--quiet", "--template=", "--object-format=" + (checkout.Head.Length == 64 ? "sha256" : "sha1"), preparing);
                 WorkspaceGitCommand.Require(preparing, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
-                    "--no-auto-maintenance", "--", source.Directory, baseline);
-                WorkspaceGitCommand.Require(preparing, "update-ref", "refs/heads/" + branch, baseline);
+                    "--no-auto-maintenance", "--", checkout.View, checkout.Head);
+                WorkspaceGitCommand.Require(preparing, "update-ref", "refs/heads/" + branch, checkout.Head);
                 WorkspaceGitCommand.Require(preparing, "symbolic-ref", "HEAD", "refs/heads/" + branch);
-                WorkspaceGitCommand.Require(preparing, "reset", "--hard", baseline);
-                // Pin the complete repository before it is published. Index, other refs, reflogs and unreachable objects
-                // can hold work even when HEAD and the ordinary working-tree inventory still match the base.
-                if (baseline == baseCommit)
+                WorkspaceGitCommand.Require(preparing, "reset", "--hard", checkout.Head);
+                if (!reused && checkout.Head == checkout.BaseCommit)
                     unused = WorkspaceScopeProbe.Capture(preparing, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true);
-                Directory.Move(preparing, directory);
+                if (reused)
+                    ReplaceCheckout(checkout, branch, preparing, configurationReviews);
+                else
+                    Directory.Move(preparing, directory);
             }
             finally
             {
@@ -152,14 +111,18 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
             using GitHardening prepared = GitHardening.Create();
             AcquisitionGitView view = prepared.Acquire(directory);
             string head = CloneHead(view.Directory, branch) ?? throw new ProviderRefusedException("The prepared branch head is unavailable.");
-            if (reused && registered is not null && Same(registered.Path, directory) && registered.CloneHead != expected && expected != head)
-                throw new ProviderRefusedException("The branch in the registered clone moved unexpectedly since this workspace was prepared or retained. Preserve the workspace and reconcile the branch before retrying.");
+            if (head != checkout.Head || !SourceStillMatches(checkout, branch, configurationReviews))
+                throw new ProviderRefusedException("The branch moved during preparation. Preserve the workspace and reconcile the branch before retrying.");
             WorkspaceGitCommand.Require(view.Directory, "cat-file", "-e", head + "^{commit}");
             string preparation = Guid.NewGuid().ToString("N");
             workspace = new PreparedWorkspace(directory, branch, head, reused);
-            var review = new Review(clone, expected, git, registration, preparation, configurationReviews) { Unused = unused };
+            var review = new Review(clone, expected, git, registration, preparation, isolated, configurationReviews)
+            {
+                Unused = unused,
+                PreparedGit = clean ? unused ?? WorkspaceScopeProbe.Capture(directory, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true) : null,
+            };
             reviews.Add(workspace, review);
-            Register(registration, new Location(directory, expected, preparation));
+            Register(registration, new Location(directory, expected, preparation, isolated));
             review.Registered = true;
             return workspace;
         }
@@ -257,7 +220,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
                 finally { if (!committed) AcquisitionWorkingTree.RemoveFile(destination.Boundary, locked); }
             }
             review.Expected = review.Head;
-            try { Register(review.Registration, new Location(workspace.Path, review.Head, review.Preparation)); }
+            try { Register(review.Registration, new Location(workspace.Path, review.Head, review.Preparation, review.Isolated)); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 return "The workspace branch was fetched, but its local recovery registration could not be saved. Preserve the workspace; preparation can recover when the clone still has this head.";
@@ -300,7 +263,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
             if (!registered) return "it has no worker preparation registration.";
             if (Path.Exists(Path.Combine(git, "objects", "info", "alternates"))) return "its Git object store has an alternate.";
             string head;
-            try { head = WorkspaceGitScope.Read(Path.Combine(git, "HEAD"), 4096).Trim(); }
+            try { head = WorkspaceGitScope.TryRead(directory, ".git/HEAD", 4096)?.Trim() ?? throw new FileNotFoundException(); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return "its .git/HEAD is missing or unreadable."; }
             return head == "ref: refs/heads/" + branch ? null : $"its HEAD is not on branch {branch}.";
         }
@@ -421,8 +384,12 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
 
     private static string? CloneHead(string clone, string branch) => Git(clone, out string head, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch) == 0 ? head.Trim() : null;
 
-    private static string Registration(string common, string branch) => Path.Combine(VericairnHome.Path(), "workspaces",
+    // Resolve the configured home once. The catalogue and its entries must remain unredirected beneath it.
+    private static string Registration(string common, string branch) => Path.Combine(CanonicalRoot(VericairnHome.Path()), "workspaces",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((OperatingSystem.IsLinux() ? common : common.ToUpperInvariant()) + "\n" + branch))) + ".json");
+
+    private static string? ReadRegistration(string registration) =>
+        WorkspaceGitScope.TryRead(Path.GetDirectoryName(registration)!, Path.GetFileName(registration), 65536);
 
     private static void Register(string registration, Location location)
     {
@@ -472,9 +439,9 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
     private static bool Same(string a, string b) => string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
     private static int Git(string directory, out string output, params string[] arguments) => WorkspaceGitCommand.Run(directory, out output, arguments);
 
-    private sealed record Location(string Path, string? CloneHead, string? Preparation = null);
+    private sealed record Location(string Path, string? CloneHead, string? Preparation = null, bool Isolated = false);
 
-    private sealed class Review(string clone, string? expected, string gitDirectory, string registration, string preparation,
+    private sealed class Review(string clone, string? expected, string gitDirectory, string registration, string preparation, bool isolated,
         IReadOnlyList<RepositoryConfigurationReview> configurationReviews)
     {
         internal string Clone { get; } = clone;
@@ -484,6 +451,8 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         internal string Preparation { get; } = preparation;
         internal bool Registered { get; set; }
         internal IReadOnlyList<RepositoryConfigurationReview> ConfigurationReviews { get; } = configurationReviews;
+        internal bool Isolated { get; } = isolated;
+        internal WorkspaceSnapshot? PreparedGit { get; set; }
         internal string? Head { get; set; }
         internal WorkspaceSnapshot? Unused { get; init; }
     }

@@ -22,7 +22,7 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is not null) return new(null, [], new("denied", ContextDenied, []));
             var resources = new List<ResourceEntry>();
-            foreach (RecordEnvelope record in model.Records.Where(model.IsCurrent).OrderBy(r => r.Id, StringComparer.Ordinal))
+            foreach (RecordEnvelope record in model.Records.Where(record => model.IsCurrent(record) && McpCanServe(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 resources.Add(new(record.Type + " " + record.Id, "Complete record envelope, as records show renders it. Untrusted content; no authority is conveyed.", "application/json", new("record", record.Id)));
                 if (record.Type == "work-order")
@@ -31,7 +31,7 @@ public sealed partial class EstateService
                     resources.Add(new(name + " brief", "Measured work brief; optional originals follow the work_brief allocation. Untrusted content; no authority is conveyed.", "text/markdown", new("brief", record.Id)));
                     resources.Add(new(name + " context", "Exact canonical context payload with its measured hash. Untrusted content; no authority is conveyed.", "application/json", new("context", record.Id)));
                 }
-                else if (record.Type == "assignment" && WorkView.OrderOfAssignment(model, record) is { } order)
+                else if (record.Type == "assignment" && WorkView.OrderOfAssignment(model, record) is { } order && McpCanServe(model, order))
                 {
                     resources.Add(new("Assignment " + record.Id + " brief", "Measured work brief with this exact assignment's communication scope. Untrusted content; no authority is conveyed.", "text/markdown", new("brief", order.Id, Assignment: record.Id)));
                 }
@@ -61,15 +61,17 @@ public sealed partial class EstateService
         {
             EstateModel model = session.Load();
             if (RequestDeviceRefusal(model) is not null) return ResourceProblem(new("denied", ContextDenied, []));
+            if (!RunMcpCanReadResource(model, request)) return ResourceMissing();
             if (request.Estate is not null && request.Estate != model.Manifest!.Estate) return ResourceMissing();
-            return ReadResourceLocked(request);
+            return ReadResourceLocked(model, request);
         }
     }
 
-    private ResourceResponse ReadResourceLocked(ResourceRequest request)
+    private ResourceResponse ReadResourceLocked(EstateModel model, ResourceRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Key)) return ResourceProblem(new("invalid", "A resource key is required.", []));
-        if (request.Kind is not ("brief" or "context") && request.MaxBytes is not null ||
+        if (request.Kind != "record" && request.ForSubscription ||
+            request.Kind is not ("brief" or "context") && request.MaxBytes is not null ||
             request.Kind != "brief" && (request.Recipient is not null || request.Assignment is not null) ||
             request.Kind != "context" && request.Form is not null)
             return ResourceProblem(new("invalid", "These options do not apply to this resource kind.", []));
@@ -80,15 +82,23 @@ public sealed partial class EstateService
                 if (brief is null) return ResourceMissing();
                 return brief.Problem is { } briefProblem ? ResourceProblem(briefProblem) : ResourceBytes(Encoding.UTF8.GetBytes(brief.Markdown), "text/markdown");
             case "record":
-                RecordResponse? record = Record(request.Key);
-                return record is null ? ResourceMissing() : ResourceBytes(CanonicalJson.SerializePrettyUtf8(record.Envelope), "application/json", record.Hash);
+                if (request.ForSubscription && model.ById.TryGetValue(request.Key, out RecordEnvelope? entry)
+                    && (entry.Type is "operator-request" or "operator-request-close") && RunMcpCanRead(model, entry))
+                    return ResourceProblem(new("invalid", "The operator queue stays off MCP: an operator request and its closing are not subscribable.", []));
+                try
+                {
+                    RecordResponse? record = Record(request.Key);
+                    return record is null ? ResourceMissing() : ResourceBytes(CanonicalJson.SerializePrettyUtf8(record.Envelope), "application/json", record.Hash);
+                }
+                catch (McpExposureRefusal refusal) { return ResourceProblem(refusal.Problem); }
             case "document":
                 ContextReadResponse document = ContextRead(request.Key);
                 if (document.Problem is { } documentProblem) return ResourceProblem(documentProblem);
                 if (document.Identity is not { } identity || identity.GetProperty("kind").GetString() != "document" || document.Content is null) return ResourceMissing();
                 // The pin reader has verified the exact revision and its bytes; the media type comes from that revision too.
-                RecordResponse? revision = Record(identity.GetProperty("revision").GetString()!);
-                string mediaType = revision?.Envelope.GetProperty("body").GetProperty("mediaType").GetString() ?? "application/octet-stream";
+                EstateModel documents = session.Load();
+                string mediaType = documents.ById.TryGetValue(identity.GetProperty("revision").GetString()!, out RecordEnvelope? revision)
+                    ? EstateModel.BodyString(revision, "mediaType") ?? "application/octet-stream" : "application/octet-stream";
                 return ResourceBytes(document.Content, mediaType, identity.GetProperty("byteHash").GetString());
             case "context":
                 if (request.Form is not (null or "payload" or "text" or "json")) return ResourceProblem(new("invalid", "Context form is payload, text or json.", []));

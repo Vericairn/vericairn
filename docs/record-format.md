@@ -1,9 +1,9 @@
-# Record formats, Vericairn 0.9.4
+# Record formats, Vericairn 0.9.5
 
-Vericairn 0.9.4 reads record formats 1, 2 and 3. It writes an estate's own format,
-at most 3; new estates start at 3. API version 1 remains the transport contract.
+Vericairn 0.9.5 reads record formats 1, 2 and 3 and writes at the estate's format.
+New estates start at format 3. API version 1 remains the transport contract.
 Context, hand-over, reference inventories and readable renditions have their own
-artifact contracts and are not additional record formats.
+artifact contracts.
 
 - [Record format 1](record-format-v1.md) defines the envelope, canonical JSON,
   content hashes, signatures and the original records.
@@ -12,6 +12,10 @@ artifact contracts and are not additional record formats.
 - [Record format 3](record-format-v3.md) adds policies, bounded exceptions,
   recurring-duty evidence, decision requirements, typed work placement, checked
   repository changes and the generated-document `pathPattern` contract.
+
+Format 3 in 0.9.5 adds run exposure and reconciliation evidence, repository range and instruction-file
+reviews, projected flow inputs, credential access, run devices and launcher confinement diagnostics. It
+also accepts records for an outward exposure stop. See the [format-3 fields and signing rules](record-format-v3.md#holds-reads-and-sends-095).
 
 A record keeps the format in its own envelope, its original bytes, hash and signatures. Format-2 rules extend format 1, and
 format-3 rules extend format 2. The admission rule is estate-wide: at format 2 or 3 an admission or revocation counts only when
@@ -70,7 +74,8 @@ table for each member of fixed members of its own, such as `assignment.brief.sou
 `assignment.brief.progressRequest`. Every required member is present, a required array that may be empty is written `[]`,
 an item of an array is never an empty string, and the brief admits no member the table does not list. A path pattern in
 `permittedChanges`, such as `path:NOTES.md`, also needs `repository` on a new format-3 assignment, which `work assign` fills
-in ([record format 3](record-format-v3.md)).
+in ([record format 3](record-format-v3.md)). From 0.9.5, `brief.credentials` can name exact
+credential-reference revisions by type, id and hash for run admission. See [the format-3 contract](record-format-v3.md#holds-reads-and-sends-095).
 
 A minimal complete brief, assigned with `work assign`:
 

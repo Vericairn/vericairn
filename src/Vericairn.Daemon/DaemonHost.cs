@@ -96,6 +96,9 @@ public sealed record DaemonOptions
 
     /// <summary>How soon after starting the daemon first reads declared security reports, so a daemon that was not running catches up.</summary>
     internal TimeSpan SecurityReportsFirstRead { get; init; } = TimeSpan.FromSeconds(30);
+
+    // In-process hosts can run side by side with independent scratch homes in daemon tests.
+    internal Func<IDisposable>? EnterRequestScope { get; init; }
 }
 
 /// <summary>
@@ -723,8 +726,11 @@ public sealed class DaemonHost : IAsyncDisposable
 
     private WebApplication App => app ?? throw new InvalidOperationException("The daemon has not started.");
 
-    internal Task HandleRequestAsync(HttpContext context, RequestDelegate next) =>
-        HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time);
+    internal async Task HandleRequestAsync(HttpContext context, RequestDelegate next)
+    {
+        using IDisposable? scope = options.EnterRequestScope?.Invoke();
+        await HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Holds every HTTP refusal to one completion and bounded discard, including binding errors and size limits. Kestrel's own

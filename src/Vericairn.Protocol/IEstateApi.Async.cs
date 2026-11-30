@@ -89,9 +89,13 @@ public partial interface IEstateApi
     Task<WriteOutcome> CommunicationDelegateAsync(CommunicationDelegateRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(CommunicationDelegate), () => CommunicationDelegate(request), true, this as IClientOperationLifetime, cancellationToken);
 
-    /// <summary>The cancellable counterpart of <see cref="Status"/>; a stopped observation does not undo an effect.</summary>
+    /// <summary>The cancellable counterpart of <see cref="Status()"/>; a stopped observation does not undo an effect.</summary>
     Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(Status), () => Status(), false, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>Status with optional closed run intervals, read with the caller's cancellation.</summary>
+    Task<StatusResponse> StatusAsync(bool includeRunHistory, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(Status), () => Status(includeRunHistory), false, this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="ObserveEstate"/>; a stopped observation does not undo an effect.</summary>
     Task<WriteOutcome> ObserveEstateAsync(EstateObserveRequest request, CancellationToken cancellationToken = default) =>
@@ -277,9 +281,13 @@ public partial interface IEstateApi
     Task<GoalResponse?> GoalAsync(string id, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(Goal), () => Goal(id), false, this as IClientOperationLifetime, cancellationToken);
 
-    /// <summary>The cancellable counterpart of <see cref="GoalNext"/>; a stopped observation does not undo an effect.</summary>
+    /// <summary>The cancellable counterpart of <see cref="GoalNext(string)"/>; a stopped observation does not undo an effect.</summary>
     Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(GoalNext), () => GoalNext(goal), false, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>Inspect a page of one step or exact run's exposure without changing the estate.</summary>
+    Task<NextResponse?> GoalNextAsync(string goal, string? exposureStep, int exposureOffset = 0, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(GoalNext), () => GoalNext(goal, exposureStep, exposureOffset), false, this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="WorkOverlap"/>; a stopped observation does not undo an effect.</summary>
     Task<OverlapResponse> WorkOverlapAsync(string? repository = null, CancellationToken cancellationToken = default) =>
@@ -368,6 +376,11 @@ public partial interface IEstateApi
     /// <summary>The cancellable counterpart of <see cref="RunStop"/>; a stopped observation does not undo an effect.</summary>
     Task<RunStopResponse> RunStopAsync(string run, RunStopRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(RunStop), () => RunStop(run, request), true, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>The cancellable counterpart of <see cref="RunReconcile"/>.</summary>
+    Task<RunReconcileResponse> RunReconcileAsync(RunReconcileRequest request, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(RunReconcile), () => RunReconcile(request), request is { Settlements: not null, PresenceDevice: null },
+            this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="RunSettle"/>; cancellation does not undo a recorded settlement.</summary>
     Task<RunSettleResponse> RunSettleAsync(string run, RunSettleRequest request, CancellationToken cancellationToken = default) =>

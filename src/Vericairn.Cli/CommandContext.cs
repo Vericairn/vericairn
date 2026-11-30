@@ -135,7 +135,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     /// this command hosts itself is one-shot, judging the estate once for the command, unless <paramref name="longLived"/> says the
     /// command serves calls until it is stopped (mcp serve, a worker run in the foreground), whose runtime judges at every call.
     /// </summary>
-    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived)
+    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived,
+        string? runMcpTicket = null, bool mcpServing = false, string? mcpPrincipal = null)
     {
         try
         {
@@ -149,6 +150,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             if (BorrowedApi is not null)
             {
                 if (BorrowedApi is VericairnClient borrowedClient) _ = IsAlive(borrowedClient);
+                using IDisposable? borrowedBinding = runMcpTicket is not null
+                    ? (BorrowedApi as EstateService)?.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
+                    : mcpServing ? (BorrowedApi as EstateService)?.ForMcpRequest(principal: mcpPrincipal) : null;
                 using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command();
                 return Showing(new CancellationBoundApi(BorrowedApi, CancellationToken), operation, readOnly || !presence);
             }
@@ -160,8 +164,10 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 using var client = new VericairnClient(endpoint);
                 if (IsAlive(client))
                 {
+                    if (mcpServing && runMcpTicket is null) client.EnableMcpScope(mcpPrincipal);
                     UsingDaemon = true;
                     served = (root, endpoint, lastHealth!);
+                    if (runMcpTicket is not null) client.SetRunMcpBinding(Runtime.Workers.RunMcpBinding.Header, runMcpTicket);
                     return Showing(new CancellationBoundApi(client, CancellationToken), operation, readOnly || !presence);
                 }
             }
@@ -172,6 +178,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             service.HostsEmbedded = true;
             UsingDaemon = false;
             // From 0.9.4 (FIX-152) the command's calls share one derivation of the repository checks, policy sections and progress.
+            using IDisposable? binding = runMcpTicket is not null
+                ? service.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
+                : mcpServing ? service.ForMcpRequest(principal: mcpPrincipal) : null;
             using IDisposable command = service.Command();
             return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
         }

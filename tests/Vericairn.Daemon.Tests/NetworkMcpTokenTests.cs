@@ -132,6 +132,7 @@ public sealed partial class NetworkMcpTokenTests
         Assert.Equal(fixture.Estate.BuilderId, device.Principal);
         Assert.Equal("admitted", device.Admission);
         Assert.Equal("none", device.Presence);
+        Assert.Equal("signing", device.Purpose);
         JsonElement record = fixture.Socket.Record(outcome.Written!.Id)!.Envelope;
         Assert.Equal(fixture.Estate.BuilderId, record.GetProperty("by").GetString());
         Assert.Equal(device.Id, record.GetProperty("signatures")[0].GetProperty("device").GetString());
@@ -218,7 +219,9 @@ public sealed partial class NetworkMcpTokenTests
         Assert.Equal(fixture.Issuer, query["iss"].Single());
         Assert.Equal(state, query["state"].Single());
         Assert.Equal("mcp", query["from"].Single());
-        string code = query["code"].Single()!;
+        Assert.True(query.TryGetValue("code", out var codes),
+            $"OAuth approval returned no authorization code. Error was '{query.GetValueOrDefault("error")}' with description '{query.GetValueOrDefault("error_description")}'.");
+        string code = Assert.Single(codes)!;
         using HttpResponseMessage wrong = await PostFormAsync(client, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
             ("code", code), ("redirect_uri", Redirect), ("code_verifier", verifier), ("resource", fixture.Issuer + "/other"));
         Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);

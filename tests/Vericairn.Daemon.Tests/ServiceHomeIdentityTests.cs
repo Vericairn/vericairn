@@ -74,6 +74,7 @@ public sealed class ServiceHomeIdentityTests
         string alias = Path.Combine(scratch.Path, "new home");
         string variable = VericairnHome.EnvironmentVariable;
         string? previous = Environment.GetEnvironmentVariable(variable);
+        using IDisposable scope = DaemonTestHome.UseEnvironmentHome();
         try
         {
             Environment.SetEnvironmentVariable(variable, home);

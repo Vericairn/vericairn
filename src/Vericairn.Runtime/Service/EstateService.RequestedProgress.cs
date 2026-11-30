@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -22,11 +22,24 @@ public sealed partial class EstateService
             if (RequestDeviceRefusal(model) is not null) throw new UnauthorizedAccessException(ContextDenied);
             IReadOnlyList<RunRow> runs = runDispatch.Runs(model).Runs;
             if (Latest(model, id, "attempt") is { } attempt && WorkView.AssignmentOfAttempt(model, attempt) is { } assignment)
-                return RequestedProgressOf(model, assignment, attempt, RunOfAttempt(model, runs, attempt));
+                return WithProgressPin(model, attempt, RequestedProgressOf(model, assignment, attempt, RunOfAttempt(model, runs, attempt)));
             RunRow? run = runs.FirstOrDefault(r => r.Run == id);
-            return run?.Assignment is string assigned && model.ById.TryGetValue(assigned, out assignment)
-                ? RequestedProgressOf(model, assignment, AttemptOfRun(model, run), run) : null;
+            if (run?.Assignment is not string assigned || !model.ById.TryGetValue(assigned, out assignment)) return null;
+            RecordEnvelope? linked = AttemptOfRun(model, run);
+            return WithProgressPin(model, linked, RequestedProgressOf(model, assignment, linked, run));
         }
+    }
+
+    private RequestedProgress WithProgressPin(EstateModel model, RecordEnvelope? attempt, RequestedProgress progress)
+    {
+        if (attempt is null || session.Live.Meta(ProgressExposure.LivePrefix + attempt.Id) is not string live) return progress;
+        try
+        {
+            return JsonSerializer.Deserialize<WorkProgressClaim>(live, ProtocolJson.Options) is { Record: null } note
+                && note.Attempt == attempt.Id && note.By == attempt.By && ParseAt(note.At) is not null
+                ? progress with { ClaimPin = ContextRetrieval.ProgressNote(attempt, note, model.Manifest!.Estate) } : progress;
+        }
+        catch (JsonException) { return progress; }
     }
 
     private List<RequestedProgress> CurrentRequestedProgress(EstateModel model, RecordEnvelope? order = null)
@@ -129,6 +142,8 @@ public sealed partial class EstateService
     {
         // Once submitted, the signed result is the context source even on another machine with no live store.
         if (WorkView.ResultOf(model, attempt) is { } result && result.Body.TryGetProperty("progressClaim", out JsonElement retained))
+        {
+            if (McpWithholds(model, result)) return null;
             return new WorkProgressClaim(attempt.Id, attempt.By, retained.GetProperty("phase").GetString()!, retained.GetProperty("note").GetString()!,
                 retained.GetProperty("at").GetString()!, retained.TryGetProperty("completed", out JsonElement completed) && completed.GetBoolean(),
                 retained.TryGetProperty("record", out JsonElement record) ? record.GetString() : null)
@@ -136,14 +151,22 @@ public sealed partial class EstateService
                 Progress = retained.TryGetProperty("progress", out JsonElement value) ? value.Clone() : null,
                 StatusText = retained.TryGetProperty("statusText", out JsonElement status) ? status.GetString() : null,
             };
+        }
         RecordEnvelope? recorded = model.Current("work-progress").Where(r => r.Subject?.Id == attempt.Id)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
-        WorkProgressClaim? claim = recorded is null ? null : Claim(recorded);
-        if (session.Live.Meta("work-progress:" + attempt.Id) is string live)
+        WorkProgressClaim? claim = recorded is null || McpWithholds(model, recorded) ? null : Claim(recorded);
+        if (session.Live.Meta(ProgressExposure.LivePrefix + attempt.Id) is string live)
         {
             try
             {
                 WorkProgressClaim? latest = JsonSerializer.Deserialize<WorkProgressClaim>(live, ProtocolJson.Options);
+                if (latest is not null && McpActive)
+                {
+                    bool withheld = latest.Record is string recordedId
+                        ? !model.ById.TryGetValue(recordedId, out RecordEnvelope? exact) || McpWithholds(model, exact)
+                        : ProgressExposure.OutsideNote(model, McpOrigins(model), live) || McpWithholds(model, attempt);
+                    if (withheld) return claim;
+                }
                 if (latest is not null && latest.Attempt == attempt.Id && latest.By == attempt.By && ParseAt(latest.At) is not null
                     && (claim is null || string.CompareOrdinal(latest.At, claim.At) >= 0)) claim = latest;
             }
@@ -152,12 +175,4 @@ public sealed partial class EstateService
         return claim;
     }
 
-    private static JsonObject ProgressContext(WorkProgressClaim claim)
-    {
-        var context = new JsonObject { ["phase"] = claim.Phase, ["note"] = claim.Note, ["at"] = claim.At, ["completed"] = claim.Completed };
-        if (claim.Record is not null) context["record"] = claim.Record;
-        if (claim.Progress is { } value) context["progress"] = JsonNode.Parse(value.GetRawText());
-        if (claim.StatusText is not null) context["statusText"] = claim.StatusText;
-        return context;
-    }
 }

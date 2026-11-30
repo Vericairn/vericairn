@@ -17,7 +17,14 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     // Tests provide isolated trust anchors and a recorded status list, never platform keys or a network call.
-    internal AndroidKeyAttestation PairingAttestation { get; set; } = AndroidKeyAttestation.Google;
+    private static readonly AndroidKeyAttestation GoogleAttestation =
+        new(AndroidAttestationRoots.Load(), TimeProvider.System, AndroidAttestationStatus.Get);
+
+    internal AndroidKeyAttestation PairingAttestation
+    {
+        get => session.Judgments.AndroidAttestation ?? GoogleAttestation;
+        set => session.Judgments.AndroidAttestation = value;
+    }
 
     private const string PairingEvidenceOnly = "Android attestation evidence is recorded only by a verified pairing.";
 
@@ -39,10 +46,40 @@ public sealed partial class EstateService
         {
             return new Problem("refused", "Android key attestation did not verify per-use hardware authentication for this key and pairing. Nothing was recorded.", []);
         }
-        if (AndroidKeyAttestation.EnrollmentRefusal(evidence, at, out bool developmentBuild, plan.DevelopmentBuildRecords) is { } refusal)
+        if (AndroidEnrollmentRefusal(evidence, at, out bool developmentBuild, plan.DevelopmentBuildRecords) is { } refusal)
             return refusal;
 
         evidence = evidence with { DevelopmentBuild = developmentBuild };
+        return null;
+    }
+
+    // Only a new enrollment uses the current release's policy. Verify must also work on historical evidence.
+    internal static Problem? AndroidEnrollmentRefusal(AndroidAttestationEvidence evidence, DateTimeOffset at, out bool developmentBuild,
+        bool developmentBuildRecords)
+    {
+        developmentBuild = false;
+        if (evidence.SigningDigests.Any(digest => digest is not
+            (AndroidAttestationApplication.ReleaseSignerSha256 or AndroidAttestationApplication.DevelopmentSignerSha256)))
+        {
+            return new Problem("pairing.attestation-signer", "The attested Remote app has an unapproved signing certificate. Install a build signed by an approved Remote key and pair again. Nothing was recorded.", []);
+        }
+
+        // KeyMint reports the OS patch as YYYYMM. Use the earliest date the attestation can establish.
+        var patch = new DateOnly(evidence.OsPatchLevel / 100, evidence.OsPatchLevel % 100, 1);
+        DateOnly minimum = DateOnly.FromDateTime(at.UtcDateTime).AddMonths(-12);
+        if (patch < minimum)
+        {
+            string message = FormattableString.Invariant($"The phone's attested Android OS security patch is {patch:yyyy-MM}; the minimum patch date at enrollment is {minimum:yyyy-MM-dd}. Update Android and pair again. Nothing was recorded.");
+            return new Problem("pairing.attestation-patch", message, []);
+        }
+
+        if (evidence.SigningDigests.Contains(AndroidAttestationApplication.DevelopmentSignerSha256, StringComparer.Ordinal))
+        {
+            if (!developmentBuildRecords)
+                return new Problem("pairing.attestation-signer", "The attested Remote app is signed with the development key. Update Remote and pair again to enroll its presence key. Nothing was recorded.", []);
+
+            developmentBuild = true;
+        }
         return null;
     }
 
@@ -61,66 +98,8 @@ public sealed partial class EstateService
         return body;
     }
 
-    private string? ReportedPresence(EstateModel model, RecordEnvelope device)
-    {
-        string? presence = EstateModel.BodyString(device, "presence");
-        if (presence != "required") return presence;
-        string? custody = EstateModel.BodyString(device, "custody");
-        string? platform = EstateModel.BodyString(device, "platform");
-        RecordEnvelope initial = model.ById[model.Chain(device)[0]];
-        if (custody == DeviceKeyStores.AndroidKeystoreKind && platform == "android"
-            && EstateModel.BodyString(device, "presenceVerification") == DeviceRecords.AndroidKeyAttestation
-            && EstateModel.BodyString(device, "publicKey") is { } key
-            && HasVerifiedAndroidPresence(model, initial, key)) return "required";
-
-        // Earlier phone pairings were declarations. A rotation retains the original device identity. Before 0.9.5 a pairing
-        // took any stated custody on the device's word, and from 0.9.5 only verified Android attestation records required, so a
-        // device a pairing admitted is declared. The note only lowers what a device reports; it never raises it.
-        return IsPhone(device) || IsPhone(initial) || WasPaired(model, initial) ? "declared" : presence;
-    }
-
-    private static bool WasPaired(EstateModel model, RecordEnvelope initial) => model.About(initial.Id, "admission").Any(admission =>
-        EstateModel.BodyString(admission, "note")?.StartsWith(DeviceRecords.PairingAdmissionNote, StringComparison.Ordinal) == true
-        && SignatureChecks.Counts(model, admission));
-
-    private static bool IsPhone(RecordEnvelope device) => EstateModel.BodyString(device, "platform") is "android" or "ios"
-        || EstateModel.BodyString(device, "custody") is DeviceKeyStores.AndroidKeystoreKind or DeviceKeyStores.IosSecureEnclaveKind;
-
-    private static bool TryRecordedAndroidEvidence(EstateModel model, RecordEnvelope initial, RecordEnvelope admission, out JsonElement evidence)
-    {
-        evidence = default;
-        return admission.Subject?.Hash == initial.ComputedHash && admission.Signatures.Count > 0 && admission.Format >= 2
-            && admission.Supersedes is null && admission.AtTime >= initial.AtTime
-            && EstateModel.BodyString(admission, "status") == "admitted"
-            && admission.Body.TryGetProperty(AndroidAttestationEvidence.Field, out evidence) && evidence.ValueKind == JsonValueKind.Object
-            && SignatureChecks.Counts(model, admission);
-    }
-
-    private bool HasVerifiedAndroidPresence(EstateModel model, RecordEnvelope initial, string key)
-    {
-        if (EstateModel.BodyString(initial, "publicKey") != key || EstateModel.BodyString(initial, "platform") != "android"
-            || EstateModel.BodyString(initial, "custody") != DeviceKeyStores.AndroidKeystoreKind
-            || EstateModel.BodyString(initial, "presence") != "required"
-            || EstateModel.BodyString(initial, "presenceVerification") != DeviceRecords.AndroidKeyAttestation) return false;
-
-        foreach (RecordEnvelope admission in model.About(initial.Id, "admission"))
-        {
-            if (!TryRecordedAndroidEvidence(model, initial, admission, out JsonElement evidence)
-                || !evidence.TryGetProperty("certificates", out JsonElement certificates) || certificates.ValueKind != JsonValueKind.Array
-                || certificates.GetArrayLength() is < 1 or > AndroidAttestationEvidence.MaxCertificates
-                || !evidence.TryGetProperty("challenge", out JsonElement challenge) || challenge.ValueKind != JsonValueKind.String) continue;
-
-            string[] supplied = certificates.EnumerateArray().Select(cert => cert.ValueKind == JsonValueKind.String ? cert.GetString()! : "").ToArray();
-            // Certificate validity is judged at admission. Current Google status and the attested facts are checked again.
-            // The classification is pinned by the exact device record and its signed admission, so a new release's
-            // signer or patch policy cannot change the standing of an earlier enrollment.
-            AndroidAttestationEvidence? verified = PairingAttestation.Verify(supplied, challenge.GetString()!, key, admission.AtTime);
-            if (verified is not null && JsonElement.DeepEquals(evidence,
-                (verified with { DevelopmentBuild = DeviceRecords.IsDevelopmentBuild(initial.Body) }).ToElement())) return true;
-        }
-
-        return false;
-    }
+    internal string? ReportedPresence(EstateModel model, RecordEnvelope device) =>
+        DevicePresence.Reported(model, device, PairingAttestation);
 
     /// <summary>Checks issuance and pins its requesting device (or local admission signer) and the authority it uses.</summary>
     public (PairingAuthority? Authority, string? Problem) PairingIssuer(string principal, string by, IReadOnlyList<string> profiles)

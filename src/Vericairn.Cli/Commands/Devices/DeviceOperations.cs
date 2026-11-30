@@ -14,8 +14,8 @@ namespace Vericairn.Cli;
 
 internal sealed class DeviceOperations(CommandContext context)
 {
-    public int DevicesCreate(string root, string principal, string name, string? custody, bool? presence, string[] profiles, bool json) =>
-        context.WithApi(root, api => context.ReportOutcome(api.DeviceCreate(new DeviceCreateRequest(principal, name, custody, profiles.Length == 0 ? null : profiles, presence)), json));
+    public int DevicesCreate(string root, string principal, string name, string? custody, bool? presence, string[] profiles, string? purpose, bool json) =>
+        context.WithApi(root, api => context.ReportOutcome(api.DeviceCreate(new DeviceCreateRequest(principal, name, custody, profiles.Length == 0 ? null : profiles, presence) { Purpose = purpose }), json));
 
     public int DevicesList(string root, bool json) => context.WithApi(root, api =>
     {
@@ -35,7 +35,7 @@ internal sealed class DeviceOperations(CommandContext context)
                     "none" => "  no presence",
                     _ => string.Empty,
                 };
-                string purpose = row.Purpose == "recovery" ? "  recovery" : string.Empty;
+                string purpose = row.Purpose is "run" or "recovery" ? "  " + row.Purpose : string.Empty;
                 string developmentSigner = row.DevelopmentBuild == true ? "  development signing key" : string.Empty;
                 string profiles = row.Profiles is { Count: > 0 } ? "  profiles " + string.Join(", ", row.Profiles) : string.Empty;
                 context.Output.WriteLine($"{row.Id}  {row.PrincipalName}  {row.Name}  {row.Platform}  {row.Custody}{presence}{purpose}{developmentSigner}  {row.Admission}{(row.HeldHere ? "  key held on this machine" : string.Empty)}{profiles}");

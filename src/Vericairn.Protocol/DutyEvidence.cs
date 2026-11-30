@@ -41,7 +41,11 @@ public sealed record ResultReviewFindingDto(string Severity, string Summary,
 /// <summary>A retained release-admission snapshot, or a problem identifying why it cannot resolve. Reading historical evidence grants no authority for a later submission.</summary>
 public sealed record ReleaseBasisResponse(string Hash, ReleaseBasisEvidence? Evidence)
 {
-    /// <summary>Resolution failures for a recognized basis. Evidence is null when any reference fails; no partial snapshot is returned.</summary>
+    /// <summary>True when the serving boundary omitted inputs and their dependent evidence from this view.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Withheld { get; init; }
+
+    /// <summary>Resolution failures for a recognized basis. Evidence is null when an exact reference fails to resolve.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Problem? Problem { get; init; }
 }

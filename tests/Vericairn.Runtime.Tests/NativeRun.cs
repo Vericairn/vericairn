@@ -47,7 +47,7 @@ internal sealed class NativeRun : IDisposable
         var configuration = new ReportedLauncher(Probe.Launcher).Configuration with { EnvironmentPolicy = new("native-test-policy", inventory.Components) };
         Run.Service.WorkerOptions = Run.Service.WorkerOptions with { Environment = environment, Vericairn = Probe.Context.McpServer,
             Configurations = new Dictionary<string, RunConfiguration>(StringComparer.Ordinal) { [Probe.Launcher.Launcher] = configuration } };
-        Run.Service.Providers.Register(new HookedLauncher(Probe.Launcher, beforeCommand: c => beforeDispatch?.Invoke(Probe, c), probed: _ => afterProbe?.Invoke()));
+        Run.Service.Providers.Register(new HookedLauncher(Probe.Launcher, beforeCommand: c => beforeDispatch?.Invoke(Probe, c), probed: _ => afterProbe?.Invoke(), standInCannotSend: true));
     }
 
     public NativeProbe Probe { get; }

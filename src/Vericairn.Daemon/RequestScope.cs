@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Daemon;
 
@@ -36,9 +37,47 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
+        string? localSession = null;
+        string? localPrincipal = null;
+        bool localMcp = false;
+        if (DaemonHost.OverLocalSocket(context.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items)
+            && context.HttpContext.Request.Headers[Vericairn.Sdk.VericairnClient.McpScopeHeader] is { Count: 1 } values
+            && values[0] is { } marker)
+        {
+            localMcp = marker == "session";
+            if (marker.StartsWith("session:", StringComparison.Ordinal))
+            {
+                string[] parts = marker.Split(':', 3);
+                if (Guid.TryParseExact(parts[1], "N", out Guid identity))
+                {
+                    localMcp = true;
+                    localSession = identity.ToString("N");
+                    if (parts.Length == 3 && global::Vericairn.Records.Identity.Ulid.IsValid(parts[2])) localPrincipal = parts[2];
+                }
+            }
+        }
+        bool servingMcp = localMcp || context.HttpContext.Items.ContainsKey(SigningItem);
+        using IDisposable? mcp = servingMcp ? service.ForMcpRequest(principal: localPrincipal, localSession: localSession) : null;
+        try { return await InvokeScopedAsync(context, next).ConfigureAwait(false); }
+        catch (McpExposureRefusal refusal)
+        {
+            return Results.Json(refusal.Problem, ProtocolJson.Options, statusCode: StatusCodes.Status403Forbidden);
+        }
+    }
+
+    private async ValueTask<object?> InvokeScopedAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
         if (!context.HttpContext.Items.TryGetValue(RequestAuthenticator.DeviceItem, out object? item) || item is not AuthenticatedDevice device)
         {
-            return await next(context).ConfigureAwait(false);
+            if (!context.HttpContext.Request.Headers.TryGetValue(RunMcpBinding.Header, out var tickets))
+                return await next(context).ConfigureAwait(false);
+
+            (IDisposable? bound, Problem? refused) = tickets.Count == 1 && tickets[0] is string ticket
+                ? service.ForRunMcpOperation(ticket, RequestAuthenticator.Operation(context.HttpContext))
+                : (null, new Problem("mcp.binding", "A run MCP request carries exactly one binding.", []));
+            using IDisposable? binding = bound;
+            return refused is not null ? Results.Json(refused, ProtocolJson.Options, statusCode: StatusCodes.Status403Forbidden)
+                : await next(context).ConfigureAwait(false);
         }
 
         string operation = RequestAuthenticator.Operation(context.HttpContext);
@@ -82,6 +121,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             !operation.Equals("POST /v1/context/brief", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/overlaps/preview", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/goals/{id}/step/check", StringComparison.OrdinalIgnoreCase) &&
+            !context.Arguments.OfType<RunReconcileRequest>().Any(request => request.Settlements is null || request.PresenceDevice is not null) &&
             // The index is derived machine-local state, never a record: updating it is part of reading.
             !operation.Equals("POST /v1/search", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/search/index", StringComparison.OrdinalIgnoreCase) &&
@@ -180,6 +220,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             WriteOutcome { Written: RecordWritten record } => record,
             WorkProgressResponse { Ok: true, Written: RecordWritten record } => record,
             RunSettleResponse { Operation: RecordWritten record } => record,
+            RunReconcileResponse { Written: RecordWritten record } => record,
             TakeoverResponse { Ok: true, Assignment: RecordWritten assignment } => assignment,
             OperatorRecordResponse { Record: RecordWritten record } => record,
             OperatorCloseResponse close => close.Written.Count == 0 ? null : close.Written[^1],
@@ -197,7 +238,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         string? run = value is RunStopResponse { Ok: true } stop ? stop.Run : null;
         bool done = !failed && status < 300 && value is not WriteOutcome { Ok: false } and not WorkProgressResponse { Ok: false } and not RunStopResponse { Ok: false } and not TakeoverResponse { Ok: false } and not OperatorRecordResponse { Ok: false } and not PackagesResponse { Ok: false } and not SecurityReportsResponse { Ok: false } and not ObserversResponse { Ok: false } and not StopDrillResponse { Ok: false };
         if (value is DesktopHandoffResponse { Problem: not null }) done = false;
-        if (value is AttentionAcknowledgeResponse { Ok: false } or WorkMovePlanResponse { Ok: false } or RunSettleResponse { Ok: false } or OperatorCloseResponse { Ok: false } or OperatorAnswerResponse { Ok: false } or OperatorActResponse { Ok: false } or PromptUseResponse { Ok: false } or ReleaseReviewBriefResponse { Ok: false } or DocumentPassAssignResponse { Ok: false } || operation == "POST /v1/releases/withdraw" && value is ReleaseResponse { Ok: false }) done = false;
+        if (value is AttentionAcknowledgeResponse { Ok: false } or WorkMovePlanResponse { Ok: false } or RunSettleResponse { Ok: false } or RunReconcileResponse { Ok: false } or OperatorCloseResponse { Ok: false } or OperatorAnswerResponse { Ok: false } or OperatorActResponse { Ok: false } or PromptUseResponse { Ok: false } or ReleaseReviewBriefResponse { Ok: false } or DocumentPassAssignResponse { Ok: false } || operation == "POST /v1/releases/withdraw" && value is ReleaseResponse { Ok: false }) done = false;
         try
         {
             ledger.Settle(new LocalNetworkWrite(at, device.Identity, device.Principal, operation, written?.Id ?? run, written?.Hash, written?.Path, id, done ? "written" : "failed"));
@@ -360,6 +401,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ["POST /v1/runs/drill"] = typeof(StopDrillRequest),
         ["POST /v1/runs/{id}/stop"] = typeof(RunStopRequest),
         ["POST /v1/runs/{id}/settle"] = typeof(RunSettleRequest),
+        ["POST /v1/runs/reconcile"] = typeof(RunReconcileRequest),
         ["POST /v1/work/{key}/move-plan"] = typeof(WorkMovePlanRequest),
         ["POST /v1/releases/withdraw"] = typeof(ReleaseWithdrawRequest),
         ["GET /v1/releases/{version}/review-brief"] = null,
@@ -532,6 +574,9 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         // From 0.9.4 (OPS-21): the drill starts a scratch run on the runtime's machine and signs its verification there.
         [typeof(StopDrillRequest)] = (_, _, _) => "The stop drill starts a scratch run on the runtime's machine and signs its verification with a device held there; run it over the local socket on that machine.",
         [typeof(RunSettleRequest)] = (_, r, d) => Acting(((RunSettleRequest)r).By, d),
+        [typeof(RunReconcileRequest)] = (_, r, d) => r is RunReconcileRequest { Settlements: not null, PresenceDevice: null }
+            ? "Prepare reconciliation for your verified presence device, or sign through the runtime's local socket."
+            : Optional(((RunReconcileRequest)r).By, d),
         [typeof(PairingIssueRequest)] = (_, r, d) => Acting(((PairingIssueRequest)r).By, d),
         [typeof(McpAuthorizeRequest)] = (_, r, d) => Acting(((McpAuthorizeRequest)r).By, d) ?? McpApprovalLocalOnly,
 
