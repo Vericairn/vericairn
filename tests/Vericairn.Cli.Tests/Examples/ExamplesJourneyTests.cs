@@ -325,6 +325,7 @@ public sealed class ExamplesJourneyTests
         string root = TestRoot();
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "examples.json")));
         string? reportPath = Environment.GetEnvironmentVariable("VERICAIRN_EXAMPLES_JOURNEY_REPORT");
+        string? selection = binary is null ? null : Environment.GetEnvironmentVariable("VERICAIRN_EXAMPLES_JOURNEY");
         string? progressPath = binary is not null && reportPath is not null ? reportPath + ".progress" : null;
         var reports = new List<object>();
         bool failed = false;
@@ -344,6 +345,7 @@ public sealed class ExamplesJourneyTests
                 throw new InvalidDataException($"Example {name} needs distinct agents or people variants.");
             foreach (string variant in variants)
             {
+                if (selection is not null && selection != $"{name}/{variant}") continue;
                 string? previous = binary is not null && variant == "people" && entry.TryGetProperty("previousReleases", out _)
                     ? Environment.GetEnvironmentVariable("VERICAIRN_EXAMPLES_PREVIOUS_BINARY")
                         ?? throw new InvalidDataException($"Example {name} needs a previous published command line for its upgrade.")
@@ -357,6 +359,7 @@ public sealed class ExamplesJourneyTests
                             || mcp.Executable != Path.GetFileName(CliHarness.BuiltExecutable))));
             }
         }
+        if (selection is not null) Assert.Single(reports);
         string reportJson = JsonSerializer.Serialize(reports, JsonSerializerOptions.Web);
         Console.WriteLine(reportJson);
         if (reports.Count > 0 && Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY") is { } summary && binary is null)

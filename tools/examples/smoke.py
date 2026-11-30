@@ -4,6 +4,7 @@
 """Run the examples with the CLI unpacked from this run's checksummed archive."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
 import json
@@ -83,6 +84,7 @@ LONG_STEP_SECONDS = 480
 REPORT_MARGIN_SECONDS = 10
 PROCESS_START_SECONDS = 20
 PROCESS_STEP_SECONDS = 2
+PROCESS_WORKERS = 3
 
 
 def execute(argv, cwd, environment, timeout=120):
@@ -363,26 +365,34 @@ def check_findings(entry, pin, findings):
         raise SmokeFailure(f"Unexpected findings: {sorted(actual - expected)}; expected but absent: {sorted(expected - actual)}.")
 
 
-def journey_seconds(selected):
-    steps = 0
+def journey_plan(selected):
+    plan = []
     for entry in selected:
         if "tier2" not in entry["legs"]:
             continue
         journey = read_json(MANIFEST.parent / entry["journey"])
-        for variant in entry.get("variants", ("agents", "people")):
+        variants = entry.get("variants", ("agents", "people"))
+        if not variants or any(variant not in ("agents", "people") for variant in variants) or len(set(variants)) != len(variants):
+            raise SmokeFailure(f"Example {entry['key']} needs distinct agents or people variants.")
+        for variant in variants:
+            steps = 0
             for step in journey["steps"]:
                 if step.get("variant") not in (None, variant) or step.get("driver") not in (None, "process"):
                     continue
                 steps += 1
                 if step.get("endsVariant"):
                     break
-    return PROCESS_START_SECONDS + PROCESS_STEP_SECONDS * steps
+            # Main gave E3 the full post-read Linux window. Preserve that opportunity for shorter journeys.
+            seconds = max(STEP_SECONDS - REPORT_MARGIN_SECONDS, PROCESS_START_SECONDS + PROCESS_STEP_SECONDS * steps)
+            plan.append((entry, variant, seconds))
+    return plan
 
 
 def journey_leg(cli, scratch, environment, selected, report, started, *, step_seconds=STEP_SECONDS, planned_seconds=STEP_SECONDS):
     if not any("tier2" in entry["legs"] for entry in selected):
         return
-    budget = min(planned_seconds, step_seconds - REPORT_MARGIN_SECONDS - (time.monotonic() - started))
+    launched = time.monotonic()
+    budget = min(planned_seconds, started + step_seconds - REPORT_MARGIN_SECONDS - launched)
     if budget <= 0:
         raise SmokeFailure("The read leg used the smoke step's time; no time is left for the process journeys.")
     journey_report = scratch / "journeys.json"
@@ -393,7 +403,8 @@ def journey_leg(cli, scratch, environment, selected, report, started, *, step_se
                           "Vericairn.Cli.Tests.ExamplesJourneyTests.TierTwoRunsEveryRegisteredJourney"], ROOT, environment, timeout=budget)
     except subprocess.TimeoutExpired as expired:
         progress_path = journey_report.with_suffix(".json.progress")
-        location = "before the driver reported a step"
+        driver = environment.get("VERICAIRN_EXAMPLES_JOURNEY", "the driver").replace("/", " ")
+        location = f"before {driver} reported a step"
         if progress_path.is_file():
             progress = read_json(progress_path)
             report["journeyProgress"] = progress
@@ -406,6 +417,47 @@ def journey_leg(cli, scratch, environment, selected, report, started, *, step_se
         report["journeys"] = read_json(journey_report)
     if result.returncode or "journeys" not in report:
         raise SmokeFailure("The process journeys failed: " + result.stdout + result.stderr)
+    return budget, time.monotonic() - launched
+
+
+def run_process_journeys(cli, scratch, environment, selected, report, started, *, step_seconds):
+    plan = journey_plan(selected)
+    if not plan:
+        return
+
+    # A host sets process-wide fixture state during its journey. Use separate hosts and reports, all with
+    # the same absolute cutoff, so one variant's elapsed time does not reduce another's initial allowance.
+    def run(job):
+        index, (entry, variant, planned_seconds) = job
+        directory = scratch / f"journey-{index}"
+        directory.mkdir()
+        selection = f"{entry['key']}/{variant}"
+        child_environment = dict(environment, VERICAIRN_EXAMPLES_JOURNEY=selection)
+        outcome = {}
+        try:
+            budget, seconds = journey_leg(cli, directory, child_environment, [entry], outcome, started,
+                                          step_seconds=step_seconds, planned_seconds=planned_seconds)
+            journeys = outcome["journeys"]
+            if len(journeys) != 1 or (journeys[0].get("example"), journeys[0].get("variant")) != (entry["key"], variant):
+                raise SmokeFailure(f"The process driver did not report exactly one journey for {selection}.")
+            journeys[0].update(budgetSeconds=round(budget, 3), seconds=round(seconds, 3))
+        except SmokeFailure as failure:
+            return outcome, failure
+        return outcome, None
+
+    first_failure = None
+    report["journeys"] = []
+    with ThreadPoolExecutor(max_workers=PROCESS_WORKERS) as workers:
+        for outcome, failure in workers.map(run, enumerate(plan)):
+            report["journeys"].extend(outcome.get("journeys", []))
+            if failure is not None and first_failure is None:
+                first_failure = failure
+                if "journeyProgress" in outcome:
+                    report["journeyProgress"] = outcome["journeyProgress"]
+    if first_failure is not None:
+        # A scratch cleanup error must not replace the process timeout and its last step.
+        report["failure"] = str(first_failure)
+        raise first_failure
 
 
 def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=None, step_seconds=None):
@@ -455,8 +507,7 @@ def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=N
         if regression.returncode:
             raise SmokeFailure("The archive leg regression tests failed: " + regression.stderr)
         journey_upgrade_inputs(scratch, environment, selected, version, rid, inputs, previous_dist)
-        journey_leg(cli, scratch, environment, selected, report, started,
-                    step_seconds=step_seconds, planned_seconds=journey_seconds(selected))
+        run_process_journeys(cli, scratch, environment, selected, report, started, step_seconds=step_seconds)
     if not report["examples"]:
         raise SmokeFailure("The manifest selects no read leg for the running platform.")
     report["seconds"] = round(time.monotonic() - started, 3)

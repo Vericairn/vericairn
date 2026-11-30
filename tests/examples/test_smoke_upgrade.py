@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -29,8 +30,8 @@ class ProcessJourneyTests(unittest.TestCase):
         self.assertEqual("osx-arm64", report["platform"])
 
     def test_budget_scales_with_the_steps_in_each_process_variant(self):
-        entry = {"legs": ["tier2"], "journey": "test.json", "variants": ["agents", "people"]}
-        journey = {"steps": [
+        entry = {"key": "E1", "legs": ["tier2"], "journey": "test.json", "variants": ["agents", "people"]}
+        journey = {"steps": [{"variant": "agents"}] * 90 + [
             {},
             {"driver": "in-process"},
             {"variant": "agents"},
@@ -39,10 +40,45 @@ class ProcessJourneyTests(unittest.TestCase):
             {},
         ]}
         with patch.object(SMOKE, "read_json", return_value=journey):
-            agents = SMOKE.journey_seconds([dict(entry, variants=["agents"])])
-            both = SMOKE.journey_seconds([entry, {"legs": ["tier1"]}])
-        self.assertEqual(SMOKE.PROCESS_START_SECONDS + 3 * SMOKE.PROCESS_STEP_SECONDS, agents)
-        self.assertEqual(agents + 3 * SMOKE.PROCESS_STEP_SECONDS, both)
+            plan = SMOKE.journey_plan([entry, {"legs": ["tier1"]}])
+        self.assertEqual([
+            (entry, "agents", SMOKE.PROCESS_START_SECONDS + 93 * SMOKE.PROCESS_STEP_SECONDS),
+            (entry, "people", SMOKE.STEP_SECONDS - SMOKE.REPORT_MARGIN_SECONDS),
+        ], plan)
+
+    def test_each_linux_journey_gets_the_remaining_step_time_concurrently(self):
+        selected = [
+            {"key": "E1", "legs": ["tier2"], "journey": "tally.json", "variants": ["agents", "people"]},
+            {"key": "E3", "legs": ["tier2"], "journey": "services.json", "variants": ["agents"]},
+        ]
+        all_started = Barrier(3, timeout=2)
+
+        def execute(argv, cwd, environment, timeout):
+            all_started.wait()
+            example, variant = environment["VERICAIRN_EXAMPLES_JOURNEY"].split("/")
+            SMOKE.write_json(Path(environment["VERICAIRN_EXAMPLES_JOURNEY_REPORT"]), [
+                {"example": example, "variant": variant, "report": {"result": "passed"}},
+            ])
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        read_json = SMOKE.read_json
+
+        def read(path):
+            return {"steps": [{}] * 90} if path.name in ("tally.json", "services.json") else read_json(path)
+
+        report = {}
+        with (tempfile.TemporaryDirectory(prefix="vericairn-journey-budget-") as directory,
+              patch.object(SMOKE, "read_json", side_effect=read),
+              patch.object(SMOKE, "execute", side_effect=execute) as runs,
+              patch.object(SMOKE.time, "monotonic", return_value=110.0)):
+            scratch = Path(directory)
+            SMOKE.run_process_journeys(scratch / "candidate", scratch, {}, selected, report, 100.0, step_seconds=180)
+
+        self.assertEqual([("E1", "agents"), ("E1", "people"), ("E3", "agents")],
+                         [(journey["example"], journey["variant"]) for journey in report["journeys"]])
+        self.assertEqual([160, 160, 160], [journey["budgetSeconds"] for journey in report["journeys"]])
+        self.assertEqual(3, len({run.args[2]["VERICAIRN_EXAMPLES_JOURNEY_REPORT"] for run in runs.call_args_list}))
+        self.assertEqual([160, 160, 160], [run.kwargs["timeout"] for run in runs.call_args_list])
 
     def test_the_scaled_budget_fits_within_the_remaining_step_time(self):
         with tempfile.TemporaryDirectory(prefix="vericairn-journey-budget-") as directory:
@@ -69,6 +105,26 @@ class ProcessJourneyTests(unittest.TestCase):
                 with self.assertRaisesRegex(SMOKE.SmokeFailure, "E1 people attempt 2 at step 'activate-release'"):
                     SMOKE.journey_leg(scratch / "candidate", scratch, {}, [{"legs": ["tier2"]}], report, 100.0)
             self.assertEqual(progress, report["journeyProgress"])
+
+    def test_concurrent_smoke_keeps_the_timed_out_variants_progress_and_failure(self):
+        entry = {"key": "E3", "legs": ["tier2"], "journey": "services.json", "variants": ["agents"]}
+        progress = {"example": "E3", "variant": "agents", "attempt": 1, "step": "record-custody-exception"}
+
+        def expire(argv, cwd, environment, timeout):
+            SMOKE.write_json(Path(environment["VERICAIRN_EXAMPLES_JOURNEY_REPORT"] + ".progress"), progress)
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        report = {}
+        with (tempfile.TemporaryDirectory(prefix="vericairn-journey-budget-") as directory,
+              patch.object(SMOKE, "journey_plan", return_value=[(entry, "agents", 170)]),
+              patch.object(SMOKE, "execute", side_effect=expire),
+              patch.object(SMOKE.time, "monotonic", return_value=110.0)):
+            scratch = Path(directory)
+            with self.assertRaisesRegex(SMOKE.SmokeFailure, "E3 agents attempt 1 at step 'record-custody-exception'") as failure:
+                SMOKE.run_process_journeys(scratch / "candidate", scratch, {}, [entry], report, 100.0, step_seconds=180)
+
+        self.assertEqual(progress, report["journeyProgress"])
+        self.assertEqual(str(failure.exception), report["failure"])
 
 
 class PredecessorReleaseTests(unittest.TestCase):
