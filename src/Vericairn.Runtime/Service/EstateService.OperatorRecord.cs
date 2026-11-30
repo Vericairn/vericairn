@@ -788,6 +788,7 @@ public sealed partial class EstateService
             foreach (DocumentMember member in members.Members.Where(m => m.Context.Sources[0].Identity == record.Id))
             {
                 files.Add(member.Path, plan.Expected.Single(f => f.Path == member.Path).Hash);
+                sources.Add(declaration.Reference);
                 foreach (DocumentSourceSnapshot source in member.Context.Sources.Skip(1))
                     sources.Add(new(source.RecordType!, source.Identity, source.Hash));
             }
