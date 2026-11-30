@@ -35,9 +35,9 @@ internal static class ExampleJourneyRunner
 
     internal static ExampleJourneyRun Run(ExampleJourney journey, string variant, string? executable = null,
         Func<ExampleCommand, CliHarness.Outcome>? run = null, string? retainedRoot = null,
-        Action<IReadOnlyDictionary<string, string>>? onCompleted = null)
+        Action<IReadOnlyDictionary<string, string>>? onCompleted = null, bool isolateChildCustody = false)
     {
-        Func<ExampleCommand, CliHarness.Outcome> invoke = run ?? Invoke;
+        Func<ExampleCommand, CliHarness.Outcome> invoke = run ?? (command => Invoke(command, isolateChildCustody));
         var attempts = new List<ExampleJourneyAttempt>();
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -48,6 +48,7 @@ internal static class ExampleJourneyRunner
             bool retain = false;
             string? original = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
             var steps = new List<ExampleJourneyStep>();
+            string? currentStep = null;
             try
             {
                 var clock = new ClientClock(journey.StartsAt);
@@ -60,6 +61,7 @@ internal static class ExampleJourneyRunner
                 foreach (JourneyStep step in journey.Steps.Where(step => (step.Variant is null || step.Variant == variant)
                     && (step.Driver is null || step.Driver == driver)))
                 {
+                    currentStep = step.Id;
                     string context = step.Context is null ? scratch : Path.Combine(scratch, step.Context);
                     string estate = Path.Combine(context, "estate");
                     string home = Path.Combine(context, "home");
@@ -131,6 +133,7 @@ internal static class ExampleJourneyRunner
                         }
                     }
                 }
+                currentStep = null;
                 onCompleted?.Invoke(captures);
                 retain = retainedRoot is not null;
                 attempts.Add(new(variant, steps, null, ReadMcpServer(scratch)));
@@ -138,7 +141,8 @@ internal static class ExampleJourneyRunner
             }
             catch (Exception failure) when (failure is IOException or InvalidDataException or JsonException or TimeoutException or System.ComponentModel.Win32Exception)
             {
-                attempts.Add(new(variant, steps, failure.Message, ReadMcpServer(scratch)));
+                string message = currentStep is null ? failure.Message : $"Step '{currentStep}' failed. {failure.Message}";
+                attempts.Add(new(variant, steps, message, ReadMcpServer(scratch)));
             }
             finally
             {
@@ -183,7 +187,7 @@ internal static class ExampleJourneyRunner
         return command with { Arguments = [.. command.Arguments, "--basis", path] };
     }
 
-    private static CliHarness.Outcome Invoke(ExampleCommand command)
+    private static CliHarness.Outcome Invoke(ExampleCommand command, bool isolateChildCustody)
     {
         string[] args = command.Text ? ["--estate", command.Estate, .. command.Arguments] : ["--estate", command.Estate, "--json", .. command.Arguments];
         if (command.Executable is null)
@@ -195,23 +199,7 @@ internal static class ExampleJourneyRunner
             return CliHarness.RunWithApi(api, null, args);
         }
 
-        var start = new ProcessStartInfo(command.Executable)
-        {
-            WorkingDirectory = command.Estate,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        foreach (string arg in args) start.ArgumentList.Add(arg);
-        string[] permitted = ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR",
-            "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64"];
-        StringComparer names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        foreach (string name in start.Environment.Keys.ToArray())
-            if (!permitted.Contains(name, names)) start.Environment.Remove(name);
-        start.Environment["HOME"] = command.Home;
-        start.Environment["USERPROFILE"] = command.Home;
-        start.Environment[VericairnHome.EnvironmentVariable] = command.Home;
-        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        ProcessStartInfo start = CreateProcessStartInfo(command.Executable, command.Estate, command.Home, args, isolateChildCustody);
         using Process process = Process.Start(start) ?? throw new IOException("The candidate command line did not start.");
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         Task<string> error = process.StandardError.ReadToEndAsync();
@@ -222,6 +210,30 @@ internal static class ExampleJourneyRunner
             throw new TimeoutException("The candidate command line exceeded the step timeout.");
         }
         return new(process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+    }
+
+    internal static ProcessStartInfo CreateProcessStartInfo(string executable, string estate, string home, string[] args, bool isolateChildCustody)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = estate,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (string arg in args) start.ArgumentList.Add(arg);
+        string[] permitted = ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR",
+            "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64"];
+        StringComparer names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        foreach (string name in start.Environment.Keys.ToArray())
+            if (!permitted.Contains(name, names)) start.Environment.Remove(name);
+        start.Environment["HOME"] = home;
+        start.Environment["USERPROFILE"] = home;
+        start.Environment[VericairnHome.EnvironmentVariable] = home;
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        // The same-build binary can load the custody stand-in. Release candidates run independently of the test assembly.
+        if (isolateChildCustody) CliChildCustody.Isolate(start);
+        return start;
     }
 
     internal sealed record ExampleCommand(string[] Arguments, string Estate, string Scratch, string Home, ClientClock Clock,

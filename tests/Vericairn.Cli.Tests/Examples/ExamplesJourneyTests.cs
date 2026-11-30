@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
@@ -26,11 +28,36 @@ public sealed class ExamplesJourneyTests
     public void BothDriversRunTheSameJourneyFromFreshState(bool process)
     {
         string expectedDriver = process ? "process" : "in-process";
-        ExampleJourneyRun run = ExampleJourneyRunner.Run(Sample(), "people", process ? CliHarness.BuiltExecutable : null);
-        Assert.Equal("passed", run.Result);
+        ExampleJourneyRun run = ExampleJourneyRunner.Run(Sample(), "people", process ? CliHarness.BuiltExecutable : null,
+            isolateChildCustody: process);
+        Assert.True(run.Result == "passed", $"sample.json ({expectedDriver})\n{JsonSerializer.Serialize(run, JsonSerializerOptions.Web)}");
         ExampleJourneyAttempt attempt = Assert.Single(run.Attempts);
         Assert.All(attempt.Steps, step => Assert.Equal(expectedDriver, step.Driver));
         Assert.Equal(process ? "instant" : "injected clock", attempt.Steps[^1].Timing);
+    }
+
+    [Fact]
+    public void TheSameBuildProcessScopesMachineCustodyWithoutHookingReleaseCandidates()
+    {
+        string scratch = CliHarness.TempDirectory("example-custody");
+        try
+        {
+            string home = Path.Combine(scratch, "home");
+            string estate = Path.Combine(scratch, "estate");
+            string executable = CliHarness.BuiltExecutable;
+            ProcessStartInfo test = ExampleJourneyRunner.CreateProcessStartInfo(executable, estate, home, ["status"], isolateChildCustody: true);
+            Assert.Equal(home, test.Environment[VericairnHome.EnvironmentVariable]);
+            Assert.True(test.Environment.TryGetValue(StartupHook.CustodyHomeVariable, out string? custodyHome),
+                "The process driver must scope custody before opening an estate.");
+            Assert.Equal(home, custodyHome);
+            Assert.Equal(typeof(StartupHook).Assembly.Location, test.Environment["DOTNET_STARTUP_HOOKS"]);
+            Assert.Equal(Path.Combine(home, "test-user", "AppData", "Local"), test.Environment["LOCALAPPDATA"]);
+
+            ProcessStartInfo candidate = ExampleJourneyRunner.CreateProcessStartInfo(executable, estate, home, ["status"], isolateChildCustody: false);
+            Assert.False(candidate.Environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+            Assert.False(candidate.Environment.ContainsKey(StartupHook.CustodyHomeVariable));
+        }
+        finally { CliHarness.Delete(scratch); }
     }
 
     [Theory]
@@ -88,7 +115,11 @@ public sealed class ExamplesJourneyTests
         ExampleJourneyRun run = ExampleJourneyRunner.Run(Sample(), "people", run: _ => new(1, "{}", "planted refusal"));
         Assert.Equal("failed", run.Result);
         Assert.Equal(2, run.Attempts.Count);
-        Assert.All(run.Attempts, attempt => Assert.Contains("planted refusal", attempt.Failure, StringComparison.Ordinal));
+        Assert.All(run.Attempts, attempt =>
+        {
+            Assert.StartsWith("Step 'init' failed.", attempt.Failure, StringComparison.Ordinal);
+            Assert.Contains("planted refusal", attempt.Failure, StringComparison.Ordinal);
+        });
     }
 
     [Fact]
