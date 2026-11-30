@@ -75,7 +75,7 @@ public sealed class RemoteAndroidApplication : AvaloniaAndroidApplication<Remote
 /// <summary>Remote's one activity.</summary>
 [Activity(Label = "Remote", MainLauncher = true, Theme = "@style/Theme.AppCompat.DayNight.NoActionBar",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
-public sealed class RemoteActivity : AvaloniaMainActivity
+public sealed partial class RemoteActivity : AvaloniaMainActivity
 {
     /// <inheritdoc />
     protected override void OnCreate(Bundle? savedInstanceState)

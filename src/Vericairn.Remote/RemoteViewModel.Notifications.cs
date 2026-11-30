@@ -16,6 +16,7 @@ public sealed partial class RemoteViewModel
     private readonly IRemoteNotificationPresenter? presenter;
     private CancellationTokenSource? notificationWatch;
     private Task? notificationTask;
+    private bool notificationForeground = true;
     private Action<DateTimeOffset>? observeActiveAllowance;
     private readonly Dictionary<IEstateApi, NotificationClientUse> notificationClients = new(ReferenceEqualityComparer.Instance);
 
@@ -33,11 +34,37 @@ public sealed partial class RemoteViewModel
     private string accessMessage = string.Empty;
     private bool confirmSignOut;
 
-    /// <summary>The notification privacy choices for the selected account.</summary>
-    public static IReadOnlyList<string> NotificationPrivacyOptions => RemoteNotificationPreferences.PrivacyOptions;
-
     /// <summary>The device's privacy setting being edited.</summary>
-    public string NotificationPrivacy { get => notificationPrivacy; set => Set(ref notificationPrivacy, value); }
+    public string NotificationPrivacy
+    {
+        get => notificationPrivacy;
+        set
+        {
+            if (!Set(ref notificationPrivacy, value)) return;
+            Raise(nameof(NotificationDeliveryEnabled));
+            Raise(nameof(ShowNotificationCategory));
+        }
+    }
+
+    /// <summary>Whether delivery is selected independently of its categories.</summary>
+    public bool NotificationDeliveryEnabled
+    {
+        get => NotificationPrivacy != "Off";
+        set
+        {
+            if (value != NotificationDeliveryEnabled) NotificationPrivacy = value ? "Private" : "Off";
+        }
+    }
+
+    /// <summary>Whether the in-app notice includes the category.</summary>
+    public bool ShowNotificationCategory
+    {
+        get => NotificationPrivacy == "Show category";
+        set
+        {
+            if (NotificationDeliveryEnabled) NotificationPrivacy = value ? "Show category" : "Private";
+        }
+    }
 
     /// <summary>The device's categories being edited.</summary>
     public IReadOnlyList<RemoteNotificationCategory> NotificationCategories
@@ -179,7 +206,7 @@ public sealed partial class RemoteViewModel
 
     private void StartNotifications(RemoteEstate estate, AttentionResponse? observed)
     {
-        if (notificationWatch is not null || !estate.Current || Selected != estate || Pairing || estate.Client is not { } api) return;
+        if (notificationWatch is not null || !notificationForeground || !estate.Current || Selected != estate || Pairing || estate.Client is not { } api) return;
         if (notificationPreferences.Privacy == "Off" || notificationPreferences.Categories.Count == 0)
         {
             NotificationMessage = "Notifications are off for this account.";
@@ -208,6 +235,14 @@ public sealed partial class RemoteViewModel
         notificationWatch = null;
         observeActiveAllowance = null;
         watch?.Cancel();
+    }
+
+    internal void SetNotificationForeground(bool foreground)
+    {
+        if (notificationForeground == foreground) return;
+        notificationForeground = foreground;
+        if (!foreground) StopNotifications();
+        else if (Selected is { } estate) StartNotifications(estate, null);
     }
 
     internal void ResumeNotifications()

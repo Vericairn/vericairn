@@ -80,6 +80,17 @@ historical context is labeled, including when the current work view does not est
 freshness and a preview using the same presentation as Workbench. These settings remain read-only in this step;
 clarifications to running attempts arrive with PROMPT-02, planned for 0.9.5.
 
+## Notifications on Android
+
+In **Preferences and access**, choose **Enable notifications**, select the categories you want, and save. Choose **Show the
+category in Remote** to add the category to the in-app notice. The system notification uses a generic message. A tap opens
+the notice through an authenticated read of the paired account.
+
+Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting
+Remote in the background or closing it stops the live watch. This build has no Android foreground service, background
+scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subject to the runtime's delivery rules. Open
+**Attention** for current state.
+
 ## Interventions and nodes
 
 In **Work**, open an order or assignment with a run, expand **Intervene on a run** and select the run. Review the precise target,

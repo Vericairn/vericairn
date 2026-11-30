@@ -74,8 +74,9 @@
         <ScrollViewer MaxHeight="260">
           <StackPanel Spacing="8">
             <TextBlock Text="Local-network notifications for this account" />
-            <ComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}" SelectedItem="{Binding NotificationPrivacy}"
-                      AutomationProperties.Name="Notification privacy" />
+            <CheckBox Content="Enable notifications" IsChecked="{Binding NotificationDeliveryEnabled, Mode=TwoWay}" />
+            <CheckBox Content="Show the category in Remote" IsChecked="{Binding ShowNotificationCategory, Mode=TwoWay}"
+                      IsEnabled="{Binding NotificationDeliveryEnabled}" />
             <ItemsControl ItemsSource="{Binding NotificationCategories}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:RemoteNotificationCategory">

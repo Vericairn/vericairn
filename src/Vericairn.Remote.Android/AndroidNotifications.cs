@@ -31,8 +31,6 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
         if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
             Context.CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted) return;
 
-        using var channel = new NotificationChannel(Channel, "Vericairn attention", NotificationImportance.Default);
-        Manager.CreateNotificationChannel(channel);
         using var intent = new Intent(Context, typeof(RemoteNotificationActivity));
         intent.SetData(global::Android.Net.Uri.Parse("vericairn-notification:" + target.Id));
         intent.PutExtra(EventKey, target.Key);
@@ -41,8 +39,14 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
         using var builder = new global::Android.App.Notification.Builder(Context, Channel);
         using global::Android.App.Notification alert = builder.SetSmallIcon(global::Android.Resource.Drawable.IcDialogInfo)
             .SetContentTitle("Vericairn").SetContentText("Vericairn has an update.")
-            .SetContentIntent(tap).SetAutoCancel(true).SetOnlyAlertOnce(true).Build();
+            .SetContentIntent(tap).SetAutoCancel(true).Build();
         Manager.Notify(Notification, alert);
+    }
+
+    internal static void RegisterChannel()
+    {
+        using var channel = new NotificationChannel(Channel, "Vericairn attention", NotificationImportance.Default);
+        Manager.CreateNotificationChannel(channel);
     }
 
     public void Clear() => Manager.Cancel(Notification);

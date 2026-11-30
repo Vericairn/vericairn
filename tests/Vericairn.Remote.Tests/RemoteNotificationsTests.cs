@@ -13,6 +13,61 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task EnabledCategoriesPostForegroundAlertsAndResumeAtTheSavedCheckpoint()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        var presenter = new TestPresenter();
+        var subscriptions = Channel.CreateUnbounded<(string? After, CancellationToken Token)>();
+        var arrivals = Channel.CreateUnbounded<EventStreamItem>();
+        connections.NotificationStream = (_, after, categories, token) =>
+        {
+            Assert.Equal(["decision-needed", "incident"], categories);
+            subscriptions.Writer.TryWrite((after, token));
+            return arrivals.Reader.ReadAllAsync(token);
+        };
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, presenter: presenter);
+            try
+            {
+                await model.RefreshCommand.ExecuteAsync();
+                Assert.False(model.NotificationDeliveryEnabled);
+                Assert.Equal("Notifications are off for this account.", model.NotificationMessage);
+                Assert.False(subscriptions.Reader.TryRead(out _));
+
+                model.NotificationDeliveryEnabled = true;
+                foreach (RemoteNotificationCategory choice in model.NotificationCategories)
+                    choice.Selected = choice.Category is "decision-needed" or "incident";
+                await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                var first = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
+                await arrivals.Writer.WriteAsync(new("ask-checkpoint", Notice("ask", "decision-needed")));
+                Assert.Equal("ask", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
+
+                model.SetNotificationForeground(false);
+                Assert.True(first.Token.IsCancellationRequested);
+                Assert.Equal("ask", presenter.Latest);
+                model.SetNotificationForeground(true);
+                var reopened = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
+                Assert.Equal("ask-checkpoint", reopened.After);
+                Assert.False(reopened.Token.IsCancellationRequested);
+
+                await arrivals.Writer.WriteAsync(new("incident-checkpoint", Notice("attention", "incident")));
+                Assert.Equal("attention", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
+                Assert.All(model.Notifications, item => Assert.Equal("Vericairn has an update.", item.Text));
+                return true;
+            }
+            finally { model.Selected = null; }
+        });
+
+        EventEnvelope Notice(string kind, string category) => new(EventVocabulary.Format, kind, "before", kind, "raised",
+            "2026-11-30T00:00:00Z", new(kind, "private-subject"), [], phone.Principal, category);
+    }
+
     [Theory]
     [InlineData(ConnectionStates.Unavailable)]
     [InlineData(ConnectionStates.Denied)]
