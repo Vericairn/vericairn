@@ -33,6 +33,7 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
             {
                 var heading = view.GetControl<TextBlock>("DecisionQuestion");
                 Assert.Equal(1, Peer(heading).GetHeadingLevel());
+                Assert.Equal(AutomationControlType.Header, Peer(heading).GetAutomationControlType());
                 Assert.Equal(heading.Text + ", heading level 1", Peer(heading).GetName());
 
                 var checkbox = view.GetControl<RemoteCheckBox>("DecisionConfirmation");

@@ -85,9 +85,10 @@ or request an access change.
 
 ## Accessibility
 
-TalkBack and VoiceOver speak each heading's level and whether a disclosure is expanded or collapsed. VoiceOver reads the
-checkbox's checked state as its value and activates the disclosure's header. The current mobile accessibility bridges leave
-these headings out of TalkBack's heading navigation and VoiceOver's Headings rotor.
+TalkBack and VoiceOver speak heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
+headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
+from TalkBack's heading navigation. VoiceOver reads each checkbox's checked state as its value. Activate a picker or
+disclosure header to open it.
 
 Opening the drawer hides the page from the screen reader and moves focus to the drawer heading. Navigation focuses the new
 screen's heading. Back restores focus to the original control when it is still available. From a list detail, focus returns to the

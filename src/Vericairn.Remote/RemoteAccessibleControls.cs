@@ -22,6 +22,7 @@ public sealed class RemoteHeading : TextBlock
     private sealed class HeadingPeer(RemoteHeading owner) : TextBlockAutomationPeer(owner)
     {
         protected override string GetClassNameCore() => nameof(TextBlock);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Header;
 
         protected override string GetNameCore()
         {
