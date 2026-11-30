@@ -833,7 +833,7 @@ are pending. The fixture's agent device enrollment carries outside-derived expos
 and rendered approval of an outward effect are planned in `GOAL-15`. The walkthrough records the
 candidate review as the release flow's review operation.
 
-Phone review is exercised in the Remote example, and the web client follows `DESIGN-73`.
+Phone review in the Remote example is planned for E4's journey in 0.9.6. The web client follows `DESIGN-73`.
 
 ## The first standing roles (0.9.4)
 
