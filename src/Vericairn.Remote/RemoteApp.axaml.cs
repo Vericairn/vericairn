@@ -65,6 +65,9 @@ public partial class RemoteApp : Application
     /// <summary>The platform's native announcement when its Avalonia accessibility bridge does not announce live regions.</summary>
     public static Action<string>? AnnounceSigningStatus { get; set; }
 
+    /// <summary>Moves native screen-reader focus to a screen heading or to the returning navigation control.</summary>
+    public static Action<Control>? FocusAccessibilityElement { get; set; }
+
     /// <summary>Scales Remote's text sizes, kept within what its layouts were checked at (0.8 to 3 times the default).</summary>
     public static void ApplyTextScale(IResourceDictionary resources, double scale)
     {

@@ -85,6 +85,7 @@ public sealed partial class RemoteActivity : AvaloniaMainActivity
         base.OnCreate(savedInstanceState);
         var activity = new WeakReference<RemoteActivity>(this);
         AndroidNotifications.Activity = activity;
+        RemoteApp.FocusAccessibilityElement = FocusAccessibilityElement;
         RemoteApp.AnnounceSigningStatus = status =>
         {
             if (!activity.TryGetTarget(out RemoteActivity? current)) return;

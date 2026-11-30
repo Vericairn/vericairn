@@ -87,6 +87,10 @@ TalkBack and VoiceOver speak each heading's level and whether a disclosure is ex
 checkbox's checked state as its value and activates the disclosure's header. The current mobile accessibility bridges leave
 these headings out of TalkBack's heading navigation and VoiceOver's Headings rotor.
 
+Opening the drawer hides the page from the screen reader and moves focus to the drawer heading. Navigation focuses the new
+screen's heading. Back restores focus to the return control when it is still available. On Android 13 and earlier, Remote
+announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
+
 ## Notifications
 
 Open **Preferences** from the drawer. Choose the categories you want and set notification privacy to **Off**, **Private** or

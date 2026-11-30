@@ -28,6 +28,9 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var accessibilityFocus = new List<Control>();
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = accessibilityFocus.Add;
             try
             {
                 var menu = view.GetControl<Button>("MenuButton");
@@ -37,7 +40,13 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Assert.Empty(view.GetVisualDescendants().OfType<TabControl>());
                 await Tap(window, menu);
                 Assert.True(drawer.IsEffectivelyVisible);
-                Assert.Contains(drawer, Assert.IsAssignableFrom<Visual>(window.FocusManager!.GetFocusedElement()).GetSelfAndVisualAncestors());
+                var nodes = Descendants(Peer(view)).ToArray();
+                Assert.Contains(Peer(view.GetControl<Button>("CloseMenuButton")), nodes);
+                Assert.DoesNotContain(Peer(menu), nodes);
+                var focus = Assert.IsAssignableFrom<TextBlock>(window.FocusManager!.GetFocusedElement());
+                Assert.Equal(1, Peer(focus).GetHeadingLevel());
+                Assert.Same(focus, accessibilityFocus[^1]);
+                Assert.Contains(drawer, focus.GetSelfAndVisualAncestors());
                 Assert.Equal(AutomationControlType.List, Peer(areas).GetAutomationControlType());
                 ListBoxItem[] rows = [.. areas.GetVisualDescendants().OfType<ListBoxItem>()];
                 Assert.Equal(["Attention", "Work", "Products", "Nodes", "Handoffs", "Preferences"],
@@ -49,6 +58,9 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Assert.False(drawer.IsEffectivelyVisible);
                 Assert.Equal(1, model.SelectedArea);
                 Assert.True(view.GetControl<ScrollViewer>("WorkScroll").IsEffectivelyVisible);
+                var workHeading = Assert.IsAssignableFrom<TextBlock>(accessibilityFocus[^1]);
+                Assert.Equal("Work", workHeading.Text);
+                Assert.Equal(1, Peer(workHeading).GetHeadingLevel());
 
                 await Tap(window, menu);
                 var selected = Assert.Single(areas.GetVisualDescendants().OfType<ListBoxItem>(), row => row.IsSelected);
@@ -69,10 +81,16 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Back(window);
                 Assert.False(drawer.IsEffectivelyVisible);
                 Assert.True(menu.IsFocused);
+                Assert.Same(menu, accessibilityFocus[^1]);
+                Assert.Contains(Peer(menu), Descendants(Peer(view)));
                 Assert.Equal(1, model.SelectedArea);
                 return true;
             }
-            finally { window.Close(); }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
         });
     }
 
@@ -141,6 +159,15 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
         using IHeadlessTouchPointer contact = window.TouchBegin(point);
         window.TouchEnd(contact, point);
         Settle(window);
+    }
+
+    private static IEnumerable<AutomationPeer> Descendants(AutomationPeer peer)
+    {
+        foreach (AutomationPeer child in peer.GetChildren())
+        {
+            yield return child;
+            foreach (AutomationPeer descendant in Descendants(child)) yield return descendant;
+        }
     }
 
     private static void Back(Window window)

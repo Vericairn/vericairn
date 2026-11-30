@@ -3,6 +3,7 @@
 
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -28,6 +29,7 @@ public partial class RemoteView
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
     private Control? lastFocused;
     private int routeChange;
+    private int accessibilityTargetId;
 
     /// <inheritdoc />
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -99,29 +101,36 @@ public partial class RemoteView
         int change = ++routeChange;
         Dispatcher.UIThread.Post(() =>
         {
-            if (change != routeChange || ViewportFor(next) is not { } scroll || !scroll.IsEffectivelyVisible)
+            if (change != routeChange || ViewportFor(next) is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } scroll)
                 return;
 
-            if (returning?.Origin is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } origin &&
-                scroll.IsVisualAncestorOf(origin))
-            {
-                origin.Focus();
-            }
-            else
-            {
-                scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
-                    heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1)?.Focus();
-            }
+            Control? target = returning?.Origin is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } origin &&
+                scroll.IsVisualAncestorOf(origin)
+                ? origin
+                : scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
+                    heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1);
+            target?.Focus();
             Vector offset = returning?.Offset ?? default;
             scroll.Offset = offset;
-            // Focus can queue a bring-into-view request for a partially visible row.
-            // Restore the saved viewport after that request and its layout pass.
-            if (returning is not null)
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (change == routeChange) scroll.Offset = offset;
-                }, DispatcherPriority.Background);
+            // Accessibility focus needs the updated native tree and the restored row in its original viewport.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (change != routeChange || !scroll.IsEffectivelyEnabled) return;
+                if (returning is not null) scroll.Offset = offset;
+                FocusForAccessibility(target);
+            }, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
+    }
+
+    private void FocusForAccessibility(Control? target)
+    {
+        if (target is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } ||
+            RemoteApp.FocusAccessibilityElement is not { } focus ||
+            ControlAutomationPeer.CreatePeerForElement(target) is not { } peer)
+            return;
+        if (string.IsNullOrEmpty(peer.GetAutomationId()))
+            AutomationProperties.SetAutomationId(target, $"RemoteFocus{++accessibilityTargetId}");
+        focus(target);
     }
 
     private void UpdateBar()
@@ -183,12 +192,15 @@ public partial class RemoteView
         if (open)
             this.GetControl<ListBox>("DrawerAreas").SelectedIndex = model?.SelectedArea ?? -1;
         drawer.IsVisible = open;
+        this.GetControl<RemoteModalHost>("Screen").SetOverlay(open ? drawer : null);
         this.GetControl<Grid>("PageShell").IsEnabled = !open;
         if (open || returnFocus)
             Dispatcher.UIThread.Post(() =>
             {
                 if (drawer.IsVisible != open) return;
-                this.GetControl<Button>(open ? "CloseMenuButton" : "MenuButton").Focus(NavigationMethod.Tab);
+                Control target = open ? this.GetControl<TextBlock>("NavigationHeading") : this.GetControl<Button>("MenuButton");
+                target.Focus(NavigationMethod.Tab);
+                FocusForAccessibility(target);
             }, DispatcherPriority.Loaded);
         return true;
     }

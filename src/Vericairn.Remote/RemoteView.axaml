@@ -151,7 +151,7 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid x:Name="Screen">
+  <vm:RemoteModalHost x:Name="Screen">
     <Grid x:Name="PageShell" RowDefinitions="Auto,*">
       <Border Background="{DynamicResource BrandSurface}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,0,1">
         <Grid ColumnDefinitions="Auto,*" Margin="10,0,10,4" ColumnSpacing="8">
@@ -1207,7 +1207,8 @@
         <ScrollViewer>
           <StackPanel Margin="14,4,14,24" Spacing="12">
             <Grid ColumnDefinitions="*,Auto">
-              <vm:RemoteHeading Classes="heading" VerticalAlignment="Center" AutomationProperties.HeadingLevel="1" Text="Remote" />
+              <vm:RemoteHeading x:Name="NavigationHeading" Classes="heading" VerticalAlignment="Center"
+                                Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" Text="Remote" />
               <Button Grid.Column="1" x:Name="CloseMenuButton" Classes="icon-button" Click="CloseMenu" AutomationProperties.Name="Close menu">
                 <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Close}" />
               </Button>
@@ -1233,5 +1234,5 @@
         </ScrollViewer>
       </Border>
     </Grid>
-  </Grid>
+  </vm:RemoteModalHost>
 </UserControl>

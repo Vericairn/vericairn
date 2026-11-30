@@ -32,7 +32,8 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
             RemoteApp.SetNotificationForeground(true);
         });
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), Keys(), PresenceKeys());
-        // Avalonia's iOS bridge does not announce live regions. Publish signing progress to VoiceOver directly.
+        RemoteApp.FocusAccessibilityElement = FocusAccessibilityElement;
+        // Avalonia's iOS bridge does not announce live regions. Publish status messages to VoiceOver directly.
         RemoteApp.AnnounceSigningStatus = status =>
         {
             if (!UIAccessibility.IsVoiceOverRunning) return;
