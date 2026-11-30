@@ -82,7 +82,7 @@ clarifications to running attempts arrive with PROMPT-02, planned for 0.9.5.
 
 ## Notifications on Android
 
-In **Preferences and access**, choose **Enable notifications**, select the categories you want, and save. Choose **Show the
+In **Nodes → Preferences and access**, choose **Enable notifications**, select the categories you want, and save. Choose **Show the
 category in Remote** to add the category to the in-app notice. The system notification uses a generic message. A tap opens
 the notice through an authenticated read of the paired account.
 
