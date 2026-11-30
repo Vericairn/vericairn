@@ -26,6 +26,8 @@ public sealed partial class RemoteViewModel
         get => selectedArea;
         set
         {
+            if (value == PreferencesArea && selectedArea != PreferencesArea)
+                preferencesReturnArea = selectedArea;
             if (!Set(ref selectedArea, value)) return;
             SetCompanionsOpen(false);
             Raise(nameof(IsHomeArea));
@@ -146,8 +148,10 @@ public sealed partial class RemoteViewModel
         }
         if (SelectedAttention is not { SubjectId: { } id } item) return;
         RemoteEstate? estate = Selected;
-        if (item.SubjectType is not ("ask" or "release")) await OpenDetailAsync(id, item.SubjectType).ConfigureAwait(true);
+        if (item.SubjectType is not ("ask" or "release"))
+            await OpenDetailAsync(id, item.SubjectType, navigate: item.SubjectType != "result").ConfigureAwait(true);
         if (Selected == estate && item.SubjectType is "ask" or "result" or "release") await OpenDecisionAsync(id).ConfigureAwait(true);
+        if (Selected == estate && item.SubjectType == "result" && !HasDecisionReview && HasWorkDetail) ShowWorkDetailArea();
     }
 
     /// <summary>Advances displayed ages locally. This sends no request, including while offline.</summary>
@@ -205,7 +209,7 @@ public sealed partial class RemoteViewModel
         finally { Busy = false; }
     }
 
-    private async Task OpenDetailAsync(string? id, string? type)
+    private async Task OpenDetailAsync(string? id, string? type, bool navigate = true)
     {
         if (Selected is not { Observation: { } observation } estate || id is null) return;
         detailCurrent = false;
@@ -219,8 +223,11 @@ public sealed partial class RemoteViewModel
         }
         if (!estate.Current || estate.Client is not { } api)
         {
-            Show(estate);
-            if (WorkDetail is not null) ShowWorkDetailArea();
+            if (navigate)
+            {
+                Show(estate);
+                if (WorkDetail is not null) ShowWorkDetailArea();
+            }
             DetailMessage = WorkDetail is null ? "This detail was not cached. Reconnect and refresh to inspect it; nothing was sent." : "Showing the last cached detail. Nothing was sent.";
             return;
         }
@@ -269,12 +276,23 @@ public sealed partial class RemoteViewModel
             var details = new Dictionary<string, RemoteWorkDetail>(observation.Details, StringComparer.Ordinal) { [id] = detail };
             estate.Observation = observation with { Details = details };
             Keep(estate);
-            if (Selected == estate) { Show(estate); detailCurrent = true; ShowWorkDetailArea(); RaiseDetailFreshness(); DetailMessage = "Work detail observed. Results and progress are claims to inspect."; }
+            if (Selected == estate)
+            {
+                if (navigate) { Show(estate); ShowWorkDetailArea(); }
+                else WorkDetail = detail;
+                detailCurrent = true;
+                RaiseDetailFreshness();
+                DetailMessage = "Work detail observed. Results and progress are claims to inspect.";
+            }
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null || exception is NotSupportedException)
         {
-            estate.Current = false;
-            if (Selected == estate) { Show(estate); DetailMessage = "The runtime did not answer this detail read. Retained observations are cached; refresh to reconnect."; }
+            if (navigate) estate.Current = false;
+            if (Selected == estate)
+            {
+                if (navigate) Show(estate);
+                DetailMessage = "The runtime did not answer this detail read. Retained observations are cached; refresh to reconnect.";
+            }
         }
         finally { Busy = false; }
     }

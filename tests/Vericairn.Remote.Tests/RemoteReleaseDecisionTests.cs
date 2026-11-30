@@ -11,7 +11,7 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteReleaseDecisionTests(HeadlessFixture fixture)
 {
-    private const string Candidate = """{"version":"0.1.0","repository":"Example/example","commit":"0123456789abcdef0123456789abcdef01234567","status":"candidate","artifacts":[],"recordFormat":{"reads":[1,2,3],"writes":3},"evidence":[{"summary":"The candidate's complete available evidence."}],"qualified":[],"signing":"unsigned developer build","limitations":["No distributable artifacts are attached."]}""";
+    internal const string Candidate = """{"version":"0.1.0","repository":"Example/example","commit":"0123456789abcdef0123456789abcdef01234567","status":"candidate","artifacts":[],"recordFormat":{"reads":[1,2,3],"writes":3},"evidence":[{"summary":"The candidate's complete available evidence."}],"qualified":[],"signing":"unsigned developer build","limitations":["No distributable artifacts are attached."]}""";
 
     [Fact]
     public async Task ACandidateAcceptanceUsesOnlyReviewsOfTheExactCandidateAndCorrectSelfAttribution()

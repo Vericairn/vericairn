@@ -3,6 +3,7 @@
 
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
@@ -12,14 +13,19 @@ namespace Vericairn.Remote.Tests;
 public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PhoneBackClosesAReviewToItsOriginAndRetainsTheDraft(bool openResult)
+    [InlineData("ask")]
+    [InlineData("result")]
+    [InlineData("release")]
+    public async Task PhoneBackClosesAnAttentionReviewToItsOriginAndRetainsTheDraft(string type)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
-        RecordEnvelope subject = openResult
-            ? RemoteDecisionSeed.Result(estate)
-            : RemoteDecisionSeed.Ask(estate);
+        RecordEnvelope subject = type switch
+        {
+            "result" => RemoteDecisionSeed.Result(estate),
+            "release" => estate.Add("release", estate.OperatorId, RemoteReleaseDecisionTests.Candidate,
+                estate.Load().Current("product").Single().Reference),
+            _ => RemoteDecisionSeed.Ask(estate),
+        };
         using var connections = new FakeConnections(estate.Root);
 
         await fixture.UiAsync(async () =>
@@ -38,19 +44,45 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 Assert.False(model.HasDecisionReview);
                 Assert.True(model.ShowAreas);
                 Assert.Contains(model.DecisionDrafts, d => d.Statement == "Keep this draft.");
-                Assert.Equal(openResult ? 1 : 0, model.SelectedArea);
-                Assert.Equal(openResult, model.HasWorkDetail);
-                if (openResult)
-                {
-                    Assert.True(Back(window));
-                    Assert.False(model.HasWorkDetail);
-                    Assert.Equal(0, model.SelectedArea);
-                }
+                Assert.Equal(0, model.SelectedArea);
 
                 Assert.True(Back(window));
                 Assert.Equal(-1, model.SelectedArea);
                 Assert.False(Back(window));
                 Assert.Equal(calls, connections.ApiCalls);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
+    [InlineData(-1, "HomeScroll", false)]
+    [InlineData(0, "AttentionScroll", true)]
+    [InlineData(1, "WorkScroll", false)]
+    [InlineData(2, "ProductScroll", true)]
+    [InlineData(3, "NodesScroll", false)]
+    [InlineData(4, "HandoffsScroll", true)]
+    public async Task BackFromDrawerPreferencesRestoresTheOrigin(int area, string viewport, bool headerBack)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = area;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));
+                ListBoxItem preferences = Assert.Single(view.GetControl<ListBox>("DrawerAreas").GetVisualDescendants().OfType<ListBoxItem>(),
+                    row => RemotePhoneLayoutTests.Peer(row).GetName() == "Preferences");
+                await RemoteDrawerTests.Tap(window, preferences);
+                Assert.True(view.GetControl<ScrollViewer>("PreferencesScroll").IsEffectivelyVisible);
+                if (headerBack) await RemoteDrawerTests.Tap(window, view.GetControl<Button>("BackButton"));
+                else Assert.True(Back(window));
+                Assert.Equal(area, model.SelectedArea);
+                Assert.True(view.GetControl<ScrollViewer>(viewport).IsEffectivelyVisible);
                 return true;
             }
             finally { window.Close(); }

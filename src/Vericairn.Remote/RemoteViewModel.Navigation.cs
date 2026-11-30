@@ -15,6 +15,7 @@ public sealed partial class RemoteViewModel
     private const int HandoffsArea = 4;
     private const int PreferencesArea = 5;
     private int workDetailReturnArea = WorkArea;
+    private int preferencesReturnArea = HomeArea;
 
     internal bool NavigateBack()
     {
@@ -47,6 +48,12 @@ public sealed partial class RemoteViewModel
             BackToWorkCommand.Execute(null);
             workDetailReturnArea = WorkArea;
             SelectedArea = origin;
+            return true;
+        }
+
+        if (SelectedArea == PreferencesArea)
+        {
+            SelectedArea = preferencesReturnArea;
             return true;
         }
 

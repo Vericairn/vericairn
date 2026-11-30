@@ -10,6 +10,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Rendering.Composition;
 using Avalonia.VisualTree;
+using Vericairn.Presentation;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
@@ -75,11 +76,13 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
         });
     }
 
-    [Fact]
-    public async Task ReturningFromAReviewRestoresTheSourceRowAndScroll()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReturningFromAReviewRestoresTheSourceRowAndScroll(bool isResult)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
-        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        RecordEnvelope subject = isResult ? RemoteDecisionSeed.Result(estate) : RemoteDecisionSeed.Ask(estate);
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
         await fixture.UiAsync(async () =>
         {
@@ -93,8 +96,9 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Settle(window);
                 var scroll = view.GetControl<ScrollViewer>("AttentionScroll");
                 var list = view.GetControl<ListBox>("AttentionList");
-                var row = Assert.Single(list.GetVisualDescendants().OfType<ListBoxItem>());
-                Assert.Contains("Which limit should apply?", Peer(row).GetName(), StringComparison.Ordinal);
+                var row = Assert.Single(list.GetVisualDescendants().OfType<ListBoxItem>(), candidate =>
+                    candidate.DataContext is AttentionItem item && item.SubjectId == subject.Id);
+                Assert.Contains(isResult ? "The result is ready to inspect." : "Which limit should apply?", Peer(row).GetName(), StringComparison.Ordinal);
                 var open = Assert.Single(row.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Open subject"));
                 var acknowledge = Assert.Single(row.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Acknowledge"));
                 Assert.Contains("Open subject", Peer(open).GetName(), StringComparison.OrdinalIgnoreCase);
@@ -112,7 +116,7 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 await Tap(window, open);
                 await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                 Settle(window);
-                Assert.Equal(ask.Id, model.Decision!.Review.Subject.Id);
+                Assert.Equal(subject.Id, model.Decision!.Review.Subject.Id);
                 Assert.IsType<TextBlock>(window.FocusManager!.GetFocusedElement());
                 Assert.Equal(1, Peer((TextBlock)window.FocusManager.GetFocusedElement()!).GetHeadingLevel());
 
