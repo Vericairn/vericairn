@@ -6,7 +6,6 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
-using Vericairn.Runtime.Tests;
 using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
@@ -37,7 +36,6 @@ public sealed class ChangesApiTests
         TestContext.Current.TestOutputHelper!.WriteLine("The local daemon started.");
         host.Service.Providers = new() { PushAdapter = push, SecretScanner = push };
         host.Service.Providers.Register(provider);
-        host.Service.Providers.Register(new AlreadyCoveredMergeHistory());
         using var api = new VericairnClient(host.Endpoint);
         TestContext.Current.TestOutputHelper!.WriteLine("Checking the API's authority refusal.");
         Assert.False(api.ChangesPush(new(product, "work/change", Head, estate.BuilderId)).Ok);

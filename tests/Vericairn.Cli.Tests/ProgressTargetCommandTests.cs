@@ -39,20 +39,20 @@ public sealed class ProgressTargetCommandTests : IDisposable
     [Fact]
     public void ARefreshUsesTheNamedLocalDeviceWhenMoreThanOnePrincipalCanSign()
     {
-        string builder = CliHarness.OkWithInput("""{"kind":"human","name":"Builder","roles":["builder"]}""", "--estate", root,
-            "--json", "records", "new", "principal", "--by", op, "--body", "-").Id;
-        string device = Admit(builder, "Builder device");
+        string body = CliHarness.WriteJson(scratch, "caller.json", """{"kind":"human","name":"Operator on duty","roles":["operator"]}""");
+        string caller = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", body).Id;
+        string device = Admit(caller, "Second operator device");
         CliHarness.Ok("--estate", root, "progress", "target", "set", "status", "--adapter", "github-discussions",
             "--setting", "repository=Example/widget", "--form", "private");
 
         CliHarness.Outcome ambiguous = CliHarness.Run("--estate", root, "progress", "target", "refresh", "status");
         Assert.Equal(2, ambiguous.Code);
         Assert.Null(target.Body);
-        JsonElement refreshed = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "status", "--by", builder).Json;
+        JsonElement refreshed = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "status", "--by", caller).Json;
 
         Assert.Equal("created", refreshed.GetProperty("action").GetString());
         var operation = Assert.Single(EstateLoader.Load(root).Current("operation"));
-        Assert.Equal(builder, operation.By);
+        Assert.Equal(caller, operation.By);
         Assert.Equal(device, Assert.Single(operation.Signatures).Device);
     }
 

@@ -469,7 +469,6 @@ public sealed class PushCoverageTests : IDisposable
         EstateService opened = EstateService.Open(estate.Root);
         opened.Providers = new() { PushAdapter = Adapter(), SecretScanner = scanner };
         opened.Providers.Register(provider);
-        opened.Providers.Register(new AlreadyCoveredMergeHistory());
         return opened;
     }
 

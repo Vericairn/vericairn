@@ -78,6 +78,15 @@ public sealed class ProgressTargetTests : IDisposable
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string by = run.Estate.BuilderId;
+        string op = run.Estate.OperatorId;
+        RecordWritten decision = RunEstate.Ok(run.Service.NewRecord(new("decision", op, RunEstate.Json($$"""
+            {"title":"Local engineering","statement":"Grant local engineering.","summary":"Allow the builder to record its effects.",
+             "synthesis":"A bounded grant.","effects":["local-engineering"],"affects":[],"decidedBy":"{{op}}",
+             "decidedAt":"2026-10-15T12:00:00Z","stake":"low","notAuthorized":[]}
+            """))));
+        RunEstate.Ok(run.Service.NewRecord(new("authority", op, RunEstate.Json($$"""
+            {"grantee":"{{by}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{decision.Id}}"}
+            """))));
         Configure("private");
         var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
         {
@@ -86,7 +95,7 @@ public sealed class ProgressTargetTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => run.Service.ResolveProgressEffectCaller(null));
         ProgressOutcome effect = runner.Refresh("status");
 
-        Assert.Equal("stopped", effect.Action);
+        Assert.True(effect.Action == "stopped", effect.Detail);
         Assert.Equal(["locate"], adapter.Calls);
         RecordEnvelope intent = Assert.Single(run.Estate.Load().Current("operation"));
         Assert.Equal(by, intent.By);

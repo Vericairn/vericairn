@@ -15,6 +15,20 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class MergeCoverageTests
 {
+    [Fact]
+    public void TheExactObservedTargetHeadProvesAnEmptyRangeWithoutWorkspaceHistory()
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+
+        ChangeResponse merged = f.Service.ChangesMerge(f.Merge);
+
+        Assert.True(merged.Ok, merged.Message);
+        Assert.Equal("passed", merged.CheckStatus);
+        Assert.Equal(Head, f.Provider.MergedHead);
+        Assert.Equal(Merged, f.Provider.ObservedTarget);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

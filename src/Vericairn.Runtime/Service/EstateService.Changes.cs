@@ -372,10 +372,13 @@ public sealed partial class EstateService
                 if (push is null)
                     throw new ProviderRefusedException("No complete checked push of this exact head to the pull request's branch is recorded, one whose scan covered every commit it carries that the target does not hold; push it with vericairn changes push, which scans from the merge base or from the branch's last complete push, before merging.");
                 claim.MergeTargetHead = pull.TargetHead is { } observedHead && Patterns.Commit.IsMatch(observedHead) ? observedHead : null;
-                string? targetHead = claim.MergeTargetHead ?? ChangeText(push.Body.GetProperty("target"), "targetHead");
-                claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, targetHead);
-                if (claim.MergeTargetHead is not null)
-                    claim.ExposureInputs ??= new OutwardEffectInputs { Repository = claim.Configuration.Repository, Commits = [claim.Head] };
+                if (claim.MergeTargetHead != claim.Head)
+                {
+                    string? targetHead = claim.MergeTargetHead ?? ChangeText(push.Body.GetProperty("target"), "targetHead");
+                    claim.ExposureInputs = ChangeCommitInputs(claim, pull.Branch, targetHead);
+                    if (claim.MergeTargetHead is not null)
+                        claim.ExposureInputs ??= new OutwardEffectInputs { Repository = claim.Configuration.Repository, Commits = [claim.Head] };
+                }
             }
             (string? message, string? warned) = CheckMergeMessage(claim, pull, queue.Required || pinnedToQueue);
             claim.Body["target"]!["pullRequest"] = pull.Number;
@@ -1051,6 +1054,8 @@ public sealed partial class EstateService
         string repository = claim.Configuration.Repository.Reference.ToString();
         if (claim.MergeTargetHead is not { } targetHead)
             return new(repository + " has no observed target head for " + claim.Head);
+        // The observed target already holds this exact commit and every ancestor it carries.
+        if (targetHead == claim.Head) return null;
         string range = repository + " at " + targetHead + ".." + claim.Head;
         if (inputs?.History is not { Problem: null } history || history.Head != claim.Head
             || !RepositoryCommitCoverage.MatchesRepository(claim.Configuration.Repository, history))

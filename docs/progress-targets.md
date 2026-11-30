@@ -185,5 +185,7 @@ text and contributing records to the outward-effect boundary before sending. The
 contributing records as `carried`. In 0.9.5 the runtime records that exposure on the signed operation and holds
 a refresh or comment for a person when the effect holds private material and reads outside text. The
 provider receives no write on a stop. Use `--by <principal>` on refresh or follow to select the caller's
-signing identity. Without `--by`, a live send needs a single eligible local signing principal.
+signing identity. The principal needs an admitted local device and operator or local-engineering authority.
+Without `--by`, the command uses the sole eligible local signing principal. A command inside a launched run
+must name its acting principal.
 [Holds, reads and sends](holds-reads-sends.md)

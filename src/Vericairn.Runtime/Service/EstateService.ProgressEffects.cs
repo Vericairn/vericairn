@@ -61,7 +61,7 @@ public sealed partial class EstateService
             using var held = writer;
             EstateModel model = session.Load();
             if (model.CurrentEstate is not { } estate || model.RootOperator is not { } operatorId || !model.HasRole(operatorId, Roles.Operator))
-                return composed with { Action = "refused", Detail = "The progress effect needs the estate's operator to record its intent." };
+                return composed with { Action = "refused", Detail = "The progress effect needs a current estate charter and root operator." };
             if (!ProgressEffectSigners().Contains(by, StringComparer.Ordinal))
                 return composed with { Action = "refused", Detail = "The acting principal needs an admitted signing device held on this machine." };
             subject = estate.Reference;

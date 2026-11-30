@@ -214,7 +214,7 @@ public sealed class ChangesFlowTests
     [InlineData("change-merge")]
     public void AChangeChargesTheUncoveredCommitItCarries(string action)
     {
-        using var f = new Fixture();
+        using var f = new Fixture(rangeEvidence: false);
         if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
         if (action == "change-merge") f.SeedPull();
         int pushed = f.Adapter.Pushes;
@@ -1153,11 +1153,7 @@ public sealed class ChangesFlowTests
             var service = EstateService.Open(Estate.Root);
             service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
-            if (rangeEvidence)
-            {
-                Provider.ObserveAlreadyCoveredTarget = true;
-                service.Providers.Register(new AlreadyCoveredMergeHistory());
-            }
+            Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
         }
         public void Dispose() { Service.Dispose(); Estate.Dispose(); }
