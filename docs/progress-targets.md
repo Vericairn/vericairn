@@ -182,6 +182,8 @@ answered. A creation `gh` could not confirm is reconciled by locating the discus
 
 Each refresh and comment is an outward effect. From 0.9.4, the runtime passes its target, action, form, exact
 text and contributing records to the outward-effect boundary before sending. The JSON response lists the
-contributing records as `carried`. A generalized exposure stop that derives and records those facts and holds a
-refresh or comment for a person is planned under GOAL-15. The 0.9.5 runtime can display recorded exposure stops.
+contributing records as `carried`. In 0.9.5 the runtime records that exposure on the signed operation and holds
+a refresh or comment for a person when the effect holds private material and reads outside text. The
+provider receives no write on a stop. Use `--by <principal>` on refresh or follow to select the caller's
+signing identity. Without `--by`, a live send needs a single eligible local signing principal.
 [Holds, reads and sends](holds-reads-sends.md)

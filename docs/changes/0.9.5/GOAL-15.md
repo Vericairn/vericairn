@@ -9,6 +9,10 @@
 > provider receives no write. This includes merge-queue enqueue. In 0.9.5 the stop is unconditional.
 > The release has no autonomy setting. Decision `01M8PDHJ29GY6SY21W10T9G0J3` authorizes this behavior
 > ahead of DESIGN-67. Use `vericairn status` or `vericairn operator list` to find the operation and request.
+> On the dispatching runtime, the addressed operator reviews and closes the exact request with verified
+> presence using `vericairn operator done <request> --by <operator>`. Then use
+> `vericairn changes observe --operation <operation> --by <operator> --resume` to dispatch the pinned intent
+> through the usual checks. Use `--cancel "<reason>"` on the same command to abandon it and record why.
 >
 > The runtime accounts for the runs whose listed devices sign the effect, the producing step of a
 > bound run, and the recorded run ranges that overlap the commits the effect carries. Progress reports
@@ -31,7 +35,8 @@
 ### In "12. Reading the estate", after the progress target refresh and follow example
 
 > From 0.9.5 (GOAL-15), progress target creation, replacement and comments record their exposure before
-> contacting the provider to make a change. The local command records the intent for the estate's operator.
+> contacting the provider to make a change. The local command records the intent for the acting principal.
+> Use `--by` if more than one locally held admitted signing identity could act.
 > If exposure stops the effect, the exact intent goes to the operator queue. A dry run still only locates the
 > target and composes the report.
 
@@ -49,7 +54,8 @@
 ### In "17. Goals, predicates and evaluation", after the proposal example
 
 > Use `goal propose --check` with the same proposal arguments to inspect its inputs and each reachable
-> step's routing, draft brief, exposure facts and verdict. Supply the intended repository and configuration
+> step's routing, draft brief, exposure facts and verdict. The input verdict reflects the proposal's exposure.
+> Supply the intended repository and configuration
 > to make the preview more specific. The check signs, records and dispatches nothing. Activate the goal
 > and run a fresh `goal step --check` for a dispatch basis.
 
@@ -57,7 +63,8 @@
 
 > Use `vericairn --embedded` on the runtime's Mac for an interactive rendered cut. The command shows the exact
 > review, acceptance, decision, adoption or request outcome and its material before asking the admitted presence
-> key to sign. The runtime writes `renderedHash` and compares the rendering whenever the cut is used. It checks
+> key to sign. Desktop and Remote escape Unicode format characters in the hashed rendering.
+> The runtime writes `renderedHash` and compares the rendering whenever the cut is used. It checks
 > its own journal for the device that reviewed and signed and for reading runs that could drive that key. A synced
 > record alone cannot clear exposure. For an exact policy approval, first use `policies hash --body <file> --retain`
 > to store the canonical definition that the decision's requirement names, then review the definition when signing.
@@ -67,6 +74,22 @@
 > for desktop review. A verified phone can review committed instruction text through the prepared signing SDK.
 > The standalone Remote instruction-file workflow and richer readers remain planned under REMOTE-13, DESIGN-70
 > and CODE-20.
+
+> An ordinary decision still answers its ask. An answer without a rendered cut carries the outside exposure of
+> its ask, including for decisions that predate the upgrade to 0.9.5.
+
+## docs/limitations-and-platforms.md
+
+### Under the standing-output limits, replace the last sentence of the paragraph beginning "Standing outputs (0.9.4)"
+
+> From 0.9.5 (GOAL-15), a standing output written by a reading run carries its outside exposure. An adoption
+> cuts that exposure only with a verified-presence signature on the exact rendering observed by the runtime.
+
+### In "Progress target limits", replace the bullet beginning "Refreshes and comments are outward effects"
+
+> From 0.9.5 (GOAL-15), each refresh or comment accounts for the records its text carries and stops before
+> the provider write when the effect holds private material and reads outside text. The JSON response lists
+> the carried records.
 
 ## docs/api-v1.md
 

@@ -52,7 +52,8 @@ runtime accounts for an outside read before returning the bytes and refuses it w
 it would give a sending run both holds and reads. An exact outside read from a session also returns
 `mcp.exposure`. A source outside brief reach returns `mcp.record-reach`.
 
-General individual-record cuts and outward-effect stops are planned under GOAL-15.
+In 0.9.5 the runtime stops outward effects when their exposure holds private material and reads outside text.
+A person's rendered review can cut the exposure of an individual record under verified presence.
 [Admission and withholding procedure](holds-reads-sends.md)
 
 ## Search (0.9.2)

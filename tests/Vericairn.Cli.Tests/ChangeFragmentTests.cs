@@ -42,6 +42,31 @@ public sealed partial class ChangeFragmentTests
         Assert.Contains("trusts the exact harness binary to relay the probe's output faithfully", fragment, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("docs/holds-reads-sends.md", "--resume", "--cancel")]
+    [InlineData("docs/living-documents.md", "reach the outward-effect", "exact rendering")]
+    [InlineData("docs/mcp.md", "runtime stops outward effects", "cut the exposure of an individual record")]
+    [InlineData("docs/people-and-agents.md", "verifies rendered cuts of individual records", "Remote shows eligible cuts")]
+    [InlineData("docs/policies.md", "outward-effect stop applies", "under every grant")]
+    [InlineData("docs/progress-targets.md", "records that exposure on the signed operation", "provider receives no write on a stop")]
+    public void Goal15GuidesDescribeShippedExposureChecks(string path, string first, string second)
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), path));
+        Assert.Contains(first, guide, StringComparison.Ordinal);
+        Assert.Contains(second, guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Goal15HandsTheHeldLimitationsGuideItsReleaseWording()
+    {
+        string root = RepositoryRoot();
+        if (Frozen(root).Contains("0.9.5")) return;
+        string fragment = File.ReadAllText(Path.Combine(root, "docs", "changes", "0.9.5", "GOAL-15.md"));
+        string section = Assert.Single(fragment.Split("\n## "), part => part.StartsWith("docs/limitations-and-platforms.md", StringComparison.Ordinal));
+        Assert.Contains("a standing output written by a reading run carries its outside exposure", section, StringComparison.Ordinal);
+        Assert.Contains("each refresh or comment accounts for the records its text carries and stops", section, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheLayoutGuideNamesEveryHeldGuideAndTheCompatibilityNotes()
     {
