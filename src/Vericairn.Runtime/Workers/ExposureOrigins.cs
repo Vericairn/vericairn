@@ -12,7 +12,7 @@ namespace Vericairn.Runtime.Workers;
 
 /// <summary>Derives the origin of records independently of their authors' stated times or labels.</summary>
 internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, long?> observed,
-    Func<RecordEnvelope, RecordReference?>? supervisedExit = null, Func<RecordEnvelope, string?>? reportedPresence = null, IReadOnlySet<string>? unlaunched = null)
+    Func<RecordEnvelope, RecordReference?>? supervisedExit = null, Func<RecordEnvelope, string?>? reportedPresence = null)
 {
     internal const string SessionWritePrefix = "mcp-session-write:";
     internal static string SessionWriteKey(RecordEnvelope record) => SessionWritePrefix + record.Id + ":" + record.ComputedHash;
@@ -22,6 +22,8 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal sealed record Evidence(string Source, bool Holds, bool Reads, bool Unknown);
 
     internal Func<RecordEnvelope, IReadOnlyList<Evidence>>? WrittenEvidence { get; init; }
+
+    internal Func<RecordEnvelope, bool>? IsUnlaunchedWrite { get; init; }
 
     internal Func<RecordEnvelope, IReadOnlyList<RecordReference>>? SettlementsSeenAtWrite { get; init; }
 
@@ -369,7 +371,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         }
         // A run device by itself cannot establish that the run's MCP server logged this signature.
         if (agent && !attributed) yield return new("unbound agent " + record.By, true, true, true);
-        if (unlaunched?.Contains(SessionWriteKey(record)) == true)
+        if (IsUnlaunchedWrite?.Invoke(record) == true)
             yield return new("unlaunched session of " + record.By, true, true, true);
     }
 

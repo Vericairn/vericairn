@@ -214,6 +214,8 @@ internal sealed partial class RunAdmissionService
     internal ExposureOrigins Origins(EstateModel model)
     {
         var keys = new Lazy<HashSet<string>>(() => session.Live.MetaKeys(ProgressExposure.WritePrefix).ToHashSet(StringComparer.Ordinal));
+        // Checks of a prospective effect's signer need run intervals, but do not derive the origin of any stored write.
+        var sessionWrites = new Lazy<IReadOnlySet<string>?>(() => observeUnlaunchedWrites?.Invoke());
         var receipts = new Dictionary<RecordEnvelope, ExposureWriteReceipts.Receipt?>(ReferenceEqualityComparer.Instance);
         ExposureWriteReceipts.Receipt? ReceiptFor(RecordEnvelope record)
         {
@@ -223,8 +225,9 @@ internal sealed partial class RunAdmissionService
         }
 
         return new(model, record => ReceiptFor(record)?.Stamp, record => ReceiptFor(record)?.SupervisedExit,
-            device => recordAccess.ReportedPresence(model, device), observeUnlaunchedWrites?.Invoke())
+            device => recordAccess.ReportedPresence(model, device))
         {
+            IsUnlaunchedWrite = record => sessionWrites.Value?.Contains(ExposureOrigins.SessionWriteKey(record)) == true,
             SettlementsSeenAtWrite = record => ReceiptFor(record)?.Settlements ?? [],
             RenderedAtWrite = record => (ReceiptFor(record)?.RenderedDevice, ReceiptFor(record)?.RenderedHash),
             RenderCutHash = (record, history) => CutRendering.Render(model, CutRendering.DraftOf(record), Providers.Workspace("git"),
