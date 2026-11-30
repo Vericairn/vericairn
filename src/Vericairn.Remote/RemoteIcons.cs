@@ -14,9 +14,11 @@ internal static class RemoteIcons
     public static Geometry Disclosure { get; } = Geometry.Parse("M6 9L12 15L18 9");
     public static Geometry Chevron { get; } = Geometry.Parse("M9 6L15 12L9 18");
 
+    public static Geometry Attention { get; } = Geometry.Parse("M10 5a2 2 0 0 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 4H4a4 4 0 0 0 2 -4v-3a7 7 0 0 1 4 -6M9 18v1a3 3 0 0 0 6 0v-1");
+
     public static IReadOnlyList<RemoteSection> Sections { get; } =
     [
-        new(0, "Attention", Geometry.Parse("M10 5a2 2 0 0 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 4H4a4 4 0 0 0 2 -4v-3a7 7 0 0 1 4 -6M9 18v1a3 3 0 0 0 6 0v-1")),
+        new(0, "Attention", Attention),
         new(1, "Work", Geometry.Parse("M3 7m0 2a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2zM8 7V5a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v2M12 12h.01M3 13a20 20 0 0 0 18 0")),
         new(2, "Products", Geometry.Parse("M12 3l8 4.5v9L12 21l-8 -4.5v-9L12 3M12 12l8 -4.5M12 12v9M12 12L4 7.5")),
         new(3, "Nodes", Geometry.Parse("M4 8V4h4v4zM16 20v-4h4v4zM16 8V4h4v4zM6 8v7a3 3 0 0 0 3 3h7M8 6h8")),

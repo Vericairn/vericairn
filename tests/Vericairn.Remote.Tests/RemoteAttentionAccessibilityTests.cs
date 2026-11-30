@@ -31,7 +31,7 @@ public sealed class RemoteAttentionAccessibilityTests(HeadlessFixture fixture)
             var restored = new RemoteViewModel(connections, clock);
             var card = Assert.Single(restored.Attention);
             Assert.Equal(
-                $"Configuration\nThe check found a problem.\n{kindLabel}\nState: open\n{acknowledgment}\nNext: Review the finding.\n" +
+                $"Configuration\n{kindLabel}\nThe check found a problem.\nState: open\n{acknowledgment}\n" +
                 $"As of cached {observation.AsOf}; source 2026-10-31T12:00:00Z",
                 card.AccessibleName);
             return true;

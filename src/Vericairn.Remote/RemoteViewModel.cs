@@ -7,6 +7,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
@@ -602,7 +603,7 @@ public sealed partial class RemoteViewModel : Observable
         string? assignmentId = SelectedAssignment?.Id;
         Attention = observation?.Attention.Items.Select(item => AttentionItem.From(item) with
         {
-            Subject = item.Ask?.Question ?? item.Subject,
+            Subject = AttentionSubject(item),
             Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
@@ -649,6 +650,15 @@ public sealed partial class RemoteViewModel : Observable
         ShowWorkers();
         ShowHandoffs();
         NotifyInspectionCommands();
+    }
+
+    private static string AttentionSubject(AttentionNotice notice)
+    {
+        if (notice.Ask is { } ask) return ask.Question;
+        if (!Ulid.IsValid(notice.SubjectId)) return notice.Subject;
+        if (notice.Subject == notice.SubjectId) return notice.SubjectType.Replace('-', ' ');
+        string suffix = " " + notice.SubjectId;
+        return notice.Subject.EndsWith(suffix, StringComparison.Ordinal) ? notice.Subject[..^suffix.Length] : notice.Subject;
     }
 
     private static string DescribeAsk(AskAttentionPreview ask)

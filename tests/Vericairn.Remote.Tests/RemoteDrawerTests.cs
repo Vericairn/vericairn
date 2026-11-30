@@ -98,7 +98,8 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 var list = view.GetControl<ListBox>("AttentionList");
                 var row = Assert.Single(list.GetVisualDescendants().OfType<ListBoxItem>(), candidate =>
                     candidate.DataContext is AttentionItem item && item.SubjectId == subject.Id);
-                Assert.Contains(isResult ? "The result is ready to inspect." : "Which limit should apply?", Peer(row).GetName(), StringComparison.Ordinal);
+                Assert.Contains(isResult ? "REMOTE-TEST: result" : "Which limit should apply?", Peer(row).GetName(), StringComparison.Ordinal);
+                Assert.DoesNotContain(subject.Id, Peer(row).GetName(), StringComparison.Ordinal);
                 var open = Assert.Single(row.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Open subject"));
                 var acknowledge = Assert.Single(row.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Acknowledge"));
                 Assert.Contains("Open subject", Peer(open).GetName(), StringComparison.OrdinalIgnoreCase);

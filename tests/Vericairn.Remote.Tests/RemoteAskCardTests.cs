@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using ShapePath = Avalonia.Controls.Shapes.Path;
 using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -13,7 +15,7 @@ namespace Vericairn.Remote.Tests;
 public sealed class RemoteAskCardTests(HeadlessFixture fixture)
 {
     [Fact]
-    public async Task AskCardStartsWithTheQuestionAndRecommendationAndOpensTheExactSubject()
+    public async Task AskCardShowsStatusAndFreshnessBeforeTheCollapsedActionAndOpensTheExactSubject()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -27,16 +29,39 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
             Assert.Equal("Recommendation: Keep the limit.\nSubject: REMOTE-TEST", card.Why);
             Assert.Equal("decision needed", card.Kind);
 
-            model.SelectedArea = 0;
+            model.SelectedArea = RemoteViewModel.HomeArea;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
-                window.UpdateLayout();
+                RemotePhoneLayoutTests.Settle(window);
+                ScrollViewer home = view.GetControl<ScrollViewer>("HomeScroll");
+                TextBlock homeStatus = Assert.Single(home.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.IsEffectivelyVisible && text.Text == card.KindLabel);
+                Assert.Contains(homeStatus.GetVisualParent()!.GetVisualDescendants().OfType<ShapePath>(),
+                    path => path.IsEffectivelyVisible && path.Data == RemoteIcons.Sections[0].Icon);
+
+                model.SelectedArea = 0;
+                RemotePhoneLayoutTests.Settle(window);
                 var list = view.FindControl<ListBox>("AttentionList")!;
                 var row = Assert.IsType<ListBoxItem>(list.ContainerFromItem(card));
-                string?[] cardText = row.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
-                Assert.Equal(new[] { card.Subject, card.Why }, cardText.Take(2));
+                Visual[] visible = row.GetVisualDescendants().Where(visual => visual.IsEffectivelyVisible).ToArray();
+                string?[] cardText = visible.OfType<TextBlock>().Select(text => text.Text).ToArray();
+                Assert.Equal(new[] { card.Subject, card.KindLabel, card.Why }, cardText.Take(3));
+                Assert.Contains(visible.OfType<ShapePath>(), path => path.Data == RemoteIcons.Sections[0].Icon);
                 Assert.Equal(card.AccessibleName, AutomationProperties.GetName(row));
+                Assert.DoesNotContain(ask.Id, AutomationProperties.GetName(row), StringComparison.Ordinal);
+                Assert.DoesNotContain(cardText, text => text?.Contains(ask.Id, StringComparison.Ordinal) == true);
+
+                Expander disclosure = Assert.Single(visible.OfType<Expander>());
+                Assert.Equal("Next action", disclosure.Header);
+                Assert.False(disclosure.IsExpanded);
+                TextBlock freshness = Assert.Single(visible.OfType<TextBlock>(), text => text.Text == "As of " + card.AsOf);
+                Assert.True(Array.IndexOf(visible, freshness) < Array.IndexOf(visible, disclosure));
+
+                disclosure.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Contains(disclosure.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    text => text.IsEffectivelyVisible && text.Text?.Contains(ask.Id, StringComparison.Ordinal) == true);
             }
             finally
             {

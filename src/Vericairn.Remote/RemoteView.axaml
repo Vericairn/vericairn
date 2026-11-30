@@ -70,6 +70,14 @@
         <Path Grid.Column="2" Classes="tabler chevron" Data="{x:Static vm:RemoteIcons.Chevron}" />
       </Grid>
     </DataTemplate>
+    <DataTemplate x:Key="AttentionBadge" x:DataType="p:AttentionItem">
+      <Border Background="{DynamicResource RemoteWarningSurface}" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left">
+        <Grid ColumnDefinitions="16,*" ColumnSpacing="6">
+          <Path Classes="tabler status-icon" Data="{x:Static vm:RemoteIcons.Attention}" />
+          <TextBlock Grid.Column="1" Classes="small" Foreground="{DynamicResource BrandAttention}" FontWeight="SemiBold" Text="{Binding KindLabel}" />
+        </Grid>
+      </Border>
+    </DataTemplate>
     <StreamGeometry x:Key="ReviewFileIcon">M14 3V7A1 1 0 0 0 15 8H19 M17 21H7A2 2 0 0 1 5 19V5A2 2 0 0 1 7 3H14L19 8V19A2 2 0 0 1 17 21Z M9 9H10 M9 13H15 M9 17H15</StreamGeometry>
     <StreamGeometry x:Key="ReviewShieldIcon">M12 22S19 18 20 12V5A12 12 0 0 1 12 2A12 12 0 0 1 4 5V12C5 18 12 22 12 22Z M9 12L11 14L15 10</StreamGeometry>
     <StreamGeometry x:Key="ReviewPauseIcon">M6 5H10V19H6Z M14 5H18V19H14Z</StreamGeometry>
@@ -108,6 +116,11 @@
       <Setter Property="StrokeLineCap" Value="Round" />
       <Setter Property="StrokeJoin" Value="Round" />
       <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+    </Style>
+    <Style Selector="Path.status-icon">
+      <Setter Property="Stroke" Value="{DynamicResource BrandAttention}" />
+      <Setter Property="Width" Value="16" />
+      <Setter Property="Height" Value="16" />
     </Style>
     <Style Selector="Path.accent">
       <Setter Property="Stroke" Value="{DynamicResource BrandAccent}" />
@@ -454,9 +467,7 @@
                          IsVisible="{Binding DetailMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               <Border Classes="card" IsVisible="{Binding HasHomeAttention}">
                 <StackPanel Spacing="8">
-                  <Border Background="{DynamicResource RemoteWarningSurface}" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left">
-                    <TextBlock Classes="small" Foreground="{DynamicResource BrandAttention}" FontWeight="SemiBold" Text="{Binding HomeAttention.KindLabel}" />
-                  </Border>
+                  <ContentControl Content="{Binding HomeAttention}" ContentTemplate="{StaticResource AttentionBadge}" />
                   <TextBlock Classes="heading" AutomationProperties.HeadingLevel="2" Text="{Binding HomeAttention.Subject}" />
                   <TextBlock Text="{Binding HomeAttention.Why}" />
                   <Button Classes="primary" Content="Open subject" CommandParameter="{Binding HomeAttention}" Click="OpenAttentionRow"
@@ -499,12 +510,18 @@
                     <Border Classes="card">
                       <StackPanel Spacing="7">
                         <TextBlock Classes="heading" AutomationProperties.HeadingLevel="2" Text="{Binding Subject}" />
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource AttentionBadge}" />
                         <TextBlock Text="{Binding Why}" />
-                        <TextBlock Classes="small" FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" />
                         <TextBlock Classes="muted" Text="{Binding State, StringFormat='State: {0}'}" />
-                        <TextBlock Text="{Binding AttentionDescription}" />
-                        <TextBlock Text="{Binding NextAction, StringFormat='Next: {0}'}" />
+                        <TextBlock Classes="muted" Text="{Binding AttentionDescription}" />
                         <TextBlock Classes="muted small" Text="{Binding AsOf, StringFormat='As of {0}'}" />
+                        <Expander Header="Next action" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                          <StackPanel Spacing="6">
+                            <SelectableTextBlock Text="{Binding NextAction, StringFormat='Next: {0}'}" />
+                            <SelectableTextBlock Classes="mono" Text="{Binding NextActionSubjectId, StringFormat='Subject: {0}'}"
+                                                 IsVisible="{Binding NextActionSubjectId, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                          </StackPanel>
+                        </Expander>
                         <WrapPanel>
                           <Button Classes="primary" Content="Open subject" CommandParameter="{Binding}" Click="OpenAttentionRow"
                                   IsVisible="{Binding CanOpenSubject}" IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
