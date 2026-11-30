@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
@@ -19,6 +20,7 @@ public sealed class ChangesFlowTests
     internal static readonly string Basis = new('c', 40);
     internal static readonly string Merged = new('b', 40);
     private static readonly string[] ScanFields = ["findingCount", "range", "tool", "verdict", "version"];
+    private static readonly string[] ExposureKinds = ["holds", "reads", "sends"];
     internal static readonly string[] Required = ["tests (linux)", "tests (macos)", "tests (windows)"];
 
     [Fact]
@@ -55,7 +57,154 @@ public sealed class ChangesFlowTests
             RecordEnvelope last = f.Service.Session.Load().Latest(first);
             Assert.Equal("observed-success", EstateModel.BodyString(last, "status"));
             Assert.True(last.Body.TryGetProperty("observed", out _));
+            if (EstateModel.BodyString(first, "action") != "change-observe")
+            {
+                JsonElement exposure = first.Body.GetProperty("exposure");
+                Assert.Equal("pass", exposure.GetProperty("verdict").GetString());
+                Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact =>
+                    fact.GetProperty("kind").ValueEquals("sends") && fact.GetProperty("state").ValueEquals("present"));
+                Assert.True(JsonElement.DeepEquals(exposure, last.Body.GetProperty("exposure")));
+            }
         }
+    }
+
+    [Theory]
+    [InlineData("change-push")]
+    [InlineData("change-open")]
+    [InlineData("change-merge")]
+    public void OutwardChangesStopForAGrantedAgentWithoutAnAdmittedRun(string action)
+    {
+        using var f = new Fixture();
+        string by = f.Estate.BuilderId;
+        f.Grant();
+        foreach (string principal in new[] { f.Estate.OperatorId, by })
+        {
+            WriteOutcome device = f.Service.DeviceCreate(new(principal, "Test signing device", "file"));
+            Assert.True(device.Ok, device.Problem?.Message);
+            WriteOutcome admitted = f.Service.DeviceAdmit(new(device.Written!.Id, f.Estate.OperatorId, "Admit the test signing device."));
+            Assert.True(admitted.Ok, admitted.Problem?.Message);
+        }
+        if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        else if (action == "change-merge") f.SeedPull();
+        int preparations = f.Adapter.Preparations, pushes = f.Adapter.Pushes;
+        int reads = 0;
+        f.Provider.BeforeRead = () => reads++;
+        ChangeResponse Run(string actor, string? reconciliation = null) => action switch
+        {
+            "change-push" => f.Service.ChangesPush(f.Push with { By = actor, Reconciliation = reconciliation }),
+            "change-open" => f.Service.ChangesOpen(f.Open with { By = actor, Reconciliation = reconciliation }),
+            _ => f.Service.ChangesMerge(f.Merge with { By = actor, Reconciliation = reconciliation }),
+        };
+
+        ChangeResponse stopped = Run(by);
+
+        Assert.False(stopped.Ok);
+        Assert.Equal("not-started", stopped.Status);
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope operation = model.ById[stopped.Operation!.Id];
+        Assert.Null(operation.Supersedes);
+        Assert.Equal(action, EstateModel.BodyString(operation, "action"));
+        if (action == "change-open")
+            Assert.Equal(ContentHash.Sha256(JsonSerializer.SerializeToUtf8Bytes(new { f.Open.Title, f.Open.Body })),
+                operation.Body.GetProperty("target").GetProperty("contentHash").GetString());
+        JsonElement exposure = operation.Body.GetProperty("exposure");
+        Assert.Equal("stop", exposure.GetProperty("verdict").GetString());
+        Assert.Equal(stopped.Problem!.Code, exposure.GetProperty("code").GetString());
+        Assert.Equal(ExposureKinds,
+            exposure.GetProperty("facts").EnumerateArray().Select(fact => fact.GetProperty("kind").GetString())
+                .Distinct().Order(StringComparer.Ordinal));
+        RecordEnvelope request = Assert.Single(model.Current("operator-request"));
+        Assert.Equal(operation.Reference, request.Subject);
+        Assert.Equal(f.Estate.OperatorId, EstateModel.BodyString(request, "to"));
+        JsonElement shown = Assert.Single(f.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(request.Id, shown.GetProperty("request").GetProperty("id").GetString());
+
+        f.Reopen();
+        ChangeResponse retry = Run(f.Estate.OperatorId, "Attempt to retry the held effect.");
+        Assert.Equal(stopped.Problem.Code, retry.Problem?.Code);
+        Assert.Equal(stopped.Operation, retry.Operation);
+        ChangeResponse observation = f.Service.ChangesObserve(new(operation.Id, f.Estate.OperatorId));
+        Assert.Equal(stopped.Problem.Code, observation.Problem?.Code);
+        EstateModel after = f.Service.Session.Load();
+        Assert.Equal(operation.Id, after.Latest(operation).Id);
+        Assert.Equal(request.Id, Assert.Single(after.Current("operator-request")).Id);
+        Assert.Equal(preparations, f.Adapter.Preparations);
+        Assert.Equal(pushes, f.Adapter.Pushes);
+        Assert.Equal(0, reads);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AFormerlyPassingIntentCannotBeRetriedByAnExposedAgent()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        f.Scanner.Result = new("scanner", "1.2.3", Basis + ".." + Head, "findings", 1);
+        ChangeResponse failed = f.Service.ChangesPush(f.Push);
+        Assert.Equal("known-failure", failed.Status);
+        f.Scanner.Result = null;
+        const string reconciliation = "The scan failed before dispatch.";
+
+        ChangeResponse stopped = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId, Reconciliation = reconciliation });
+
+        Assert.False(stopped.Ok);
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope original = model.ById[failed.Operation!.Id];
+        Assert.Equal(original.Id, model.Latest(original).Id);
+        RecordEnvelope operation = model.ById[stopped.Operation!.Id];
+        Assert.Null(operation.Supersedes);
+        Assert.Equal("stop", operation.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Equal(operation.Reference, Assert.Single(model.Current("operator-request")).Subject);
+        ChangeResponse retry = f.Service.ChangesPush(f.Push with { Reconciliation = reconciliation });
+        Assert.Equal(stopped.Operation, retry.Operation);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AReadingIntervalThatOpensDuringTheScanStopsBeforePushDispatch()
+    {
+        using var f = new Fixture();
+        string by = f.Estate.OperatorId;
+        WriteOutcome device = f.Service.DeviceCreate(new(by, "Test signing device", "file"));
+        Assert.True(device.Ok, device.Problem?.Message);
+        WriteOutcome admitted = f.Service.DeviceAdmit(new(device.Written!.Id, by, "Admit the test signing device."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        RecordEnvelope order = f.Estate.Add("work-order", by, HandoffTests.Order);
+        RecordEnvelope assignment = f.Estate.Add("assignment", by,
+            $$$"""{"contributor":"{{{f.Estate.BuilderId}}}","brief":{{{RunEstate.Brief.Replace("path:widget/", "the work order", StringComparison.Ordinal)}}}}""",
+            order.Reference);
+        f.Scanner.BeforeScan = () =>
+        {
+            f.Scanner.BeforeScan = null;
+            WriteOutcome opened = f.Service.NewRecord(new NewRecordRequest("operation", by, RunEstate.Json($$"""
+                {"action":"agent-run","provider":"fixture","identity":"agent-run:legacy","intent":"A run from before exposure was recorded.",
+                 "status":"not-started","evidence":[],"cap":{"wallMinutes":1},
+                 "target":{"assignment":"{{assignment.Id}}","principal":"{{f.Estate.BuilderId}}","workspace":"Fixture workspace"}
+                }
+                """), $"assignment:{assignment.Id}:{assignment.ComputedHash}"));
+            Assert.True(opened.Ok, opened.Problem?.Message);
+        };
+
+        ChangeResponse stopped = f.Service.ChangesPush(f.Push);
+
+        Assert.False(stopped.Ok);
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope intent = model.ById[stopped.Operation!.Id];
+        Assert.Equal("not-started", EstateModel.BodyString(intent, "status"));
+        Assert.Equal("stop", intent.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Equal(intent.Reference, Assert.Single(model.Current("operator-request")).Subject);
+        RecordEnvelope original = Assert.Single(model.Current("operation"), record =>
+            record.Id != intent.Id && EstateModel.BodyString(record, "action") == "change-push");
+        Assert.Equal("known-failure", EstateModel.BodyString(original, "status"));
+        Assert.Equal("pass", original.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Equal(1, f.Adapter.Preparations);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
     }
 
     [Fact]
@@ -268,27 +417,32 @@ public sealed class ChangesFlowTests
     }
 
     [Fact]
-    public void ARepositoryWriteGrantAllowsTheBuilderAndIsRecheckedAfterTheScan()
+    public void ARepositoryWriteGrantIsRecheckedAfterTheScan()
     {
         using var f = new Fixture();
-        RecordEnvelope authority = f.Grant();
+        string engineer = f.HumanEngineer();
+        RecordEnvelope authority = f.Grant(engineer);
+        bool scanned = false;
         f.Scanner.BeforeScan = () =>
         {
+            scanned = true;
             f.Estate.SetClock(DateTimeOffset.UtcNow);
             f.Estate.Add("authority", f.Estate.OperatorId,
                 authority.Body.GetRawText().Replace("repository-write", "local-engineering", StringComparison.Ordinal), supersedes: authority.Id);
         };
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        ChangeResponse result = f.Service.ChangesPush(f.Push with { By = engineer });
+        Assert.True(scanned);
         Assert.False(result.Ok);
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
     [Fact]
-    public void AGrantInForceAdmitsTheBuilderWithoutGrantingPublication()
+    public void AGrantInForceAdmitsACleanPersonWithoutGrantingPublication()
     {
         using var f = new Fixture();
-        f.Grant();
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string engineer = f.HumanEngineer();
+        f.Grant(engineer);
+        ChangeResponse result = f.Service.ChangesPush(f.Push with { By = engineer });
         Assert.True(result.Ok, result.Message);
     }
 
@@ -892,10 +1046,13 @@ public sealed class ChangesFlowTests
             Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
         }
 
-        internal RecordEnvelope Grant()
+        internal string HumanEngineer() => Estate.Add("principal", Estate.OperatorId,
+            """{"kind":"human","name":"Test Engineer","roles":["builder"]}""").Id;
+
+        internal RecordEnvelope Grant(string? grantee = null)
         {
             RecordEnvelope decision = Estate.Add("decision", Estate.OperatorId, $$"""{"title":"Repository access","statement":"Grant repository writes.","summary":"Test grant.","synthesis":"A bounded grant.","effects":["Grant checked repository writes."],"affects":[],"decidedBy":"{{Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":["publication"]}""");
-            return Estate.Add("authority", Estate.OperatorId, $$"""{"grantee":"{{Estate.BuilderId}}","scope":["repository-write"],"reserved":["publication"],"conditions":[],"basis":"{{decision.Id}}"}""");
+            return Estate.Add("authority", Estate.OperatorId, $$"""{"grantee":"{{grantee ?? Estate.BuilderId}}","scope":["repository-write"],"reserved":["publication"],"conditions":[],"basis":"{{decision.Id}}"}""");
         }
         // A merge rests on a recorded scanned push of its exact head, so the seeded pull request's head is pushed first unless a test says not.
         internal void SeedPull(bool pushed = true)

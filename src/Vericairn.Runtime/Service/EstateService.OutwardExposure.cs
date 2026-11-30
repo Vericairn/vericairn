@@ -23,7 +23,7 @@ public sealed partial class EstateService
         if (prior is not null && prior.Body.TryGetProperty("exposure", out JsonElement recorded))
         {
             body["exposure"] = JsonNode.Parse(recorded.GetRawText());
-            if (StopCode(recorded) is { } code) return OutwardStopProblem(code);
+            if (StopCode(recorded) is { } code) return OutwardStopProblem(recorded, code);
         }
 
         var draft = new RecordDraft("operation", by, Element(body), subject, prior?.Id);
@@ -68,8 +68,9 @@ public sealed partial class EstateService
     {
         EstateModel model = session.Load();
         RecordEnvelope intent = model.ById[model.Chain(operation)[0]];
-        string code = StopCode(intent.Body.GetProperty("exposure"))!;
-        Problem stopped = OutwardStopProblem(code);
+        JsonElement exposure = intent.Body.GetProperty("exposure");
+        string code = StopCode(exposure)!;
+        Problem stopped = OutwardStopProblem(exposure, code);
         if (model.OfType("operator-request").Any(request => request.Supersedes is null && request.Subject == intent.Reference && model.Counts(request)))
             return stopped;
 
@@ -98,8 +99,10 @@ public sealed partial class EstateService
         return written.Ok ? stopped : new(code, stopped.Message + " " + written.Problem?.Message, written.Problem?.Findings ?? []);
     }
 
-    private static Problem OutwardStopProblem(string code) => new(code,
-        "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.", []);
+    private static Problem OutwardStopProblem(JsonElement exposure, string code) => new(code,
+        "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
+        [.. RunExposure.Items(RunExposure.Child(exposure, "facts")).Select(fact => new FindingDto("info", code,
+            RunExposure.Text(fact, "source")!, $"{RunExposure.Text(fact, "kind")} {RunExposure.Text(fact, "name")}: {RunExposure.Text(fact, "state")}."))]);
 
     private static string? StopCode(JsonElement exposure) =>
         RunExposure.Text(exposure, "verdict") == "stop" ? RunExposure.Text(exposure, "code") ?? "operation.exposure" : null;
