@@ -16,7 +16,14 @@ internal static class OutwardExposure
 
     internal static void Read(ValidationContext context)
     {
-        if (!context.Body.Since(3, "exposure") || context.Body.Nested("exposure", false) is not { } exposure) return;
+        if (!context.Body.Since(3, "exposure")) return;
+        RecordEnvelope? previous = context.Find(context.Record.Supersedes);
+        bool hasPrior = previous is not null && previous.Body.TryGetProperty("exposure", out _);
+        BodyReader? exposure = context.Body.Nested("exposure", false);
+        if (previous is not null && (exposure is null ? hasPrior
+            : !hasPrior || !JsonElement.DeepEquals(previous.Body.GetProperty("exposure"), exposure.Element)))
+            context.BodyError("operation.exposure", "An outward effect fixes its exposure at intent.");
+        if (exposure is null) return;
         string? verdict = exposure.Enum("verdict", true, "pass", "stop");
         exposure.Enum("code", verdict == "stop", "operation.exposure", "operation.exposure-unknown");
         foreach (BodyReader fact in exposure.NestedArray("facts", true, allowEmpty: verdict == "pass") ?? [])
@@ -31,8 +38,5 @@ internal static class OutwardExposure
         exposure.NoOtherKeys();
         if (EstateModel.BodyString(context.Record, "action") == OperationType.AgentRun)
             context.BodyError("operation.exposure", "An agent run records its exposure in execution.");
-        if (context.Record.Supersedes is not null && (context.Find(context.Record.Supersedes) is not { } previous
-            || !previous.Body.TryGetProperty("exposure", out JsonElement prior) || !JsonElement.DeepEquals(prior, exposure.Element)))
-            context.BodyError("operation.exposure", "An outward effect fixes its exposure at intent.");
     }
 }

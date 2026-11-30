@@ -80,6 +80,22 @@ internal sealed class RunExposure
 
     private string DescribeFacts() => string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}."));
 
+    internal (JsonObject Document, Problem? Stop) OutwardEffect()
+    {
+        bool stop = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+        var document = new JsonObject
+        {
+            ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
+            ["verdict"] = stop ? "stop" : "pass",
+        };
+        if (!stop) return (document, null);
+        string code = Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State == "present"))
+            ? "operation.exposure" : "operation.exposure-unknown";
+        document["code"] = code;
+        return (document, new Problem(code, "The outward effect holds private material and reads outside text. "
+            + "It waits for a person to review the exact operation. " + DescribeFacts(), Findings(code)));
+    }
+
     public IReadOnlyList<FindingDto> Findings(string code) => Ordered.Select(fact => new FindingDto("info", code, fact.Source,
         $"{fact.Kind} {fact.FactName}: {fact.State}{(fact.Unprobed ? " (unprobed)" : "")}.")).ToArray();
 

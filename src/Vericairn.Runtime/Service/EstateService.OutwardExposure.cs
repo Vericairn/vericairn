@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
+using static Vericairn.Runtime.Service.EstateServiceValues;
+
+namespace Vericairn.Runtime.Service;
+
+public sealed partial class EstateService
+{
+    // Keep the signed verdict immutable. Re-evaluation can still halt a retry or a dispatch from a passing intent.
+    private Problem? SetOutwardExposure(EstateModel model, string by, JsonObject body, RecordReference subject, RecordEnvelope? prior = null)
+    {
+        if (prior is not null && prior.Body.TryGetProperty("exposure", out JsonElement recorded))
+        {
+            body["exposure"] = JsonNode.Parse(recorded.GetRawText());
+            if (StopCode(recorded) is { } code) return OutwardStopProblem(code);
+        }
+
+        var draft = new RecordDraft("operation", by, Element(body), subject, prior?.Id);
+        string? device;
+        if (requestDevice.Value is { Closed: false, Signing: not null } requesting)
+            device = requesting.Device;
+        else
+        {
+            string? refusal = ResolveSigner(model, draft, out var signer, out Problem? presenceRefusal);
+            if (refusal is not null) return presenceRefusal ?? new("refused", refusal, []);
+            device = signer?.DeviceId;
+        }
+
+        var exposure = new RunExposure();
+        exposure.Send("outward effect", body["action"]!.GetValue<string>());
+        RunMcpBinding? binding = runMcpTicket.Value is string ticket
+            ? RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket)?.Binding : null;
+        foreach (ExposureOrigins.Origin origin in runAdmission.Origins(model)
+            .OfNote(by, device is null ? [] : [device], null, binding?.Run, writing: true))
+        {
+            if (origin.Holds) exposure.Hold("effect origin", origin.Source, origin.Unknown);
+            if (origin.Reads) exposure.Read("effect origin", origin.Source, origin.Unknown);
+        }
+        if (binding is null && (McpActive || RunEnvironment.IsRunProcess))
+        {
+            exposure.Hold("unlaunched session", by, unknown: true);
+            exposure.Read("unlaunched session", by, unknown: true);
+        }
+
+        (JsonObject document, Problem? stop) = exposure.OutwardEffect();
+        if (session.Manifest.RecordFormat < 3)
+            return stop is null ? null : new("refused", stop.Message + " Upgrade the estate to record the exposure stop and its request.", stop.Findings);
+        if (prior is null) body["exposure"] = document;
+        return stop;
+    }
+
+    // A retry after an interrupted request write repairs the queue without creating another operation or dispatching.
+    private Problem EnsureOutwardExposureRequest(RecordEnvelope operation, string destination) =>
+        UnderWriteLock(() => WriteOutwardExposureRequest(operation, destination), problem => problem);
+
+    private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination)
+    {
+        EstateModel model = session.Load();
+        RecordEnvelope intent = model.ById[model.Chain(operation)[0]];
+        string code = StopCode(intent.Body.GetProperty("exposure"))!;
+        Problem stopped = OutwardStopProblem(code);
+        if (model.OfType("operator-request").Any(request => request.Supersedes is null && request.Subject == intent.Reference && model.Counts(request)))
+            return stopped;
+
+        string? addressed = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
+        if (addressed is null || model.CurrentPrincipal(addressed) is not { } person
+            || EstateModel.BodyString(person, "kind") != "human" || !model.HasRole(addressed, Roles.Operator))
+            return new(code, stopped.Message + " A current human operator is needed to record its request.", []);
+
+        string action = EstateModel.BodyString(intent, "action")!;
+        string text = $"Review {action} at {intent.Reference}.";
+        JsonElement body = JsonSerializer.SerializeToElement(new
+        {
+            to = addressed,
+            askedBy = intent.By,
+            action = $"Review the stopped {action} effect",
+            why = stopped.Message,
+            recommendation = "Inspect the exact operation and its exposure facts before deciding how to proceed.",
+            consequence = "The outward effect waits for a person.",
+            kind = "action",
+            destination,
+            content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },
+        }, ProtocolJson.Options);
+        ExpectPresence(intent.By, [new PresenceSignature("operator-request", intent.Id, "review the stopped " + action)],
+            "the outward effect stopped and needs an operator request");
+        WriteOutcome written = WriteLocked(new("operator-request", intent.By, body, intent.Reference), model);
+        return written.Ok ? stopped : new(code, stopped.Message + " " + written.Problem?.Message, written.Problem?.Findings ?? []);
+    }
+
+    private static Problem OutwardStopProblem(string code) => new(code,
+        "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.", []);
+
+    private static string? StopCode(JsonElement exposure) =>
+        RunExposure.Text(exposure, "verdict") == "stop" ? RunExposure.Text(exposure, "code") ?? "operation.exposure" : null;
+}

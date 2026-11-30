@@ -29,14 +29,17 @@ public sealed class ExposureStopRecordTests
             && finding.Location.StartsWith(request.ExpectedPath, StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void AnOperationRecordsExposureInItsIntent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOperationKeepsTheExposureRecordedInItsIntent(bool omit)
     {
         using var fixture = new PolicyFixture();
         JsonObject body = ExposureStopFixture.Operation();
         RecordEnvelope operation = fixture.Add("operation", body);
         body["status"] = "canceled";
-        body["exposure"]!["verdict"] = "pass";
+        if (omit) body.Remove("exposure");
+        else body["exposure"]!["verdict"] = "pass";
         RecordEnvelope changed = fixture.Add("operation", body, supersedes: operation.Id);
         Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Code == "operation.exposure"
             && finding.Location.StartsWith(changed.ExpectedPath, StringComparison.Ordinal));
