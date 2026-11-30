@@ -30,7 +30,10 @@ internal static class CliChildCustody
         start.Environment["XDG_DATA_HOME"] = Path.Combine(profile, ".local", "share");
         start.Environment["XDG_CACHE_HOME"] = Path.Combine(profile, ".cache");
         start.Environment["XDG_STATE_HOME"] = Path.Combine(profile, ".local", "state");
-        start.Environment["XDG_RUNTIME_DIR"] = Path.Combine(profile, "runtime");
+        // On Linux, .NET opens this directory before creating the files for named mutexes.
+        string runtime = Path.Combine(profile, "runtime");
+        OwnerOnlyState.CreateDirectory(runtime);
+        start.Environment["XDG_RUNTIME_DIR"] = runtime;
         start.Environment["CODEX_HOME"] = Path.Combine(profile, ".codex");
         start.Environment["CLAUDE_CONFIG_DIR"] = Path.Combine(profile, ".claude");
         start.Environment.Remove("DBUS_SESSION_BUS_ADDRESS");
