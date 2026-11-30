@@ -15,6 +15,7 @@ using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Sdk;
 using Vericairn.TestSupport;
 using RequestData = Vericairn.Records.Tests.OperatorRequestTests;
 
@@ -175,9 +176,11 @@ public sealed partial class WritePresenceApiTests
         };
         using JsonDocument preparation = await Post(http, "/v1/records/prepare", draft, HttpStatusCode.OK);
         RecordPrepared prepared = Assert.IsType<RecordPrepared>(preparation.RootElement.Deserialize<RecordPrepareResponse>(ProtocolJson.Options)!.Prepared);
+        // The verified phone reviews the exact cut prepared for its key before signing.
+        string? renderedHash = presence == "required" ? Assert.IsType<string>(DeviceSignedRecords.ReviewedCutHash(prepared, signer.Device)) : null;
 
         using JsonDocument reply = await Post(http, "/v1/records/signed",
-            new SignedRecordRequest(prepared.Plan, signer.Sign(RecordSigning.Digest(prepared.Hash))),
+            new SignedRecordRequest(prepared.Plan, signer.Sign(RecordSigning.Digest(prepared.Hash))) { RenderedHash = renderedHash },
             Verified(presence) ? HttpStatusCode.OK : HttpStatusCode.UnprocessableEntity);
 
         AssertOutcome(reply.RootElement, presence, signer.Device);
