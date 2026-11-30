@@ -292,6 +292,7 @@ public sealed partial class RemoteViewModel
         catch (Exception exception) when (StorageFailure(exception))
         {
             NotificationMessage = "Could not read the notification checkpoint. Refresh this estate to retry.";
+            NotificationFeedFailed?.Invoke(NotificationFeedMessage);
             return;
         }
 

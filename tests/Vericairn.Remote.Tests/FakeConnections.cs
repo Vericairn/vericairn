@@ -112,8 +112,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     private (string Connection, RemoteNotificationTap Tap)? postedNotification;
     private readonly Dictionary<string, IReadOnlyList<RemoteNotificationReceipt>> recentNotifications = [];
 
+    public bool UnreadableNotificationCheckpoint { get; set; }
+
     public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
-        PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
+        UnreadableNotificationCheckpoint ? throw new IOException("Checkpoint is unreadable.")
+            : PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
 
     public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor)
     {
