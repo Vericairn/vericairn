@@ -494,7 +494,7 @@ public sealed partial class RemoteViewModel : Observable
         policyCurrent = false;
         NotifyPolicy();
         decisionCurrent = false;
-        MaterialReviewed = false;
+        ClearConfirmationForRefresh();
         NotifyDecision();
         answersCurrent = false;
         AnswersReviewed = false;
@@ -577,7 +577,7 @@ public sealed partial class RemoteViewModel : Observable
         if (Selected == estate && estate.Current && CompanionsOpen)
             await ReadCompanionsAsync(companionRequest, refresh: true).ConfigureAwait(true);
         if (Selected == estate && estate.Current && decision is { Attempted: false } draft)
-            await OpenDecisionAsync(draft.Review.Subject.Id).ConfigureAwait(true);
+            await OpenDecisionAsync(draft.Review.Subject.Id, refreshing: true).ConfigureAwait(true);
     }
 
     private RemoteEstate Restore(RuntimeConnection connection) => new(connection) { Observation = connections.LoadObservation(connection) };

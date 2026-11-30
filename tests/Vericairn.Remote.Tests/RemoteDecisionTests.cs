@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -128,6 +129,38 @@ public sealed class RemoteDecisionTests(HeadlessFixture fixture)
             Assert.Equal(revised.Reference, accepted.Subject);
             Assert.Equal(subject, model.Decision!.Request!.Subject);
             return true;
+        });
+    }
+
+    [Fact]
+    public async Task RefreshPutsTheConfirmationResetBesideTheCheckbox()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await RemoteDecisionSeed.Open(model, ask);
+                RemoteDecisionSeed.Ready(model, "Keep the limit.");
+                await model.RefreshDecisionCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                CheckBox checkbox = view.GetControl<CheckBox>("DecisionConfirmation");
+                Border card = Assert.IsType<Border>(checkbox.GetVisualParent());
+                Panel form = Assert.IsAssignableFrom<Panel>(card.GetVisualParent());
+                TextBlock reason = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(card) + 1]);
+                Assert.False(checkbox.IsChecked);
+                Assert.True(reason.IsEffectivelyVisible);
+                Assert.Equal("The review was refreshed. Review it and confirm again.", reason.Text);
+                Assert.False(model.SubmitDecisionCommand.CanExecute(null));
+                Assert.Equal(ask.Id, model.Decision!.Review.Subject.Id);
+                Assert.Equal("Keep the limit.", model.DecisionStatement);
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 

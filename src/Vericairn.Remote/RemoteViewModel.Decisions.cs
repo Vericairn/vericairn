@@ -228,7 +228,8 @@ public sealed partial class RemoteViewModel
 
     private void InitializeDecisionCommands()
     {
-        RefreshDecisionCommand = Command(() => OpenDecisionAsync(decision!.Review.Subject.Id), () => !Busy && Selected?.Current == true && decision is not null);
+        RefreshDecisionCommand = Command(() => OpenDecisionAsync(decision!.Review.Subject.Id, refreshing: true),
+            () => !Busy && Selected?.Current == true && decision is not null);
         SubmitDecisionCommand = SigningCommand(SigningAction.Decision, SubmitDecisionAsync, CanSubmitDecision);
         ReconcileDecisionCommand = Command(ReconcileDecisionAsync, () => !Busy && Selected?.Current == true && decision?.Attempted == true);
         OpenDraftCommand = Command(() =>
@@ -273,12 +274,12 @@ public sealed partial class RemoteViewModel
     }
 
     private string Field(string name) => decision is null ? "" : RemoteDecisionReader.Text(RemoteDecisionReader.Body(decision.Review.Subject), name) ?? "not supplied";
-    private void SetDecision(RemoteDecisionDraft? value)
+    private void SetDecision(RemoteDecisionDraft? value, string reviewReset = "")
     {
         Interlocked.Increment(ref decisionEpoch);
         ReplaceDecision(value);
         materialReviewed = false;
-        DecisionReviewReset = "";
+        DecisionReviewReset = reviewReset;
         decisionCurrent = false;
         NotifyDecision();
     }
@@ -332,13 +333,22 @@ public sealed partial class RemoteViewModel
         NotifyDecision();
     }
 
-    private async Task OpenDecisionAsync(string id)
+    private void ClearConfirmationForRefresh()
+    {
+        if (!MaterialReviewed) return;
+        MaterialReviewed = false;
+        DecisionReviewReset = "The review was refreshed. Review it and confirm again.";
+    }
+
+    private async Task OpenDecisionAsync(string id, bool refreshing = false)
     {
         if (Selected is not { } estate) return;
+        if (refreshing) ClearConfirmationForRefresh();
+        string reviewReset = refreshing ? DecisionReviewReset : "";
         RemoteDecisionDraft? cached = DecisionDrafts.FirstOrDefault(d => d.Key == id || d.Review.Subject.Id == id || d.Original.Subject.Id == id);
         if (!estate.Current || estate.Client is not { } api)
         {
-            if (cached is not null) SetDecision(cached);
+            if (cached is not null) SetDecision(cached, reviewReset);
             DecisionMessage = cached is null ? "This decision was not cached. Reconnect to inspect it; nothing was sent." : "Cached review. Your answer is a draft; nothing is queued.";
             return;
         }
@@ -358,7 +368,7 @@ public sealed partial class RemoteViewModel
             bool newRevision = cached is { Attempted: true, State: "completed" or "rejected" } && cached.Review.Subject.Id != fresh.Subject.Id;
             RemoteDecisionDraft draft = newRevision ? new(fresh.Subject.Id, fresh, fresh, "") :
                 cached is null ? new(fresh.Root, fresh, fresh, "") : cached.Attempted ? cached : cached with { Review = fresh };
-            SetDecision(draft);
+            SetDecision(draft, reviewReset);
             decisionCurrent = !draft.Attempted;
             KeepDecision(estate, draft);
             DecisionMessage = draft.Attempted ? draft.Message + (draft.Review.Subject.Id == fresh.Subject.Id ? "" :
@@ -373,7 +383,7 @@ public sealed partial class RemoteViewModel
         {
             if (Selected == estate)
             {
-                if (cached is not null) SetDecision(cached);
+                if (cached is not null) SetDecision(cached, reviewReset);
                 DecisionMessage = "The complete current material is unavailable. Keep this as a draft and inspect it on the desktop; nothing was signed or sent.";
                 decisionCurrent = false;
                 NotifyDecision();
