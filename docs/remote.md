@@ -90,7 +90,8 @@ checkbox's checked state as its value and activates the disclosure's header. The
 these headings out of TalkBack's heading navigation and VoiceOver's Headings rotor.
 
 Opening the drawer hides the page from the screen reader and moves focus to the drawer heading. Navigation focuses the new
-screen's heading. Back restores focus to the return control when it is still available. On Android 13 and earlier, Remote
+screen's heading. Back restores focus to the original control when it is still available. From a list detail, focus returns to the
+original row’s Open action. On Android 13 and earlier, Remote
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
 Pairing feedback is a live region. Mobile announcements also cover pairing, policy review, handoff preparation, notification

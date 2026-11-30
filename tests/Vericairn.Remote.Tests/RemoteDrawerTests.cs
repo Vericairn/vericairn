@@ -107,6 +107,9 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
             try
             {
                 window.Width = 393;
@@ -142,10 +145,65 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Back(window);
                 Assert.False(model.HasDecisionReview);
                 Assert.True(row.IsFocused || row.IsKeyboardFocusWithin, "Back should restore focus to the original Attention row.");
+                Assert.Same(open, accessibilityFocus);
+                Assert.Equal(AutomationControlType.Button, Peer(open).GetAutomationControlType());
+                Assert.False(string.IsNullOrEmpty(Peer(open).GetAutomationId()));
                 Assert.InRange(scroll.Offset.Y, offset - 1, offset + 1);
                 return true;
             }
-            finally { window.Close(); }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("WorkList", "Open work")]
+    [InlineData("AssignmentList", "Open assignment")]
+    public async Task ReturningFromWorkDetailsRestoresTheRowAction(string list, string action)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RemoteInspectionSeed.Assign(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 1;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
+            try
+            {
+                Settle(window);
+                var rows = view.GetControl<ListBox>(list);
+                var open = Assert.Single(rows.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, action));
+                object? item = open.CommandParameter;
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                model.PropertyChanged += (_, _) =>
+                {
+                    if (model.HasWorkDetail && !model.Busy) entered.TrySetResult();
+                };
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(open)).Invoke();
+                await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Settle(window);
+                Back(window);
+                Assert.False(model.HasWorkDetail);
+                var restored = Assert.Single(rows.GetVisualDescendants().OfType<Button>(),
+                    button => Equals(button.Content, action) && Equals(button.CommandParameter, item));
+                Assert.Same(restored, accessibilityFocus);
+                Assert.Same(restored, window.FocusManager!.GetFocusedElement());
+                Assert.Equal(AutomationControlType.Button, Peer(restored).GetAutomationControlType());
+                Assert.False(string.IsNullOrEmpty(Peer(restored).GetAutomationId()));
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
         });
     }
 

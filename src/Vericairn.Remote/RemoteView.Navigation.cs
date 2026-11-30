@@ -21,13 +21,14 @@ public partial class RemoteView
         Policy, Decision, Intervention, HandoffForm,
     }
 
-    private sealed record Viewport(Vector Offset, Control? Origin);
+    private sealed record FocusOrigin(Control Control, string? RowKey);
+    private sealed record Viewport(Vector Offset, FocusOrigin? Origin);
 
     private TopLevel? navigationHost;
     private Page page;
     private readonly List<Page> routes = [];
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
-    private Control? lastFocused;
+    private FocusOrigin? lastFocused;
     private int routeChange;
     private int accessibilityTargetId;
 
@@ -104,10 +105,8 @@ public partial class RemoteView
             if (change != routeChange || ViewportFor(next) is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } scroll)
                 return;
 
-            Control? target = returning?.Origin is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } origin &&
-                scroll.IsVisualAncestorOf(origin)
-                ? origin
-                : scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
+            Control? target = FindOrigin(scroll, returning?.Origin) ??
+                scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
                     heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1);
             target?.Focus();
             Vector offset = returning?.Offset ?? default;
@@ -121,6 +120,28 @@ public partial class RemoteView
             }, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
     }
+
+    private static Control? FindOrigin(ScrollViewer scroll, FocusOrigin? origin)
+    {
+        if (origin is { Control: Button source, RowKey: { } key })
+        {
+            // Re-reading an estate can recreate list rows. Resolve the original record and action in the new tree.
+            return scroll.GetVisualDescendants().OfType<Button>().FirstOrDefault(button =>
+                button.IsEffectivelyVisible && button.IsEffectivelyEnabled &&
+                Equals(button.Content, source.Content) && RowKey(button) == key);
+        }
+
+        return origin?.Control is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } control &&
+            scroll.IsVisualAncestorOf(control) ? control : null;
+    }
+
+    private static string? RowKey(Button button) => button.CommandParameter switch
+    {
+        AttentionItem item => item.Notice?.Key ?? item.SubjectId,
+        WorkOrderRow item => item.Id,
+        AssignmentItem item => item.Id,
+        _ => null,
+    };
 
     private void FocusForAccessibility(Control? target)
     {
@@ -152,10 +173,12 @@ public partial class RemoteView
         };
     }
 
-    private void RememberFocus(object? sender, FocusChangedEventArgs args)
+    private void RememberFocus(object? sender, FocusChangedEventArgs args) => RememberOrigin(args.Source as Control);
+
+    private void RememberOrigin(Control? control)
     {
-        if (args.Source is Control control && ViewportFor(page)?.IsVisualAncestorOf(control) == true)
-            lastFocused = control;
+        if (control is not null && ViewportFor(page)?.IsVisualAncestorOf(control) == true)
+            lastFocused = new(control, control is Button button ? RowKey(button) : null);
     }
 
     private void BackRequested(object? sender, RoutedEventArgs args)
@@ -235,7 +258,8 @@ public partial class RemoteView
     {
         if (model is not { Busy: false } selected || sender is not Button { CommandParameter: AttentionItem item } button || !selected.Attention.Contains(item)) return;
         selected.SelectedAttention = item;
-        lastFocused = button.FindAncestorOfType<ListBoxItem>() ?? (Control)button;
+        // VoiceOver exposes the open button as a focusable element inside the list-item container.
+        RememberOrigin(button);
         selected.OpenAttentionCommand.Execute(null);
     }
 
@@ -250,7 +274,7 @@ public partial class RemoteView
     {
         if (model is not { Busy: false } selected || sender is not Button { CommandParameter: WorkOrderRow item } button || !selected.Work.Contains(item)) return;
         selected.SelectedWork = item;
-        lastFocused = button.FindAncestorOfType<ListBoxItem>() ?? (Control)button;
+        RememberOrigin(button);
         selected.OpenWorkCommand.Execute(null);
     }
 
@@ -258,7 +282,7 @@ public partial class RemoteView
     {
         if (model is not { Busy: false } selected || sender is not Button { CommandParameter: AssignmentItem item } button || !selected.Assignments.Contains(item)) return;
         selected.SelectedAssignment = item;
-        lastFocused = button.FindAncestorOfType<ListBoxItem>() ?? (Control)button;
+        RememberOrigin(button);
         selected.OpenAssignmentCommand.Execute(null);
     }
 }
