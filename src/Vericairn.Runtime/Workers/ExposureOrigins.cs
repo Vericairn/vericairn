@@ -240,7 +240,9 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         return stamp;
     }
 
-    public IEnumerable<Origin> Of(RecordEnvelope record)
+    public IEnumerable<Origin> Of(RecordEnvelope record) => Of(record, includeAnsweredAsks: true);
+
+    private IEnumerable<Origin> Of(RecordEnvelope record, bool includeAnsweredAsks)
     {
         var counted = new HashSet<Evidence>();
         foreach (Origin origin in Derive(record))
@@ -251,9 +253,11 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
                 Origin inherited = origin with { Source = retained + " via " + origin.Source };
                 if (counted.Add(new(inherited.Source, inherited.Holds, inherited.Reads, inherited.Unknown))) yield return inherited;
             }
-        // An ordinary answer still disposes of the ask. Without a rendering the answer also carries
-        // the outside material it answered, even when written before this runtime kept write receipts.
-        if (record.Type == "decision" && EstateModel.BodyString(record, CutRendering.Field) is null)
+        // An ordinary answer still disposes of the ask. Only a locally verified cut clears the
+        // outside material the answer inherits from the ask.
+        if (includeAnsweredAsks && record.Type == "decision"
+            && Child(record.Body, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0
+            && !CanCut(record))
             foreach (string id in EstateModel.AnswerIds(record).Distinct(StringComparer.Ordinal))
             {
                 if (model.ById.GetValueOrDefault(id) is not { Type: "ask" } ask) continue;
@@ -436,8 +440,9 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     internal bool ObservedWithoutExposure(RecordEnvelope record) => Observed(record) is not null && !Of(record).Any();
 
+    // Judge the signer independently of the material this cut would clear.
     internal bool CanEstablishHumanOrigin(RecordEnvelope record) =>
-        ObservedWithoutExposure(record) && SignatureChecks.IsAuthentic(model, record)
+        Observed(record) is not null && !Of(record, includeAnsweredAsks: false).Any() && SignatureChecks.IsAuthentic(model, record)
         && SignedWithHumanPresence(model, record, reportedPresence);
 
     internal string? InstructionReviewProblem(RecordEnvelope review)

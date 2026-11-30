@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Mcp;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -62,6 +63,61 @@ public sealed class CutConsumerTests
         Assert.DoesNotContain(fixture.Service.OperatorAnswerCandidates(by).Items, item => item.Ask.Id == ask.Id);
         Assert.Equal(answer.Id, Assert.Single(Asks.State(model, ask).Answers).Id);
         Assert.Null(new ExposureOrigins(model, _ => null).Cut(ask));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOutsideAskAnswerReachesMcpOnlyWithALocallyVerifiedCut(bool verifiedCut)
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
+        SetAfterAdmission(fixture);
+        string by = fixture.Estate.OperatorId;
+        string builder = fixture.Estate.BuilderId;
+        RecordEnvelope ask = fixture.Estate.Add("ask", builder, new JsonObject
+        {
+            ["to"] = by, ["question"] = "Use the report from the outside source?",
+            ["recommendation"] = "Read the report before proceeding.", ["consequence"] = "The work waits.", ["state"] = "open",
+        }.ToJsonString());
+        JsonObject decision = Decision(fixture);
+        decision["answers"] = new JsonArray(ask.Id);
+        string id;
+        if (verifiedCut)
+        {
+            id = signer.Write(fixture, new("decision", by, PolicyFixture.Element(decision),
+                At: RecordParser.FormatTimestamp(ask.AtTime.AddSeconds(1))));
+        }
+        else
+        {
+            decision["renderedHash"] = UnverifiedRendering;
+            id = fixture.Estate.Add("decision", by, decision.ToJsonString(), signer: signer).Id;
+        }
+
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope answer = Assert.Single(Asks.State(model, ask).Answers);
+        Assert.Equal(id, answer.Id);
+        Assert.NotNull(EstateModel.BodyString(answer, "renderedHash"));
+        ExposureOrigins origins = RunAdmissionServiceTests.Admission(fixture, new object()).Origins(model);
+        Assert.Contains(origins.Of(ask), origin => origin.Reads);
+        Assert.Equal(verifiedCut ? answer.Reference : null, origins.Cut(ask)?.Reference);
+
+        using IDisposable mcp = fixture.Service.ForMcpRequest(principal: builder);
+        var registry = new ToolRegistry(fixture.Service, builder);
+        ToolCallResult read = await registry.CallAsync("record_get", new() { ["id"] = id }, TestContext.Current.CancellationToken);
+        Assert.False(read.Unknown);
+        if (verifiedCut)
+        {
+            Assert.False(read.IsError, read.Text);
+            Assert.Contains(answer.ComputedHash, read.Text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.True(read.IsError, read.Text);
+            Assert.Contains("mcp.exposure", read.Text, StringComparison.Ordinal);
+            Assert.Contains(origins.Of(answer), origin => origin.Reads
+                && origin.Source.StartsWith(ask.Reference + " via ", StringComparison.Ordinal));
+        }
     }
 
     [Fact]
