@@ -39,13 +39,38 @@ public sealed class InstructionReviewClosureTests
             RunResponse started = Start(run, "reviewed");
             Assert.True(started.Ok, started.Message);
             Assert.Equal("observed-success", run.Settled(started.Run).Status);
-            if (!closeFirst) Close(run, presence, request);
+            if (!closeFirst)
+            {
+                WriteOutcome listed = presence.Submit(run, ClosingRequest(run, request));
+                Assert.Null(listed.Written);
+                Assert.Contains("open reading run", listed.Problem?.Message, StringComparison.Ordinal);
+                using var unlisted = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+                Close(run, unlisted, request);
+            }
 
             EstateModel model = run.Estate.Load();
             Assert.False(model.Findings.HasErrors);
             Assert.Single(OperatorRequests.Closures(model, request));
         }
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
+    }
+
+    [Fact]
+    public void AnUnrenderedInstructionReviewLeavesTheRuntimeInventoryWaiting()
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        using var desktop = new WritePresenceSigner(run.Estate, service, "desktop", charterPresence: null);
+
+        RunEstate.Ok(service.NewRecord(Review(run, commit)));
+
+        Assert.True(InstructionReviewUpgrade.Settled(run.Estate.Load(), request));
+        Assert.False(InstructionReviewUpgrade.Settled(service.Session.Load(), request));
+        Assert.Contains(request.Id, service.OperatorRequests().Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -314,11 +339,14 @@ public sealed class InstructionReviewClosureTests
 
     private static void Close(RunEstate run, RunExposureJourneyTests.PresenceDevice presence, RecordEnvelope request)
     {
-        string closed = presence.Write(run, new("operator-request-close", run.Estate.OperatorId,
-            RunEstate.Json("""{"outcome":"done"}"""), $"operator-request:{request.Id}:{request.ComputedHash}"));
+        string closed = presence.Write(run, ClosingRequest(run, request));
         EstateModel model = run.Service.Session.Load();
         Assert.True(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).CanCut(model.ById[closed]));
     }
+
+    private static NewRecordRequest ClosingRequest(RunEstate run, RecordEnvelope request) =>
+        new("operator-request-close", run.Estate.OperatorId, RunEstate.Json("""{"outcome":"done"}"""),
+            $"operator-request:{request.Id}:{request.ComputedHash}");
 
     private static EstateService Wire(RunEstate run, PublishedReleaseFixture fixture, HttpClient client)
     {

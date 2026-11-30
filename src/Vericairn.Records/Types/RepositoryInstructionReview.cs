@@ -103,6 +103,8 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     internal static bool PortableCut(EstateModel model, RecordEnvelope review)
     {
         if (!HasRecordedPresence(model, review)) return false;
+        if (model.VerifyRecordedCut is not null)
+            return EstateModel.BodyString(review, "renderedHash") is not null && model.RecordedCutCounts(review, null);
 
         string? estate = model.Manifest?.Estate;
         Receipt? receipt = ReadReceipt(estate, review);
