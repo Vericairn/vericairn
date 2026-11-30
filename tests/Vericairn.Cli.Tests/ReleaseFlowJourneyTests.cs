@@ -54,7 +54,7 @@ public class ReleaseFlowJourneyTests
             string member = Placed(root, scratch, op, "W-1", new JsonObject { ["placement"] = new JsonObject { ["kind"] = "release", ["carrier"] = carrier, ["product"] = product, ["version"] = Version } });
             CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"work-order:{member}:{HashOf(root, member)}", "--body", CliHarness.WriteJson(scratch, "accept-w1.json", """{"statement":"Accepted W-1.","basis":[],"self":true}"""));
             CliHarness.Ok("--estate", root, "--json", "records", "new", "roster", "--by", op, "--body", CliHarness.WriteJson(scratch, "roster.json",
-                $$"""{"roles":[{"role":"release-manager","principals":["{{builder}}"]},{"role":"submitter","principals":["{{builder}}"]},{"role":"reviewer","principals":["{{reviewer}}"]},{"role":"decider","principals":["{{op}}"]},{"role":"publisher","principals":["{{op}}"]}]}"""));
+                $$"""{"roles":[{"role":"release-manager","principals":["{{builder}}"]},{"role":"submitter","principals":["{{op}}"]},{"role":"reviewer","principals":["{{reviewer}}"]},{"role":"decider","principals":["{{op}}"]},{"role":"publisher","principals":["{{op}}"]}]}"""));
 
             string goal = CliHarness.Ok("--estate", root, "--json", "goal", "propose", "--by", op, "--title", "Release " + Version, "--objective", "Release the widget.",
                 "--done", $$"""{"type":"acceptance","subject":"{{carrier}}"}""", "--done", $$$"""{"type":"release","subject":"{{{product}}}","fields":{"version":"{{{Version}}}","status":"published"}}""",
@@ -82,8 +82,8 @@ public class ReleaseFlowJourneyTests
             WorkStep(root, scratch, op, builder, carrier, "release-commit", ("frozen-index", 'c', "application/json"));
             Assert.Equal(("next", "blocked", "blocked"), (State(root, goal, "reviews-at-commit"), State(root, goal, "gate"), State(root, goal, "submit")));
 
-            // Submitted through the test provider: the intent is recorded before the dispatch, and the gate and the submission are done.
-            CliHarness.Outcome submitted = ReleaseJourney.OkHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", Version, "--repository", Repository, "--by", builder);
+            // The operator submits through the test provider. The intent precedes dispatch, and the gate and submission are done.
+            CliHarness.Outcome submitted = ReleaseJourney.OkHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", Version, "--repository", Repository, "--by", op);
             Assert.Equal("dispatched", submitted.Json.GetProperty("status").GetString());
             Assert.Equal(("done", "done", "done"), (State(root, goal, "reviews-at-commit"), State(root, goal, "gate"), State(root, goal, "submit")));
             Assert.Equal("next", State(root, goal, "candidate"));
