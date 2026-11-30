@@ -136,7 +136,7 @@
           <TextBlock Text="I reviewed this exact revision, all material above and the proposed record." />
         </CheckBox>
         <TextBlock Text="{Binding DecisionStorageProblem}" />
-        <TextBlock x:Name="DecisionEligibility" Text="{Binding DecisionEligibility}" />
+        <TextBlock x:Name="DecisionEligibility" Text="{Binding DecisionEligibility}" AutomationProperties.LiveSetting="Polite" />
         <StackPanel x:Name="PresenceKeyPanel" IsVisible="{Binding NeedsPresenceKey}" Spacing="6">
           <TextBlock FontWeight="SemiBold" Text="Add this phone's presence key" />
           <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PresenceHelp}" />

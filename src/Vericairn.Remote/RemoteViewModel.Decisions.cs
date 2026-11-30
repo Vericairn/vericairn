@@ -24,6 +24,7 @@ public sealed partial class RemoteViewModel
     private string decisionStorageProblem = string.Empty;
     private bool decisionCurrent;
     private bool materialReviewed;
+    private bool stakeChangedSinceConfirmation;
     private int decisionEpoch;
     private string presenceCode = string.Empty;
     private string presenceMessage = string.Empty;
@@ -79,7 +80,16 @@ public sealed partial class RemoteViewModel
     /// <summary>The operator's exact words, kept verbatim.</summary>
     public string DecisionStatement { get => decision?.Statement ?? ""; set { if (decision is { Attempted: false } draft && value != draft.Statement) EditDecision(draft with { Statement = value }); } }
     /// <summary>The person chooses the stake; the ask does not supply one.</summary>
-    public string? DecisionStake { get => decision?.Stake; set { if (decision is { Attempted: false } draft && value != draft.Stake) EditDecision(draft with { Stake = value }); } }
+    public string? DecisionStake
+    {
+        get => decision?.Stake;
+        set
+        {
+            if (decision is not { Attempted: false } draft || value == draft.Stake) return;
+            stakeChangedSinceConfirmation |= MaterialReviewed;
+            EditDecision(draft with { Stake = value });
+        }
+    }
     /// <summary>The record format's decision stakes.</summary>
     public static IReadOnlyList<string> DecisionStakes => DecisionType.Stakes;
     /// <summary>The estate basis the runtime supplied for an answer: its head commit, with no design document changed since. Never typed or inferred here.</summary>
@@ -90,7 +100,12 @@ public sealed partial class RemoteViewModel
     public bool MaterialReviewed
     {
         get => materialReviewed;
-        set { if (Set(ref materialReviewed, value && decisionCurrent && Selected?.Current == true && decision?.Review.Eligible == true)) NotifyDecisionCommands(); }
+        set
+        {
+            if (!Set(ref materialReviewed, value && decisionCurrent && Selected?.Current == true && decision?.Review.Eligible == true)) return;
+            if (materialReviewed) stakeChangedSinceConfirmation = false;
+            NotifyDecisionCommands();
+        }
     }
     /// <summary>Why signing is unavailable, including a precise desktop route.</summary>
     public string DecisionEligibility => decision is null ? "" : !decision.Review.Eligible ? string.Join("\n", decision.Review.Reasons) + "\nDecide on the desktop in Workbench; your draft stays here." :
@@ -101,9 +116,11 @@ public sealed partial class RemoteViewModel
         IsAsk && !DecisionStakes.Contains(DecisionStake, StringComparer.Ordinal) ? "Choose the decision's stake." :
         string.IsNullOrWhiteSpace(DecisionStatement) ? "Enter your own answer or acceptance statement; choosing an option copies its exact words." :
         DecisionStatement.Length > (IsAsk ? 2000 : 8000) ? "The complete statement exceeds this phone flow's record fields. Preserve it as a draft and decide on the desktop." :
+        stakeChangedSinceConfirmation ? "Changing the stake changed the proposed record. Review it and confirm again before signing." :
         !MaterialReviewed ? "Review the complete material and proposed record below, then confirm it before signing." : "Eligible for phone review. Signing asks for your presence; the runtime rechecks the record, its basis and the presence key's authority before writing.";
-    /// <summary>Exact proposed fields, before the runtime assigns a record id and authoring time.</summary>
-    public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(CreateDecisionRequest(decision, "<answer time at submission>").Body);
+    /// <summary>Exact proposed fields or the retained request body for an attempted original.</summary>
+    public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(decision is { Attempted: true, Request: { } original }
+        ? original.Body : CreateDecisionRequest(decision, "<answer time at submission>").Body);
     /// <summary>The prepared identity and any observed receipt, retained even if a later read contradicts it.</summary>
     public string DecisionReceipt => decision?.Prepared is not { } prepared ? "No signed submission attempted." :
         "Original record " + prepared.Id + "\n" + prepared.Hash + "\n" +
@@ -174,6 +191,7 @@ public sealed partial class RemoteViewModel
         Interlocked.Increment(ref decisionEpoch);
         decision = value;
         materialReviewed = false;
+        stakeChangedSinceConfirmation = false;
         decisionCurrent = false;
         NotifyDecision();
     }
@@ -305,12 +323,23 @@ public sealed partial class RemoteViewModel
         string[] affects = RemoteDecisionReader.Text(named, "type") == "work-order" && RemoteDecisionReader.Text(named, "id") is string order ? [order] : [];
         return new("decision", principal, JsonSerializer.SerializeToElement(new
         {
-            title = "Answer to " + subject.Id, statement = draft.Statement, summary = draft.Statement, synthesis = draft.Statement,
+            title = AnswerTitle(subject), statement = draft.Statement, summary = draft.Statement, synthesis = draft.Statement,
             effects = new[] { draft.Statement }, affects, decidedBy = principal, decidedAt = at, stake = draft.Stake,
             notAuthorized = Array.Empty<string>(), answers = new[] { subject.Id },
             answer = new { ask = subject.Id, hash = subject.Hash, at },
             changeSet = new { baseCommit = draft.Review.Head ?? "", head = draft.Review.Head ?? "", pins = Array.Empty<object>() },
         }));
+    }
+
+    private static string AnswerTitle(RecordResponse subject)
+    {
+        const int maxTitleLength = 200; // decision.title in the record format
+        string? question = RemoteDecisionReader.Text(RemoteDecisionReader.Body(subject), "question");
+        if (string.IsNullOrWhiteSpace(question)) return "Answer to ask";
+        if (question.Length <= maxTitleLength) return question;
+        int end = maxTitleLength - 1;
+        if (char.IsHighSurrogate(question[end - 1])) end--;
+        return question[..end] + "…";
     }
 
     private async Task SubmitDecisionAsync()
