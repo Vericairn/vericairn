@@ -188,21 +188,23 @@ public sealed partial class RemoteViewModel
         DecisionStatement.Length > (IsAsk ? 2000 : 8000) ? "The complete statement exceeds this phone flow's record fields. Preserve it as a draft and decide on the desktop." :
         !MaterialReviewed ? "Confirm the complete material and proposed record before signing." : "Eligible for phone review. Signing asks for your presence. The runtime rechecks the record, its basis and the presence key's authority before writing.";
     /// <summary>Exact proposed fields or the retained request body for an attempted original.</summary>
-    public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(decision is { Attempted: true, Request: { } original }
-        ? original.Body : CreateDecisionRequest(decision, "<answer time at submission>").Body);
+    public string DecisionPreview => decision is null ? "" : CanonicalJson.SerializePretty(PreviewRequest(decision).Body);
     /// <summary>Proposed envelope fields supplied with the same request as the displayed body.</summary>
     public IReadOnlyList<RemoteReviewField> DecisionPreviewFields
     {
         get
         {
             if (decision is not { } draft) return [];
-            NewRecordRequest request = draft.Request ?? CreateDecisionRequest(draft, "<answer time at submission>");
+            NewRecordRequest request = PreviewRequest(draft);
             var fields = new List<RemoteReviewField> { new("Record type", request.Type), new("Author", request.By, true) };
             if (request.Subject is { } subject) fields.Add(new("Subject", subject, true));
             if (request.Expected is { } expected) fields.Add(new("Expected revision hash", expected, true));
             return fields;
         }
     }
+
+    private NewRecordRequest PreviewRequest(RemoteDecisionDraft draft) => draft is { Attempted: true, Request: { } original }
+        ? original : CreateDecisionRequest(draft, "<answer time at submission>");
     /// <summary>The prepared identity and any observed receipt, retained even if a later read contradicts it.</summary>
     public string DecisionReceipt => decision?.Prepared is not { } prepared ? "No signed submission attempted." :
         "Original record " + prepared.Id + "\n" + prepared.Hash + "\n" +
@@ -295,7 +297,7 @@ public sealed partial class RemoteViewModel
         DecisionDrafts = [];
         DecisionStorageProblem = "";
         if (Selected is not { } estate) return;
-        try { DecisionDrafts = connections.LoadDecisions(estate.Connection); }
+        try { DecisionDrafts = connections.LoadDecisions(estate.Connection).Select(WithoutUnattemptedRequest).ToArray(); }
         catch (Exception exception) when (StorageFailure(exception))
         { DecisionStorageProblem = "Decision storage could not be read. Recover the retained drafts and original submissions before signing; do not clear them to retry."; }
     }
@@ -307,7 +309,7 @@ public sealed partial class RemoteViewModel
             connections.SaveDecision(estate.Connection, draft);
             if (Selected == estate)
             {
-                DecisionDrafts = connections.LoadDecisions(estate.Connection);
+                DecisionDrafts = connections.LoadDecisions(estate.Connection).Select(WithoutUnattemptedRequest).ToArray();
                 DecisionStorageProblem = "";
             }
             return true;
@@ -318,6 +320,9 @@ public sealed partial class RemoteViewModel
             return false;
         }
     }
+
+    private static RemoteDecisionDraft WithoutUnattemptedRequest(RemoteDecisionDraft draft) =>
+        !draft.Attempted && draft.Request is not null ? draft with { Request = null } : draft;
 
     private void EditDecision(RemoteDecisionDraft draft)
     {
@@ -462,7 +467,6 @@ public sealed partial class RemoteViewModel
                 return;
             }
             NewRecordRequest request = CreateDecisionRequest(original, RecordParser.FormatTimestamp(runtimeAt));
-            retained = original with { Request = request };
             if (!KeepDecision(estate, retained)) return;
 
             // The SDK's callbacks are synchronous. Run them away from the UI: the material and basis are read again immediately before
@@ -493,7 +497,7 @@ public sealed partial class RemoteViewModel
                     return false;
                 }
                 if (epoch != Volatile.Read(ref decisionEpoch)) return false;
-                RemoteDecisionDraft pending = retained with { Prepared = prepared, State = "uncertain", Message = "Submission may be in flight. Reconcile the original record; never send it again." };
+                RemoteDecisionDraft pending = retained with { Request = request, Prepared = prepared, State = "uncertain", Message = "Submission may be in flight. Reconcile the original record; never send it again." };
                 connections.SaveDecision(estate.Connection, pending);
                 retained = pending;
                 return true;
@@ -533,6 +537,7 @@ public sealed partial class RemoteViewModel
             {
                 retained = retained with { Review = changed, State = "draft", Message = "The subject or evidence changed before signing. Nothing was signed or sent. Your words remain a draft beside the new revision; review again." };
                 KeepDecision(estate, retained);
+                DecisionReviewReset = "The subject or its review material changed. Review the current revision and confirm again before signing.";
             }
             if (Selected == estate && epoch == decisionEpoch)
             {

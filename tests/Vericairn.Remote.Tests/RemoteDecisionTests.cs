@@ -90,6 +90,48 @@ public sealed class RemoteDecisionTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task AcceptancePreviewTracksAResultRevisedDuringPreparation()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope result = RemoteDecisionSeed.Result(estate);
+        RecordEnvelope? revised = null;
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, result);
+            RemoteDecisionSeed.Ready(model, "I accept the checked result.");
+            connections.BeforeReview = () =>
+            {
+                connections.BeforeReview = null;
+                revised = estate.Add("result", estate.BuilderId,
+                    result.Body.GetRawText().Replace("The result is ready to inspect.", "The revised result is ready to inspect.", StringComparison.Ordinal),
+                    result.Subject, result.Id);
+            };
+            await model.SubmitDecisionCommand.ExecuteAsync();
+
+            Assert.NotNull(revised);
+            Assert.Empty(estate.Load().Current("acceptance"));
+            Assert.Equal(result.Id, model.Decision!.Original.Subject.Id);
+            Assert.Equal(revised.Id, model.Decision.Review.Subject.Id);
+            string subject = Assert.Single(model.DecisionPreviewFields, field => field.Label == "Subject").Value;
+            Assert.Equal($"result:{revised.Id}:{revised.ComputedHash}", subject);
+            Assert.Contains(model.DecisionPreviewFields, field => field.Label == "Expected revision hash" && field.Value == revised.ComputedHash);
+            Assert.Null(Assert.Single(model.DecisionDrafts).Request);
+            Assert.False(model.MaterialReviewed);
+            Assert.Contains("changed", model.DecisionReviewReset, StringComparison.OrdinalIgnoreCase);
+            Assert.False(model.SubmitDecisionCommand.CanExecute(null));
+
+            model.MaterialReviewed = true;
+            await model.SubmitDecisionCommand.ExecuteAsync();
+            RecordEnvelope accepted = Assert.Single(estate.Load().Current("acceptance"));
+            Assert.Equal(revised.Reference, accepted.Subject);
+            Assert.Equal(subject, model.Decision!.Request!.Subject);
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task AChangedNamedSubjectAndANewReviewInvalidateTheMaterialConfirmation()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
