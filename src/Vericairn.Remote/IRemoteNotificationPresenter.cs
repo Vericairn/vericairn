@@ -3,7 +3,7 @@
 
 namespace Vericairn.Remote;
 
-/// <summary>The native notification surface supplied by a phone. Only opaque identifiers cross this boundary.</summary>
+/// <summary>The native notification surface supplied by a phone. No record contents cross this boundary.</summary>
 public interface IRemoteNotificationPresenter
 {
     /// <summary>Whether this platform currently allows Remote to post an alert.</summary>
@@ -20,4 +20,29 @@ public interface IRemoteNotificationPresenter
 
     /// <summary>Clears this app's system alerts before changing the selected account.</summary>
     void Clear();
+
+    /// <summary>Reports the saved delivery setting and category count without identifying the account.</summary>
+    void ObserveNotificationPreferences(bool optedIn, int categoryCount) { }
+
+    /// <summary>Reports stream activity with only the recognized category of an authorized event.</summary>
+    void ObserveNotificationStream(RemoteNotificationStreamState state, string? eventCategory = null) { }
+}
+
+/// <summary>Content-free activity in Remote's event stream.</summary>
+public enum RemoteNotificationStreamState
+{
+    /// <summary>Remote is opening the watch.</summary>
+    Connecting,
+    /// <summary>Remote received the first frame from the stream.</summary>
+    Connected,
+    /// <summary>Remote must read current state before reopening the watch.</summary>
+    Reset,
+    /// <summary>Remote received an event for its account in a selected category.</summary>
+    EventReceived,
+    /// <summary>Remote stopped watching.</summary>
+    Stopped,
+    /// <summary>The watch ended.</summary>
+    Ended,
+    /// <summary>The watch failed.</summary>
+    Failed,
 }

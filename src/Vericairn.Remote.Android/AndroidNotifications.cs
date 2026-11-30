@@ -4,11 +4,14 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Util;
+using Vericairn.Protocol;
 
 namespace Vericairn.Remote.Android;
 
 internal sealed class AndroidNotifications : IRemoteNotificationPresenter
 {
+    private const string DiagnosticTag = "VericairnRemote";
     private const string Channel = "remote-attention";
     private const int Notification = 1;
     internal const int PermissionRequest = 100;
@@ -46,12 +49,42 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
         if (onlyFirstRequest && preferences?.GetBoolean(PermissionAsked, false) == true) return;
         using var editor = preferences?.Edit();
         editor?.PutBoolean(PermissionAsked, true)?.Apply();
+        Log.Info(DiagnosticTag, "permission=requested");
         activity.RequestPermissions([global::Android.Manifest.Permission.PostNotifications], PermissionRequest);
+    }
+
+    public void ObserveNotificationPreferences(bool optedIn, int categoryCount)
+    {
+        string permission = !OperatingSystem.IsAndroidVersionAtLeast(33) ? "not-required" :
+            PermissionGranted ? "granted" : "denied";
+        bool appEnabled = Manager.AreNotificationsEnabled();
+        using NotificationChannel? channel = Manager.GetNotificationChannel(Channel);
+        bool channelEnabled = channel is not null && channel.Importance != NotificationImportance.None;
+        Log.Info(DiagnosticTag, $"optedIn={optedIn} categories={categoryCount} permission={permission} " +
+            $"appEnabled={appEnabled} channelExists={channel is not null} channelEnabled={channelEnabled}");
+    }
+
+    public void ObserveNotificationStream(RemoteNotificationStreamState state, string? eventCategory)
+    {
+        if (state == RemoteNotificationStreamState.EventReceived)
+        {
+            // The category is the only event field admitted to logcat.
+            Log.Info(DiagnosticTag, eventCategory is not null && EventVocabulary.Categories.Contains(eventCategory) ?
+                $"lastEvent={eventCategory}" : "lastEvent=unknown");
+        }
+        else
+        {
+            Log.Info(DiagnosticTag, $"watch={state.ToString().ToLowerInvariant()}");
+        }
     }
 
     public void Show(RemoteNotificationTap target)
     {
-        if (!CanShow) return;
+        if (!CanShow)
+        {
+            Log.Info(DiagnosticTag, "notification=blocked");
+            return;
+        }
 
         using var intent = new Intent(Context, typeof(RemoteNotificationActivity));
         intent.SetData(global::Android.Net.Uri.Parse("vericairn-notification:" + target.Id));
@@ -63,6 +96,7 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
             .SetContentTitle("Vericairn").SetContentText("Vericairn has an update.")
             .SetContentIntent(tap).SetAutoCancel(true).Build();
         Manager.Notify(Notification, alert);
+        Log.Info(DiagnosticTag, "notification=posted");
     }
 
     internal static void RegisterChannel()

@@ -38,31 +38,47 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 await model.RefreshCommand.ExecuteAsync();
                 Assert.False(model.NotificationDeliveryEnabled);
                 Assert.Equal("Notifications are off for this account.", model.NotificationMessage);
+                Assert.Contains((false, EventVocabulary.Categories.Length), presenter.PreferenceDiagnostics);
                 Assert.False(subscriptions.Reader.TryRead(out _));
+                Assert.False(presenter.StreamDiagnostics.Reader.TryRead(out _));
 
                 model.NotificationDeliveryEnabled = true;
                 foreach (RemoteNotificationCategory choice in model.NotificationCategories)
                     choice.Selected = choice.Category is "decision-needed" or "incident";
                 await model.SaveNotificationPreferencesCommand.ExecuteAsync();
                 var first = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
+                Assert.Equal((true, 2), presenter.PreferenceDiagnostics[^1]);
+                Assert.Equal((RemoteNotificationStreamState.Connecting, null), await NextDiagnostic());
+                await arrivals.Writer.WriteAsync(new("opening-checkpoint"));
+                Assert.Equal((RemoteNotificationStreamState.Connected, null), await NextDiagnostic());
+
+                await arrivals.Writer.WriteAsync(new("opening-checkpoint", Notice("attention", "incident") with { To = estate.BuilderId }));
                 await arrivals.Writer.WriteAsync(new("ask-checkpoint", Notice("ask", "decision-needed")));
+                Assert.Equal((RemoteNotificationStreamState.EventReceived, "decision-needed"), await NextDiagnostic());
                 Assert.Equal("ask", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
 
                 model.SetNotificationForeground(false);
                 Assert.True(first.Token.IsCancellationRequested);
+                Assert.Equal((RemoteNotificationStreamState.Stopped, null), await NextDiagnostic());
                 Assert.Equal("ask", presenter.Latest);
                 model.SetNotificationForeground(true);
                 var reopened = await subscriptions.Reader.ReadAsync().AsTask().WaitAsync(timeout);
                 Assert.Equal("ask-checkpoint", reopened.After);
                 Assert.False(reopened.Token.IsCancellationRequested);
+                Assert.Equal((RemoteNotificationStreamState.Connecting, null), await NextDiagnostic());
 
                 await arrivals.Writer.WriteAsync(new("incident-checkpoint", Notice("attention", "incident")));
+                Assert.Equal((RemoteNotificationStreamState.Connected, null), await NextDiagnostic());
+                Assert.Equal((RemoteNotificationStreamState.EventReceived, "incident"), await NextDiagnostic());
                 Assert.Equal("attention", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
                 Assert.All(model.Notifications, item => Assert.Equal("Vericairn has an update.", item.Text));
                 return true;
             }
             finally { model.Selected = null; }
         });
+
+        Task<(RemoteNotificationStreamState State, string? EventCategory)> NextDiagnostic() =>
+            presenter.StreamDiagnostics.Reader.ReadAsync().AsTask().WaitAsync(timeout);
 
         EventEnvelope Notice(string kind, string category) => new(EventVocabulary.Format, kind, "before", kind, "raised",
             "2026-11-30T00:00:00Z", new(kind, "private-subject"), [], phone.Principal, category);
@@ -489,12 +505,18 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     private sealed class TestPresenter : IRemoteNotificationPresenter
     {
         public Channel<string> Deliveries { get; } = Channel.CreateUnbounded<string>();
+        public List<(bool OptedIn, int CategoryCount)> PreferenceDiagnostics { get; } = [];
+        public Channel<(RemoteNotificationStreamState State, string? EventCategory)> StreamDiagnostics { get; } =
+            Channel.CreateUnbounded<(RemoteNotificationStreamState, string?)>();
         public bool CanShow { get; set; } = true;
         public int Requests { get; private set; }
         public int LaunchRequests { get; private set; }
         public string? Latest { get; private set; }
         public void RequestPermission() => Requests++;
         public void RequestPermissionOnLaunch() => LaunchRequests++;
+        public void ObserveNotificationPreferences(bool optedIn, int categoryCount) => PreferenceDiagnostics.Add((optedIn, categoryCount));
+        public void ObserveNotificationStream(RemoteNotificationStreamState state, string? eventCategory) =>
+            StreamDiagnostics.Writer.TryWrite((state, eventCategory));
         public void Show(RemoteNotificationTap tap)
         {
             Latest = tap.Key;

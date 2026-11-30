@@ -247,7 +247,9 @@ public sealed partial class RemoteViewModel
         CancellationTokenSource? watch = notificationWatch;
         notificationWatch = null;
         observeActiveAllowance = null;
-        watch?.Cancel();
+        if (watch is null) return;
+        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Stopped);
+        watch.Cancel();
     }
 
     internal void SetNotificationForeground(bool foreground)
@@ -269,6 +271,7 @@ public sealed partial class RemoteViewModel
 
     private bool CheckNotificationPermission()
     {
+        presenter?.ObserveNotificationPreferences(notificationPreferences.Privacy != "Off", notificationPreferences.Categories.Count);
         if (NotificationDeliveryRequested && presenter?.CanShow == false)
         {
             StopNotifications();
@@ -415,10 +418,17 @@ public sealed partial class RemoteViewModel
             while (!cancellationToken.IsCancellationRequested)
             {
                 bool reset = false;
+                bool connected = false;
+                presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Connecting);
                 await foreach (EventStreamItem item in connections.WatchNotificationsAsync(api, estate.Connection, cursor, preferences.Categories, cancellationToken)
                     .ConfigureAwait(true))
                 {
                     if (!IsCurrentWatch()) return;
+                    if (!connected)
+                    {
+                        connected = true;
+                        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Connected);
+                    }
                     if (item.DeliveryUnavailable is bool unavailable) deliveryUnavailable = unavailable;
                     if (item.NotificationBacklog is { } backlog)
                     {
@@ -430,6 +440,7 @@ public sealed partial class RemoteViewModel
                         : string.IsNullOrEmpty(backlogMessage) ? FollowingNotifications(item.NotificationPath) : backlogMessage);
                     if (item.Reset)
                     {
+                        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Reset);
                         ReportDelivery("Notification history could not be resumed. Reading current attention.");
                         ClearNotifications();
                         AttentionResponse attention = await api.AttentionGetAsync(estate.Connection.Principal, cancellationToken).ConfigureAwait(true);
@@ -448,6 +459,7 @@ public sealed partial class RemoteViewModel
                     if (item.Event is { } notice && notice.To == estate.Connection.Principal &&
                         notice.Category is { } category && preferences.Categories.Contains(category, StringComparer.Ordinal))
                     {
+                        presenter?.ObserveNotificationStream(RemoteNotificationStreamState.EventReceived, category);
                         if (notice is { Kind: "due", Change: "cleared", Subject.Type: "reminder-missed" })
                         {
                             if (pending.RemoveAll(alert => alert.Key == notice.Key && alert.Reminder is not null) > 0)
@@ -479,6 +491,7 @@ public sealed partial class RemoteViewModel
                 if (!reset) break;
             }
 
+            if (IsCurrentWatch()) presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Ended);
             if (followAllowance is not null) await followAllowance.ConfigureAwait(true);
             if (IsCurrentWatch()) ReportDelivery("Notification delivery ended. Refresh this estate to reconnect.");
 
@@ -763,6 +776,7 @@ public sealed partial class RemoteViewModel
 
         void ReportFailure(Exception exception)
         {
+            presenter?.ObserveNotificationStream(RemoteNotificationStreamState.Failed);
             ClearNotifications();
             ReportDelivery(exception switch
             {
