@@ -163,6 +163,9 @@ internal sealed partial class ReleaseCoordinationService(
         if (probe)
         {
             JsonObject proposedBody = body.DeepClone().AsObject();
+            // The size check measures the format-3 intent including the exposure it will carry.
+            setOutwardExposure(model, request.By, proposedBody, new("product", request.Product, null),
+                previous is null ? null : model.ById.GetValueOrDefault(previous));
             proposedBody["evidence"]!.AsArray().Add(BasisReference(assessment, retention.Reference));
             AddDocuments(proposedBody, compared);
             objections.AddRange(recordAccess.CheckReleaseRecord(new("operation", request.By, Element(proposedBody), new("product", request.Product, null), previous, now()), model));
