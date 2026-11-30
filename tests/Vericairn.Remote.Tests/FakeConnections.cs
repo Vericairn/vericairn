@@ -456,8 +456,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public IReadOnlyList<RemoteInterventionReceipt> LoadInterventions(RuntimeConnection connection) =>
         new LocalNetworkConnections(phoneHome.FullName, new FileKeyStore(phoneHome.FullName)).LoadInterventions(connection);
 
-    public void SaveIntervention(RuntimeConnection connection, RemoteInterventionReceipt request) =>
+    public void SaveIntervention(RuntimeConnection connection, RemoteInterventionReceipt request)
+    {
+        BeforeSavingIntervention?.Invoke(request);
         new LocalNetworkConnections(phoneHome.FullName, new FileKeyStore(phoneHome.FullName)).SaveIntervention(connection, request);
+    }
 
     public IReadOnlyList<DesktopHandoffRequest> LoadPendingHandoffs(RuntimeConnection connection) =>
         new LocalNetworkConnections(phoneHome.FullName, new FileKeyStore(phoneHome.FullName)).LoadPendingHandoffs(connection);

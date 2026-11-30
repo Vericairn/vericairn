@@ -10,6 +10,7 @@ namespace Vericairn.Remote.Tests;
 internal sealed partial class FakeConnections
 {
     public Action? BeforeInterventionSignature { get; set; }
+    public Action<RemoteInterventionReceipt>? BeforeSavingIntervention { get; set; }
     public Func<Func<WriteOutcome>, WriteOutcome>? DispatchSignedIntervention { get; set; }
 
     private WriteOutcome WriteSignedIntervention(RuntimeConnection connection, NewRecordRequest request,

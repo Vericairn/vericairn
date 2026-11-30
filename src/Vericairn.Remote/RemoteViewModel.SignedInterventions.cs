@@ -27,6 +27,7 @@ public sealed partial class RemoteViewModel
         bool exact = false;
         bool received = false;
         bool storageFailed = false;
+        RemoteInterventionReceipt? durable = null;
         try
         {
             RuntimeConnection connection = estate.Connection;
@@ -52,6 +53,7 @@ public sealed partial class RemoteViewModel
                     return false;
                 }
                 receipt = sending;
+                durable = sending;
                 submitted = prepared;
                 return true;
             }).ConfigureAwait(true);
@@ -100,6 +102,15 @@ public sealed partial class RemoteViewModel
                 State = "uncertain",
                 Observation = "The signed intervention's outcome is uncertain. Reconcile this original request before taking further action.",
             };
+        }
+        finally
+        {
+            // Publish the receipt already kept before dispatch even if saving a later observation fails.
+            if (Selected == estate && durable is { } original)
+            {
+                Interventions = [.. Interventions.Where(item => item.Key != original.Key), original];
+                SelectedIntervention = original;
+            }
         }
     }
 

@@ -15,6 +15,48 @@ namespace Vericairn.Remote.Tests;
 public sealed class InterventionReceiptTests(HeadlessFixture fixture)
 {
     [Fact]
+    public async Task APostSubmitSaveFailureLeavesTheDurableUncertainReceiptSelected()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
+        estate.Add("goal-status", estate.OperatorId, """{"status":"active","note":"Started for the phone check."}""", goal.Reference);
+        _ = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate), goal);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await OpenRun(connections);
+            await model.ReviewPauseCommand.ExecuteAsync();
+            connections.BeforeSavingIntervention = receipt =>
+            {
+                if (receipt.State == "completed") throw new IOException("Cannot save the outcome.");
+            };
+            await model.SubmitInterventionCommand.ExecuteAsync();
+
+            RecordEnvelope paused = Assert.Single(estate.Load().About(goal.Id, "goal-status"), record =>
+                record.Body.GetProperty("status").GetString() == "paused");
+            RemoteInterventionReceipt durable = Assert.Single(connections.LoadInterventions(model.Selected!.Connection));
+            Assert.Equal("uncertain", durable.State);
+            Assert.Equal(paused.Id, durable.Record);
+            Assert.Equal(durable, model.SelectedIntervention);
+            Assert.Equal(durable, Assert.Single(model.Interventions));
+            Assert.Contains(durable.Id, model.InterventionReceipt, StringComparison.Ordinal);
+            Assert.DoesNotContain("No request sent", model.InterventionReceipt, StringComparison.Ordinal);
+            Assert.Contains("may have been sent", model.InterventionMessage, StringComparison.Ordinal);
+            Assert.True(model.ShowInterventionReview);
+            Assert.True(model.CanReconcileReviewedIntervention);
+            Assert.True(model.ReconcileInterventionCommand.CanExecute(null));
+
+            connections.BeforeSavingIntervention = null;
+            await model.ReconcileInterventionCommand.ExecuteAsync();
+            Assert.Equal("completed", model.SelectedIntervention?.State);
+            Assert.Equal(durable.Id, model.SelectedIntervention?.Id);
+            Assert.Empty(model.InterventionStorageProblem);
+            Assert.Equal(2, estate.Load().About(goal.Id, "goal-status").Count());
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task RefusedCancelCanBeReviewedAgainAgainstTheCurrentOperation()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

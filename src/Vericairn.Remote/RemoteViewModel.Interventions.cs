@@ -434,12 +434,21 @@ public sealed partial class RemoteViewModel
             {
                 Interventions = connections.LoadInterventions(estate.Connection);
                 SelectedIntervention = Interventions.Single(r => r.Key == receipt.Key);
+                InterventionStorageProblem = "";
             }
             return true;
         }
         catch (Exception exception) when (StorageFailure(exception))
         {
-            if (Selected == estate) ShowInterventionStorageProblem();
+            if (Selected == estate)
+            {
+                if (SelectedIntervention is { Record: not null } original && original.Key == receipt.Key)
+                {
+                    InterventionStorageProblem = "The latest intervention outcome could not be saved.";
+                    InterventionMessage = "The request may have been sent. Reconcile the saved original to check its outcome.";
+                }
+                else ShowInterventionStorageProblem();
+            }
             return false;
         }
     }
