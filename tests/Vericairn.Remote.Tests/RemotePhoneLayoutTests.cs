@@ -163,6 +163,8 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                 var actions = view.GetControl<UniformGrid>("DecisionActions");
                 Assert.Equal(scale == 1 ? 2 : 1, actions.Columns);
                 Assert.Equal(5, actions.Children.Count);
+                double cellWidth = (actions.Bounds.Width - (actions.Columns - 1) * actions.ColumnSpacing) / actions.Columns;
+                Assert.All(actions.Children, action => Assert.InRange(action.Bounds.Width, cellWidth - 1, cellWidth + 1));
 
                 var sign = view.GetControl<Button>("SignDecision");
                 sign.BringIntoView();

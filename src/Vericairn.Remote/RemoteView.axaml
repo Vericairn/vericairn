@@ -531,8 +531,10 @@
             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
             <StackPanel Margin="18,18,18,24" Spacing="10">
               <vm:RemoteHeading Classes="title screen-heading" Text="Attention" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
-              <TextBlock Text="{Binding DetailMessage}" />
-              <TextBlock Text="{Binding DecisionStorageProblem}" />
+              <TextBlock Text="{Binding DetailMessage}"
+                         IsVisible="{Binding DetailMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock Text="{Binding DecisionStorageProblem}"
+                         IsVisible="{Binding DecisionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               <TextBlock Classes="muted" IsVisible="{Binding AttentionEmpty}" Text="Nothing needs attention in the last observation. The absence of notices never proves the absence of issues; refresh to check." />
               <ListBox Classes="in-page" x:Name="AttentionList" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">

@@ -59,14 +59,16 @@ Remote follows the phone's text size in light and dark themes, with scrolling fo
 Use **Close menu** or Android Back to dismiss the drawer and return focus to the menu button. On a review or detail, **Back**
 returns to its preceding screen and restores the originating row and scroll position. Android Back dismisses the keyboard first.
 
-Choose **Open subject** on the notice. A work order, assignment, attempt, result or agent run opens its work in the Work area.
-An ask addressed to you, a result awaiting review or a release candidate opens its decision review. When a subject requires more
-material than the phone can display, Remote explains the reason and offers the desktop route.
+An Attention card shows the subject and a status badge followed by the notice details and freshness. Expand **Next action**
+to see what to do and the exact subject identity. Choose **Open subject** to inspect it. A work order, assignment, attempt or
+agent run opens its work in the Work area. An ask addressed to you, a result awaiting review or a release candidate opens its
+decision review directly from Attention. When a subject requires more material than the phone can display, Remote explains the
+reason and offers the desktop route.
 
 **Acknowledge** changes only your attention state. The runtime keeps it per principal, keyed by the notice's kind and subject,
 so your other devices, Workbench's attention list and human `vericairn status` show the same acknowledgment after refreshing.
 It creates no record, asks for no record signature, and never resolves, hides or removes the item. The underlying state and next
-action stay visible. A changed item clears its acknowledgment; a stale tap is refused and asks you to refresh. Acknowledgment
+action stay available. A changed item clears its acknowledgment; a stale tap is refused and asks you to refresh. Acknowledgment
 over the local network is kept in the runtime's write ledger even when the person's local signing devices require presence.
 Record-authoring writes still follow their own signing and presence rules.
 
@@ -134,7 +136,9 @@ to prepare a desktop handoff if the intervention is still needed.
 
 The phone keeps the original request after signing and before submission, including across restarts. The result shows the
 recorded pause or the worker's observed request, transmission, harness acknowledgment, escalation and containment.
-If the outcome is pending or uncertain, select the original under **Intervention requests** and choose **Reconcile request**.
+Refreshing keeps the review and its outcome open. If the latest outcome could not be saved, the review shows the original
+uncertain request and explains that it may have been sent. Choose **Reconcile request** in the review or select the original
+under **Intervention requests** to reconcile it there.
 Remote looks for the signed record on the runtime. A stop record confirms receipt, and the worker observations show its effect.
 If the runtime holds no record, Remote shows **not-delivered** and lets you review the current target again. A retry of the same
 review keeps the original request identity. Refused, failed and superseded requests also allow a fresh review.
@@ -218,15 +222,15 @@ missing evidence, binary material, desktop document readers and material exceedi
 desktop. Nothing is truncated to make a decision eligible. The runtime still judges every write and the device's current
 authority.
 
-Confirm review of the material and proposed record, then choose **Sign and submit**. Editing the statement or stake clears that
-confirmation and explains why beside the checkbox. Eligibility, presence-key readiness and signing or storage errors appear
-beside submission. Remote reads the subject, material and
+Confirm review of the material and proposed record, then choose **Sign and submit**. Editing the statement or stake or
+refreshing the review clears that confirmation and explains why beside the checkbox. Eligibility, presence-key readiness and
+signing or storage errors appear beside submission. Remote reads the subject, material and
 basis again, asks the runtime to prepare the exact record, checks that it matches what you reviewed, and rechecks the current
 material immediately before the phone's **presence key** signs its digest. The presence key asks for Face ID, Touch ID, a
 fingerprint or the device passcode at that signature; the phone reads the material once more after you confirm, keeps the
 record's identity, and only then sends the signature. A change at either check leaves your words and original material as a
-draft beside the new revision; another review is required. A declined or failed presence prompt signs and sends nothing, and
-your words stay a draft for another review.
+draft beside the new revision. The proposed record uses the new revision for you to review and confirm. A declined or failed
+presence prompt signs and sends nothing, and your words stay a draft for another review.
 
 Remote prepares these records with the phone's request key and submits them with its separate presence key. From 0.9.5,
 the runtime accepts that second signature only from a device whose presence requirement it recognizes as `required`.

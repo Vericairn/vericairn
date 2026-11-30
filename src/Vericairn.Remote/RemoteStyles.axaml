@@ -126,6 +126,11 @@
   <Style Selector=":is(CheckBox):checked /template/ Path#CheckGlyph">
     <Setter Property="Fill" Value="{DynamicResource BrandAccentText}" />
   </Style>
+  <Style Selector="Button.review-action">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
   <Style Selector="Button.review-action TextBlock">
     <Setter Property="TextAlignment" Value="Center" />
   </Style>
