@@ -29,7 +29,9 @@ internal sealed partial class ReleaseCoordinationService(
     Func<DateTimeOffset> now,
     Action<string> boundary,
     Func<string?, bool, bool, EstateModel?, IReadOnlyList<FindingDto>> securityReports,
-    Func<long> basisBound)
+    Func<long> basisBound,
+    Func<EstateModel, string, JsonObject, RecordReference, RecordEnvelope?, Problem?> setOutwardExposure,
+    Func<RecordEnvelope, string, Problem> ensureOutwardExposureRequest)
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;
@@ -351,6 +353,7 @@ internal sealed partial class ReleaseCoordinationService(
         if (!Ulid.IsValid(request.By) || !Ulid.IsValid(request.Product))
             setup.Add(new("error", "release.principal", "release", "The recording principal and the product must be ULIDs."));
         RecordEnvelope? product = prepared.ById.GetValueOrDefault(request.Product);
+        RecordReference effectSubject = product?.Reference ?? new("product", request.Product, null);
         ReleaseProfile profile = product is { Type: "product" } ? ReleaseProfile.FromProductBody(product.Body) : ReleaseProfile.FromProductBody(Element(new JsonObject()));
         string? selectedProvider = string.IsNullOrWhiteSpace(request.Provider) ? profile.Destination?.Provider : request.Provider.Trim();
         if (string.IsNullOrWhiteSpace(selectedProvider)) selectedProvider = null;
@@ -397,6 +400,23 @@ internal sealed partial class ReleaseCoordinationService(
         string previousId;
         JsonElement previousBody;
         ReleasePolicyAssessment admitted;
+
+        ReleaseResponse WriteStop(EstateModel model, JsonObject intent, RecordEnvelope original)
+        {
+            JsonObject stop = intent.DeepClone().AsObject();
+            stop["identity"] = ReleaseStopIdentity(identity, model, original);
+            stop["target"]!["priorReleaseIntent"] = model.Chain(original)[0];
+            if (releaseCommit is not null) stop["target"]!["commit"] = releaseCommit;
+            Problem? exposure = setOutwardExposure(model, request.By, stop, effectSubject, null);
+            if (exposure is null || stop["exposure"]?["verdict"]?.GetValue<string>() != "stop")
+                return ReleaseProblem(identity, "not-started", exposure ?? new("refused", "The exposure changed before its stop was recorded. Review the original release operation before retrying.", []));
+
+            WriteOutcome written = recordAccess.WriteLocked(new("operation", request.By, Element(stop), effectSubject, At: now()), model);
+            if (!written.Ok) return ReleaseProblem(identity, "not-started", written.Problem!);
+            RecordEnvelope operation = session.Load().ById[written.Written!.Id];
+            return ReleaseProblem(identity, "not-started", ensureOutwardExposureRequest(operation, destination)) with { Operation = written.Written };
+        }
+
         // Every record the submission signs with presence is announced before the first prompt (FIX-124).
         bool withPresence = !checkOnly && recordAccess.SignsWithPresence(prepared, request.By);
         // From 0.9.4 (ID-16) the same submission composes its presence session's list: the release gate's checkpoint and the release build's
@@ -424,6 +444,9 @@ internal sealed partial class ReleaseCoordinationService(
             EstateModel model = ReadModel();
             RecordEnvelope? current = model.Current("operation").FirstOrDefault(r => EstateModel.BodyString(r, "identity") == identity);
             string? status = current is null ? null : EstateModel.BodyString(current, "status");
+            if (!checkOnly && current is not null && StoppedRelease(model, current, identity) is { } held)
+                return ReleaseProblem(identity, "not-started", ensureOutwardExposureRequest(held, destination))
+                    with { Operation = new(held.ExpectedPath, held.Id, held.ComputedHash) };
             JsonObject intentBody = ReleaseFlow.IntentBody(providerId, destination, settings, request.Version, request.Product);
             AddReleaseMetadata(intentBody["target"]!.AsObject(), request);
             JsonObject claimBody = current is null ? intentBody : ReleaseFlow.RetryIntent(current.Body, intentBody, string.IsNullOrWhiteSpace(request.Reconciliation) ? "Pending admission." : request.Reconciliation);
@@ -464,12 +487,27 @@ internal sealed partial class ReleaseCoordinationService(
             Retain(first.Assessment, first.Compared, claimBody, excluded, basisEvidence);
             if (!first.Assessment.HasSameInputsAndFindings(admitted)) Retain(admitted, fresh.Compared, claimBody, excluded, basisEvidence);
             AddDocuments(claimBody, fresh.Compared);
+            EstateModel claimModel = session.Load();
+            Problem? exposure = setOutwardExposure(claimModel, request.By, claimBody, effectSubject, current);
+            bool stopped = exposure is not null && claimBody["exposure"]?["verdict"]?.GetValue<string>() == "stop";
+            if (current is not null && exposure?.Code is "operation.exposure" or "operation.exposure-unknown")
+            {
+                if (withPresence) Presence.Revise([ReleaseOperation(request.Version, "not-started")], "the retried release workflow waits for review of its exposure");
+                return WriteStop(claimModel, intentBody, current) with { Policies = admitted.View };
+            }
+            if (exposure is not null && !stopped)
+                return ReleaseProblem(identity, status ?? "not-started", exposure) with { Policies = admitted.View };
+            if (exposure is not null && withPresence)
+                Presence.Revise([ReleaseOperation(request.Version, "not-started")], "the exposure holds the release workflow for a person before dispatch");
             // The intent is the last record signed before the dispatch, which runs within its two-minute bound: the session must outlast it.
-            recordAccess.Sessions?.EffectAhead(PresenceSessionService.EffectDeadline);
-            WriteOutcome claim = recordAccess.WriteLocked(new("operation", request.By, Element(claimBody), new("product", request.Product, null), current?.Id, now()), session.Load());
+            if (exposure is null) recordAccess.Sessions?.EffectAhead(PresenceSessionService.EffectDeadline);
+            WriteOutcome claim = recordAccess.WriteLocked(new("operation", request.By, Element(claimBody), new("product", request.Product, null), current?.Id, now()), claimModel);
             if (!claim.Ok) return ReleaseProblem(identity, status ?? "not-started", claim.Problem!) with { Policies = admitted.View, BasisEvidence = basisEvidence };
             previousId = claim.Written!.Id;
             claimRevision = session.Load().ById[previousId];
+            if (exposure is not null)
+                return ReleaseProblem(identity, "not-started", ensureOutwardExposureRequest(claimRevision, destination))
+                    with { Operation = claim.Written, Policies = admitted.View, BasisEvidence = basisEvidence };
             excluded.Add(claimRevision.Reference);
             previousBody = claimRevision.Body;
             releaseDispatches.Add(identity);
@@ -504,6 +542,9 @@ internal sealed partial class ReleaseCoordinationService(
                 if (cannotSign) fresh.Objections.Add(new("error", "release.signature", identity, signerProblem!));
                 fresh.Objections.AddRange(recordAccess.CheckReleaseRecord(cancellation, currentModel).Where(f => f.Code != "release.signature"));
                 JsonObject checkedBody = JsonNode.Parse(previousBody.GetRawText())!.AsObject();
+                Problem? exposure = setOutwardExposure(currentModel, request.By, checkedBody, effectSubject, currentModel.ById[previousId]);
+                bool heldForExposure = exposure?.Code is "operation.exposure" or "operation.exposure-unknown";
+                if (exposure is not null) fresh.Objections.Add(new("error", exposure.Code, identity, exposure.Message));
                 if (!admitted.HasSameInputsAndFindings(fresh.Assessment, [claimRevision]) && !fresh.Objections.Any(f => ReleaseBasisRetention.SizeCodes.Contains(f.Code)))
                     Retain(fresh.Assessment, fresh.Compared, checkedBody, excluded, basisEvidence);
                 admitted = fresh.Assessment;
@@ -512,12 +553,19 @@ internal sealed partial class ReleaseCoordinationService(
                     JsonObject canceled = ReleaseFlow.Canceled(Element(checkedBody), "Admission changed before dispatch; no provider was called. " + string.Join(" | ", fresh.Objections.Select(f => f.Message)));
                     // A cancellation that no device here may sign is never announced: nothing more is asked.
                     if (withPresence)
-                        Presence.Revise(cannotSign ? [] : [ReleaseOperation(request.Version, "canceled")], cannotSign
+                        Presence.Revise(cannotSign ? [] : [ReleaseOperation(request.Version, "canceled"), .. heldForExposure
+                            ? new[] { ReleaseOperation(request.Version, "not-started") } : []], cannotSign
                             ? "the admission changed before dispatch and no device here may sign the intent's cancellation"
                             : "the admission changed before dispatch, so the intent is canceled instead");
                     WriteOutcome settled = cannotSign
                         ? WriteOutcome.Fail(new("refused", signerRefusal ?? "No admitted held signer that signed the intent remains to record cancellation.", []))
                         : recordAccess.WriteLocked(new("operation", request.By, Element(canceled), new("product", request.Product, null), previousId, now()), currentModel);
+                    if (settled.Ok && heldForExposure)
+                    {
+                        JsonObject stoppedIntent = ReleaseFlow.IntentBody(providerId, destination, settings, request.Version, request.Product);
+                        AddReleaseMetadata(stoppedIntent["target"]!.AsObject(), request);
+                        return WriteStop(session.Load(), stoppedIntent, claimRevision) with { Policies = admitted.View, BasisEvidence = basisEvidence };
+                    }
                     ReleaseResponse refusal = GateRefusal(identity, settled.Ok ? "canceled" : "not-started", admitted, fresh.Objections);
                     return refusal with { Operation = settled.Written, BasisEvidence = basisEvidence, Message = refusal.Message + (settled.Ok ? " The intent was canceled before effects." : " The intent could not be canceled; reconcile it before retrying. " + settled.Problem!.Message) };
                 }
@@ -635,6 +683,11 @@ internal sealed partial class ReleaseCoordinationService(
                 WriteOutcome canceled = WriteRecord(new NewRecordRequest("operation", request.By, Element(ReleaseFlow.Canceled(body, request.Cancel)), $"product:{product}", current.Id));
                 return canceled.Ok ? new ReleaseResponse(identity, "canceled", $"{identity}: canceled; {request.Cancel}", true, canceled.Written) : ReleaseProblem(identity, status, canceled.Problem!);
             }
+
+            if (OutwardExposure.IsStop(current))
+                return ReleaseProblem(identity, status, current.Body.GetProperty("exposure").GetProperty("code").GetString()!,
+                    "The release workflow is held for a person. The provider was never called.")
+                    with { Operation = new(current.ExpectedPath, current.Id, current.ComputedHash) };
 
             if (status == "not-started")
             {
@@ -899,7 +952,8 @@ internal sealed partial class ReleaseCoordinationService(
             EstateModel model = session.Load();
             List<RecordEnvelope> operations = model.Current("operation")
                 .Where(o => EstateModel.BodyString(o, "action") == ReleaseFlow.DispatchAction)
-                .Where(o => o.Body.TryGetProperty("target", out JsonElement t) && t.ValueKind == JsonValueKind.Object && t.TryGetProperty("version", out JsonElement v) && v.GetString() == request.Version)
+                .Where(o => o.Body.TryGetProperty("target", out JsonElement t) && t.ValueKind == JsonValueKind.Object
+                    && !t.TryGetProperty("priorReleaseIntent", out _) && t.TryGetProperty("version", out JsonElement v) && v.GetString() == request.Version)
                 .ToList();
             if (!string.IsNullOrWhiteSpace(request.Provider) && !string.IsNullOrWhiteSpace(request.Repository))
             {
@@ -937,6 +991,17 @@ internal sealed partial class ReleaseCoordinationService(
                 _ => (null, $"Several release operations of version {request.Version} match ({string.Join(", ", found.Select(o => EstateModel.BodyString(o, "identity")))}); name the provider and the destination."),
             };
         }
+    }
+
+    private static string ReleaseStopIdentity(string identity, EstateModel model, RecordEnvelope operation) =>
+        identity + ":exposure:" + model.Chain(operation)[0];
+
+    private static RecordEnvelope? StoppedRelease(EstateModel model, RecordEnvelope current, string identity)
+    {
+        RecordEnvelope original = model.ById[model.Chain(current)[0]];
+        if (OutwardExposure.IsStop(original)) return original;
+        string stopIdentity = ReleaseStopIdentity(identity, model, current);
+        return model.OfType("operation").FirstOrDefault(record => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stopIdentity);
     }
 
     private string? SubjectProduct(string releaseId)

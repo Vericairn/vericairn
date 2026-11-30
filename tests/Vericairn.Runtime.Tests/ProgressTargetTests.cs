@@ -45,6 +45,55 @@ public sealed class ProgressTargetTests : IDisposable
 
     private ProgressTargetStore Store => new(directory);
 
+    [Theory]
+    [InlineData("create", false)]
+    [InlineData("create", true)]
+    [InlineData("replace", false)]
+    [InlineData("replace", true)]
+    [InlineData("comment", false)]
+    [InlineData("comment", true)]
+    public void ProgressEffectsRecordPassOrAnExactOperatorStop(string action, bool reading)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        Configure("private", refresh: ["none"], comment: ["record type=resource change=written"]);
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = run.Service.DispatchProgressEffect,
+        };
+        if (action != "create")
+        {
+            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store);
+            Assert.Equal("created", initial.Refresh("status").Action);
+            adapter.Calls.Clear();
+        }
+        if (action == "replace") adapter.OutsideEdit();
+        if (reading)
+        {
+            RecordEnvelope assignment = run.Estate.Load().ById[run.Assignment];
+            RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", run.Estate.OperatorId, RunEstate.Json($$"""
+                {"action":"agent-run","provider":"fixture","identity":"agent-run:legacy","intent":"A run from before exposure was recorded.",
+                 "status":"not-started","evidence":[],"cap":{"wallMinutes":1},
+                 "target":{"assignment":"{{run.Assignment}}","principal":"{{run.Estate.BuilderId}}","workspace":"Fixture workspace"}
+                }
+                """), $"assignment:{assignment.Id}:{assignment.ComputedHash}")));
+        }
+
+        ProgressOutcome outcome = action == "comment"
+            ? Assert.Single(Take(runner, Event("record", run.Estate.Load().ById[run.Resource])))
+            : runner.Refresh("status");
+
+        Assert.Equal(reading ? "stopped" : action switch { "create" => "created", "replace" => "replaced", _ => "commented" }, outcome.Action);
+        Assert.Equal(reading ? ["locate"] : new[] { "locate", action }, adapter.Calls);
+        EstateModel model = run.Estate.Load();
+        string operationAction = "progress-target-" + action;
+        RecordEnvelope intent = Assert.Single(model.OfType("operation"), record => record.Supersedes is null && EstateModel.BodyString(record, "action") == operationAction);
+        Assert.Equal(reading ? "stop" : "pass", intent.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Equal(reading ? "not-started" : "observed-success", EstateModel.BodyString(model.Latest(intent), "status"));
+        if (reading)
+            Assert.Equal(intent.Reference, Assert.Single(model.Current("operator-request"), request => request.Subject == intent.Reference).Subject);
+        Assert.Equal(0, run.Service.Validate().Errors);
+    }
+
     [Fact]
     public void ARefreshCreatesThePlaceOnceAndReplacesItsTextOnlyWhenItDiffers()
     {
@@ -660,6 +709,8 @@ public sealed class ProgressTargetTests : IDisposable
         }
 
         public void Move(string number) => id = "D_" + number;
+
+        internal void OutsideEdit() => Body += "\nEdited at the destination.\n";
 
         private ProgressTargetPlace Place(string? body) => new(id!, $"https://example.invalid/discussions/{id![2..]}", body);
     }

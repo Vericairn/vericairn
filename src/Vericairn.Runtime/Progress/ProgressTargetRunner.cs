@@ -4,9 +4,11 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Channels;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 
@@ -17,7 +19,12 @@ namespace Vericairn.Runtime.Progress;
 /// comment), the form, the exact text, and every record whose text the text carries, which the effect is charged with under
 /// design/holds-reads-sends.md § 7.
 /// </summary>
-internal sealed record ProgressEffect(string Target, string Action, string Form, string Text, IReadOnlyList<RecordReference> Carried);
+internal sealed record ProgressEffect(string Target, string Action, string Form, string Text, IReadOnlyList<RecordReference> Carried)
+{
+    internal required string Provider { get; init; }
+    internal required string DestinationHash { get; init; }
+    internal string? CommentKey { get; init; }
+}
 
 /// <summary>
 /// From 0.9.4 (WATCH-06): what one refresh or comment did: created, replaced, unchanged or commented; would-create, would-replace or
@@ -42,19 +49,20 @@ internal sealed record ProgressOutcome(string Target, string Action, string? Url
 /// <summary>
 /// From 0.9.4 (WATCH-06): keeps a configured progress target's text equal to the estate's progress report, through the adapter its
 /// configuration chooses, refreshing and commenting only on the events its triggers name. The runtime composes every text and checks
-/// it against the disclosure rules before the adapter sees it; the adapter only places it. Every effect is offered to <see cref="Stop"/>
-/// first, with what it is charged with: this build sets no stop, since deriving an effect's exposure and stopping it for a person is
-/// GOAL-15's (design/holds-reads-sends.md § 7), which supplies one here.
+/// it against the disclosure rules before the adapter sees it. The runtime's dispatch boundary receives the proposed effect
+/// and its carried records before any change at the destination.
 /// </summary>
 internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegistry registry, ProgressTargetStore store, TimeProvider? clock = null)
 {
     private readonly TimeProvider time = clock ?? TimeProvider.System;
 
     /// <summary>
-    /// Asked before each effect is dispatched: a reason to hold it for a person, or null to dispatch it. An effect it holds is reported
-    /// stopped and nothing is sent. GOAL-15 supplies the stop for an effect whose exposure holds and reads; none is set before it.
+    /// Asked before the dispatch boundary for each effect. Returning a reason holds the effect without calling the adapter.
     /// </summary>
     internal Func<ProgressEffect, string?>? Stop { get; init; }
+
+    /// <summary>Records and checks the intent before invoking the provider, then records its outcome.</summary>
+    internal Func<ProgressEffect, ProgressOutcome, Func<ProgressOutcome>, ProgressOutcome>? Dispatch { get; init; }
 
     /// <summary>The configured target of a name with its adapter and settings, or why it cannot be used.</summary>
     internal (Target? Target, string? Problem) Resolve(string name)
@@ -296,39 +304,45 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
 
         string action = place is null ? "create" : "replace";
         if (dryRun) return composed with { Action = "would-" + action };
-        if (Stop?.Invoke(new ProgressEffect(name, action, form, payload.Text, payload.Carried)) is string stop)
+        ProgressEffect effect = Effect(target, action, form, payload.Text, payload.Carried, spec, place);
+        if (Stop?.Invoke(effect) is string stop)
             return composed with { Action = "stopped", Detail = stop };
 
-        try
+        return Dispatch is { } dispatch ? dispatch(effect, composed, Send) : Send();
+
+        ProgressOutcome Send()
         {
-            ProgressTargetPlace placed = place is null ? target.Adapter.Create(spec, payload.Text) : target.Adapter.Replace(spec, place, payload.Text);
-            Keep(name, placed);
-            return composed with { Action = place is null ? "created" : "replaced", Url = placed.Url };
-        }
-        catch (ProviderRefusedException refused)
-        {
-            return composed with { Action = "refused", Detail = refused.Message };
-        }
-        catch (ProviderUncertainException uncertain) when (place is null)
-        {
-            // A creation that may have happened is reconciled by locating it before anything is created again.
             try
             {
-                if (target.Adapter.Locate(spec).Place is ProgressTargetPlace found)
-                {
-                    Keep(name, found);
-                    return composed with { Action = "created", Url = found.Url, Detail = "The creation was confirmed by locating it." };
-                }
+                ProgressTargetPlace placed = place is null ? target.Adapter.Create(spec, payload.Text) : target.Adapter.Replace(spec, place, payload.Text);
+                Keep(name, placed);
+                return composed with { Action = place is null ? "created" : "replaced", Url = placed.Url };
             }
-            catch (ProviderRefusedException)
+            catch (ProviderRefusedException refused)
             {
+                return composed with { Action = "refused", Detail = refused.Message };
             }
+            catch (ProviderUncertainException uncertain) when (place is null)
+            {
+                // A creation that may have happened is reconciled by locating it before anything is created again.
+                try
+                {
+                    if (target.Adapter.Locate(spec).Place is ProgressTargetPlace found)
+                    {
+                        Keep(name, found);
+                        return composed with { Action = "created", Url = found.Url, Detail = "The creation was confirmed by locating it." };
+                    }
+                }
+                catch (ProviderRefusedException)
+                {
+                }
 
-            return composed with { Action = "uncertain", Detail = uncertain.Message + " The next refresh locates it before creating another." };
-        }
-        catch (ProviderUncertainException uncertain)
-        {
-            return composed with { Action = "uncertain", Detail = uncertain.Message + " The next refresh compares the text and replaces it again." };
+                return composed with { Action = "uncertain", Detail = uncertain.Message + " The next refresh locates it before creating another." };
+            }
+            catch (ProviderUncertainException uncertain)
+            {
+                return composed with { Action = "uncertain", Detail = uncertain.Message + " The next refresh compares the text and replaces it again." };
+            }
         }
     }
 
@@ -355,7 +369,8 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
             return composed with { Action = "refused", Detail = $"The {form} form's comment would carry {reason}; nothing was sent." };
         if (destination.Place is not ProgressTargetPlace place) return composed with { Action = "refused", Detail = "The target has no place to comment on yet; refresh it first." };
         Keep(name, place);
-        if (Stop?.Invoke(new ProgressEffect(name, "comment", form, body, charged)) is string stop) return composed with { Action = "stopped", Detail = stop };
+        ProgressEffect effect = Effect(target, "comment", form, body, charged, spec, place) with { CommentKey = key };
+        if (Stop?.Invoke(effect) is string stop) return composed with { Action = "stopped", Detail = stop };
 
         string payloadHash = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
         var pending = new ProgressTargetComment(target.Configuration.Adapter, payloadHash, form, place.Id, place.Url);
@@ -368,25 +383,45 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         });
         if (!reserved) return null;
 
-        ProgressOutcome outcome;
-        try
+        ProgressOutcome outcome = Dispatch is { } dispatch ? dispatch(effect, composed, Send) : Send();
+        store.Update(name, state => state.Comments.ContainsKey(key) ? state with
         {
-            string url = target.Adapter.Comment(spec, place, body);
-            outcome = composed with { Action = "commented", Url = url };
-        }
-        catch (ProviderRefusedException refused)
-        {
-            outcome = composed with { Action = "refused", Detail = refused.Message };
-        }
-        catch (ProviderUncertainException uncertain)
-        {
-            outcome = composed with { Action = "uncertain", Detail = uncertain.Message + " Check the original destination. The follower will keep the entry without retrying." };
-        }
-
-        var finished = pending with { Outcome = outcome.Action, Url = outcome.Action == "commented" ? outcome.Url : null };
-        store.Update(name, state => state.Comments.ContainsKey(key) ? state with { Comments = state.Comments.SetItem(key, finished) } : state);
+            Comments = outcome.Action == "stopped"
+                ? state.Comments.Remove(key)
+                : state.Comments.SetItem(key, pending with { Outcome = outcome.Action, Url = outcome.Action == "commented" ? outcome.Url : null }),
+        } : state);
         return outcome;
+
+        ProgressOutcome Send()
+        {
+            try
+            {
+                string url = target.Adapter.Comment(spec, place, body);
+                return composed with { Action = "commented", Url = url };
+            }
+            catch (ProviderRefusedException refused)
+            {
+                return composed with { Action = "refused", Detail = refused.Message };
+            }
+            catch (ProviderUncertainException uncertain)
+            {
+                return composed with { Action = "uncertain", Detail = uncertain.Message + " Check the original destination. The follower will keep the entry without retrying." };
+            }
+        }
     }
+
+    private static ProgressEffect Effect(Target target, string action, string form, string text, IReadOnlyList<RecordReference> carried,
+        ProgressTargetSpec spec, ProgressTargetPlace? place) =>
+        new(spec.Name, action, form, text, carried)
+        {
+            Provider = target.Configuration.Adapter,
+            DestinationHash = ContentHash.Sha256(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                spec.Marker,
+                Settings = spec.Settings.OrderBy(setting => setting.Key, StringComparer.Ordinal),
+                Place = place?.Id,
+            }, ProtocolJson.Options)),
+        };
 
     private void Keep(string name, ProgressTargetPlace place)
     {
@@ -423,6 +458,9 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
         if (trigger.When == "waiting") return fresh.Any(w => w.Kind == trigger.Kind && Matches(model, w.Principal, trigger.To));
         if (trigger.To is not null && !Matches(model, envelope.To, trigger.To)) return false;
         RecordEnvelope? record = model.ById.GetValueOrDefault(envelope.Subject.Id);
+        // A rule that watches operation writes cannot cause the follower's own sends to perpetuate it.
+        if (record is { Type: "operation" } && EstateModel.BodyString(record, "action")?.StartsWith("progress-target-", StringComparison.Ordinal) == true)
+            return false;
         return trigger.When switch
         {
             "state-changed" => record is not null && EstateModel.BodyString(record, "status") is string status
