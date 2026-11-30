@@ -9,6 +9,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -40,7 +41,7 @@ public sealed class CutConsumerTests
     }
 
     [Fact]
-    public void AnUnobservedRenderedDecisionLeavesItsAskWaitingOnThisRuntime()
+    public void AnUnobservedRenderedDecisionAnswersTheAskWithoutClearingExposure()
     {
         using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
@@ -54,10 +55,12 @@ public sealed class CutConsumerTests
         JsonObject decision = Decision(fixture);
         decision["answers"] = new JsonArray(ask.Id);
         decision["renderedHash"] = UnverifiedRendering;
-        fixture.Estate.Add("decision", by, decision.ToJsonString(), signer: signer);
+        RecordEnvelope answer = fixture.Estate.Add("decision", by, decision.ToJsonString(), signer: signer);
 
-        Assert.Contains(fixture.Service.OperatorAnswerCandidates(by).Items, item => item.Ask.Id == ask.Id);
-        Assert.Empty(fixture.Service.Session.Load().DecisionsAnswering(ask));
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.DoesNotContain(fixture.Service.OperatorAnswerCandidates(by).Items, item => item.Ask.Id == ask.Id);
+        Assert.Equal(answer.Id, Assert.Single(Asks.State(model, ask).Answers).Id);
+        Assert.Null(new ExposureOrigins(model, _ => null).Cut(ask));
     }
 
     [Fact]

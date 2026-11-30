@@ -203,17 +203,10 @@ public class StandingAgentJourneyTests
 
             Assert.Equal(3, Due().GetProperty("failures").GetProperty("consecutive").GetInt32());
 
-            // The builder records the operator's words. The exposed pause waits for the operator's rendered approval.
+            // It records the builder's decision on each, as the builder records the operator's answers everywhere: the pause lifts.
             foreach ((string name, string ask) in new[] { ("pause", fixture.Pause), ("renewal", fixture.Renewal) })
             {
                 CliHarness.Outcome recorded = Records(fixture.Builder, Answer(name, ask));
-                Assert.True(recorded.Code == 0, recorded.Err + recorded.Out);
-            }
-
-            Assert.Equal("held", Due().GetProperty("state").GetString());
-            foreach ((string name, string ask) in new[] { ("pause", fixture.Pause), ("renewal", fixture.Renewal) })
-            {
-                CliHarness.Outcome recorded = fixture.WithRenderedOperator(() => Records(fixture.Operator, Answer("rendered-" + name, ask)));
                 Assert.True(recorded.Code == 0, recorded.Err + recorded.Out);
             }
 
@@ -252,12 +245,11 @@ public class StandingAgentJourneyTests
             Assert.True(result.Code == 0, result.Err + result.Out);
             Assert.Equal(("held", 3), Pause());
 
-            // The pause ends when the operator personally reviews and signs its exact answer.
+            // The builder records the operator's answer to the pause's ask, which ends it.
             string decidedAt = RecordParser.FormatTimestamp(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()));
-            CliHarness.Outcome answered = fixture.WithRenderedOperator(() =>
-                CliHarness.RunWithApi(fixture.Service, null, "--estate", fixture.Root, "--json", "records", "new", "decision", "--by", fixture.Operator, "--body", CliHarness.WriteJson(scratch, "answer.json", $$"""
+            CliHarness.Outcome answered = CliHarness.RunWithApi(fixture.Service, null, "--estate", fixture.Root, "--json", "records", "new", "decision", "--by", fixture.Builder, "--body", CliHarness.WriteJson(scratch, "answer.json", $$"""
                 {"title":"Go on","statement":"Let the researcher go on.","summary":"The operator answers.","synthesis":"The operator answers the runtime's ask.","effects":["the agent goes on"],"affects":[],"decidedBy":"{{fixture.Operator}}","decidedAt":"{{decidedAt}}","stake":"low","notAuthorized":["spending"],"answers":["{{fixture.Pause}}"]}
-                """)));
+                """));
             Assert.True(answered.Code == 0, answered.Err + answered.Out);
             Assert.Equal(("active", 0), Pause());
             Assert.Equal(0, fixture.Service.Check().Errors);

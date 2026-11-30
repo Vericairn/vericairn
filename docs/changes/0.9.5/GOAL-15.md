@@ -6,8 +6,9 @@
 
 > From 0.9.5 (GOAL-15), checked pushes, pull request openings and merges record the effect's exposure at intent.
 > If the effect holds private material and reads outside text, its exact intent goes to the operator queue and the
-> provider receives no write. This includes merge-queue enqueue. A grant does not release an exposure stop.
-> Use `vericairn status` or `vericairn operator list` to find the operation and request.
+> provider receives no write. This includes merge-queue enqueue. In 0.9.5 the stop is unconditional.
+> The release has no autonomy setting. Decision `01M8PDHJ29GY6SY21W10T9G0J3` authorizes this behavior
+> ahead of DESIGN-67. Use `vericairn status` or `vericairn operator list` to find the operation and request.
 >
 > The runtime accounts for the runs whose listed devices sign the effect, the producing step of a
 > bound run, and the recorded run ranges that overlap the commits the effect carries. Progress reports

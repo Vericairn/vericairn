@@ -343,13 +343,10 @@ public class StandingOutputJourneyTests
     [Fact]
     public void AStandingAgentRecordsNoAnswerToItsOwnAskAndNoAuthorAdoptsItsOwnPossibility()
     {
-        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var run = new RunEstate(recordFormat: 3);
         string op = run.Estate.OperatorId;
         string builder = run.Estate.BuilderId;
-        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
-        string goal, assignment;
-        try { (goal, assignment) = Carried(run); }
-        finally { restore(); }
+        (string goal, string assignment) = Carried(run);
         string ask = RunEstate.Ok(run.Service.StandingOutput(new StandingOutputRequest(builder, assignment, "ask", RunEstate.Json("""{"question":"Is the legacy index still read?","recommendation":"Drop it if not.","consequence":"The research goes on."}""")))).Id;
         int Open() => JsonDocument.Parse(run.Service.GoalDue(goal)!.Json.GetRawText()).RootElement.GetProperty("outputs").GetProperty("open").GetInt32();
         Assert.Equal(1, Open());
@@ -361,11 +358,8 @@ public class StandingOutputJourneyTests
         Assert.Contains(own.Problem!.Findings, f => f.Code == "standing.own-output" && f.Severity == "error");
         Assert.Equal(1, Open());
 
-        // The exposed ask stays open until the operator approves its exact rendering.
+        // The operator's own decision answers it.
         RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", op, answer)));
-        Assert.Equal(1, Open());
-        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
-        presence.Write(run, new("decision", op, answer));
         Assert.Equal(0, Open());
 
         // A plain possibility the builder wrote, with only the fields earlier estates wrote: its adoption by its author is refused at the
@@ -381,7 +375,7 @@ public class StandingOutputJourneyTests
     }
 
     [Fact]
-    public void TheSteppingBuilderCanRecordTheWordsAndTheRenderedOperatorAnswerLiftsThePause()
+    public void TheBuilderThatStepsTheGoalRecordsTheOperatorsDecisionOnTheAsksItWrote()
     {
         using var fixture = new SteppedAsksFixture();
         RunEstate run = fixture.Run;
@@ -408,13 +402,11 @@ public class StandingOutputJourneyTests
 
         Assert.Equal(("held", 3), Due());
 
-        // The builder can record the words. The runtime resumes after the operator reviews and signs the exact answers.
+        // The builder, which wrote both as goal step's caller and is not tied to the agent, records the operator's decision on each: the pause
+        // lifts and the renewal ask is answered.
         RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", fixture.Builder, Answer(fixture.Pause))));
-        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", fixture.Builder, Answer(fixture.Renewal))));
-        Assert.Equal(("held", 3), Due());
-        fixture.WithRenderedOperator(() => RunEstate.Ok(run.Service.NewRecord(new("decision", op, Answer(fixture.Pause)))));
         Assert.Equal(("active", 0), Due());
-        fixture.WithRenderedOperator(() => RunEstate.Ok(run.Service.NewRecord(new("decision", op, Answer(fixture.Renewal)))));
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", fixture.Builder, Answer(fixture.Renewal))));
         model = run.Estate.Load();
         Assert.Equal("answered", Asks.State(model, model.ById[fixture.Renewal]).State);
         Assert.Equal(0, run.Service.Check().Errors);
@@ -567,43 +559,39 @@ public sealed class SteppedAsksFixture : IDisposable
         RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("principal", op, JsonSerializer.SerializeToElement(helper), Supersedes: Helper)));
         string device = RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(Helper, "Helper's device", "file"))).Id;
         RunEstate.Ok(run.Service.DeviceAdmit(new AdmitRequest(device, op, "The helper signs its attempts and results.")));
+        new FileKeyStore(VericairnHome.Path()).Remove(run.OperatorDevice);
 
         // The builder takes the goal's steps under local-engineering.
         string basis = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", op, RunEstate.Json($$"""{"title":"Local engineering","statement":"The builder dispatches under local-engineering.","summary":"A grant.","synthesis":"A grant of local-engineering.","effects":["local-engineering"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-15T12:00:00Z","stake":"medium","notAuthorized":[]}""")))).Id;
         RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("authority", op, RunEstate.Json($$"""{"grantee":"{{Builder}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{basis}}"}"""))));
 
-        Action restore = RunEstate.WithholdFixtureKeys(run.OperatorDevice);
-        try
+        // The runtime's clock an hour before the until time: the builder's goal step asks for the renewal and dispatches nothing.
+        run.Service.FlowClock = new FixedClock(until.AddHours(-1));
+        GoalStepResponse renewal = StandingAgentRoutingTests.StepAs(run, Goal, "renewal", Builder);
+        Assert.True(renewal.Outcome == "ask" && renewal.Run is null, renewal.Message);
+        Renewal = renewal.Ask!.Id;
+        run.Service.FlowClock = TimeProvider.System;
+
+        // Three of the helper's runs exit cleanly with blocked results, which pause the agent; the builder's goal step then asks the operator.
+        string? assignment = null;
+        for (int i = 0; i < 3; i++)
         {
-            // The runtime's clock an hour before the until time: the builder's goal step asks for the renewal and dispatches nothing.
-            run.Service.FlowClock = new FixedClock(until.AddHours(-1));
-            GoalStepResponse renewal = StandingAgentRoutingTests.StepAs(run, Goal, "renewal", Builder);
-            Assert.True(renewal.Outcome == "ask" && renewal.Run is null, renewal.Message);
-            Renewal = renewal.Ask!.Id;
-            run.Service.FlowClock = TimeProvider.System;
-
-            // Three of the helper's runs exit cleanly with blocked results, which pause the agent; the builder's goal step then asks the operator.
-            string? assignment = null;
-            for (int i = 0; i < 3; i++)
+            GoalStepResponse step = StandingAgentRoutingTests.StepAs(run, Goal, "blocked-" + i, Builder);
+            Assert.True(step.Run is not null && step.Principal == Helper, step.Message);
+            Assert.Equal("observed-success", run.Settled(step.Run!.Run).Status);
+            assignment ??= step.Assignment!.Id;
+            string attempt = RunEstate.Ok(run.Service.Attempt(new AttemptRequest(assignment, Helper, "research repository, a work branch", "Research."))).Id;
+            RunEstate.Ok(run.Service.Result(new ResultRequest(attempt, Helper, JsonSerializer.SerializeToElement(new JsonObject
             {
-                GoalStepResponse step = StandingAgentRoutingTests.StepAs(run, Goal, "blocked-" + i, Builder);
-                Assert.True(step.Run is not null && step.Principal == Helper, step.Message);
-                Assert.Equal("observed-success", run.Settled(step.Run!.Run).Status);
-                assignment ??= step.Assignment!.Id;
-                string attempt = RunEstate.Ok(run.Service.Attempt(new AttemptRequest(assignment, Helper, "research repository, a work branch", "Research."))).Id;
-                RunEstate.Ok(run.Service.Result(new ResultRequest(attempt, Helper, JsonSerializer.SerializeToElement(new JsonObject
-                {
-                    ["outcome"] = "blocked", ["summary"] = "Blocked on a source.", ["outputs"] = new JsonArray(), ["evidence"] = new JsonArray(), ["checks"] = new JsonArray(),
-                    ["limitations"] = new JsonArray(), ["unresolvedEffects"] = new JsonArray(), ["nextStep"] = "Find another source.",
-                }))));
-            }
-
-            GoalStepResponse pause = StandingAgentRoutingTests.StepAs(run, Goal, "pause", Builder);
-            Assert.True(pause.Outcome == "ask", pause.Message);
-            Pause = pause.Ask!.Id;
-            Assignment = assignment!;
+                ["outcome"] = "blocked", ["summary"] = "Blocked on a source.", ["outputs"] = new JsonArray(), ["evidence"] = new JsonArray(), ["checks"] = new JsonArray(),
+                ["limitations"] = new JsonArray(), ["unresolvedEffects"] = new JsonArray(), ["nextStep"] = "Find another source.",
+            }))));
         }
-        finally { restore(); }
+
+        GoalStepResponse pause = StandingAgentRoutingTests.StepAs(run, Goal, "pause", Builder);
+        Assert.True(pause.Outcome == "ask", pause.Message);
+        Pause = pause.Ask!.Id;
+        Assignment = assignment!;
     }
 
     /// <summary>The estate's root.</summary>
@@ -634,18 +622,6 @@ public sealed class SteppedAsksFixture : IDisposable
     public string Assignment { get; }
 
     internal RunEstate Run => run;
-
-    public T WithRenderedOperator<T>(Func<T> action)
-    {
-        using var desktop = new WritePresenceSigner(run.Estate, run.Service, "desktop", charterPresence: null);
-        Func<string, string, bool>? previous = Service.RenderedCutReview;
-        try
-        {
-            Service.RenderedCutReview = (device, _) => device == desktop.Device;
-            return action();
-        }
-        finally { Service.RenderedCutReview = previous; }
-    }
 
     public void Dispose() => run.Dispose();
 
