@@ -9,3 +9,5 @@
 > Decision reviews show the question and choices, exact target, complete evidence, answer and stake, estate basis and proposed record in reading order. Editing the answer or stake clears confirmation. If a live recheck finds a changed revision before submission, the proposed record is rebuilt for that revision and the confirmation explains why it must be given again. Intervention reviews show the acting account and runtime, exact target revision, dispatch state, effect, reversibility and uncertainty. Signing progress and refusals appear beside the action. Attention acknowledgments and decision deferrals report the outcome on their own screens and announce it to screen readers.
 >
 > The selected indicator on an offered answer meets AA contrast in both themes. The exact statement field grows with the draft and scrolls with the review.
+>
+> The intervention run picker shows and speaks each run's label, including its last observed state.

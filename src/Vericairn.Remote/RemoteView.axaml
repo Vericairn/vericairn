@@ -11,6 +11,9 @@
              Background="{DynamicResource BrandSurface}"
              FontSize="{DynamicResource ControlContentThemeFontSize}">
   <UserControl.Resources>
+    <DataTemplate x:Key="InterventionRunLabel" x:DataType="vm:RemoteInterventionTarget">
+      <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+    </DataTemplate>
     <DataTemplate x:Key="ConnectionDetails" x:DataType="vm:RemoteViewModel">
       <vm:RemoteExpander x:Name="ConnectionDisclosure" Classes="connection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                 AutomationProperties.Name="{Binding CompactStatus}">
@@ -900,17 +903,15 @@
               <vm:RemoteExpander Header="Intervene on a run" AutomationProperties.Name="Intervene on a run" AutomationProperties.HelpText="Review a pause, cancellation or containment request">
                 <StackPanel Spacing="8">
                   <vm:RemoteComboBox ItemsSource="{Binding InterventionTargets}" SelectedItem="{Binding InterventionTarget}"
-                            AutomationProperties.Name="Select the exact run to review" HorizontalAlignment="Stretch">
+                            ItemTemplate="{StaticResource InterventionRunLabel}"
+                            SelectionBoxItemTemplate="{StaticResource InterventionRunLabel}"
+                            AutomationProperties.Name="{Binding InterventionTarget.Label, FallbackValue='Select the exact run to review'}"
+                            HorizontalAlignment="Stretch">
                     <vm:RemoteComboBox.Styles>
                       <Style Selector="ComboBoxItem" x:DataType="vm:RemoteInterventionTarget">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                       </Style>
                     </vm:RemoteComboBox.Styles>
-                    <vm:RemoteComboBox.ItemTemplate>
-                      <DataTemplate x:DataType="vm:RemoteInterventionTarget">
-                        <TextBlock Text="{Binding Label}" />
-                      </DataTemplate>
-                    </vm:RemoteComboBox.ItemTemplate>
                   </vm:RemoteComboBox>
                   <WrapPanel Orientation="Horizontal">
                     <Button Content="Review pause" Command="{Binding ReviewPauseCommand}" AutomationProperties.Name="Review pause" AutomationProperties.HelpText="Review the effect of pausing the run’s goal" />

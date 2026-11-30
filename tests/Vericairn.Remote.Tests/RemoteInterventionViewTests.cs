@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using Avalonia;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -15,6 +17,56 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task TheRunPickerShowsAndAnnouncesOnlyTheRunLabel()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+        using var connections = new FakeConnections(estate.Root);
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAssignment = Assert.Single(model.Assignments);
+            await model.OpenAssignmentCommand.ExecuteAsync();
+            RemoteInterventionTarget target = Assert.Single(model.InterventionTargets);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Expander section = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, "Intervene on a run"));
+                section.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                RemoteComboBox picker = Assert.Single(section.GetVisualDescendants().OfType<RemoteComboBox>());
+                Assert.Equal("Select the exact run to review", picker.CreateBridgePeer(voiceOver: false).GetName());
+                picker.BringIntoView();
+                picker.IsDropDownOpen = true;
+                RemotePhoneLayoutTests.Settle(window);
+
+                var option = Assert.IsType<ComboBoxItem>(picker.ContainerFromIndex(0));
+                Assert.True(option.IsEffectivelyVisible);
+                Assert.Equal(target.Label, Assert.Single(option.GetVisualDescendants().OfType<TextBlock>()).Text);
+                AutomationPeer optionPeer = ControlAutomationPeer.CreatePeerForElement(option);
+                Assert.Equal(target.Label, optionPeer.GetName());
+                Assert.IsAssignableFrom<ISelectionItemProvider>(optionPeer.GetProvider<ISelectionItemProvider>()).Select();
+                picker.IsDropDownOpen = false;
+                RemotePhoneLayoutTests.Settle(window);
+
+                Assert.Equal(target, model.InterventionTarget);
+                Assert.Equal(target.Label, Assert.Single(picker.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.IsEffectivelyVisible && !string.IsNullOrEmpty(text.Text)).Text);
+                AutomationPeer androidPeer = picker.CreateBridgePeer(voiceOver: false);
+                var selection = Assert.IsAssignableFrom<ISelectionProvider>(androidPeer.GetProvider<ISelectionProvider>());
+                Assert.Equal(target.Label, Assert.Single(selection.GetSelection()).GetName());
+                Assert.Equal(target.Label, Assert.IsAssignableFrom<IValueProvider>(androidPeer.GetProvider<IValueProvider>()).Value);
+                Assert.Equal(target.Label, androidPeer.GetName());
+                Assert.Equal(target.Label, picker.CreateBridgePeer(voiceOver: true).GetName());
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
     [Theory]
     [InlineData(915, false, false)]
     [InlineData(235, true, false)]

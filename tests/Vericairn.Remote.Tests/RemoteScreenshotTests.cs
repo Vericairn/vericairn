@@ -98,6 +98,11 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await model.OpenAssignmentCommand.ExecuteAsync();
                 await Capture("work-detail");
                 model.InterventionTarget = Assert.Single(model.InterventionTargets);
+                Expander intervention = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, "Intervene on a run"));
+                intervention.IsExpanded = true;
+                await Capture("intervention-run-picker", intervention);
+                intervention.IsExpanded = false;
                 await model.ReviewPauseCommand.ExecuteAsync();
                 Assert.True(model.ShowInterventionReview);
                 await Capture("pause-review");

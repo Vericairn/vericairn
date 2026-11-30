@@ -65,4 +65,8 @@ public sealed record RemoteInterventionTarget(string Run, string Status)
 {
     /// <summary>The specific run and last observed operation state.</summary>
     public string Label => $"{Run} — {Status}";
+
+    // The automation peer for a collapsed picker gets its value from the unrendered item.
+    /// <inheritdoc />
+    public override string ToString() => Label;
 }
