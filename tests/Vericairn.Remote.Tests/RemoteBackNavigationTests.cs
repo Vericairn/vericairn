@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
+using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
 
 namespace Vericairn.Remote.Tests;
 
@@ -134,6 +136,53 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 return true;
             }
             finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task BackRestoresTheInvokedActionWhenKeyboardFocusWasOnAnotherControl()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
+            try
+            {
+                Settle(window);
+                var review = view.GetControl<ScrollViewer>("DecisionScroll");
+                ComboBox stake = Assert.Single(review.GetVisualDescendants().OfType<ComboBox>());
+                Button handoff = Assert.Single(review.GetVisualDescendants().OfType<Button>(),
+                    button => Peer(button).GetName() == "Continue in Workbench");
+                Assert.True(stake.Focus());
+                handoff.BringIntoView();
+                Settle(window);
+                double offset = review.Offset.Y;
+                Assert.Same(stake, window.FocusManager!.GetFocusedElement());
+
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(handoff)).Invoke();
+                Settle(window);
+                Assert.True(model.HasHandoffForm);
+                Assert.True(Back(window));
+                Settle(window);
+                Assert.False(model.HasHandoffForm);
+                Assert.True(model.HasDecisionReview);
+                Assert.Same(handoff, accessibilityFocus);
+                Assert.Same(handoff, window.FocusManager.GetFocusedElement());
+                Assert.InRange(review.Offset.Y, offset - 1, offset + 1);
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
         });
     }
 

@@ -24,6 +24,7 @@ public partial class RemoteView : UserControl
         ConfigureKeyboardLayout();
         ConfigureInterventionEvidence();
         AddHandler(GotFocusEvent, RememberFocus);
+        AddHandler(Button.ClickEvent, RememberActivation);
         AddHandler(KeyDownEvent, EscapeDrawer, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         DataContextChanged += (_, _) =>
         {

@@ -28,7 +28,7 @@ public partial class RemoteView
     private Page page;
     private readonly List<Page> routes = [];
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
-    private FocusOrigin? lastFocused;
+    private FocusOrigin? viewportOrigin;
     private int routeChange;
     private int accessibilityTargetId;
 
@@ -78,7 +78,7 @@ public partial class RemoteView
         if (next == page) return;
 
         if (ViewportFor(page) is { } previous)
-            suspendedViewports[page] = new(previous.Offset, lastFocused);
+            suspendedViewports[page] = new(previous.Offset, viewportOrigin);
 
         Viewport? returning = null;
         int index = routes.IndexOf(next);
@@ -95,7 +95,7 @@ public partial class RemoteView
         }
 
         page = next;
-        lastFocused = null;
+        viewportOrigin = null;
         SetDrawerOpen(false, returnFocus: false);
         UpdateBar();
 
@@ -175,10 +175,17 @@ public partial class RemoteView
 
     private void RememberFocus(object? sender, FocusChangedEventArgs args) => RememberOrigin(args.Source as Control);
 
+    private void RememberActivation(object? sender, RoutedEventArgs args)
+    {
+        // An automation invoke raises Click before running the command and can leave keyboard focus unchanged.
+        if (args.Source is Button { Command: not null } button)
+            RememberOrigin(button);
+    }
+
     private void RememberOrigin(Control? control)
     {
         if (control is not null && ViewportFor(page)?.IsVisualAncestorOf(control) == true)
-            lastFocused = new(control, control is Button button ? RowKey(button) : null);
+            viewportOrigin = new(control, control is Button button ? RowKey(button) : null);
     }
 
     private void BackRequested(object? sender, RoutedEventArgs args)
@@ -242,7 +249,11 @@ public partial class RemoteView
 
     private void OpenArea(object? sender, RoutedEventArgs args)
     {
-        if (sender is Button { Content: RemoteSection section }) SelectArea(section.Area);
+        if (sender is Button { Content: RemoteSection section } button)
+        {
+            RememberOrigin(button);
+            SelectArea(section.Area);
+        }
     }
 
     private void OpenHome(object? sender, RoutedEventArgs args) => SelectArea(RemoteViewModel.HomeArea);
