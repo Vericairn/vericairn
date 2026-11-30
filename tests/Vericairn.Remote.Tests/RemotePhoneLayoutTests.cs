@@ -201,6 +201,52 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
         });
     }
 
+    [Fact]
+    public async Task TheDecisionDraftGrowsInsideThePageScrollAtEnlargedText()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
+                window.Width = 393;
+                window.Height = 852;
+                Settle(window);
+                var page = view.GetControl<ScrollViewer>("DecisionScroll");
+                var draft = view.GetControl<TextBox>("DecisionStatement");
+                Assert.Contains(page, draft.GetVisualAncestors());
+                double initialHeight = draft.Bounds.Height;
+                double initialPageExtent = page.Extent.Height;
+
+                string statement = string.Join('\n', Enumerable.Range(1, 20)
+                    .Select(line => $"Check {line}: Keep the existing limit until the comparison is complete."));
+                draft.Text = statement;
+                Settle(window);
+
+                var editor = Assert.Single(draft.GetVisualDescendants().OfType<ScrollViewer>());
+                Assert.Equal(statement, model.DecisionStatement);
+                Assert.True(draft.Bounds.Height > initialHeight + 160,
+                    $"The draft grew from {initialHeight} to {draft.Bounds.Height} dp.");
+                Assert.True(editor.Extent.Height <= editor.Viewport.Height + 1,
+                    $"The draft editor shows {editor.Viewport.Height} of {editor.Extent.Height} dp.");
+                Assert.Equal(0, editor.ScrollBarMaximum.Y);
+                Assert.True(page.Extent.Height >= initialPageExtent + draft.Bounds.Height - initialHeight);
+                return true;
+            }
+            finally
+            {
+                window.Close();
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 1);
+            }
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

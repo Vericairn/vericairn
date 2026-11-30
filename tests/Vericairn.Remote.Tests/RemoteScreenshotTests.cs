@@ -121,12 +121,21 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await Capture("decision-review");
                 await Capture("decision-review-evidence", view.GetControl<TextBlock>("DecisionEvidenceHeading"));
                 await Capture("decision-review-sign", view.GetControl<TextBlock>("DecisionSignHeading"));
+                await Capture("decision-review-answer", view.GetControl<GroupBox>("DecisionOptions"));
 
                 RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
                 view.GetControl<ScrollViewer>("DecisionScroll").Offset = default;
                 await Capture("decision-review-200-top");
                 await Capture("decision-review-200-evidence", view.GetControl<TextBlock>("DecisionEvidenceHeading"));
                 await Capture("decision-review-200-sign", view.GetControl<TextBlock>("DecisionSignHeading"));
+                model.DecisionStatement = """
+                    Keep the existing limit.
+                    Compare the cold builds.
+                    Record both results.
+                    Preserve the recovery path.
+                    Review the evidence again.
+                    """;
+                await Capture("decision-review-200-draft", view.GetControl<TextBlock>("DecisionStatementLabel"));
                 RemoteApp.ApplyTextScale(Application.Current.Resources, 1);
                 await model.CloseDecisionCommand.ExecuteAsync();
 

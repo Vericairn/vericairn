@@ -312,7 +312,7 @@
           </GroupBox>
           <StackPanel Spacing="6">
             <TextBlock x:Name="DecisionStatementLabel" Text="Your exact statement" />
-            <TextBox x:Name="DecisionStatement" Text="{Binding DecisionStatement}" AutomationProperties.LabeledBy="{Binding #DecisionStatementLabel}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
+            <TextBox x:Name="DecisionStatement" Classes="decision-statement" Text="{Binding DecisionStatement}" AutomationProperties.LabeledBy="{Binding #DecisionStatementLabel}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
                      IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Your exact statement, saved as a draft" />
           </StackPanel>
           <StackPanel IsVisible="{Binding IsAsk}" Spacing="6">

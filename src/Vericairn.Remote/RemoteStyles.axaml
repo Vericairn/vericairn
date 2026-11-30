@@ -108,8 +108,11 @@
     <Setter Property="SelectionBrush" Value="{DynamicResource BrandAccent}" />
     <Setter Property="SelectionForegroundBrush" Value="{DynamicResource BrandAccentText}" />
   </Style>
-  <Style Selector="TextBox[AcceptsReturn=True]">
+  <Style Selector="TextBox[AcceptsReturn=True]:not(.decision-statement)">
     <Setter Property="MaxHeight" Value="160" />
+  </Style>
+  <Style Selector="TextBox.decision-statement">
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
   </Style>
   <Style Selector="TextBox /template/ TextBlock#PART_Placeholder[IsVisible=True],
                    TextBox /template/ TextBlock#PART_FloatingPlaceholder[IsVisible=True]">
