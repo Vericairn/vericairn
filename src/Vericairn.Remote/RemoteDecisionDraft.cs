@@ -33,7 +33,11 @@ public sealed record RemoteDecisionEvidence(string Hash, string Text)
 public sealed record RemoteReviewField(string Label, string Value, bool Exact = false);
 
 /// <summary>One complete, individually headed item in the decision material.</summary>
-public sealed record RemoteReviewMaterial(string Heading, string Detail, string Hash, string Text, bool Exact);
+public sealed record RemoteReviewMaterial(string Heading, string Detail, string Hash, string Text, bool Exact)
+{
+    /// <summary>Labeled fields for a summary card. The complete underlying record remains a separate item.</summary>
+    public IReadOnlyList<RemoteReviewField> Fields { get; init; } = [];
+}
 
 /// <summary>A local draft or retained original submission, scoped by its store to the connection, runtime, principal and device.</summary>
 public sealed record RemoteDecisionDraft(string Key, RemoteDecisionReview Original, RemoteDecisionReview Review, string Statement,

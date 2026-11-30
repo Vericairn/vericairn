@@ -51,6 +51,9 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
             options = Options,
             state = "open",
         }), result.Reference);
+        estate.Add("review", estate.OperatorId,
+            """{"independence":"operator","outcome":"findings","summary":"Reviewed the scratch cache check and its scope.","findings":[{"severity":"info","summary":"Shared and production builds were outside the check."}]}""",
+            ask.Reference);
         RecordEnvelope assignment = estate.Load().Current("assignment").Single();
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, ConnectionPath = "direct" };
 

@@ -234,8 +234,13 @@
                 <TextBlock Classes="heading" AutomationProperties.HeadingLevel="3" Text="{Binding Heading}" />
                 <TextBlock Classes="muted" Text="{Binding Detail}"
                            IsVisible="{Binding Detail, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-                <SelectableTextBlock Classes="mono" Text="{Binding Hash}" />
-                <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Text}" />
+                <ItemsControl ItemsSource="{Binding Fields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+                <StackPanel Spacing="3">
+                  <TextBlock FontWeight="SemiBold" Text="Hash" />
+                  <SelectableTextBlock Classes="mono" Text="{Binding Hash}" />
+                </StackPanel>
+                <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Text}"
+                                     IsVisible="{Binding Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               </StackPanel>
             </Border>
           </DataTemplate>
@@ -278,7 +283,7 @@
           <Expander Header="Original draft material" AutomationProperties.Name="Original draft material for the retained subject revision">
             <StackPanel Spacing="8">
               <SelectableTextBlock Classes="mono" Text="{Binding OriginalDecisionIdentity}" />
-              <ItemsControl ItemsSource="{Binding OriginalDecisionMaterialCards}" ItemTemplate="{StaticResource ReviewMaterialTemplate}" />
+              <ItemsControl x:Name="OriginalDecisionMaterial" ItemsSource="{Binding OriginalDecisionMaterialCards}" ItemTemplate="{StaticResource ReviewMaterialTemplate}" />
             </StackPanel>
           </Expander>
           <TextBlock Classes="heading" Text="Your answer or acceptance statement" AutomationProperties.HeadingLevel="2" />

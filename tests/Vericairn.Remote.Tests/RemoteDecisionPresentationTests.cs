@@ -86,6 +86,9 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
             new { summary = "Cache check", hash = firstHash },
             new { summary = "Recovery check", hash = secondHash },
         }));
+        RecordEnvelope review = estate.Add("review", estate.OperatorId,
+            """{"independence":"operator","outcome":"findings","summary":"Reviewed the scratch cache check.","findings":[{"severity":"info","summary":"Production runs are outside the check."}]}""",
+            result.Reference);
         using var connections = new FakeConnections(estate.Root);
         await fixture.UiAsync(async () =>
         {
@@ -100,6 +103,27 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
                 CheckEvidence("Recovery check", secondHash, second);
                 Assert.Contains(material.GetVisualDescendants().OfType<SelectableTextBlock>(),
                     block => block.Text?.Contains("No downstream effect is claimed.", StringComparison.Ordinal) == true);
+
+                TextBlock reviewHeading = Assert.Single(material.GetVisualDescendants().OfType<TextBlock>(), block => block.Text == "Review and finding");
+                var reviewCard = Assert.IsType<StackPanel>(reviewHeading.GetVisualParent());
+                AssertField(reviewCard, "Outcome", "findings");
+                AssertField(reviewCard, "Independence", "operator");
+                AssertField(reviewCard, "Summary", "Reviewed the scratch cache check.");
+                AssertField(reviewCard, "Finding · info", "Production runs are outside the check.");
+                AssertField(reviewCard, "Review revision", review.Id);
+                AssertField(reviewCard, "Hash", review.ComputedHash);
+
+                ScrollViewer scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                Expander original = Assert.Single(scroll.GetVisualDescendants().OfType<Expander>(), expander => Equals(expander.Header, "Original draft material"));
+                original.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                ItemsControl originalMaterial = view.GetControl<ItemsControl>("OriginalDecisionMaterial");
+                string[] headings = originalMaterial.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(block => block.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(block) == 3)
+                    .Select(block => block.Text!).ToArray();
+                Assert.Equal("Original result record", headings[0]);
+                Assert.True(headings.TakeWhile(heading => heading != "Original evidence").All(heading => heading.EndsWith(" record", StringComparison.Ordinal)));
+                Assert.Equal(["Original evidence", "Original evidence"], headings.SkipWhile(heading => heading != "Original evidence"));
                 return true;
 
                 void CheckEvidence(string title, string hash, string fullText)
@@ -108,7 +132,14 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
                     var card = Assert.IsType<StackPanel>(contents.GetVisualParent());
                     Assert.Contains(card.Children.OfType<TextBlock>(), block => block.Text == "Evidence" && AutomationProperties.GetHeadingLevel(block) == 3);
                     Assert.Contains(card.Children.OfType<TextBlock>(), block => block.Text?.Contains(title, StringComparison.Ordinal) == true);
-                    Assert.Contains(card.Children.OfType<SelectableTextBlock>(), block => block.Text == hash);
+                    AssertField(card, "Hash", hash);
+                }
+
+                static void AssertField(StackPanel card, string label, string value)
+                {
+                    TextBlock fieldLabel = Assert.Single(card.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == label);
+                    StackPanel field = Assert.IsType<StackPanel>(fieldLabel.GetVisualParent());
+                    Assert.Contains(field.Children.OfType<SelectableTextBlock>(), block => block.Text == value);
                 }
             }
             finally { window.Close(); }

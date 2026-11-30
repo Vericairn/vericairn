@@ -232,23 +232,37 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
 
     internal static IReadOnlyList<RemoteReviewMaterial> MaterialCards(RemoteDecisionReview review, bool original)
     {
-        var cards = new List<RemoteReviewMaterial>();
-        foreach (RemoteDecisionEvidence item in review.Evidence)
-            cards.Add(new(original ? "Original evidence" : "Evidence",
+        IEnumerable<RemoteReviewMaterial> records = review.Material
+            .OrderBy(record => record.Id == review.Subject.Id ? 0 : record.Type == "principal" ? 3 : record.Type == "review" ? 2 : 1)
+            .Select(record => new RemoteReviewMaterial((original ? "Original " : "Complete ") + record.Type.Replace('-', ' ') + " record",
+                original ? "Retained revision" : record.Current ? "Current at observation" : "Historical revision", record.Hash,
+                CanonicalJson.SerializePretty(record.Envelope), true));
+        IEnumerable<RemoteReviewMaterial> evidence = review.Evidence.Select(item =>
+            new RemoteReviewMaterial(original ? "Original evidence" : "Evidence",
                 item.Title is null ? "Verified text" : "Verified text · " + item.Title, item.Hash, item.Text, false));
 
-        if (!original)
-        {
-            foreach (RecordResponse record in review.Material.Where(record => record.Type == "review"))
-                cards.Add(new("Review and finding", "", record.Hash, Describe(Body(record)), false));
-        }
+        return original
+            ? [.. records, .. evidence]
+            : [.. evidence, .. review.Material.Where(record => record.Type == "review").Select(ReviewSummary), .. records];
+    }
 
-        foreach (RecordResponse record in review.Material.OrderBy(record => record.Id == review.Subject.Id ? 0 :
-                     record.Type == "principal" ? 3 : record.Type == "review" ? 2 : 1))
-            cards.Add(new((original ? "Original " : "Complete ") + record.Type.Replace('-', ' ') + " record",
-                record.Current && !original ? "Current at observation" : "Retained revision", record.Hash,
-                CanonicalJson.SerializePretty(record.Envelope), true));
-        return cards;
+    private static RemoteReviewMaterial ReviewSummary(RecordResponse record)
+    {
+        JsonElement body = Body(record);
+        return new("Review and finding", "", record.Hash, "", false)
+        {
+            Fields =
+            [
+                new("Outcome", Describe(Property(body, "outcome"))),
+                new("Independence", Describe(Property(body, "independence"))),
+                new("Summary", Describe(Property(body, "summary"))),
+                .. Rows(body, "findings").Select(finding => new RemoteReviewField(
+                    "Finding · " + Describe(Property(finding, "severity")),
+                    Describe(Property(finding, "summary")) +
+                    (Text(finding, "location") is string location ? "\nLocation: " + location : ""))),
+                new("Review revision", record.Id, true),
+            ],
+        };
     }
 
     internal static string Describe(JsonElement value) => value.ValueKind switch
