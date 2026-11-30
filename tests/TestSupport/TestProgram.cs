@@ -12,6 +12,9 @@ internal static class TestProgram
         // A module initializer holds the module's initialization lock. Stand-ins that wait for
         // callbacks from their own assembly must run after that lock has been released.
         ScopeHarness.Intercept();
+#if TALLY_EXAMPLE_HARNESS
+        if (Vericairn.Cli.Tests.TallyDocumentationHarness.Run(arguments) is int tally) return tally;
+#endif
 #if PROCESS_HARNESS
         ProcessHarness.Intercept();
 #endif

@@ -35,12 +35,14 @@ internal static class ExampleJourneyRunner
 
     internal static ExampleJourneyRun Run(ExampleJourney journey, string variant, string? executable = null,
         Func<ExampleCommand, CliHarness.Outcome>? run = null, string? retainedRoot = null,
-        Action<IReadOnlyDictionary<string, string>>? onCompleted = null, bool isolateChildCustody = false)
+        Action<IReadOnlyDictionary<string, string>>? onCompleted = null, bool isolateChildCustody = false,
+        string? previousExecutable = null, Action<int, string?>? onProgress = null)
     {
         Func<ExampleCommand, CliHarness.Outcome> invoke = run ?? (command => Invoke(command, isolateChildCustody));
         var attempts = new List<ExampleJourneyAttempt>();
         for (int attempt = 0; attempt < 2; attempt++)
         {
+            onProgress?.Invoke(attempt + 1, null);
             string scratch = retainedRoot is null ? CliHarness.TempDirectory("example-journey")
                 : Path.Combine(retainedRoot, attempt == 0 ? "journey" : "retry");
             if (retainedRoot is not null && Path.Exists(scratch))
@@ -58,10 +60,12 @@ internal static class ExampleJourneyRunner
                 var captures = new Dictionary<string, string>(StringComparer.Ordinal) { ["scratch"] = scratch };
                 var homes = new HashSet<string>(StringComparer.Ordinal);
                 string driver = executable is null ? "in-process" : "process";
+                string? activeExecutable = previousExecutable ?? executable;
                 foreach (JourneyStep step in journey.Steps.Where(step => (step.Variant is null || step.Variant == variant)
                     && (step.Driver is null || step.Driver == driver)))
                 {
                     currentStep = step.Id;
+                    onProgress?.Invoke(attempt + 1, currentStep);
                     string context = step.Context is null ? scratch : Path.Combine(scratch, step.Context);
                     string estate = Path.Combine(context, "estate");
                     string home = Path.Combine(context, "home");
@@ -78,7 +82,8 @@ internal static class ExampleJourneyRunner
                     bool instant = executable is not null && step.Clock is not null;
                     if (!instant && step.Clock is int elapsed) clock.Elapse(TimeSpan.FromSeconds(elapsed));
                     string[] command = (instant ? step.InstantArguments! : step.Arguments).Select(arg => ExampleJourney.Expand(arg, captures)).ToArray();
-                    string? binary = step.Provider ? null : executable;
+                    if (command is ["estate", "upgrade", ..]) activeExecutable = executable;
+                    string? binary = step.Provider ? null : activeExecutable;
                     JourneyExpectation expected = step.Expect;
                     if (binary is not null && command is ["worker", "run", ..])
                     {
@@ -102,7 +107,8 @@ internal static class ExampleJourneyRunner
                         standIns.Add(step.StandIn);
                     }
                     if (step.Surface is not null) standIns.Add(step.Surface);
-                    string stepDriver = step.Surface is not null ? "test surface" : binary is null ? "in-process" : "process";
+                    string stepDriver = step.Surface is not null ? "test surface" : binary is null ? "in-process"
+                        : binary == previousExecutable ? "previous release process" : "process";
                     var reportStep = new ExampleJourneyStep(step.Id, step.Role, stepDriver,
                         instant ? "instant" : step.Clock is null ? "ordinary" : "injected clock", standIns);
                     steps.Add(reportStep);
@@ -122,6 +128,12 @@ internal static class ExampleJourneyRunner
                         : throw new InvalidDataException($"Unknown journey test surface '{step.Surface}'.");
                     steps[^1] = reportStep with { ExitCode = outcome.Code };
                     expected.Assert(outcome, captures);
+                    if (step.SaveOutput is not null)
+                    {
+                        string path = Path.Combine(scratch, step.SaveOutput);
+                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                        File.WriteAllText(path, outcome.Out);
+                    }
                     if (step.Capture is not null)
                     {
                         JsonNode? output = JsonNode.Parse(outcome.Out);
@@ -132,6 +144,7 @@ internal static class ExampleJourneyRunner
                                 : captured?.ToJsonString() ?? throw new InvalidDataException($"Capture '{key}' is null."));
                         }
                     }
+                    if (step.EndsVariant) break;
                 }
                 currentStep = null;
                 onCompleted?.Invoke(captures);
@@ -223,7 +236,7 @@ internal static class ExampleJourneyRunner
         };
         foreach (string arg in args) start.ArgumentList.Add(arg);
         string[] permitted = ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR",
-            "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64"];
+            "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_GENERATE_ASPNET_CERTIFICATE"];
         StringComparer names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         foreach (string name in start.Environment.Keys.ToArray())
             if (!permitted.Contains(name, names)) start.Environment.Remove(name);
