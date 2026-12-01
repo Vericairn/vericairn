@@ -10,7 +10,9 @@ using System.Text.RegularExpressions;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli;
 
@@ -78,12 +80,16 @@ internal static partial class Docs
                 : JsonNode.Parse(File.ReadAllText(manifestPath)) as JsonObject ?? throw new InvalidOperationException($"{manifestPath} is not a JSON object; the window of the notes is recorded in it.");
             string upper = to?.At ?? RecordParser.FormatTimestamp(reading.AddSeconds(-1));
             IReadOnlyList<RecordEnvelope> window = ReleaseContents.Window(model, beginning.At, upper);
-            string notes = ReleaseNotes(model, fromVersion, beginning, to, toVersion, window, upper, line, from.Subject?.Id);
+            var carried = new HashSet<RecordReference> { from.Reference };
+            string notes = ReleaseNotes(model, fromVersion, beginning, to, toVersion, window, upper, line, from.Subject?.Id, carried);
             // Notes are rendered from records into a frozen, public set: a blocked term in any rendered record stops them.
             if (BlockedTerms.Introduced(BlockedTerms.In(model, DateTimeOffset.UtcNow), "", notes) is string blocked)
                 return context.Fail(BlockedTerms.Refusal("These release notes", blocked));
+            byte[] rendered = Encoding.UTF8.GetBytes(FileText(notes));
+            if (model.Manifest is { } estate)
+                ReleaseNoteExposure.Remember(VericairnHome.Path(), estate.Estate, rendered, carried);
             Directory.CreateDirectory(output);
-            Write(output, "release-notes.md", notes);
+            File.WriteAllBytes(Path.Combine(output, "release-notes.md"), rendered);
             if (line is not null) manifest["line"] = line; else manifest.Remove("line");
             manifest[NotesWindow] = new JsonObject { ["from"] = beginning.At, ["to"] = upper };
             Write(output, "manifest.json", manifest.ToJsonString(Indented));
@@ -365,8 +371,24 @@ internal static partial class Docs
     private static RecordEnvelope? Published(EstateModel model, string version, string? line = null) =>
         model.Current("release").FirstOrDefault(r => Str(r.Body, "version") == version && Str(r.Body, "status") == "published" && (line is null || ReleaseLines.Line(r.Body) == line));
 
-    private static string ReleaseNotes(EstateModel model, string fromVersion, Beginning beginning, RecordEnvelope? to, string toVersion, IReadOnlyList<RecordEnvelope> window, string upper, string? line, string? product)
+    private static string ReleaseNotes(EstateModel model, string fromVersion, Beginning beginning, RecordEnvelope? to, string toVersion,
+        IReadOnlyList<RecordEnvelope> window, string upper, string? line, string? product, HashSet<RecordReference> carried)
     {
+        void Carry(RecordEnvelope? record)
+        {
+            if (record is not null) carried.Add(record.Reference);
+        }
+
+        IEnumerable<RecordEnvelope> Carrying(IEnumerable<RecordEnvelope> records)
+        {
+            foreach (RecordEnvelope record in records)
+            {
+                Carry(record);
+                yield return record;
+            }
+        }
+
+        Carry(to);
         var lines = new List<string>
         {
             $"# Release notes, Vericairn {toVersion}",
@@ -408,6 +430,9 @@ internal static partial class Docs
 
         foreach (ReleaseContents.Accepted result in acceptedResults)
         {
+            Carry(result.Result);
+            Carry(result.Order);
+            Carry(result.Acceptance);
             Result(lines, result.Result, result.Order);
             lines.Add($"Acceptance {result.Acceptance.Id} pins {(result.Acceptance.Subject?.Type == "result" ? "this result" : "the current work-order revision")}.");
             if (result.Order is not null)
@@ -426,22 +451,26 @@ internal static partial class Docs
             lines.Add(string.Empty);
             foreach (RecordEnvelope result in openResults)
             {
-                Result(lines, result, ReleaseContents.OrderOf(model, result));
+                RecordEnvelope? order = ReleaseContents.OrderOf(model, result);
+                Carry(result);
+                Carry(order);
+                Result(lines, result, order);
             }
         }
 
         IReadOnlyList<RecordEnvelope> current = ReleaseContents.CurrentRevisions(model, window, upper);
-        Section(lines, "Decisions", current.Where(r => r.Type == "decision").Select(r => $"**{Str(r.Body, "title")}** ({When(r.At)}, decision {r.Id}): {Str(r.Body, "summary")}{RevisionNote(model, r)}"));
-        Section(lines, "Work orders opened or revised", current.Where(r => r.Type == "work-order").Select(r => $"**{Str(r.Body, "key")}** ({Str(r.Body, "kind")}): {Str(r.Body, "title")} (work order {r.Id}){RevisionNote(model, r)}."));
-        Section(lines, "Milestone and release acceptances", current.Where(r => r.Type == "acceptance" &&
+        Section(lines, "Decisions", Carrying(current.Where(r => r.Type == "decision")).Select(r => $"**{Str(r.Body, "title")}** ({When(r.At)}, decision {r.Id}): {Str(r.Body, "summary")}{RevisionNote(model, r)}"));
+        Section(lines, "Work orders opened or revised", Carrying(current.Where(r => r.Type == "work-order")).Select(r => $"**{Str(r.Body, "key")}** ({Str(r.Body, "kind")}): {Str(r.Body, "title")} (work order {r.Id}){RevisionNote(model, r)}."));
+        Section(lines, "Milestone and release acceptances", Carrying(current.Where(r => r.Type == "acceptance" &&
             (!(r.Body.TryGetProperty("self", out JsonElement self) && self.ValueKind == JsonValueKind.True) ||
-             (r.Subject?.Type == "release" && model.HasRole(r.By, Roles.Operator)))).Select(r =>
+             (r.Subject?.Type == "release" && model.HasRole(r.By, Roles.Operator))))).Select(r =>
         {
             RecordEnvelope? subject = r.Subject is null ? null : model.ById.GetValueOrDefault(r.Subject.Id);
+            Carry(subject);
             string what = subject is null ? r.Subject?.ToString() ?? string.Empty : subject.Type == "release" ? "release " + Str(subject.Body, "version") : Str(subject.Body, "key") ?? subject.Id;
             return $"{what}: \"{Str(r.Body, "statement")}\" (acceptance {r.Id}, {When(r.At)}{(r.HasSignatures ? ", signed" : string.Empty)}){RevisionNote(model, r)}";
         }));
-        Section(lines, "Identity and policy", current.Where(r => r.Type is "device" or "admission" or "principal" or "estate").Select(r => (r.Type switch
+        Section(lines, "Identity and policy", Carrying(current.Where(r => r.Type is "device" or "admission" or "principal" or "estate")).Select(r => (r.Type switch
         {
             "device" => $"Device \"{Str(r.Body, "name")}\" recorded ({r.Id}).",
             "admission" => $"Device admitted to author records{(Str(r.Body, "scope") is { Length: > 0 } scope ? ", scope " + scope : string.Empty)} ({r.Id}).",
@@ -449,20 +478,20 @@ internal static partial class Docs
             _ => $"Charter revised ({r.Id}).",
         }) + RevisionNote(model, r)));
         // These sections describe revision history, including release candidates and their publication, rather than one entry per record.
-        Section(lines, "Design documents revised", window.Where(r => r.Type == "document-revision").Select(r => $"{Str(r.Body, "title")} revision {Str(r.Body, "revision") ?? Num(r.Body, "revision")} (`{Str(r.Body, "path")}`): {Str(r.Body, "summary")}"));
+        Section(lines, "Design documents revised", Carrying(window.Where(r => r.Type == "document-revision")).Select(r => $"{Str(r.Body, "title")} revision {Str(r.Body, "revision") ?? Num(r.Body, "revision")} (`{Str(r.Body, "path")}`): {Str(r.Body, "summary")}"));
         // The window begins where the previous notes ended, so it also holds the previous release's own candidate and publication.
         IEnumerable<RecordEnvelope> releases = window.Where(r => r.Type == "release" && (line is null || ReleaseLines.Line(r.Body) == line));
-        Section(lines, "The release itself", releases.Where(r => Str(r.Body, "version") == toVersion).Select(ReleaseLine));
-        List<string> others = releases.Where(r => Str(r.Body, "version") != toVersion).Select(ReleaseLine).ToList();
+        Section(lines, "The release itself", Carrying(releases.Where(r => Str(r.Body, "version") == toVersion)).Select(ReleaseLine));
+        List<string> others = Carrying(releases.Where(r => Str(r.Body, "version") != toVersion)).Select(ReleaseLine).ToList();
         if (others.Count > 0)
         {
             Section(lines, "Other releases recorded in this window", others);
         }
 
-        IReadOnlyList<string> backports = ReleaseBackports.Notes(model, beginning.At, upper, line, product);
+        IReadOnlyList<string> backports = ReleaseBackports.Notes(model, beginning.At, upper, line, product, carried);
         if (backports.Count > 0) Section(lines, "Backports across lines", backports);
 
-        Section(lines, "Upgrading", current.Where(r => r.Type == "migration").Select(r => $"Migration {r.Id}: from {Str(r.Body, "fromPin")} to {Str(r.Body, "toPin")}, record format {Num(r.Body, "fromFormat")} to {Num(r.Body, "toFormat")}; migrations applied: {(Strings(r.Body, "migrations") is { Count: > 0 } m ? string.Join(", ", m) : "none")}; changes: {string.Join("; ", Strings(r.Body, "changes"))}{RevisionNote(model, r)}."));
+        Section(lines, "Upgrading", Carrying(current.Where(r => r.Type == "migration")).Select(r => $"Migration {r.Id}: from {Str(r.Body, "fromPin")} to {Str(r.Body, "toPin")}, record format {Num(r.Body, "fromFormat")} to {Num(r.Body, "toFormat")}; migrations applied: {(Strings(r.Body, "migrations") is { Count: > 0 } m ? string.Join(", ", m) : "none")}; changes: {string.Join("; ", Strings(r.Body, "changes"))}{RevisionNote(model, r)}."));
         lines.Add($"An estate on {fromVersion} upgrades with `vericairn estate upgrade --to {toVersion} --by <principal>` run with the {toVersion} binary once the published release record is in the estate; `--check` shows the plan first.");
         return string.Join("\n", lines);
     }
@@ -520,10 +549,12 @@ internal static partial class Docs
             : [];
 
     // LF on every platform, as the build tooling writes the rest of the set: indented JSON would otherwise take the platform's newline.
-    private static void Write(string directory, string name, string text)
+    private static void Write(string directory, string name, string text) => File.WriteAllText(Path.Combine(directory, name), FileText(text));
+
+    private static string FileText(string text)
     {
         string lf = text.ReplaceLineEndings("\n");
-        File.WriteAllText(Path.Combine(directory, name), lf.EndsWith('\n') ? lf : lf + "\n");
+        return lf.EndsWith('\n') ? lf : lf + "\n";
     }
 
     /// <summary>

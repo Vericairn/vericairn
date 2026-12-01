@@ -60,11 +60,18 @@ internal static class RecordCompanionText
         // An earlier implementation's fields are the current ones without those added after it.
         foreach (FieldDescription field in type.Fields.Where(f => f.SinceFormat <= source.RecordFormat && (omitted.IsDefault || !omitted.Contains(f.Name))))
         {
-            // Preserve earlier rendition bytes when the additive prompt-use field, or from 0.9.4 a decision's act (OPS-16) or a request's optional
-            // mark (OPS-22) or a repository review's files (RUN-08), was not recorded.
-            if ((field.Name is "promptUse" or "act" || field.Name == "optional" && source.RecordType == "operator-request" || field.Name == "files" && source.RecordType == "review") && !body.TryGetProperty(field.Name, out _)) continue;
-            yield return "## " + Label(field.Name) + "\n\n" + DocumentMarkdown.Text(field.Description) + "\n\n";
-            if (body.TryGetProperty(field.Name, out JsonElement value))
+            // Additive fields leave historical renditions unchanged. The review reader already described the range hash.
+            bool recorded = body.TryGetProperty(field.Name, out JsonElement value);
+            bool review = source.RecordType == "review";
+            bool renderedHash = field.Name == "renderedHash";
+            if (!recorded && (field.Name is "promptUse" or "act"
+                || field.Name == "optional" && source.RecordType == "operator-request"
+                || field.Name == "files" && review || renderedHash && !review)) continue;
+            string description = renderedHash && review && (!recorded || body.TryGetProperty("range", out _))
+                ? "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges."
+                : field.Description;
+            yield return "## " + Label(field.Name) + "\n\n" + DocumentMarkdown.Text(description) + "\n\n";
+            if (recorded)
                 foreach (string block in Value(value, field.Name)) yield return block;
             else yield return "Not recorded in this revision. Absence supplies no inferred value or permission.\n\n";
         }

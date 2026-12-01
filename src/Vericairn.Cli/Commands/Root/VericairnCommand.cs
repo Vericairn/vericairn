@@ -11,6 +11,7 @@ internal sealed class VericairnCommand : RootCommand
         : base("Vericairn: records, estates and the tools that keep them honest.")
     {
         Options.Add(context.EstateOption);
+        Options.Add(context.EmbeddedOption);
         Options.Add(context.JsonOption);
         Options.Add(context.McpPrincipalOption);
         Options.Add(context.Presentation.Recipient);

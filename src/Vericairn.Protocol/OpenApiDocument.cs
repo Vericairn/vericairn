@@ -137,6 +137,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/act"),
         ("GET", "/v1/goals"),
         ("POST", "/v1/goals"),
+        ("POST", "/v1/goals/check"),
         ("GET", "/v1/goals/{id}"),
         ("GET", "/v1/goals/{id}/next"),
         ("GET", "/v1/goals/{id}/due"),
@@ -567,7 +568,7 @@ public static class OpenApiDocument
         {
             responses["200"] = new JsonObject
             {
-                ["description"] = "RecordPrepareResponse: the plan, the record's id, time and hash, and its unsigned form, for the requesting device only; writes nothing.",
+                ["description"] = "RecordPrepareResponse: the plan, exact unsigned record, and for a cut the complete canonical rendering and its intended presence device. Preparing writes nothing.",
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/RecordPrepareResponse" } } },
             };
         }
@@ -798,6 +799,14 @@ public static class OpenApiDocument
             if (path == "/v1/runs/reconcile")
                 responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("RunReconcileResponse") } };
             responses.Remove("404");
+        }
+        else if (method == "POST" && path == "/v1/goals/check")
+        {
+            responses["200"] = new JsonObject
+            {
+                ["description"] = "The draft proposal's exposure and its step previews, or a problem. Signs, records and dispatches nothing.",
+                ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("GoalProposeCheckResponse") } },
+            };
         }
         else if (method == "POST" && path == "/v1/goals/{id}/step/check")
         {
@@ -1156,8 +1165,8 @@ public static class OpenApiDocument
             ["DesktopHandoffResponse"] = Object(("handoff", "object"), ("problem", "object")),
             ["HandoffPackage"] = Object(("hash", "string"), ("bytes", "integer"), ("payload", "object")),
             ["RecordPrepareResponse"] = Object(("ok", "boolean"), ("prepared", "object"), ("problem", "object")),
-            ["RecordPrepared"] = Object(("plan", "string"), ("id", "string"), ("at", "string"), ("hash", "string"), ("expiresAt", "string"), ("record", "object")),
-            ["SignedRecordRequest"] = Object(("plan", "string"), ("signature", "string"), ("device", "string")),
+            ["RecordPrepared"] = Object(("plan", "string"), ("id", "string"), ("at", "string"), ("hash", "string"), ("expiresAt", "string"), ("record", "object"), ("cutRendering", "object"), ("signingDevice", "string")),
+            ["SignedRecordRequest"] = Object(("plan", "string"), ("signature", "string"), ("device", "string"), ("renderedHash", "string")),
             ["NewRecordRequest"] = Object(("type", "string"), ("by", "string"), ("body", "object"), ("subject", "string"), ("supersedes", "string"), ("at", "string"), ("id", "string"), ("expected", "string"), ("signingDevice", "string"), ("fromRun", "boolean")),
             ["WorkNewRequest"] = workNewRequest,
             ["AssignRequest"] = Object(("workOrder", "string"), ("contributor", "string"), ("by", "string"), ("brief", "object"), ("note", "string"), ("prompt", "object"), ("repository", "string")),
@@ -1245,6 +1254,8 @@ public static class OpenApiDocument
                 },
             },
             ["GoalProposeRequest"] = Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean")),
+            ["GoalProposeCheckRequest"] = Required(Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean"), ("repository", "string"), ("branch", "string"), ("base", "string"), ("configuration", "string")), "by", "body"),
+            ["GoalProposeCheckResponse"] = Required(Object(("message", "string"), ("ok", "boolean"), ("exposure", "object"), ("steps", "array"), ("problem", "object")), "message", "ok"),
             ["GoalActionRequest"] = Object(("by", "string"), ("note", "string"), ("stopRuns", "boolean"), ("expectedActiveStatusHash", "string")),
             ["GoalEvaluateRequest"] = Object(("by", "string"), ("summary", "string"), ("verdicts", "array")),
             ["GoalVerdict"] = Object(("condition", "integer"), ("verdict", "string"), ("reason", "string"), ("read", "array")),
@@ -1293,7 +1304,7 @@ public static class OpenApiDocument
             ["OperatorRecordResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("nextStep", "string"), ("record", "object"), ("branch", "string"), ("head", "string"), ("change", "object"), ("problem", "object")),
             ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string")),
             ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string")),
-            ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string")),
+            ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string"), ("resume", "boolean")),
             ["PackagesObserveRequest"] = Object(("by", "string"), ("product", "string"), ("version", "string"), ("operation", "string"), ("reserved", "boolean")),
             ["PackagesUnlistRequest"] = Object(("product", "string"), ("version", "string"), ("package", "string"), ("by", "string"), ("reserved", "boolean")),
             ["PackagesDeprecateRequest"] = Object(("product", "string"), ("version", "string"), ("package", "string"), ("by", "string"), ("reasons", "array"), ("message", "string"), ("alternatePackage", "string"), ("alternateRange", "string"), ("reserved", "boolean")),
@@ -1443,6 +1454,7 @@ public static class OpenApiDocument
         "/v1/templates/render" => "TemplateRenderRequest",
         "/v1/documents/adopt" => "DocumentAdoptRequest",
         "/v1/goals" => "GoalProposeRequest",
+        "/v1/goals/check" => "GoalProposeCheckRequest",
         "/v1/goals/{id}/activate" or "/v1/goals/{id}/pause" or "/v1/goals/{id}/resume" or "/v1/goals/{id}/stop" => "GoalActionRequest",
         "/v1/goals/{id}/evaluate" => "GoalEvaluateRequest",
         "/v1/goals/{id}/accept" => "GoalAcceptRequest",
@@ -1563,7 +1575,7 @@ public static class OpenApiDocument
         ("GET", "/v1/records") => "The current records of one type, oldest first.",
         ("POST", "/v1/records") => "Author a record; signed with the author's admitted device on the runtime's machine; rejected with findings when the estate would be invalid.",
         ("POST", "/v1/records/prepare") => "Prepare a record for the requesting device or an admitted presence device of the same principal named in signingDevice. The runtime fixes its id, time and form; writes nothing.",
-        ("POST", "/v1/records/signed") => "Write a prepared record with the requesting device's signature or that of an admitted presence device of the same principal named in device. When preparation named a signingDevice, the signature must be from that device. The runtime rechecks required presence before storing the record.",
+        ("POST", "/v1/records/signed") => "Write a prepared record with the requesting device's signature or that of an admitted presence device of the same principal named in device. When preparation named a signingDevice, the signature must be from that device. A cut acknowledges its exact renderedHash. The runtime rechecks required presence and the rendering before storing the record.",
         ("POST", "/v1/decisions/new") => "Record an operator answer with its words, answer time and exact changed design document pins.",
         ("GET", "/v1/decisions") => "Current decisions.",
         ("GET", "/v1/decisions/basis") => "The estate's current basis for an answer: the repository's head commit and the design documents changed since a base commit, or since the head. Reads the repository only; writes nothing.",
@@ -1613,6 +1625,7 @@ public static class OpenApiDocument
         ("GET", "/v1/operator/act") => "From 0.9.4: every operator item whose command is ready for the operator named by by, or the root operator: acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's, a milestone's and a milestone result's acceptance, and action requests' closes, each with what its signature records, its exact subject and basis, and whether it may be dismissed. Reading signs nothing.",
         ("POST", "/v1/operator/act") => "From 0.9.4: sign the operator's chosen items in one reviewed act on their own admitted device: each item chosen to sign, wait or, for a request, dismiss with a reason; the records of the signed and dismissed items are authored completely, signed under one presence session whose announced list names each record where sessions apply, and stored together; nothing outside the choices is signed. A changed item refuses the whole act; all also pins the complete list. Only a person holding the operator role performs it; never through MCP.",
         ("POST", "/v1/goals") => "Propose a goal, or a revision of one (supersedes), from the goal record's body; a proposal authorizes and funds nothing, and a revision starts again from its sponsor's activation. Anyone may propose a new goal; a revision is recorded only by the sponsor of the revision it supersedes when the sponsor is a person, and by an operator when an agent sponsors it. The body's limits.deadline is validated and recorded but not yet enforced; goal next and goal step hold a run of a flow at limits.consecutiveFailures, which is otherwise validated and recorded but not enforced, and a direct worker start is not held by it.",
+        ("POST", "/v1/goals/check") => "Preview the draft goal inputs and reachable step routes, assignment briefs, exposure facts, hand-offs, labels and verdicts. Signs, records and dispatches nothing.",
         ("GET", "/v1/goals/{id}") => "A goal by the id of any of its revisions: its objective, sponsor, status and granted budget, each condition's verdict (met, not-met or unknown) with the records it read beside its current evaluation's verdict, its steps, and what stands between it and its acceptance.",
         ("GET", "/v1/overlaps") => "From 0.9.4: the overlap check's view (vericairn.overlaps/1): the active assignments by repository, each with its effective permitted paths (its interpretable patterns less its exclusions, and in the estate's own repository less records/ and objects/) and why it is active, and every overlap of two of them with its patterns, witnesses (up to 20 tracked paths at the registered clone's main line, else the shortest valid path either could create), resolution and the concurrent-paths policies whose selection it meets. Read-only; the clone's answers are this machine's, labeled so.",
         ("POST", "/v1/overlaps/preview") => "From 0.9.4: a draft brief's overlaps with the active assignments before it is recorded, as the overlap check's view shows them. Records nothing.",
@@ -1650,7 +1663,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
         ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push.",
         ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. A failure raises an operator ask.",
-        ("POST", "/v1/changes/observe") => "Record an observation under an original change's provider and head; incomplete or uncertain outcomes remain uncertain.",
+        ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, cancel its intent, or resume a stopped intent with a rendered operator approval.",
         ("POST", "/v1/packages/observe") => "Record nuget.org public API state and response digests for a product's packages or an original account-holder intent. An absent version is not found, never unlisted.",
         ("POST", "/v1/packages/unlist") => "Record unlisting intent and return the exact nuget.org step for the account holder. An identical rerun keeps the original intent; no registry write or API key is used.",
         ("POST", "/v1/security-reports/poll") => "Read every repository a product's security-reports declaration names now, through its reader, as the operator; nothing is recorded or posted. Keeps each advisory's identifier, state, severity and response hash on this machine, never its text.",

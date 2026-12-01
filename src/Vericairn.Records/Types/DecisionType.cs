@@ -52,6 +52,7 @@ public sealed class DecisionType : IRecordType
         new("policies", "object[]", false, "Keyed declare/revise/retire requirements: policy key or identity, priorHash for changes, change and optional exact definitionHash. A requirement does not grant authority.", 3),
         new("releaseReview", "object", false, "Approved release review: exact candidate and workOrder references, scope (full|focused), focus and probes string arrays. Focused reviews require a focus; full reviews leave it empty.", 3),
         new("act", "object", false, "From 0.9.4, the operator's act that answered this ask with its recommendation: id (the act's ULID, which each of its decisions names), ask and hash (the exact ask revision answers names), recommendation (the SHA-256 of that revision's recommendation as UTF-8) and count (how many asks the act set out to answer: those it showed and the operator chose before its first signature; an act that stops part-way writes fewer decisions, never more). Recorded by the operator who decides, a person, signed by their device, with decidedAt the act's time; it carries no answer, changeSet, documents, obligations, policies, releaseReview or promptUse.", 3),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of the decision and the exact material before the deciding operator.", 3),
     ];
 
     /// <inheritdoc />
@@ -100,6 +101,7 @@ public sealed class DecisionType : IRecordType
 
         GuidedDecision.Validate(context, answers, documents, decisionAfterRecord: time is not null);
         SavedPrompts.ValidateUse(context);
+        if (body.Since(3, "renderedHash")) body.Hash("renderedHash", false);
         body.NoOtherKeys();
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader obligation in obligations ?? [])

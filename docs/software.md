@@ -620,15 +620,18 @@ exactly `path:docs/**` when the goal supplies the typed path. The agents variant
 launcher's command. Establish the repository's baseline at the head captured when you registered the clone.
 After correcting the guides, render and review the range from that baseline to the corrected commit. Use
 `--json` on each `sources render-review`. Record the baseline and range reviews using the returned
-`subject`, `range` and `renderedHash`. Render the instruction inventory separately with `--instructions`
-and use the returned `subject` and exact `files` pins for its review. Sign these reviews with an admitted presence
-device on the runtime that will use them. [Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
+`subject`, `range` and `renderedHash`. For each `records new review --embedded` command, use an interactive
+terminal on the runtime's Mac. Inspect the exact material shown, enter `yes`, then sign with the admitted
+presence device so the runtime can verify the review when it admits the run.
+[Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
 
 Preview both agent steps with the same repository and launcher settings they will use at dispatch. The
-first preview shows the refusal for unreviewed instruction bytes. After the file review, the custody guard
-still refuses a worker that can use a person's unattended signing key. The passing previews use a worker
-with separate custody. Save each passing JSON preview and pass that file to the matching dispatch with
-`--basis`. The worker launches the builder, whose run-bound MCP server records each attempt and result.
+first `docs-set` preview refuses because the instruction bytes lack a rendered review. Render the instruction
+inventory with `--instructions`, then record the review using its returned `subject` and exact `files` pins.
+The second preview reports `file-owner-only` when the worker can use a person's unattended signing key.
+The passing previews use a worker with separate custody. Save each passing JSON preview and pass that file
+to the matching dispatch with `--basis`. The worker launches the builder, whose run-bound MCP server records
+each attempt and result.
 In the people variant, record that evidence with the CLI. For `docs-set`, the result outputs are
 `manifest` and `notes`. For `release-commit`, record the `frozen-index` output from the release checkout.
 Supply each output's hash and media type. Use that exact checkout commit and the product hash for the gate.
@@ -655,7 +658,7 @@ vericairn templates show vericairn.software/release --version 1.0.0
 
 ```sh
 vericairn sources render-review '${resource}' --head '${previousCommit}' --json
-vericairn records new review --by '${operator}' --subject '${baselineSubject}' --body '${scratch}/baseline-review.json'
+vericairn records new review --by '${operator}' --subject '${baselineSubject}' --body '${scratch}/baseline-review.json' --embedded
 ```
 
 **Both variants**
@@ -706,7 +709,7 @@ vericairn goal show '${goal}'
 
 ```sh
 vericairn sources render-review '${resource}' --head '${commit}' --base '${previousCommit}' --json
-vericairn records new review --by '${operator}' --subject '${rangeSubject}' --body '${scratch}/range-review.json'
+vericairn records new review --by '${operator}' --subject '${rangeSubject}' --body '${scratch}/range-review.json' --embedded
 ```
 
 **People variant**
@@ -720,7 +723,7 @@ vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --ch
 ```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
 vericairn sources render-review '${resource}' --head '${commit}' --instructions --json
-vericairn records new review --by '${operator}' --subject '${instructionsSubject}' --body '${scratch}/instructions-review.json'
+vericairn records new review --by '${operator}' --subject '${instructionsSubject}' --body '${scratch}/instructions-review.json' --embedded
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check --json > '${scratch}/docs-set-preview.json'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --basis '${scratch}/docs-set-preview.json'
@@ -1324,9 +1327,10 @@ the estate launches and observes the run, and the command returns.
 commits even when later commits undo those changes. Omit `--base` for the repository's one baseline, which accepts
 its history at the head observed on this machine at registration or adoption by its remote and root. The command
 writes nothing. Its `--json` response includes the exact
-`subject`, `range` and `renderedHash` to use in a format-3 `records new review` with outcome `pass`. A review covers
-commits when the runtime observed its write, the exact rendering still matches, and a person's presence-backed
-signature counts as a cut. Earlier reviews without `range` cover no commits. A qualified clean edit run can cover the
+`subject`, `range` and the patch preview's `renderedHash` to use in a format-3 `records new review` with outcome
+`pass`. Use `vericairn --embedded` on the runtime's Mac to view the complete judgment before signing.
+The signed review stores the complete rendering's hash. It covers commits when the runtime observed its write,
+the exact rendering still matches and the same device signed it with the person's presence. Earlier reviews without `range` cover no commits. A qualified clean edit run can cover the
 exact commit created by the worker at settlement, when the runtime observes that settlement and the earlier checkout
 and scope audit satisfy the gate.
 
@@ -1409,7 +1413,9 @@ Records from before the exposure upgrade can have unknown outside-derived proven
 an exact causal reference or a local write receipt placing it outside a legacy run's possible open interval, the
 worker counts it as a read. A step that reads it cannot route to a live session. Assign the step to a person, or use
 a launched run whose holds, reads and sends permit those inputs. Use a range review or baseline for uncovered
-repository commits. Cutting the earlier records themselves awaits GOAL-15.
+repository commits. From 0.9.5 (GOAL-15), a person can clear an individual earlier record by signing a rendered
+review of its exact revision with verified presence. The runtime verifies the rendering and its own write receipt
+before the review counts. [Reviewed hand-offs](holds-reads-sends.md#review-a-hand-off)
 
 A confined reading run lists no devices. It closes automatically when the worker settles it using the supervising
 device from intent and records its observed exit receipt. A reading run with a shell that can reach local sockets

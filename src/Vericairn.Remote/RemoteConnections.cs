@@ -245,8 +245,22 @@ public sealed partial class LocalNetworkConnections : IRemoteConnections
         if (!HasPresenceKey(connection))
             return WriteOutcome.Fail(new("presence-required", "This phone holds no presence key for this connection, so it cannot sign a decision. Add one with a new pairing code, or decide on the desktop. Nothing was prepared or sent.", []));
         using VericairnClient client = store.Connect(connection);
-        return await DeviceSignedRecords.WriteWithPresenceAsync(client, request, presenceKeys!, connection.PresenceDevice!, review, beforeSend, cancellationToken).ConfigureAwait(false);
+        bool renderingMissing = false;
+        WriteOutcome outcome = await DeviceSignedRecords.WriteWithPresenceAsync(client, request, presenceKeys!, connection.PresenceDevice!, prepared =>
+        {
+            renderingMissing = RequiresCutRendering(request) && prepared.CutRendering is null;
+            return !renderingMissing && review(prepared);
+        }, beforeSend, cancellationToken).ConfigureAwait(false);
+        return renderingMissing
+            ? WriteOutcome.Fail(new("refused", "The runtime supplied no complete approval rendering. Continue in Workbench.", []))
+            : outcome;
     }
+
+    private static bool RequiresCutRendering(NewRecordRequest request) =>
+        request.Type is "review" or "acceptance" or "decision" or "operator-request-close"
+        || request.Type == "possibility" && request.Supersedes is not null && request.Body.ValueKind == JsonValueKind.Object
+            && request.Body.TryGetProperty("disposition", out JsonElement disposition)
+            && disposition.ValueKind == JsonValueKind.String && disposition.GetString() == "adopted";
 
     /// <inheritdoc />
     public RemoteObservation? LoadObservation(RuntimeConnection connection)

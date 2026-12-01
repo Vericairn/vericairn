@@ -269,6 +269,9 @@ public partial interface IEstateApi
     /// <summary>Proposes a goal, or a revision of one; it authorizes and funds nothing. Anyone may propose a goal; a revision is recorded by its sponsor, a person, or an operator when an agent sponsors it. The body's limits.deadline is validated and recorded but not yet enforced; goal next and goal step hold a run of a flow at limits.consecutiveFailures, which is otherwise validated and recorded but not enforced, and a direct worker start is not held by it.</summary>
     WriteOutcome GoalPropose(GoalProposeRequest request);
 
+    /// <summary>Check an unsigned proposal's exposure and the routes its proposed plan reaches. Read-only.</summary>
+    GoalProposeCheckResponse GoalProposeCheck(GoalProposeCheckRequest request) => throw new NotSupportedException("This API implementation does not support goal proposal checks.");
+
     /// <summary>Activates a proposed goal, which grants its budget: its sponsor, a person with the authority to spend, or an operator when an agent sponsors it.</summary>
     WriteOutcome GoalActivate(string goal, GoalActionRequest request);
 

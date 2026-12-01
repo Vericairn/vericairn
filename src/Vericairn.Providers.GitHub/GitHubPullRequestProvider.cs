@@ -89,7 +89,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
     {
         Destination(destination);
         using JsonDocument document = Read("pr", "view", numberOrBranch, "--repo", destination, "--json",
-            "number,headRefOid,headRefName,baseRefName,state,mergeCommit,isCrossRepository,title,body");
+            "number,headRefOid,headRefName,baseRefName,baseRefOid,state,mergeCommit,isCrossRepository,title,body");
         try
         {
             JsonElement p = document.RootElement;
@@ -100,6 +100,8 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
             return new(p.GetProperty("number").GetInt64().ToString(CultureInfo.InvariantCulture), Text(p, "headRefName"), Text(p, "baseRefName"),
                 head, Text(p, "state").ToLowerInvariant(), merged, checks, !p.GetProperty("isCrossRepository").GetBoolean())
             {
+                TargetHead = p.TryGetProperty("baseRefOid", out JsonElement basis) && basis.ValueKind == JsonValueKind.String
+                    && Patterns.Commit.IsMatch(basis.GetString()!) ? basis.GetString() : null,
                 Title = p.TryGetProperty("title", out JsonElement title) && title.ValueKind == JsonValueKind.String ? title.GetString() : null,
                 Body = p.TryGetProperty("body", out JsonElement body) && body.ValueKind == JsonValueKind.String ? body.GetString() : null,
             };

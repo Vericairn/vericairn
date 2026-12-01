@@ -80,6 +80,24 @@ internal sealed class RunExposure
 
     private string DescribeFacts() => string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}."));
 
+    internal (JsonObject Document, Problem? Stop) OutwardEffect(bool rangeReview = false)
+    {
+        bool stop = rangeReview || Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+        var document = new JsonObject
+        {
+            ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
+            ["verdict"] = stop ? "stop" : "pass",
+        };
+        if (!stop) return (document, null);
+        string code = rangeReview ? "operation.range-review" : Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State == "present"))
+            ? "operation.exposure" : "operation.exposure-unknown";
+        document["code"] = code;
+        string message = rangeReview ? "The incoming commits need a range review before merging. "
+            : "The outward effect holds private material and reads outside text. ";
+        return (document, new Problem(code, message
+            + "It waits for a person to review the exact operation. " + DescribeFacts(), Findings(code)));
+    }
+
     public IReadOnlyList<FindingDto> Findings(string code) => Ordered.Select(fact => new FindingDto("info", code, fact.Source,
         $"{fact.Kind} {fact.FactName}: {fact.State}{(fact.Unprobed ? " (unprobed)" : "")}.")).ToArray();
 
@@ -228,7 +246,11 @@ internal sealed class RunExposure
                 }
             }
 
-            foreach (RecordReference reference in References(record.Body)) Follow(reference);
+            foreach (RecordReference reference in References(record.Body))
+            {
+                if (origins.CuttingAdoption(reference, record) is { } adoption) Handoff(adoption);
+                else Follow(reference);
+            }
             foreach (RecordReference reference in flowEdges.Inputs(record, record.Id == assignment.Id ? goal : null)) Follow(reference);
             if (record.Type == "result")
             {
@@ -242,8 +264,8 @@ internal sealed class RunExposure
 
         void Follow(RecordReference reference)
         {
-            if (model.ById.TryGetValue(reference.Id, out RecordEnvelope? target) && target.Type == reference.Type
-                && (reference.Hash is null || reference.Hash == target.ComputedHash))
+            RecordEnvelope? target = reference.Id == goal?.Id ? goal : model.ById.GetValueOrDefault(reference.Id);
+            if (target is not null && target.Type == reference.Type && (reference.Hash is null || reference.Hash == target.ComputedHash))
             {
                 pending.Push(target);
                 return;

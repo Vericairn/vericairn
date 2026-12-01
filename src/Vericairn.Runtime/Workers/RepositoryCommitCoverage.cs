@@ -55,9 +55,7 @@ internal static class RepositoryCommitCoverage
                     continue;
             }
 
-            if (commits.IsSubsetOf(covered) || !cuts(review)
-                || EstateModel.BodyString(review, "renderedHash") is not string recorded
-                || RenderedHash(reviewedRepository, range, history) != recorded) continue;
+            if (commits.IsSubsetOf(covered) || !cuts(review)) continue;
             covered.UnionWith(commits);
             reviews.Add(review);
         }
@@ -110,7 +108,7 @@ internal static class RepositoryCommitCoverage
         return CanonicalJson.Serialize(document.RootElement);
     }
 
-    private static HashSet<string> Ancestry(string head, WorkspaceHistory history)
+    internal static HashSet<string> Ancestry(string head, WorkspaceHistory history)
     {
         var commits = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Stack<string>();

@@ -358,7 +358,8 @@
         "--subject",
         "${baselineSubject}",
         "--body",
-        "${scratch}/baseline-review.json"
+        "${scratch}/baseline-review.json",
+        "--embedded"
       ],
       "expect": {
         "exitCode": 0
@@ -1500,7 +1501,8 @@
         "--subject",
         "${rangeSubject}",
         "--body",
-        "${scratch}/range-review.json"
+        "${scratch}/range-review.json",
+        "--embedded"
       ],
       "expect": {
         "exitCode": 0
@@ -1663,7 +1665,8 @@
         "--subject",
         "${instructionsSubject}",
         "--body",
-        "${scratch}/instructions-review.json"
+        "${scratch}/instructions-review.json",
+        "--embedded"
       ],
       "expect": {
         "exitCode": 0
@@ -1707,6 +1710,7 @@
       ],
       "expect": {
         "exitCode": 2,
+        "refusal": "refused",
         "outputContains": "file-owner-only"
       },
       "variant": "agents",

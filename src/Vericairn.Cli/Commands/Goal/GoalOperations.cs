@@ -87,6 +87,9 @@ internal sealed class GoalOperations(CommandContext context)
     public int GoalPropose(string root, GoalProposal proposal, bool json)
     {
         ArgumentNullException.ThrowIfNull(proposal);
+        if (!proposal.Check && (proposal.Repository is not null || proposal.Branch is not null || proposal.Base is not null || proposal.Configuration is not null))
+            return context.Fail("--repository, --branch, --base and --configuration go with --check.");
+
         var completion = new Json.JsonArray();
         foreach (string condition in proposal.Done)
         {
@@ -202,6 +205,30 @@ internal sealed class GoalOperations(CommandContext context)
                 }
             }
 
+            if (proposal.Check)
+            {
+                GoalProposeCheckResponse check = api.GoalProposeCheck(new GoalProposeCheckRequest(proposal.By, CommandJson.Element(body),
+                    proposal.Supersedes, RunEnvironment.IsRunProcess, proposal.Repository, proposal.Branch, proposal.Base, proposal.Configuration));
+                if (json)
+                {
+                    context.Output.WriteLine(JsonSerializer.Serialize(check, ProtocolJson.Options));
+                }
+                else
+                {
+                    CommandContext.WriteRuntime(context.Output, check.Message);
+                    if (check.Exposure is JsonElement exposure)
+                        context.Output.WriteLine("  Exposure " + JsonSerializer.Serialize(exposure, ProtocolJson.Options));
+                    foreach (GoalStepResponse step in check.Steps ?? [])
+                    {
+                        CommandContext.WriteRuntime(context.Output, $"Step {step.Step}: {step.Route}. {step.Message}");
+                        PrintGoalStepCheck(step);
+                    }
+                    if (check.Problem is { } problem) CommandContext.WriteRuntime(context.Error, $"{problem.Code} {problem.Message}");
+                }
+
+                return check.Ok ? Clean : Failed;
+            }
+
             WriteOutcome outcome = api.GoalPropose(new GoalProposeRequest(proposal.By, CommandJson.Element(body), proposal.Supersedes)
             {
                 FromRun = RunEnvironment.IsRunProcess,
@@ -214,7 +241,7 @@ internal sealed class GoalOperations(CommandContext context)
             }
 
             return code;
-        });
+        }, readOnly: proposal.Check);
     }
 
     /// <summary>

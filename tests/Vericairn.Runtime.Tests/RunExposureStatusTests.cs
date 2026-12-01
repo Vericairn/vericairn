@@ -295,7 +295,7 @@ public sealed class RunExposureStatusTests
     }
 
     [Fact]
-    public void ADuplicateCarriedAskCannotHideAnExposureStop()
+    public void ARequestCarriedFromAnAskCannotReplaceAnExposureStop()
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string by = run.Estate.OperatorId;
@@ -307,18 +307,18 @@ public sealed class RunExposureStatusTests
             ["consequence"] = "The push waits.", ["state"] = "open",
         };
         RecordWritten ask = RunEstate.Ok(run.Service.NewRecord(new("ask", by, PolicyFixture.Element(askBody), Subject(work))));
-        RecordWritten operation = RunEstate.Ok(run.Service.NewRecord(new("operation", by, PolicyFixture.Element(ExposureStopFixture.Operation()))));
-        JsonObject body = ExposureStopFixture.Request(run.Estate);
+        (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        JsonObject body = PolicyFixture.Body(request);
         body["sourceAsk"] = ask.Id;
         body["sourceAskHash"] = ask.Hash;
-        RecordWritten request = RunEstate.Ok(run.Service.OperatorRequestWrite(new(by, PolicyFixture.Element(body), $"operation:{operation.Id}:{operation.Hash}")));
-        AssertValid(run);
-        AssertStop(run, request.Id, operation.Id);
 
-        RecordEnvelope opened = run.Estate.Load().ById[request.Id];
-        run.Estate.SetClock(opened.AtTime);
-        run.Estate.Add("operator-request", by, body.ToJsonString(), work.Reference, signer: signer);
-        Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "operator-request.duplicate" && finding.Location == opened.ExpectedPath);
+        WriteOutcome refused = run.Service.OperatorRequestWrite(new(by, PolicyFixture.Element(body), Subject(operation)));
+        Assert.Null(refused.Written);
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "operator-request.stop-requester");
+
+        run.Estate.SetClock(request.AtTime.AddSeconds(1));
+        RecordEnvelope duplicate = run.Estate.Add("operator-request", by, body.ToJsonString(), operation.Reference, signer: signer);
+        Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "operator-request.duplicate-stop" && finding.Location == duplicate.ExpectedPath);
         AssertStop(run, request.Id, operation.Id);
     }
 
@@ -447,7 +447,8 @@ public sealed class RunExposureStatusTests
                 ? """{"outcome":"dismissed","reason":"The effect never goes out."}""" : """{"outcome":"done"}""");
             var close = new NewRecordRequest("operator-request-close", by, body, Subject(open));
             run.Service.PreparedClock = new SteppedClock(open.AtTime.AddSeconds(1));
-            if (closure == "file-key") RunEstate.Ok(run.Service.NewRecord(close));
+            if (closure == "file-key")
+                Assert.Contains(run.Service.NewRecord(close).Problem!.Findings, finding => finding.Code == "operator-request.cut-required");
             else if (closure == "unobserved-presence")
             {
                 run.Estate.SetClock(open.AtTime);
@@ -455,8 +456,12 @@ public sealed class RunExposureStatusTests
             }
             else
             {
-                if (closure == "open-reading-run") OpenLegacyRun(run);
-                presence.Write(run, close);
+                if (closure == "open-reading-run")
+                {
+                    OpenLegacyRun(run);
+                    Assert.Null(presence.Submit(run, close).Written);
+                }
+                else presence.Write(run, close);
             }
             AssertValid(run);
         }

@@ -379,7 +379,7 @@ public sealed partial class RemoteViewModel
                         : "The runtime returned a write receipt with a recovery problem: " + outcome.Problem.Message + " Reconcile the original; never resubmit." };
             else if (signingTimeProblem is not null)
                 retained = retained with { State = "draft", Message = signingTimeProblem };
-            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" } unsigned)
+            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" } unsigned)
                 retained = retained with { State = "draft", Message = "Nothing was signed or sent: " + unsigned.Message + " Your words remain a draft; review them again before signing." };
             else if (changed is null && outcome.Problem is { } refusal)
                 retained = retained with { State = "rejected", Problem = refusal, Message = "Rejected: " + refusal.Message +
@@ -457,6 +457,8 @@ public sealed partial class RemoteViewModel
         return observed;
     }
 
+    private static readonly IReadOnlySet<string> RenderedHashField = new HashSet<string>(StringComparer.Ordinal) { "renderedHash" };
+
     private static bool PreparedMatches(RecordPrepared prepared, NewRecordRequest request, bool allowFormat2 = false)
     {
         RemoteDecisionReader.Validate(new("", prepared.Id, request.Type, prepared.Hash, true, prepared.Record));
@@ -468,7 +470,8 @@ public sealed partial class RemoteViewModel
         return RemoteDecisionReader.Text(record, "by") == request.By && RemoteDecisionReader.Text(record, "type") == request.Type &&
             (format == RecordEnvelope.Format3 || allowFormat2 && format == RecordEnvelope.Format2) &&
             RemoteDecisionReader.Text(record, "at") == prepared.At && RemoteDecisionReader.Text(record, "supersedes") == request.Supersedes &&
-            CanonicalJson.Serialize(RemoteDecisionReader.Property(record, "body")) == CanonicalJson.Serialize(request.Body) &&
+            CanonicalJson.Serialize(RemoteDecisionReader.Property(record, "body"), prepared.CutRendering is null ? null : RenderedHashField) ==
+                CanonicalJson.Serialize(request.Body) &&
             (subject is null ? pin.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null :
                 subject == RemoteDecisionReader.Text(pin, "type") + ":" + RemoteDecisionReader.Text(pin, "id") + (hash is null ? "" : ":" + hash));
     }

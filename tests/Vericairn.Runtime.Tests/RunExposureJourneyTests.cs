@@ -2,12 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
@@ -236,9 +237,10 @@ public sealed class RunExposureJourneyTests
 
         EstateModel model = run.Estate.Load();
         ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
-        Assert.True(origins.CanCut(model.ById[baselineId]));
-        Assert.True(origins.CanCut(model.ById[rangeId]));
-        Assert.False(origins.CanCut(model.ById[unattended]));
+        WorkspaceHistory history = History(run, outside);
+        Assert.True(origins.CanCut(model.ById[baselineId], history));
+        Assert.True(origins.CanCut(model.ById[rangeId], history));
+        Assert.False(origins.CanCut(model.ById[unattended], history));
 
         RunResponse started = run.Start(launcher.Launcher, "claude", run.Report("after-range"));
         Assert.True(started.Ok, started.Message);
@@ -297,11 +299,12 @@ public sealed class RunExposureJourneyTests
             EstateModel model = run.Estate.Load();
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.Contains(origins.Of(model.ById[macReview]), origin => origin.Run?.Id == admitted.Run && origin.Reads);
-            Assert.False(origins.CanCut(model.ById[macReview]));
-            Assert.True(origins.CanCut(model.ById[outsideReview]));
-            Assert.False(origins.CanCut(model.ById[legacyReview]));
-            Assert.True(origins.CanCut(model.ById[baselineId]));
-            var coverage = RepositoryCommitCoverage.Check(model, resource, History(run, outside), origins.CanCut);
+            WorkspaceHistory history = History(run, outside);
+            Assert.False(origins.CanCut(model.ById[macReview], history));
+            Assert.True(origins.CanCut(model.ById[outsideReview], history));
+            Assert.False(origins.CanCut(model.ById[legacyReview], history));
+            Assert.True(origins.CanCut(model.ById[baselineId], history));
+            var coverage = RepositoryCommitCoverage.Check(model, resource, history, review => origins.CanCut(review, history));
             Assert.Empty(coverage.Uncovered);
             Assert.Equal([baselineId, outsideReview], coverage.Reviews.Select(review => review.Id));
         }
@@ -337,7 +340,7 @@ public sealed class RunExposureJourneyTests
             var admitted = RunAdmissionServiceTests.Prepare(run, RunAdmissionServiceTests.Admission(run, new object()));
             string during = mac.Write(run, Review(run, resource, range));
             EstateModel model = run.Estate.Load();
-            Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).CanCut(model.ById[during]));
+            Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(model).CanCut(model.ById[during], History(run, outside)));
 
             // No supervisor settled the intent. An ordinary terminal revision cannot release the devices of this run.
             RecordEnvelope intent = model.ById[admitted.Intent.Id];
@@ -352,7 +355,7 @@ public sealed class RunExposureJourneyTests
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.Equal(run.Estate.BuilderId, model.ById[canceled.Id].By);
             Assert.Contains(origins.Of(model.ById[after]), origin => origin.Run?.Id == intent.Id && origin.Reads);
-            Assert.False(origins.CanCut(model.ById[after]));
+            Assert.False(origins.CanCut(model.ById[after], History(run, outside)));
         }
         finally
         {
@@ -1037,27 +1040,27 @@ public sealed class RunExposureJourneyTests
 
     private static NewRecordRequest Review(RunEstate run, RecordEnvelope resource, RepositoryReviewRange range)
     {
-        string rendered = Assert.IsType<string>(RepositoryCommitCoverage.RenderedHash(resource, range, History(run, range.Head)));
         var fields = new JsonObject { ["head"] = range.Head };
         if (range.Base is string @base) fields["base"] = @base;
         if (range.Root is string root) fields["root"] = root;
         var review = new JsonObject
         {
             ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "The exact rendered commit history passed review.",
-            ["findings"] = new JsonArray(), ["renderedHash"] = rendered, ["range"] = fields,
+            ["findings"] = new JsonArray(), ["range"] = fields,
         };
         return new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(review), $"resource:{resource.Id}:{resource.ComputedHash}");
     }
 
     internal sealed class PresenceDevice : IRecordSigner, IDisposable
     {
-        private readonly ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        private readonly RecordingCustody store;
         private readonly string publicKey;
 
         internal PresenceDevice(RunEstate run, string platform, string custody, string? principal = null)
         {
             DeviceId = Ulid.NewUlid().Value;
-            publicKey = RecordSigning.EncodePublicKey(key.ExportSubjectPublicKeyInfo());
+            store = new RecordingCustody(Path.Combine(run.Scratch, "presence-" + DeviceId), custody);
+            publicKey = RecordSigning.EncodePublicKey(store.Create(DeviceId));
             principal ??= run.Estate.OperatorId;
             run.Estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-2));
             run.Estate.Add("device", principal, $$"""
@@ -1070,21 +1073,45 @@ public sealed class RunExposureJourneyTests
         public string DeviceId { get; }
 
         public RecordSignature Sign(ReadOnlySpan<byte> digest) =>
-            new(RecordSigning.Algorithm, DeviceId, Base64Url.EncodeToString(key.SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+            new(RecordSigning.Algorithm, DeviceId, Base64Url.EncodeToString(store.Sign(DeviceId, digest)));
 
         internal string Write(RunEstate run, NewRecordRequest request) => RunEstate.Ok(Submit(run, request)).Id;
 
         internal WriteOutcome Submit(RunEstate run, NewRecordRequest request)
         {
+            if (store.Kind == SecureEnclaveCustody.Kind && CutRendering.IsCut(request.Type, request.Body, request.Supersedes))
+                return SubmitLocally(run, request);
+
             using var scope = run.Service.ForDeviceRequest(DeviceId, publicKey);
             RecordPrepareResponse prepared = run.Service.PrepareRecord(request);
-            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            if (!prepared.Ok) return WriteOutcome.Fail(prepared.Problem!);
             RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
+            string? renderedHash = plan.CutRendering is { } rendering
+                ? ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering))
+                : null;
             string signature = Sign(RecordSigning.Digest(plan.Hash)).Signature;
-            return run.Service.NewSignedRecord(new SignedRecordRequest(plan.Plan, signature));
+            return run.Service.NewSignedRecord(new SignedRecordRequest(plan.Plan, signature) { RenderedHash = renderedHash });
         }
 
-        public void Dispose() => key.Dispose();
+        private WriteOutcome SubmitLocally(RunEstate run, NewRecordRequest request)
+        {
+            var service = run.Service;
+            IReadOnlyList<IDeviceKeyStore>? previousStores = service.KeyStores;
+            Func<string, string, bool>? previousConfirmation = service.RenderedCutReview;
+            try
+            {
+                service.KeyStores = [store];
+                service.RenderedCutReview = (device, _) => device == DeviceId;
+                return service.NewRecord(request with { At = request.At ?? RecordParser.FormatTimestamp(service.PreparedClock.GetUtcNow()) });
+            }
+            finally
+            {
+                service.KeyStores = previousStores;
+                service.RenderedCutReview = previousConfirmation;
+            }
+        }
+
+        public void Dispose() => store.Remove(DeviceId);
     }
 
     private sealed class JourneyLauncher(bool standardToolsSend = true, bool retrieval = false) : IAgentLauncher, IHarnessConfinementProbe

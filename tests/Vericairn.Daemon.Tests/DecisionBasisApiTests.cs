@@ -118,7 +118,8 @@ public sealed class DecisionBasisApiTests
         Assert.Empty(harness.Estate.Load().Current("decision"));
 
         string current = (await client.DecisionBasisAsync(cancellationToken: token)).Head!;
-        WriteOutcome answered = await DeviceSignedRecords.WriteWithPresenceAsync(client, Answer(person, ask, current), presence, phone.PresenceDevice!, cancellationToken: token);
+        WriteOutcome answered = await DeviceSignedRecords.WriteWithPresenceAsync(client, Answer(person, ask, current), presence, phone.PresenceDevice!,
+            prepared => prepared.CutRendering is not null, cancellationToken: token);
         Assert.True(answered.Ok, answered.Problem?.Message);
         RecordEnvelope decision = Assert.Single(harness.Estate.Load().Current("decision"));
         Assert.Equal(current, decision.Body.GetProperty("changeSet").GetProperty("head").GetString());

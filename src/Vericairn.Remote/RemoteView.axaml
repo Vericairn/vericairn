@@ -650,5 +650,19 @@
         </ScrollViewer>
       </TabItem>
     </TabControl>
+
+    <Border Grid.Row="1" IsVisible="{Binding HasCutReview}" Background="{DynamicResource BrandSurface}" Padding="12">
+      <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+        <TextBlock Classes="heading" Text="Review the exact approval" />
+        <ScrollViewer x:Name="CutReviewScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+          <SelectableTextBlock x:Name="CutReviewMaterial" Text="{Binding CutReviewText}" TextWrapping="Wrap"
+                               AutomationProperties.Name="Complete material for this approval" />
+        </ScrollViewer>
+        <WrapPanel Grid.Row="2" Orientation="Horizontal">
+          <Button Content="Confirm and sign" Command="{Binding ConfirmCutReviewCommand}" AutomationProperties.Name="Confirm the exact approval and ask for my presence" />
+          <Button Content="Cancel" Command="{Binding CancelCutReviewCommand}" AutomationProperties.Name="Leave this approval unsigned" />
+        </WrapPanel>
+      </Grid>
+    </Border>
   </Grid>
 </UserControl>

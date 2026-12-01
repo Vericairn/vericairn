@@ -317,6 +317,10 @@ public partial interface IEstateApi
     Task<WriteOutcome> GoalProposeAsync(GoalProposeRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(GoalPropose), () => GoalPropose(request), true, this as IClientOperationLifetime, cancellationToken);
 
+    /// <summary>The cancellable counterpart of <see cref="GoalProposeCheck"/>.</summary>
+    Task<GoalProposeCheckResponse> GoalProposeCheckAsync(GoalProposeCheckRequest request, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(GoalProposeCheck), () => GoalProposeCheck(request), false, this as IClientOperationLifetime, cancellationToken);
+
     /// <summary>The cancellable counterpart of <see cref="GoalActivate"/>; a stopped observation does not undo an effect.</summary>
     Task<WriteOutcome> GoalActivateAsync(string goal, GoalActionRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(GoalActivate), () => GoalActivate(goal, request), true, this as IClientOperationLifetime, cancellationToken);

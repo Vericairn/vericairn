@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 
 namespace Vericairn.Sdk;
@@ -85,6 +90,59 @@ public static class DeviceSignedRecords
         return prepared with { Prepared = null, Written = written.Written, Problem = written.Problem };
     }
 
+    /// <summary>Verifies the complete canonical rendering against the record that will be signed and the device it was prepared for.</summary>
+    public static string? ReviewedCutHash(RecordPrepared plan, string device)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (plan.SigningDevice != device || plan.CutRendering is not { ValueKind: JsonValueKind.Object } rendering
+            || !rendering.TryGetProperty("format", out JsonElement format)
+            || format.ValueKind != JsonValueKind.String || format.GetString() != "vericairn.cut-rendering/1"
+            || !rendering.TryGetProperty("cut", out JsonElement cut) || cut.ValueKind != JsonValueKind.Object
+            || CutHash(plan) is not { } renderedHash) return null;
+        try
+        {
+            return ContentHash.Sha256(CutRenderingJson.SerializeUtf8(rendering)) == renderedHash
+                && ContentHash.Sha256(CanonicalJson.SerializeUtf8(plan.Record, RecordParser.HashExcludedKeys)) == plan.Hash
+                && SameCutJudgment(plan.Record, cut)
+                ? renderedHash : null;
+        }
+        catch (CanonicalJsonException) { return null; }
+    }
+
+    private static bool SameCutJudgment(JsonElement record, JsonElement cut)
+    {
+        var unsigned = JsonNode.Parse(record.GetRawText())!.AsObject();
+        if (unsigned["type"]?.GetValueKind() != JsonValueKind.String || unsigned["by"]?.GetValueKind() != JsonValueKind.String)
+            return false;
+
+        var body = (JsonObject)unsigned["body"]!.DeepClone();
+        body.Remove("renderedHash");
+        var signedJudgment = new JsonObject
+        {
+            ["type"] = unsigned["type"]?.DeepClone(),
+            ["by"] = unsigned["by"]?.DeepClone(),
+            ["subject"] = unsigned["subject"]?.DeepClone(),
+            ["supersedes"] = unsigned["supersedes"]?.DeepClone(),
+            ["body"] = body,
+        };
+        var shownJudgment = JsonNode.Parse(cut.GetRawText())!.AsObject();
+        return CanonicalJudgment(signedJudgment) == CanonicalJudgment(shownJudgment);
+    }
+
+    // Optional envelope fields may be omitted in the signed record and sent as null in the rendering.
+    private static string CanonicalJudgment(JsonObject judgment)
+    {
+        if (!judgment.ContainsKey("subject")) judgment.Add("subject", null);
+        if (!judgment.ContainsKey("supersedes")) judgment.Add("supersedes", null);
+        if (judgment["subject"] is JsonObject subject && !subject.ContainsKey("hash")) subject.Add("hash", null);
+        return CanonicalJson.Serialize(JsonSerializer.SerializeToElement(judgment));
+    }
+
+    private static string? CutHash(RecordPrepared plan) =>
+        plan.Record.ValueKind == JsonValueKind.Object && plan.Record.TryGetProperty("body", out JsonElement body)
+        && body.ValueKind == JsonValueKind.Object && body.TryGetProperty("renderedHash", out JsonElement hash)
+        && hash.ValueKind == JsonValueKind.String ? hash.GetString() : null;
+
     private static Problem? PresenceRefusal(IDeviceKeyStore keys) => DeviceKeyStores.PresenceKinds.Contains(keys.Kind)
         ? null : new Problem("refused", $"{keys.Kind} custody cannot enforce its owner's presence, so it does not sign as a presence device. Nothing was prepared or signed.", []);
 
@@ -103,6 +161,13 @@ public static class DeviceSignedRecords
     private static async Task<WriteOutcome> SignPreparedAsync(IEstateApi api, RecordPrepared plan, IDeviceKeyStore keys, string device, bool named,
         Func<RecordPrepared, bool>? review, Func<RecordPrepared, bool>? beforeSend, CancellationToken cancellationToken)
     {
+        string? renderedHash = null;
+        if (plan.CutRendering is not null || CutHash(plan) is not null)
+        {
+            renderedHash = ReviewedCutHash(plan, device);
+            if (renderedHash is null || review is null || PresenceRefusal(keys) is not null)
+                return WriteOutcome.Fail(new Problem("refused", "The complete rendering, review and its exact presence device are required to sign this approval. Nothing was signed.", []));
+        }
         if (review is not null && !review(plan))
         {
             return WriteOutcome.Fail(new Problem("declined", "Nothing was signed or written.", []));
@@ -131,6 +196,6 @@ public static class DeviceSignedRecords
             return WriteOutcome.Fail(new Problem("declined", "The signature was discarded; nothing was sent or written.", []));
         }
 
-        return await api.NewSignedRecordAsync(new SignedRecordRequest(plan.Plan, signature.Signature) { Device = named ? device : null }, cancellationToken).ConfigureAwait(false);
+        return await api.NewSignedRecordAsync(new SignedRecordRequest(plan.Plan, signature.Signature) { Device = named ? device : null, RenderedHash = renderedHash }, cancellationToken).ConfigureAwait(false);
     }
 }

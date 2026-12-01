@@ -9,6 +9,7 @@ using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -186,6 +187,9 @@ public sealed partial class EstateService
             return Refuse(basis + " Nothing was written.");
         }
 
+        if (RecordedCutHash(plan.Draft) is not null)
+            return Refuse("Use the prepared record signing endpoint to acknowledge this cut's rendering.");
+
         // The request's arguments are authored again with the plan's identity and time: the record written is the one they yield
         // and the one the device signed, or nothing is written.
         RecordDraft signed = draft with { At = plan.Draft.At, Id = plan.Draft.Id, Format = plan.Draft.Format };
@@ -216,6 +220,15 @@ public sealed partial class EstateService
         {
             return (null, new Problem("refused", "Policy writes and duty evidence are authored on the runtime's machine, with their expected hashes; they are not prepared for a device's signature.", []));
         }
+
+        string cutSigner = signingDevice ?? device;
+        bool remoteCut = CanCarryCut(model, draft) && CanRenderOn(model, cutSigner, draft.By, remote: true);
+        if (RecordedCutHash(draft) is not null && !remoteCut)
+            return (null, new("refused", "The device preparing this cut cannot render and sign it with verified presence.", []));
+        (RecordDraft rendered, CutRendering? cut, Problem? cutProblem) = RenderCutDraft(model, draft, remoteCut, remote: true);
+        if (cutProblem is not null) return (null, cutProblem);
+        draft = rendered;
+        if (cut is not null) signingDevice = cutSigner;
 
         // A device cannot observe the estate's repository: a change set it states must be the one the runtime observes now.
         if (DecisionBasisRefusal(draft) is string basis)
@@ -254,7 +267,7 @@ public sealed partial class EstateService
             return (null, new Problem("rejected", missing, [new FindingDto("error", GoalRules.ImpossibleVerdictCode, record.RelativePath + "#body.status", missing)]));
         }
 
-        draft = draft with { At = record.Envelope.AtTime };
+        draft = draft with { At = record.Envelope.AtTime, Body = record.Envelope.Body };
         foreach ((string id, PreparedRecord _) in preparedRecords.Where(p => p.Value.ExpiresAt <= now).ToArray())
         {
             preparedRecords.TryRemove(id, out _);
@@ -275,7 +288,9 @@ public sealed partial class EstateService
         DateTimeOffset expires = now + PreparedLifetime;
         preparedRecords[plan] = new PreparedRecord(device, draft, record.Envelope.ComputedHash, expires, signingDevice, batchReconciliation);
         using JsonDocument unsigned = JsonDocument.Parse(record.Bytes);
-        return (new RecordPrepared(plan, record.Envelope.Id, record.Envelope.At, record.Envelope.ComputedHash, RecordParser.FormatTimestamp(expires), unsigned.RootElement.Clone()), null);
+        return (new RecordPrepared(plan, record.Envelope.Id, record.Envelope.At, record.Envelope.ComputedHash,
+            RecordParser.FormatTimestamp(expires), unsigned.RootElement.Clone())
+            { CutRendering = cut?.Document, SigningDevice = cut is null ? null : cutSigner }, null);
     }
 
     /// <summary>

@@ -12,8 +12,12 @@ public sealed record ChangesOpenRequest(string Product, string Branch, string He
 /// <summary>Observe every check and merge only at this exact head, then observe the target's run.</summary>
 public sealed record ChangesMergeRequest(string Product, string PullRequest, string Head, string By, string? Reconciliation = null);
 
-/// <summary>Observe a recorded change under its original provider and pins; never retry an uncertain effect.</summary>
-public sealed record ChangesObserveRequest(string Operation, string By, string? Cancel = null);
+/// <summary>Observe a recorded change under its original provider and pins, or act on a stopped intent.</summary>
+public sealed record ChangesObserveRequest(string Operation, string By, string? Cancel = null)
+{
+    /// <summary>Resume a stopped intent after the operator signs its rendered approval. An uncertain effect cannot be resumed.</summary>
+    public bool Resume { get; init; }
+}
 
 /// <summary>The recorded effect and its latest observation. A successful merge receipt does not claim its target's checks passed.</summary>
 public sealed record ChangeResponse(string Identity, string Status, string Message, bool Ok, RecordWritten? Operation = null,

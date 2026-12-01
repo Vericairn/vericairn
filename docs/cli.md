@@ -354,16 +354,18 @@ vericairn policies hash --body duty.json --json
 | Option | Meaning |
 |---|---|
 | `--body <file>` | Required. Read the prepared JSON body from this file. Use `-` to read standard input. Supply the body without a record envelope. |
+| `--retain` | Store the canonical definition with `basis` omitted in the selected estate's object store for rendered approval. |
 | `--json` | Return `{"definitionHash":"sha256:...","problem":null}`. Without this option, print only the hash and a newline. |
 | `--help`, `-h`, `-?`, `/?`, `/h` | Show command help. |
-| `--estate <root>`, `-e <root>` | Inherited root option; hashing does not use it or open an estate. |
+| `--estate <root>`, `-e <root>` | Inherited root option. With `--retain`, select the estate that stores the definition. |
+| `--embedded` | Inherited root option. With `--retain`, use the runtime in this command to store the definition. |
 | `--recipient <id>` | Inherited presentation option; hashing does not use it. |
 | `--for-assignment <id>` | Inherited presentation option; hashing does not use it. |
 | `--depth <depth>` | Inherited presentation option; hashing always prints the same hash or JSON response. |
 
 The value is SHA-256 over the record format's RFC 8785 canonical body, with only the top-level `basis` member omitted. This is the `definitionHash` an operator approves and `policies declare` checks. `basis` may be absent while preparing approval; adding or changing it leaves the hash unchanged. Every other member contributes, including a nested member named `basis`.
 
-The command reads only its input and writes no files, records, keys or live state. It needs neither an estate nor write authority. Exit 0 means a hash was printed. An unreadable file, invalid JSON, a value that cannot be canonicalized, or a value without the policy body structure exits 2 with a diagnostic and no hash.
+Without `--retain`, the command reads only its input and writes nothing. This form runs without an estate or write authority. Exit 0 means a hash was printed. An unreadable file, invalid JSON, a value that cannot be canonicalized, or a value without the policy body structure exits 2 with a diagnostic and no hash.
 
 Hashing checks the body structure and canonical JSON representation. Declaration still validates references, rule parameters, approval and authority. See the [adoption guide](policy-adoption.md) for using the value in an exact approval, and [Estate policies](policies.md) for the API and SDK equivalents.
 
@@ -589,6 +591,13 @@ vericairn goal step <goal> --by <operator> --repository <repository id> --wall-m
 
 `goal show` adds the run's position, `goal next` routes its ready work and review steps, and `goal step` takes one of them
 per command. `--subject`, `--flow-option` and `--until` without `--flow` are refused.
+
+From 0.9.5 (GOAL-15), add `--check` to `goal propose` to inspect the draft's input exposure and
+reachable step routes, assignment briefs, exposure facts, reviewed hand-offs and verdicts. With
+`--repository <resource>`, the check inspects the registered clone for an agent step. Use
+`--branch`, `--base` and `--configuration` to supply the intended workspace and launcher choices.
+The check signs, records and dispatches nothing. Activate the recorded proposal and use
+`goal step --check` to check an actual dispatch.
 
 From 0.9.5 (FIX-166), give `--flow-path 'src/docs/**'` with `goal propose --flow` to set a repository-relative pattern for
 the run. Repeat `--flow-path` for each pattern. Routing derives each step's assignment brief from that step's declared
@@ -1843,6 +1852,9 @@ entry once you have checked its destination, sending nothing. A destination anyo
 carries nothing a disclosure rule holds. `refresh` exits 0 when the target is equal, 2 when it refused and sent nothing, and 1
 when an effect was stopped or not confirmed; `--json` writes `vericairn.progress-target-outcome/1`, naming every record the text
 carries. See [Progress targets](progress-targets.md).
+
+From 0.9.5 (GOAL-15), an effect from the local command uses the sole principal with an admitted signing
+key on the machine. Use `--by` to confirm that identity. A different or ambiguous identity refuses the effect.
 
 ```sh
 vericairn progress target set status --adapter github-discussions --setting repository=Example/example-estate --form private

@@ -13,7 +13,9 @@ internal static class PolicyRequirements
 {
     private static readonly IReadOnlySet<string> DefinitionExcluded = new HashSet<string>(StringComparer.Ordinal) { "basis" };
 
-    internal static string DefinitionHash(JsonElement body) => ContentHash.Sha256(CanonicalJson.SerializeUtf8(body, DefinitionExcluded));
+    internal static byte[] DefinitionBytes(JsonElement body) => CanonicalJson.SerializeUtf8(body, DefinitionExcluded);
+
+    internal static string DefinitionHash(JsonElement body) => ContentHash.Sha256(DefinitionBytes(body));
 
     internal static void Validate(ValidationContext context)
     {
@@ -65,10 +67,7 @@ internal static class PolicyRequirements
             if (!SignatureChecks.IsAuthentic(context.Model, decision)) entry.RelationshipError("policy.basis", "decision", "The decision basis must be signed by an admitted device.");
             JsonElement requirement = PolicyRecords.Items(PolicyRecords.Property(decision.Body, "policies")).FirstOrDefault(r => PolicyRecords.Text(r, "key") == key);
             if (key is not null && requirement.ValueKind == JsonValueKind.Undefined) entry.RelationshipError("policy.requirement", "requirement", "The exact decision has no such requirement.");
-            bool matches = PolicyRecords.Text(requirement, "action") == action &&
-                PolicyRecords.Text(requirement, "policy") == (previous is null ? EstateModel.BodyString(context.Record, "key") : PolicyRecords.Identity(context.Model, previous)) &&
-                PolicyRecords.Text(requirement, "priorHash") == previous?.ComputedHash && PolicyRecords.Text(requirement, "definitionHash") == DefinitionHash(context.Record.Body);
-            approved |= matches && decision.By == EstateModel.BodyString(decision, "decidedBy") && PolicyAuthority.OperatorAt(context.Model, decision) && SignatureChecks.IsAuthentic(context.Model, decision);
+            approved |= IsExactApproval(context.Model, context.Record, action, previous, decision, requirement);
         }
         bool transfer = action == "revise" && previous is not null && !PolicyRecords.SameFields(previous, context.Record, "owner");
         string permissionAction = transfer && !approvalRequired ? "transfer" : action;
@@ -76,4 +75,28 @@ internal static class PolicyRequirements
         if (transfer && approvalRequired) PolicyAuthority.Grant(context, authority, Scopes.ManageEstatePolicies, "transfer", context.Record);
         if (approvalRequired && !approved) context.Error("policy.approval", "This definition requires an exact signed operator decision: matching requirement, action, prior hash and canonical body hash with only basis omitted.");
     }
+
+    internal static IEnumerable<RecordEnvelope> ExactApprovals(EstateModel model, RecordEnvelope policy, RecordEnvelope? previous)
+    {
+        string action = EstatePolicyType.Action(policy, previous);
+        foreach (JsonElement entry in PolicyRecords.Items(PolicyRecords.Property(policy.Body, "basis")))
+        {
+            JsonElement pin = PolicyRecords.Property(entry, "decision");
+            if (PolicyRecords.Text(pin, "id") is not string id || !model.ById.TryGetValue(id, out RecordEnvelope? decision)
+                || decision.Type != "decision" || decision.ComputedHash != PolicyRecords.Text(pin, "hash")) continue;
+            string? key = PolicyRecords.Text(entry, "requirement");
+            JsonElement requirement = PolicyRecords.Items(PolicyRecords.Property(decision.Body, "policies"))
+                .FirstOrDefault(item => PolicyRecords.Text(item, "key") == key);
+            if (IsExactApproval(model, policy, action, previous, decision, requirement)) yield return decision;
+        }
+    }
+
+    private static bool IsExactApproval(EstateModel model, RecordEnvelope policy, string action, RecordEnvelope? previous,
+        RecordEnvelope decision, JsonElement requirement) =>
+        PolicyRecords.Text(requirement, "action") == action
+        && PolicyRecords.Text(requirement, "policy") == (previous is null ? EstateModel.BodyString(policy, "key") : PolicyRecords.Identity(model, previous))
+        && PolicyRecords.Text(requirement, "priorHash") == previous?.ComputedHash
+        && PolicyRecords.Text(requirement, "definitionHash") == DefinitionHash(policy.Body)
+        && decision.By == EstateModel.BodyString(decision, "decidedBy")
+        && PolicyAuthority.OperatorAt(model, decision) && SignatureChecks.IsAuthentic(model, decision);
 }

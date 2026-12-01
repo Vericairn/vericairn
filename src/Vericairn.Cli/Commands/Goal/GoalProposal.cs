@@ -25,4 +25,13 @@ internal sealed record GoalProposal(string By, string Title, string Objective, s
 
     /// <summary>From 0.9.4 (GOAL-08), a standing agent's output caps, each as name=value: possibilities, drafts and open.</summary>
     public string[]? Outputs { get; init; }
+    public bool Check { get; init; }
+
+    public string? Repository { get; init; }
+
+    public string? Branch { get; init; }
+
+    public string? Base { get; init; }
+
+    public string? Configuration { get; init; }
 }

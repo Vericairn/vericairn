@@ -7,6 +7,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
@@ -15,6 +16,7 @@ public sealed partial class EstateService
     /// <summary>Whether the draft records a judgment for which the runtime checks signer presence.</summary>
     internal static bool IsPresenceJudgment(RecordDraft draft) =>
         draft.Type is "decision" or "acceptance" or "review" or "document-review" or "operator-request-close" or RunStopRecord
+        || draft.Type == "possibility" && CutRendering.IsCut(draft.Type, draft.Body, draft.Supersedes)
         || PinnedPause(draft)
         || draft.Type == "result" && draft.Body.ValueKind == JsonValueKind.Object
             && draft.Body.TryGetProperty("decision", out JsonElement decision) && decision.ValueKind == JsonValueKind.Object;

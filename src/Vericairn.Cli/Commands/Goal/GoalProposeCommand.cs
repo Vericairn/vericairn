@@ -36,6 +36,16 @@ internal sealed class GoalProposeCommand : Command
         var outputsOption = new Option<string[]>("--outputs") { Description = "From 0.9.4, with --standing, an output cap as name=value; repeatable: possibilities (each occurrence's, five when omitted; extras join one summary possibility), drafts (how many of them carry a draft work order, three when omitted) and open (open outputs before its dispatch defers, ten when omitted)." };
         var runsOnOption = new Option<string?>("--runs-on") { Description = "From 0.9.4, with --standing, the runtime that dispatches it unattended, by its identity's public-key hash (sha256:...)." };
         var supersedesOption = new Option<string?>("--supersedes") { Description = "The goal this proposal revises, by its current revision's id; a revision needs a fresh activation, and only its sponsor, a person, or an operator for a goal an agent sponsors records it." };
+        var checkOption = new Option<bool>("--check") { Description = "Preview the proposal's inputs, step routes, briefs and exposure without signing, recording or starting work." };
+        var repositoryOption = new Option<string?>("--repository") { Description = "With --check, the repository resource (ULID) whose registered clone to inspect for agent steps." };
+        var branchOption = new Option<string?>("--branch") { Description = "With --check, the intended work branch." };
+        var baseOption = new Option<string?>("--base") { Description = "With --check, the intended workspace base." };
+        var configurationOption = new Option<string?>("--configuration") { Description = "With --check, the intended launcher configuration." };
+        Options.Add(checkOption);
+        Options.Add(repositoryOption);
+        Options.Add(branchOption);
+        Options.Add(baseOption);
+        Options.Add(configurationOption);
         Options.Add(byOption);
         Options.Add(titleOption);
         Options.Add(objectiveOption);
@@ -90,6 +100,11 @@ internal sealed class GoalProposeCommand : Command
                 RunsOn = parseResult.GetValue(runsOnOption),
                 AwaitingReview = parseResult.GetValue(awaitingOption),
                 Outputs = parseResult.GetValue(outputsOption) ?? [],
+                Check = parseResult.GetValue(checkOption),
+                Repository = parseResult.GetValue(repositoryOption),
+                Branch = parseResult.GetValue(branchOption),
+                Base = parseResult.GetValue(baseOption),
+                Configuration = parseResult.GetValue(configurationOption),
             },
             parseResult.GetValue(context.JsonOption)));
     }

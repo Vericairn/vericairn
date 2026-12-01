@@ -494,6 +494,12 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<WriteOutcome> GoalProposeAsync(GoalProposeRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.GoalProposeAsync(request, cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public GoalProposeCheckResponse GoalProposeCheck(GoalProposeCheckRequest request) => inner.GoalProposeCheckAsync(request, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<GoalProposeCheckResponse> GoalProposeCheckAsync(GoalProposeCheckRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.GoalProposeCheckAsync(request, token), cancellationToken);
+
+    /// <inheritdoc />
     public WriteOutcome GoalActivate(string goal, GoalActionRequest request) => inner.GoalActivateAsync(goal, request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />

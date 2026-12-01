@@ -42,6 +42,14 @@ public sealed class PackageObservationTests
         Assert.True(first.Ok, first.Message);
         Assert.Empty(f.Handler.Requests);
         Assert.Equal("not-started", first.Status);
+        EstateModel prepared = f.Service.Session.Load();
+        var exposure = prepared.ById[first.Intent!.Id].Body.GetProperty("exposure");
+        Assert.Equal("pass", exposure.GetProperty("verdict").GetString());
+        string packageProduct = prepared.ById[f.Unlist.Product].Reference.ToString();
+        Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("name").ValueEquals("carried record")
+            && fact.GetProperty("source").ValueEquals(packageProduct));
+        Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("name").ValueEquals("carried record")
+            && fact.GetProperty("source").ValueEquals(f.Release.Reference.ToString()));
         Assert.Contains("https://www.nuget.org/packages/example.widget/1.0.0/", first.Instruction, StringComparison.Ordinal);
         Assert.Contains(first.Intent!.Id, first.Instruction, StringComparison.Ordinal);
         f.Reopen();
@@ -68,6 +76,55 @@ public sealed class PackageObservationTests
         PackagesResponse settled = deprecate ? f.Service.PackagesDeprecate(f.Deprecate) : f.Service.PackagesUnlist(f.Unlist);
         Assert.Equal(first.Intent, settled.Intent);
         Assert.Equal(observed.Operation, settled.Operation);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExposedPackageIntentsWaitBeforeGivingAccountHolderInstructions(bool deprecate)
+    {
+        using var f = new PackageTestEstate();
+        using (f.Service.ForMcpRequest())
+        {
+            PackagesResponse first = Invoke();
+            Assert.False(first.Ok, first.Message);
+            Assert.Equal("operation.exposure-unknown", first.Problem?.Code);
+            Assert.Null(first.Instruction);
+            Assert.NotNull(first.Intent);
+            EstateModel model = f.Service.Session.Load();
+            RecordEnvelope intent = model.ById[first.Intent.Id];
+            Assert.Equal("stop", intent.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+            Assert.Equal(intent.Reference, Assert.Single(model.OfType("operator-request")).Subject);
+        }
+
+        PackagesResponse repeated = Invoke();
+        Assert.False(repeated.Ok);
+        Assert.Null(repeated.Instruction);
+        Assert.Single(f.Service.Session.Load().OfType("operator-request"));
+        Assert.Single(f.Service.Session.Load().OfType("operation"));
+        Assert.Empty(f.Handler.Requests);
+
+        PackagesResponse Invoke() => deprecate ? f.Service.PackagesDeprecate(f.Deprecate) : f.Service.PackagesUnlist(f.Unlist);
+    }
+
+    [Fact]
+    public void APreviouslyPassingPackageIntentStillStopsWhenRequestedFromAnExposedSession()
+    {
+        using var f = new PackageTestEstate();
+        PackagesResponse first = f.Service.PackagesUnlist(f.Unlist);
+        Assert.True(first.Ok, first.Message);
+        PackagesResponse stopped;
+        using (f.Service.ForMcpRequest())
+            stopped = f.Service.PackagesUnlist(f.Unlist);
+
+        Assert.False(stopped.Ok, stopped.Message);
+        Assert.Null(stopped.Instruction);
+        Assert.NotNull(stopped.Intent);
+        Assert.NotEqual(first.Intent, stopped.Intent);
+        EstateModel model = f.Service.Session.Load();
+        Assert.Equal(model.ById[stopped.Intent.Id].Reference, Assert.Single(model.OfType("operator-request")).Subject);
+        Assert.Equal(stopped.Intent, f.Service.PackagesUnlist(f.Unlist).Intent);
+        Assert.Empty(f.Handler.Requests);
     }
 
     [Fact]

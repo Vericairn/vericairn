@@ -42,8 +42,8 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
         var provider = new FakeReleaseProvider();
         IReleaseProvider? previous = ProviderRegistry.Current.Register(provider);
         ServiceConnection? connection = null;
-        // The builder's device submits and observes; the operator's device accepts. Both are held on this machine, as on the operator's own.
-        var shell = new ShellViewModel(r => connection = new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-prefs-release"))) { ActingOverride = builder };
+        // The operator's device submits and accepts. The builder's device records the provider observations.
+        var shell = new ShellViewModel(r => connection = new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-prefs-release"))) { ActingOverride = op };
         MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
         try
         {
@@ -123,10 +123,12 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             });
             Assert.Contains("observe and reconcile", workspace.Status, StringComparison.Ordinal);
             Assert.Single(provider.Dispatches);
-            Assert.Equal(2, Seed.Run("--estate", root, "release", "submit", "--product", workspace.Product!.Id, "--version", "0.9.0", "--repository", "Example/widget", "--by", builder));
+            Assert.Equal(2, Seed.Run("--estate", root, "release", "submit", "--product", workspace.Product!.Id, "--version", "0.9.0", "--repository", "Example/widget", "--by", op));
             Assert.Single(provider.Dispatches);
 
             // Observing while the run is in progress records nothing; after the run succeeds the draft becomes a candidate with its hash.
+            shell.ActingOverride = builder;
+            await fixture.UiAsync(() => shell.RefreshAsync(cancellationToken: TestContext.Current.CancellationToken));
             await fixture.UiAsync(async () =>
             {
                 window.KeyPress(Key.Enter, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Enter, null);

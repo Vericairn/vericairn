@@ -36,9 +36,16 @@ internal static class TallyReleaseCustody
         using EstateService runtime = EstateService.Open(command.Estate);
         var presence = new RecordingCustody(ReviewCustody(command));
         runtime.KeyStores = [presence];
+        // The borrowed API has no terminal prompt. Acknowledge the runtime's rendering for the scratch presence key.
+        int confirmations = 0;
+        runtime.RenderedCutReview = (device, _) =>
+        {
+            confirmations++;
+            return presence.Has(device);
+        };
         CliHarness.Outcome outcome = CliHarness.RunWithApi(runtime, null, ["--estate", command.Estate, "--json", .. command.Arguments]);
-        if (outcome.Code == 0 && presence.Reasons.Count != 1)
-            throw new InvalidDataException("The repository review must be signed once by the fixture's presence device.");
+        if (outcome.Code == 0 && (confirmations != 1 || presence.Reasons.Count != 1))
+            throw new InvalidDataException("The repository review must be rendered, confirmed and signed once with the fixture's presence device.");
         return outcome;
     }
 

@@ -189,11 +189,13 @@ public sealed partial class EstateService
             using IDisposable counted = SessionAction("decision from ask " + ask.Id,
                 drafts.Where(draft => SignsWithPresence(model, draft)).Select(draft => DescribeRecord(draft, model)),
                 ExactSession("decision from ask", "decision from ask:" + ask.Id + ":" + ask.ComputedHash, drafts, redatable: false));
+            EstateModel renderingModel = model;
             foreach (RecordDraft planned in drafts)
             {
-                (AuthoredRecord? signed, Problem? reason) = AuthorLocked(SessionDraft(planned), model);
+                (AuthoredRecord? signed, Problem? reason) = AuthorLocked(SessionDraft(planned), renderingModel);
                 if (signed is null) return new(null, [], reason);
                 records.Add(signed);
+                renderingModel = ProjectRevision(renderingModel, signed.Envelope);
             }
 
             for (int i = 0; i < records.Count - 1; i++)

@@ -4,6 +4,8 @@
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -18,7 +20,7 @@ public sealed class RemoteDecisionJourneyTests
     [Fact]
     public async Task AnAnswerAndAnAcceptanceCarryThePhonesSignatureWhenThePersonsRuntimeDeviceRequiresPresence()
     {
-        await using PhoneJourney journey = await PhoneJourney.StartAsync();
+        await using PhoneJourney journey = await PhoneJourney.StartAsync(reviewOnPhone: true);
         RemoteViewModel remote = journey.Remote;
         RecordEnvelope ask = journey.Ask;
         RecordEnvelope result = journey.Result;
@@ -36,7 +38,7 @@ public sealed class RemoteDecisionJourneyTests
         Assert.Contains(journey.Order.ComputedHash, remote.DecisionMaterial, StringComparison.Ordinal);
         const string words = "  Keep the current scope.\nNo publication.  ";
         Ready(remote, words);
-        await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
+        string answerRendering = await SubmitReviewedAsync(remote);
         Assert.Equal("completed", remote.Decision!.State);
         RecordEnvelope answer = Assert.Single(journey.Harness.Estate.Load().Current("decision"));
         Assert.Equal(ask.Id, Assert.Single(answer.Body.GetProperty("answers").EnumerateArray()).GetString());
@@ -47,7 +49,7 @@ public sealed class RemoteDecisionJourneyTests
         Assert.Equal(remote.Decision.Prepared!.Hash, answer.ComputedHash);
         Assert.Equal(journey.Head, answer.Body.GetProperty("changeSet").GetProperty("baseCommit").GetString());
         Assert.Equal(journey.Head, answer.Body.GetProperty("changeSet").GetProperty("head").GetString());
-        VerifyPhone(answer, remote.Selected.Connection);
+        VerifyPhone(answer, remote.Selected.Connection, answerRendering);
         await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
 
         await remote.CloseDecisionCommand.ExecuteWithinJourneyAsync();
@@ -56,22 +58,23 @@ public sealed class RemoteDecisionJourneyTests
         Assert.Contains(journey.Review.ComputedHash, remote.DecisionMaterial, StringComparison.Ordinal);
         Assert.Contains("The exact result was inspected.", remote.DecisionMaterial, StringComparison.Ordinal);
         Ready(remote, "I accept this exact result from its review and evidence summaries.");
-        await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
+        string acceptanceRendering = await SubmitReviewedAsync(remote);
         Assert.Equal("completed", remote.Decision!.State);
         RecordEnvelope accepted = Assert.Single(journey.Harness.Estate.Load().Current("acceptance"));
         Assert.Equal(result.Reference, accepted.Subject);
         Assert.Equal(journey.Review.Id, Assert.Single(accepted.Body.GetProperty("basis").EnumerateArray()).GetString());
         Assert.Equal(journey.Person, accepted.By);
-        VerifyPhone(accepted, remote.Selected.Connection);
+        Assert.Contains(journey.Review.ComputedHash, acceptanceRendering, StringComparison.Ordinal);
+        VerifyPhone(accepted, remote.Selected.Connection, acceptanceRendering);
         await remote.SubmitDecisionCommand.ExecuteWithinJourneyAsync();
         Assert.Single(journey.Harness.Estate.Load().Current("decision"));
         Assert.Single(journey.Harness.Estate.Load().Current("acceptance"));
         LocalNetworkWrite[] writes = LocalNetworkLedger.Read(Path.GetDirectoryName(DaemonHost.EndpointFilePath(journey.Harness.Estate.Root))!)
             .Where(w => w.Operation == "POST /v1/records/signed").ToArray();
-        Assert.Equal(2, writes.Length);
-        // The request device sent both writes; only the presence key signed the records, once each after its pairing signature.
+        Assert.Equal(3, writes.Length);
+        // The request device sent the basis review, answer and acceptance. The presence key signed each after its pairing signature.
         Assert.All(writes, w => Assert.Equal(remote.Selected.Connection.Device, w.Device));
-        Assert.Equal(3, journey.Presence.Signatures);
+        Assert.Equal(4, journey.Presence.Signatures);
         Assert.Equal(0, journey.Harness.Socket.Check().Errors);
     }
 
@@ -134,8 +137,37 @@ public sealed class RemoteDecisionJourneyTests
         Assert.Empty(journey.Harness.Estate.Load().Current("acceptance"));
     }
 
-    private static void VerifyPhone(RecordEnvelope record, RuntimeConnection phone)
+    private static async Task<string> SubmitReviewedAsync(RemoteViewModel remote)
     {
+        var shown = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void ReviewChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(remote.HasCutReview) && remote.HasCutReview)
+                shown.TrySetResult(remote.CutReviewText);
+        }
+
+        remote.PropertyChanged += ReviewChanged;
+        Task signing = remote.SubmitDecisionCommand.ExecuteAsync();
+        try
+        {
+            CancellationToken token = TestContext.Current.CancellationToken;
+            Task first = await Task.WhenAny(shown.Task, signing).WaitAsync(TestTiming.HangTimeout, token);
+            Assert.Same(shown.Task, first);
+            await remote.ConfirmCutReviewCommand.ExecuteWithinJourneyAsync();
+            await signing.WaitAsync(TestTiming.HangTimeout, token);
+            return await shown.Task;
+        }
+        finally
+        {
+            remote.CancelCutReview();
+            remote.PropertyChanged -= ReviewChanged;
+        }
+    }
+
+    private static void VerifyPhone(RecordEnvelope record, RuntimeConnection phone, string reviewed)
+    {
+        using JsonDocument rendering = JsonDocument.Parse(reviewed);
+        Assert.Equal(ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering.RootElement)), record.Body.GetProperty("renderedHash").GetString());
         RecordSignature signature = Assert.Single(record.Signatures);
         Assert.NotEqual(phone.Device, signature.Device);
         Assert.Equal(phone.PresenceDevice, signature.Device);
@@ -164,7 +196,7 @@ public sealed class RemoteDecisionJourneyTests
         internal JourneyConnections Connections { get; } = connections;
         internal RemoteViewModel Remote { get; } = remote;
 
-        internal static async Task<PhoneJourney> StartAsync(bool missingEvidence = false)
+        internal static async Task<PhoneJourney> StartAsync(bool missingEvidence = false, bool reviewOnPhone = false)
         {
             LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
             // StartAsync creates the daemon suite's isolated test home before any key store is opened.
@@ -190,8 +222,8 @@ public sealed class RemoteDecisionJourneyTests
                 string evidence = missingEvidence ? """[{"summary":"Inspect evidence on the desktop.","hash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]""" : """[{"summary":"The intended behavior was observed in the fixture."}]""";
                 RecordEnvelope result = harness.Estate.Add("result", harness.Estate.BuilderId,
                     """{"outcome":"completed","summary":"The exact result was inspected.","outputs":[],"evidence":EVIDENCE,"checks":[{"name":"phone","outcome":"passed","summary":"The fixture behaved as expected."}],"limitations":["No publication is claimed."],"unresolvedEffects":[],"nextStep":"Review this exact result."}""".Replace("EVIDENCE", evidence, StringComparison.Ordinal), attempt.Reference);
-                RecordEnvelope review = harness.Estate.Add("review", harness.Estate.OperatorId,
-                    """{"independence":"operator","outcome":"pass","summary":"Read the exact result and evidence.","findings":[]}""", result.Reference);
+                const string reviewBody = """{"independence":"operator","outcome":"pass","summary":"Read the exact result and evidence.","findings":[]}""";
+                RecordEnvelope? review = reviewOnPhone ? null : harness.Estate.Add("review", harness.Estate.OperatorId, reviewBody, result.Reference);
                 // The estate's clone is a repository the runtime observes: the basis an answer states is its head.
                 string head = EstateGit.Init(harness.Estate.Root, harness.Host.Service);
                 var presence = harness.AndroidPresence();
@@ -199,7 +231,22 @@ public sealed class RemoteDecisionJourneyTests
                 var remote = new RemoteViewModel(connections) { Address = harness.Address, Code = harness.Issue(person).Code };
                 await remote.PairCommand.ExecuteWithinJourneyAsync();
                 Assert.Equal(ConnectionStates.Current, remote.ConnectionState);
-                Assert.NotNull(remote.Selected!.Connection.PresenceDevice);
+                RuntimeConnection paired = remote.Selected!.Connection;
+                Assert.NotNull(paired.PresenceDevice);
+                if (review is null)
+                {
+                    using VericairnClient client = harness.Connections.Connect(paired);
+                    using JsonDocument bodyDocument = JsonDocument.Parse(reviewBody);
+                    var request = new NewRecordRequest("review", person, bodyDocument.RootElement,
+                        Subject: $"{result.Type}:{result.Id}:{result.ComputedHash}");
+                    WriteOutcome renderedReview = await DeviceSignedRecords.WriteWithPresenceAsync(client, request, presence, paired.PresenceDevice,
+                        prepared => prepared.CutRendering is { } rendering
+                            && rendering.GetRawText().Contains(result.ComputedHash, StringComparison.Ordinal),
+                        cancellationToken: TestContext.Current.CancellationToken);
+                    Assert.True(renderedReview.Ok, renderedReview.Problem?.Message);
+                    review = harness.Estate.Load().ById[renderedReview.Written!.Id];
+                    await remote.RefreshCommand.ExecuteWithinJourneyAsync();
+                }
                 return new(harness, runtimeKeys, device, person, order, ask, result, review, connections, remote, presence, head);
             }
             catch

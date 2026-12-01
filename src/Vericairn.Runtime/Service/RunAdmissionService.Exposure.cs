@@ -17,7 +17,7 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunAdmissionService
 {
     internal RunExposure Exposure(EstateModel model, RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal,
-        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null, MachineDeviceInventory? custody = null)
+        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null, MachineDeviceInventory? custody = null, FlowStep? declaredStep = null)
     {
         if (boundaries is null)
         {
@@ -41,10 +41,11 @@ internal sealed partial class RunAdmissionService
 
         ExposureOrigins origins = Origins(model);
         exposure.FromRecords(model, origins, estateVisibility != "public", unknownEstate, assignment, order, goal, context);
-        if (FlowRuns.StepOf(assignment) is { } step && FlowRuns.RunOf(model, order) is { } flow
-            && FlowRuns.Resolve(model, flow).Flow?.Step(step.Key) is FlowStep declaration)
+        FlowRuns.StepRef? step = FlowRuns.StepOf(assignment);
+        RecordEnvelope? flow = declaredStep is not null ? goal : step is null ? null : FlowRuns.RunOf(model, order);
+        if (flow is not null && (declaredStep ?? FlowRuns.Resolve(model, flow).Flow?.Step(step!.Key)) is FlowStep declaration)
         {
-            string source = $"{flow.Reference} step {step}";
+            string source = $"{flow.Reference} step {step?.ToString() ?? declaration.Key}";
             if (declaration.Reserved == "use-credential") exposure.Hold("reserved credential use", source);
             if (declaration.Kind is "effect" or "exchange") exposure.Send("outward step effect", source);
             JsonElement effect = RunExposure.Child(declaration.Element, "effect");
@@ -161,7 +162,7 @@ internal sealed partial class RunAdmissionService
                 exposure.WorkspaceContractProblem = WorkspaceContractMissing(workspace, nameof(IWorkspaceProvider.CheckPreparedInstructions));
             else
                 CheckInstructions(model, resource, history, exposure, origins);
-            var coverage = RepositoryCommitCoverage.Check(model, resource, history, origins.CanCut);
+            var coverage = RepositoryCommitCoverage.Check(model, resource, history, review => origins.CanCut(review, history));
             string source = resource.Reference.ToString();
             if (coverage.Problem is not null)
                 exposure.Read("workspace commit history", source, unknown: true, unprobed: history.Head is null);
@@ -177,6 +178,14 @@ internal sealed partial class RunAdmissionService
         exposure.CaptureCustody(custody ?? MachineDeviceInventory.Read(session.Home), confinement is not null, confinedCustody);
         exposure.PriorReconciliations = origins.ReconciliationsBy(exposure.MachineDevices);
 
+        return exposure;
+    }
+
+    internal RunExposure ProposalInputs(EstateModel model, RecordEnvelope goal)
+    {
+        string? visibility = EstateRepository(model) is { } resource ? EstateModel.BodyString(resource, "visibility") : null;
+        var exposure = new RunExposure();
+        exposure.FromRecords(model, Origins(model), visibility != "public", visibility is null or "n/a", goal, goal, goal, default);
         return exposure;
     }
 
@@ -205,6 +214,8 @@ internal sealed partial class RunAdmissionService
     internal ExposureOrigins Origins(EstateModel model)
     {
         var keys = new Lazy<HashSet<string>>(() => session.Live.MetaKeys(ProgressExposure.WritePrefix).ToHashSet(StringComparer.Ordinal));
+        // Checks of a prospective effect's signer need run intervals, but do not derive the origin of any stored write.
+        var sessionWrites = new Lazy<IReadOnlySet<string>?>(() => observeUnlaunchedWrites?.Invoke());
         var receipts = new Dictionary<RecordEnvelope, ExposureWriteReceipts.Receipt?>(ReferenceEqualityComparer.Instance);
         ExposureWriteReceipts.Receipt? ReceiptFor(RecordEnvelope record)
         {
@@ -214,9 +225,14 @@ internal sealed partial class RunAdmissionService
         }
 
         return new(model, record => ReceiptFor(record)?.Stamp, record => ReceiptFor(record)?.SupervisedExit,
-            device => recordAccess.ReportedPresence(model, device), observeUnlaunchedWrites?.Invoke())
+            device => recordAccess.ReportedPresence(model, device))
         {
+            IsUnlaunchedWrite = record => sessionWrites.Value?.Contains(ExposureOrigins.SessionWriteKey(record)) == true,
             SettlementsSeenAtWrite = record => ReceiptFor(record)?.Settlements ?? [],
+            RenderedAtWrite = record => (ReceiptFor(record)?.RenderedDevice, ReceiptFor(record)?.RenderedHash),
+            RenderCutHash = (record, history) => CutRendering.Render(model, CutRendering.DraftOf(record), Providers.Workspace("git"),
+                session.Objects.Read, path => GeneratedDocumentVerification.ReadFile(session.Root, path), history,
+                hash => ChangeOpeningPayload.Read(session.Home, session.Manifest.Estate, hash))?.Hash,
             WrittenEvidence = record =>
             {
                 if (ReceiptFor(record) is { } receipt) return receipt.Evidence;

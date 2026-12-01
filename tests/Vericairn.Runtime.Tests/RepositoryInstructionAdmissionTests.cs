@@ -60,7 +60,11 @@ public sealed class RepositoryInstructionAdmissionTests
         string second = Commit(run, "widget/CLAUDE.local.md", "Use the package tests.\n");
         WriteReview(run, run.Estate.OperatorId, "self", "AGENTS.md", first, Hash(Instruction));
         string localHash = Hash("Use the package tests.\n");
-        WriteReview(run, run.Estate.OperatorId, "self", "widget/CLAUDE.local.md", first, localHash);
+        using var reviewer = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        WriteOutcome unrenderable = reviewer.Submit(run,
+            ReviewRequest(run, run.Estate.OperatorId, "self", "widget/CLAUDE.local.md", first, localHash));
+        Assert.Null(unrenderable.Written);
+        Assert.Contains("could not be rendered", unrenderable.Problem!.Message, StringComparison.Ordinal);
 
         RunResponse omitted = RefuseWithoutOperatorKey(run, "instruction-omitted");
         Assert.Equal("operation.exposure", omitted.Problem?.Code);

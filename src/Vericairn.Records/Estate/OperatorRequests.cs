@@ -36,6 +36,7 @@ public static class OperatorRequests
         bool instructionUpgrade = InstructionReviewUpgrade.IsRequest(first);
         return model.CountingRecords.Where(r => r.Subject is { Type: "operator-request" } subject && chain.Contains(subject.Id) &&
             (r.Type == "operator-request-close" || r.Type == "observation" && EstateModel.BodyString(r, "kind") == "operator-request")
+            && model.RecordedCutCounts(r, request)
             && (!instructionUpgrade || (r.Type == "operator-request-close" && r.By == EstateModel.BodyString(first, "to")
                 && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r) && SignatureChecks.IsAuthentic(model, r)))
             && (!standing || (r.By != first.By && r.By != EstateModel.BodyString(first, "askedBy") && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r))));
@@ -111,6 +112,10 @@ public static class OperatorRequests
         var waitingReasons = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (RecordEnvelope request in InRequestOrder(model, model.Current("operator-request").Where(r => (to is null || EstateModel.BodyString(r, "to") == to) && !Closures(model, r).Any())))
         {
+            if (request.Subject is { Type: "operation" } pin && model.ById.GetValueOrDefault(pin.Id) is { } operation
+                && operation.Reference == pin && OutwardExposure.IsStop(operation)
+                && model.VerifyStoppedChangeCancellation?.Invoke(model.Latest(operation)) == true)
+                continue;
             if (InstructionReviewUpgrade.IsRequest(request))
             {
                 string? problem = InstructionReviewUpgrade.LocalClosureProblem(model, request);

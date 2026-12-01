@@ -14,7 +14,10 @@ public static class ReleaseBackports
     /// and lines. An optional line selects incoming and outgoing backports; a product selects its continuing identity.
     /// Later backports appear in later notes; earlier frozen notes are never rewritten.
     /// </summary>
-    public static IReadOnlyList<string> Notes(EstateModel model, string after, string through, string? line = null, string? product = null)
+    public static IReadOnlyList<string> Notes(EstateModel model, string after, string through, string? line = null, string? product = null) =>
+        Notes(model, after, through, line, product, carried: null);
+
+    internal static IReadOnlyList<string> Notes(EstateModel model, string after, string through, string? line, string? product, ISet<RecordReference>? carried)
     {
         ArgumentNullException.ThrowIfNull(model);
         var notes = new List<string>();
@@ -31,6 +34,8 @@ public static class ReleaseBackports
             string destinationLine = ReleaseLines.Line(release.Body);
             string sourceLine = ReleaseLines.Line(source.Body);
             if (line is not null && line != destinationLine && line != sourceLine) continue;
+            carried?.Add(release.Reference);
+            carried?.Add(source.Reference);
             notes.Add($"{EstateModel.BodyString(release, "version")} ({destinationLine}) is a backport of {EstateModel.BodyString(source, "version")} ({sourceLine}); source release {source.Id} at {source.ComputedHash}.");
         }
         return notes;

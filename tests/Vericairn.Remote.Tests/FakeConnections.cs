@@ -3,10 +3,13 @@
 
 using Vericairn.Protocol;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Authoring;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Remote;
@@ -479,6 +482,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         }
     }
 
+    public Func<RecordDraft, JsonElement>? RenderPreparedCut { get; set; }
+
     public async Task<WriteOutcome> WriteSignedAsync(RuntimeConnection connection, NewRecordRequest request, Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend,
         CancellationToken cancellationToken = default)
     {
@@ -496,10 +501,21 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         DateTimeOffset at = service.WorkerOptions.Clock.GetUtcNow();
         var draft = new RecordDraft(request.Type, request.By, request.Body, subject is null ? null : new(subject[0], subject[1], subject[2]),
             At: at, Id: Ulid.NewUlid(at).Value, Format: 3);
+        JsonElement? rendering = RenderPreparedCut?.Invoke(draft);
+        if (rendering is JsonElement material)
+        {
+            JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
+            body["renderedHash"] = ContentHash.Sha256(CutRenderingJson.SerializeUtf8(material));
+            draft = draft with { Body = JsonSerializer.SerializeToElement(body) };
+        }
         AuthoredRecord unsigned = RecordAuthor.Create(draft);
         using JsonDocument json = JsonDocument.Parse(unsigned.Bytes);
         var prepared = new RecordPrepared(Ulid.NewUlid().Value, unsigned.Envelope.Id, unsigned.Envelope.At, unsigned.Envelope.ComputedHash,
-            RecordParser.FormatTimestamp(at.AddMinutes(10)), json.RootElement.Clone());
+            RecordParser.FormatTimestamp(at.AddMinutes(10)), json.RootElement.Clone())
+        {
+            CutRendering = rendering,
+            SigningDevice = rendering is null ? null : connection.PresenceDevice,
+        };
         if (WaitBeforeReview is not null) await WaitBeforeReview().ConfigureAwait(false);
         BeforeReview?.Invoke();
         if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
@@ -537,7 +553,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         SignedWrites++;
         using (service.ForDeviceRequest(connection.Device, connection.DevicePublicKey, "local-network"))
         {
-            WriteOutcome outcome = service.NewSignedRecord(new(prepared.Plan, signature.Signature) { Device = connection.PresenceDevice });
+            WriteOutcome outcome = service.NewSignedRecord(new(prepared.Plan, signature.Signature)
+            {
+                Device = connection.PresenceDevice,
+                RenderedHash = DeviceSignedRecords.ReviewedCutHash(prepared, connection.PresenceDevice!),
+            });
             LastWritten = outcome.Written;
             return outcome;
         }

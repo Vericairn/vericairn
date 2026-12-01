@@ -7,7 +7,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -51,7 +53,8 @@ public sealed partial class DeviceSigningTests
         }
 
         RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
-        WriteOutcome written = service.NewSignedRecord(new(plan.Plan, SignRecord(key, plan)));
+        Assert.Equal(type is "decision" or "acceptance", plan.CutRendering is not null);
+        WriteOutcome written = service.NewSignedRecord(RenderedSignature(key, plan));
         Assert.True(written.Ok, written.Problem?.Message);
         Assert.Equal(device, Assert.Single(estate.Load().ById[written.Written!.Id].Signatures).Device);
     }
@@ -89,7 +92,8 @@ public sealed partial class DeviceSigningTests
         }
 
         RecordPrepared plan = Assert.IsType<RecordPrepared>(prepared.Prepared);
-        WriteOutcome written = service.NewSignedRecord(new(plan.Plan, SignRecord(signingKey, plan)) { Device = signer });
+        Assert.Equal(type is "decision" or "acceptance", plan.CutRendering is not null);
+        WriteOutcome written = service.NewSignedRecord(RenderedSignature(signingKey, plan, signer));
         Assert.True(written.Ok, written.Problem?.Message);
         Assert.Equal(signer, Assert.Single(estate.Load().ById[written.Written!.Id].Signatures).Device);
     }
@@ -291,7 +295,7 @@ public sealed partial class DeviceSigningTests
         RecordPrepared plan = Assert.IsType<RecordPrepared>(service.PrepareRecord(request).Prepared);
 
         revoked.Add("2");
-        WriteOutcome refused = service.NewSignedRecord(new(plan.Plan, SignRecord(key, plan)));
+        WriteOutcome refused = service.NewSignedRecord(RenderedSignature(key, plan));
 
         Assert.Null(refused.Written);
         AssertPresenceRefusal(refused.Problem, device);
@@ -408,6 +412,16 @@ public sealed partial class DeviceSigningTests
     }
 
     private static string EncodedKey(ECDsa key) => RecordSigning.EncodePublicKey(key.ExportSubjectPublicKeyInfo());
+
+    private static SignedRecordRequest RenderedSignature(ECDsa key, RecordPrepared plan, string? device = null)
+    {
+        string? renderedHash = plan.CutRendering is { } rendering
+            ? ContentHash.Sha256(CanonicalJson.SerializeUtf8(rendering))
+            : null;
+        if (renderedHash is not null)
+            Assert.Equal(renderedHash, plan.Record.GetProperty("body").GetProperty("renderedHash").GetString());
+        return new(plan.Plan, SignRecord(key, plan)) { Device = device, RenderedHash = renderedHash };
+    }
 
     private static string SignRecord(ECDsa key, RecordPrepared plan) =>
         Base64Url.EncodeToString(key.SignHash(RecordSigning.Digest(plan.Hash), DSASignatureFormat.IeeeP1363FixedFieldConcatenation));

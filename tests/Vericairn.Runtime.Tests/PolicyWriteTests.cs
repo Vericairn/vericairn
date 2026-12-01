@@ -67,6 +67,22 @@ public sealed class PolicyWriteTests
     }
 
     [Fact]
+    public void ApprovalCannotBeUsedAfterItsExactDefinitionIsUnavailable()
+    {
+        using var fixture = new Writer();
+        JsonObject definition = fixture.Fixture.PolicyBody();
+        definition["startsAt"] = RecordParser.FormatTimestamp(fixture.Clock.Now.AddMinutes(1));
+        definition["rules"]![0]!["parameters"]!["schedule"]!["firstDueAt"] = definition["startsAt"]!.DeepClone();
+        JsonElement body = fixture.Approve(definition);
+        Assert.True(fixture.Api.Session.Objects.Remove(Vericairn.Records.Types.PolicyRequirements.DefinitionHash(body)));
+
+        WriteOutcome refused = fixture.Api.PolicyDeclare(new(fixture.Operator, body, PolicyBasis.Hash(body)));
+
+        Assert.False(refused.Ok);
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "policy.cut-approval");
+    }
+
+    [Fact]
     public void ExceptionSourcesAreReevaluatedAndRevocationKeepsItsOriginalTarget()
     {
         using var fixture = new Writer();
@@ -166,14 +182,15 @@ public sealed class PolicyWriteTests
         {
             Api = EstateService.Open(Fixture.Estate.Root);
             RecordWritten device = Ok(Api.DeviceCreate(new(builder ? Fixture.Estate.BuilderId : Operator, "Fixture writer", "file")));
-            Fixture.Estate.SetClock(Model.ById[device.Id].AtTime);
+            Fixture.Estate.SetClock(Model.ById[device.Id].AtTime.AddSeconds(-1));
             Fixture.Add("admission", new JsonObject { ["principal"] = builder ? Fixture.Estate.BuilderId : Operator, ["status"] = "admitted", ["note"] = "Fixture runtime writer." }, subject: Model.ById[device.Id].Reference);
             Clock = new(Fixture.Estate.Clock.AddMinutes(1));
             Api.PolicyClock = Clock;
         }
         internal JsonElement Approve(JsonObject body)
         {
-            RecordEnvelope approval = Fixture.Approve(body);
+            RecordWritten written = PolicyCutFixture.Approve(Fixture.Estate, Api, body, PolicyCutFixture.Decision(Fixture, body));
+            RecordEnvelope approval = Model.ById[written.Id];
             body["basis"] = new JsonArray(new JsonObject { ["decision"] = PolicyFixture.Ref(approval), ["requirement"] = "definition" });
             return PolicyFixture.Element(body);
         }
