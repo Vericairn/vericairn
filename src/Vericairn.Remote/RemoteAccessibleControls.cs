@@ -34,7 +34,7 @@ public sealed class RemoteHeading : TextBlock
     }
 }
 
-/// <summary>A checkbox that also exposes a spoken value on VoiceOver, which omits the toggle state.</summary>
+/// <summary>A checkbox that also speaks its role and state on VoiceOver.</summary>
 public sealed class RemoteCheckBox : CheckBox
 {
     /// <inheritdoc />
@@ -63,6 +63,10 @@ public sealed class RemoteCheckBox : CheckBox
 
     private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider
     {
+        // The iOS bridge has no native checkbox trait.
+        protected override string GetNameCore() =>
+            base.GetNameCore() is { Length: > 0 } name ? $"{name}, checkbox" : "Checkbox";
+
         bool IValueProvider.IsReadOnly => true;
         string IValueProvider.Value => SpokenState(((RemoteCheckBox)Owner).IsChecked);
         void IValueProvider.SetValue(string? value) => throw new InvalidOperationException("Use the checkbox to change its state.");

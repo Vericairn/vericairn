@@ -45,7 +45,7 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                 Assert.Equal(ToggleState.On, toggle.ToggleState);
 
                 var voiceOver = checkbox.CreateBridgePeer(voiceOver: true);
-                Assert.Equal(confirmation.GetName(), voiceOver.GetName());
+                Assert.Equal(confirmation.GetName() + ", checkbox", voiceOver.GetName());
                 var state = Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>());
                 Assert.Equal("Checked", state.Value);
                 model.MaterialReviewed = false;

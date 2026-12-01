@@ -37,6 +37,9 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                     var peer = Peer(box);
                     Assert.Null(peer.GetProvider<IValueProvider>());
                     Assert.IsAssignableFrom<IToggleProvider>(peer.GetProvider<IToggleProvider>());
+                    var voiceOver = box.CreateBridgePeer(voiceOver: true);
+                    Assert.Equal(peer.GetName() + ", checkbox", voiceOver.GetName());
+                    Assert.IsAssignableFrom<IToggleProvider>(voiceOver.GetProvider<IToggleProvider>());
                 });
                 return true;
             }
