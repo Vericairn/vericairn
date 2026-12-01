@@ -716,7 +716,9 @@ give a device a new key than to record a new device.
   revision with a new public key, is signed by the previous key, which proves continuity, and by the new key, which
   proves possession (`device.rotation`, `signature.rotation`). Custody and presence change only with the key, by a
   rotation (`device.custody`). A device first recorded in format 1 reads as presence `none` and purpose `signing`.
-- **Presence, restated (0.9.4).** `presence` keeps its two values and its bytes, and no signature changes: `signatures[]` keeps
+- **Presence, restated (0.9.4).** In 0.9.4 `presence` still has the values `required` and `none`. On main for
+  0.9.5, formats 2 and 3 also allow `declared`. See [Android presence evidence](#android-presence-evidence-095)
+  below for the evidence and the compatibility boundary. The `signatures[]` entries still carry
   `algorithm`, `device` and `signature`, and a signature made under a presence session cannot be told from one made after its own
   check, as no signature shows whether a prompt was asked. What `required` promises is restated: each signature with the device's
   key is covered by a presence check at the key's machine, its own or a presence session's whose announced list, shown before the

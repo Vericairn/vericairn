@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jason Furr
 
-"""Run the examples read leg with the CLI unpacked from this run's checksummed archive."""
+"""Run the examples with the CLI unpacked from this run's checksummed archive."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
 import json
@@ -19,16 +20,20 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import unquote, urlsplit
+from urllib.request import urlopen
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "tests/examples/examples.json"
 COMMIT = re.compile(r"[0-9a-f]{40}")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 REPOSITORY = re.compile(r"Vericairn/vericairn-example-[a-z0-9-]+")
 RELEASE_TAG = "https://github.com/Vericairn/vericairn/releases/tag/v"
+RELEASE_DOWNLOAD = "https://github.com/Vericairn/vericairn/releases/download/v"
 PLATFORM = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
+RIDS = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64")
 
 
 class SmokeFailure(Exception):
@@ -62,13 +67,24 @@ def examples():
         for repo in repositories:
             if not REPOSITORY.fullmatch(repo["name"]) or not COMMIT.fullmatch(repo["commit"]):
                 raise SmokeFailure(f"Invalid public repository or commit pin for {entry['key']}.")
+        for previous in entry.get("previousReleases", []):
+            if not VERSION.fullmatch(previous["version"]) or not COMMIT.fullmatch(previous["commit"]):
+                raise SmokeFailure(f"Invalid previous release pin for {entry['key']}.")
+            digests = previous.get("archiveDigests")
+            if not isinstance(digests, dict) or set(digests) != set(RIDS) or any(
+                not isinstance(digest, str) or not DIGEST.fullmatch(digest) for digest in digests.values()
+            ):
+                raise SmokeFailure(f"Previous release {previous['version']} for {entry['key']} needs a digest for each CLI archive.")
     return entries
 
 
-# The workflow's smoke step is capped at three minutes; the journeys get what the read leg left of it, less a margin for the
-# report, so the smoke fails with its own message before the runner stops the step.
+# The Linux package job has a three-minute smoke step. Release and nightly steps can allow more time.
 STEP_SECONDS = 180
+LONG_STEP_SECONDS = 480
 REPORT_MARGIN_SECONDS = 10
+PROCESS_START_SECONDS = 20
+PROCESS_STEP_SECONDS = 2
+PROCESS_WORKERS = 3
 
 
 def execute(argv, cwd, environment, timeout=120):
@@ -93,7 +109,7 @@ def isolated_environment(scratch):
     write_json(store / "updates/settings.json", {"enabled": False})
     # No caller-supplied Git configuration, release token, SSH agent, or harness sign-in reaches the read leg.
     names = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG",
-             "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64")
+             "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_GENERATE_ASPNET_CERTIFICATE")
     environment = {name: os.environ[name] for name in names if name in os.environ}
     environment.update(HOME=str(home), USERPROFILE=str(home), DOTNET_CLI_HOME=str(home), VERICAIRN_HOME=str(store),
                        XDG_CONFIG_HOME=str(home / "config"), GIT_CONFIG_NOSYSTEM="1",
@@ -212,13 +228,17 @@ def readme_findings(repo, environment, expected_release):
     return findings
 
 
-def offline_inputs(dist, directory, version, rid, commit):
+def archive_name(version, rid):
     extension = "zip" if rid.startswith("win-") else "tar.gz"
-    selected = f"vericairn-{version}-{rid}.{extension}"
-    sums = dist / "SHA256SUMS"
+    return f"vericairn-{version}-{rid}.{extension}"
+
+
+def offline_inputs(dist, directory, version, rid, commit, *, recorded_digest=None):
+    selected = archive_name(version, rid)
+    sums = (dist / "SHA256SUMS").read_bytes()
     archives = []
     checksums = {}
-    for line in sums.read_text(encoding="utf-8").splitlines():
+    for line in sums.decode("utf-8").splitlines():
         matched = re.fullmatch(r"([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)", line)
         if not matched or matched[2] in checksums:
             raise SmokeFailure("Malformed or duplicate SHA256SUMS entry.")
@@ -231,14 +251,19 @@ def offline_inputs(dist, directory, version, rid, commit):
     with (dist / selected).open("rb") as source, archive.open("wb") as output:
         shutil.copyfileobj(source, output)
     with archive.open("rb") as input_file:
-        if hashlib.file_digest(input_file, "sha256").hexdigest() != checksums[selected]:
-            raise SmokeFailure(f"{selected} differs from SHA256SUMS.")
-    shutil.copyfile(sums, directory / "SHA256SUMS")
+        digest = hashlib.file_digest(input_file, "sha256").hexdigest()
+    if digest != checksums[selected]:
+        raise SmokeFailure(f"{selected} differs from SHA256SUMS.")
+    # For a predecessor, the release record pins the archive digest and commit together. Authenticate the bytes before
+    # generating the offline metadata that names that commit. The candidate's archive comes from this workflow's build.
+    if recorded_digest is not None and f"sha256:{digest}" != recorded_digest:
+        raise SmokeFailure(f"{selected} differs from the pinned release digest.")
+    (directory / "SHA256SUMS").write_bytes(sums)
     tag = "v" + version
     write_json(directory / "release.json", {
         "tag_name": tag, "draft": False, "prerelease": False, "published_at": "2000-01-01T00:00:00Z",
         "html_url": RELEASE_TAG + version, "target_commitish": commit,
-        "assets": [{"name": name, "browser_download_url": f"https://github.com/Vericairn/vericairn/releases/download/{tag}/{name}"}
+        "assets": [{"name": name, "browser_download_url": f"{RELEASE_DOWNLOAD}{version}/{name}"}
                    for name in ["SHA256SUMS", *archives]],
     })
     write_json(directory / "tag.json", {"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": commit}})
@@ -247,7 +272,7 @@ def offline_inputs(dist, directory, version, rid, commit):
 
 def bundled_cli(archive, destination):
     destination.mkdir()
-    # Extract the generated package into scratch only. No archive from the outside estate is extracted.
+    # Only the checksummed candidate and pinned release packages are extracted, into scratch.
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as package:
             for name in package.namelist():
@@ -259,6 +284,45 @@ def bundled_cli(archive, destination):
     with tarfile.open(archive) as package:
         package.extractall(destination, filter="data")
     return destination / "bin/vericairn"
+
+
+def download_release_asset(version, name, destination, limit):
+    with urlopen(f"{RELEASE_DOWNLOAD}{version}/{name}", timeout=30) as source, destination.open("wb") as output:
+        remaining = limit
+        while chunk := source.read(min(1024 * 1024, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise SmokeFailure(f"Previous release asset {name} exceeds its size limit.")
+            output.write(chunk)
+
+
+def journey_upgrade_inputs(scratch, environment, selected, version, rid, candidate_inputs, previous_dist):
+    pins = [pin for entry in selected if "tier2" in entry["legs"] for pin in entry.get("previousReleases", [])]
+    if not pins:
+        return
+
+    def version_parts(value):
+        return tuple(map(int, value.split(".")))
+
+    previous = max((pin for pin in pins if version_parts(pin["version"]) < version_parts(version)),
+                   key=lambda pin: version_parts(pin["version"]), default=None)
+    if previous is None:
+        raise SmokeFailure(f"No pinned release precedes candidate {version} for the journey upgrade.")
+    old_version = previous["version"]
+    if previous_dist is None:
+        previous_dist = scratch / "previous-download"
+        previous_dist.mkdir()
+        for name, limit in (("SHA256SUMS", 1024 * 1024), (archive_name(old_version, rid), 512 * 1024 * 1024)):
+            download_release_asset(old_version, name, previous_dist / name, limit)
+
+    old_inputs = scratch / "previous-inputs"
+    old_inputs.mkdir()
+    previous_archive = offline_inputs(previous_dist, old_inputs, old_version, rid, previous["commit"],
+                                      recorded_digest=previous["archiveDigests"][rid])
+    previous_cli = bundled_cli(previous_archive, scratch / "previous")
+    environment.update(VERICAIRN_EXAMPLES_PREVIOUS_BINARY=str(previous_cli), VERICAIRN_EXAMPLES_PREVIOUS_INPUTS=str(old_inputs),
+                       VERICAIRN_EXAMPLES_PREVIOUS_VERSION=old_version, VERICAIRN_EXAMPLES_CANDIDATE_INPUTS=str(candidate_inputs),
+                       VERICAIRN_EXAMPLES_CANDIDATE_VERSION=version)
 
 
 def run_cli(cli, root, environment, args):
@@ -301,10 +365,34 @@ def check_findings(entry, pin, findings):
         raise SmokeFailure(f"Unexpected findings: {sorted(actual - expected)}; expected but absent: {sorted(expected - actual)}.")
 
 
-def journey_leg(cli, scratch, environment, selected, report, started):
+def journey_plan(selected):
+    plan = []
+    for entry in selected:
+        if "tier2" not in entry["legs"]:
+            continue
+        journey = read_json(MANIFEST.parent / entry["journey"])
+        variants = entry.get("variants", ("agents", "people"))
+        if not variants or any(variant not in ("agents", "people") for variant in variants) or len(set(variants)) != len(variants):
+            raise SmokeFailure(f"Example {entry['key']} needs distinct agents or people variants.")
+        for variant in variants:
+            steps = 0
+            for step in journey["steps"]:
+                if step.get("variant") not in (None, variant) or step.get("driver") not in (None, "process"):
+                    continue
+                steps += 1
+                if step.get("endsVariant"):
+                    break
+            # Main gave E3 the full post-read Linux window. Preserve that opportunity for shorter journeys.
+            seconds = max(STEP_SECONDS - REPORT_MARGIN_SECONDS, PROCESS_START_SECONDS + PROCESS_STEP_SECONDS * steps)
+            plan.append((entry, variant, seconds))
+    return plan
+
+
+def journey_leg(cli, scratch, environment, selected, report, started, *, step_seconds=STEP_SECONDS, planned_seconds=STEP_SECONDS):
     if not any("tier2" in entry["legs"] for entry in selected):
         return
-    budget = STEP_SECONDS - REPORT_MARGIN_SECONDS - (time.monotonic() - started)
+    launched = time.monotonic()
+    budget = min(planned_seconds, started + step_seconds - REPORT_MARGIN_SECONDS - launched)
     if budget <= 0:
         raise SmokeFailure("The read leg used the smoke step's time; no time is left for the process journeys.")
     journey_report = scratch / "journeys.json"
@@ -314,16 +402,72 @@ def journey_leg(cli, scratch, environment, selected, report, started):
         result = execute(["dotnet", str(test), "--filter-method",
                           "Vericairn.Cli.Tests.ExamplesJourneyTests.TierTwoRunsEveryRegisteredJourney"], ROOT, environment, timeout=budget)
     except subprocess.TimeoutExpired as expired:
-        raise SmokeFailure(f"The process journeys did not finish in the {budget:.0f} seconds the smoke step had left.") from expired
+        progress_path = journey_report.with_suffix(".json.progress")
+        driver = environment.get("VERICAIRN_EXAMPLES_JOURNEY", "the driver").replace("/", " ")
+        location = f"before {driver} reported a step"
+        if progress_path.is_file():
+            progress = read_json(progress_path)
+            report["journeyProgress"] = progress
+            location = f"during {progress['example']} {progress['variant']} attempt {progress['attempt']}"
+            location += f" at step '{progress['step']}'" if progress["step"] is not None else " setup"
+        # Preserve the timeout diagnostic if an active child delays or prevents scratch cleanup.
+        report["failure"] = f"The process journeys did not finish in the {budget:.0f} seconds available, {location}."
+        raise SmokeFailure(report["failure"]) from expired
     if journey_report.is_file():
         report["journeys"] = read_json(journey_report)
     if result.returncode or "journeys" not in report:
         raise SmokeFailure("The process journeys failed: " + result.stdout + result.stderr)
+    return budget, time.monotonic() - launched
 
 
-def smoke(dist, version, rid, commit, report, local_source=None):
+def run_process_journeys(cli, scratch, environment, selected, report, started, *, step_seconds):
+    plan = journey_plan(selected)
+    if not plan:
+        return
+
+    # A host sets process-wide fixture state during its journey. Use separate hosts and reports, all with
+    # the same absolute cutoff, so one variant's elapsed time does not reduce another's initial allowance.
+    def run(job):
+        index, (entry, variant, planned_seconds) = job
+        directory = scratch / f"journey-{index}"
+        directory.mkdir()
+        selection = f"{entry['key']}/{variant}"
+        child_environment = dict(environment, VERICAIRN_EXAMPLES_JOURNEY=selection)
+        outcome = {}
+        try:
+            budget, seconds = journey_leg(cli, directory, child_environment, [entry], outcome, started,
+                                          step_seconds=step_seconds, planned_seconds=planned_seconds)
+            journeys = outcome["journeys"]
+            if len(journeys) != 1 or (journeys[0].get("example"), journeys[0].get("variant")) != (entry["key"], variant):
+                raise SmokeFailure(f"The process driver did not report exactly one journey for {selection}.")
+            journeys[0].update(budgetSeconds=round(budget, 3), seconds=round(seconds, 3))
+        except SmokeFailure as failure:
+            return outcome, failure
+        return outcome, None
+
+    first_failure = None
+    report["journeys"] = []
+    with ThreadPoolExecutor(max_workers=PROCESS_WORKERS) as workers:
+        for outcome, failure in workers.map(run, enumerate(plan)):
+            report["journeys"].extend(outcome.get("journeys", []))
+            if failure is not None and first_failure is None:
+                first_failure = failure
+                if "journeyProgress" in outcome:
+                    report["journeyProgress"] = outcome["journeyProgress"]
+    if first_failure is not None:
+        # A scratch cleanup error must not replace the process timeout and its last step.
+        report["failure"] = str(first_failure)
+        raise first_failure
+
+
+def smoke(dist, version, rid, commit, report, local_source=None, previous_dist=None, step_seconds=None):
     started = time.monotonic()
     report.update(platform=rid, commit=commit, version=version, leg="read", examples=[])
+    if step_seconds is None:
+        step_seconds = STEP_SECONDS if rid.startswith("linux-") else LONG_STEP_SECONDS
+    step_seconds = min(step_seconds, LONG_STEP_SECONDS)
+    if step_seconds <= REPORT_MARGIN_SECONDS:
+        raise SmokeFailure("The workflow step has no time left to start the archive smoke.")
     with tempfile.TemporaryDirectory(prefix="vericairn-examples-") as scratch:
         scratch = Path(scratch)
         environment = isolated_environment(scratch)
@@ -357,7 +501,13 @@ def smoke(dist, version, rid, commit, report, local_source=None):
         report["readRegressions"] = "passed" if regression.returncode == 0 else "failed"
         if regression.returncode:
             raise SmokeFailure("The read leg regression tests failed: " + regression.stderr)
-        journey_leg(cli, scratch, environment, selected, report, started)
+        regression = execute([sys.executable, "-B", str(ROOT / "tests/examples/test_smoke_upgrade.py")],
+                             ROOT, regression_environment)
+        report["archiveRegressions"] = "passed" if regression.returncode == 0 else "failed"
+        if regression.returncode:
+            raise SmokeFailure("The archive leg regression tests failed: " + regression.stderr)
+        journey_upgrade_inputs(scratch, environment, selected, version, rid, inputs, previous_dist)
+        run_process_journeys(cli, scratch, environment, selected, report, started, step_seconds=step_seconds)
     if not report["examples"]:
         raise SmokeFailure("The manifest selects no read leg for the running platform.")
     report["seconds"] = round(time.monotonic() - started, 3)
@@ -367,20 +517,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--rid", required=True, choices=("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64"))
+    parser.add_argument("--rid", required=True, choices=RIDS)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--local-source", type=Path, help="Offline test input for the pinned estate.")
+    parser.add_argument("--previous-dist", type=Path, help="Offline previous release archive and SHA256SUMS directory.")
+    parser.add_argument("--step-seconds", type=int, help="Seconds remaining in the caller's workflow step.")
     args = parser.parse_args()
     if not VERSION.fullmatch(args.version) or not COMMIT.fullmatch(args.commit):
         parser.error("A plain release version and a full source commit are required.")
     report = {}
     try:
         smoke(args.dist.resolve(), args.version, args.rid, args.commit, report,
-              args.local_source.resolve() if args.local_source else None)
+              args.local_source.resolve() if args.local_source else None,
+              args.previous_dist.resolve() if args.previous_dist else None, step_seconds=args.step_seconds)
         report["result"] = "passed"
     except (SmokeFailure, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as failure:
-        report.update(result="failed", failure=str(failure))
+        report["result"] = "failed"
+        report.setdefault("failure", str(failure))
     args.report.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.report, report)
     print(json.dumps(report))

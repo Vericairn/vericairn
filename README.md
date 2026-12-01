@@ -1,5 +1,9 @@
 # Vericairn
 
+![A work order defines the change, a brief sets its scope and checks, a run records the agent and workspace, a result names outputs and evidence, a review checks the exact result, and a signed acceptance pins the revision.](docs/images/record-chain.png)
+
+*Illustration of the Vericairn record chain.*
+
 Vericairn is a local-first creation and operations platform. It helps you, alone or as an organization,
 carry work from an intention to a reviewed, delivered and maintained result, with its decisions, sources
 and history kept as records you own: by default in a git repository beside your work, or in a store on one
@@ -8,6 +12,30 @@ accept it. Software is its first domain, and the one that ships today.
 
 **Status:** pre-1.0, Community edition (Apache-2.0). The current published release is 0.9.4, from
 November 24, 2026.
+
+## Quick start for 0.9.4
+
+1. [Install the `dotnet-vc` tool](docs/releases/0.9.4/install.md#9-nuget-command-line-and-sdk).
+
+   ```sh
+   dotnet tool install --global dotnet-vc --version 0.9.4
+   ```
+
+2. In a new, empty Git repository, [create an estate](docs/releases/0.9.4/operator-guide.md#2-create-an-estate).
+
+   ```sh
+   dotnet vc estate init --name "My Venture" --slug my-venture --purpose "What this estate exists to do." \
+     --operator-name "Your Name" --organization "Your Organization"
+   ```
+
+3. From the same directory, [view its status](docs/releases/0.9.4/operator-guide.md#12-reading-the-estate).
+
+   ```sh
+   dotnet vc status
+   ```
+
+For supported platforms and prerequisites, see the [0.9.4 install guide](docs/releases/0.9.4/install.md).
+
 [Latest release](https://github.com/Vericairn/vericairn/releases/latest) ·
 [NuGet](https://www.nuget.org/packages/dotnet-vc) · [Install](docs/install.md) ·
 [Limitations](docs/limitations-and-platforms.md) ·
@@ -193,9 +221,11 @@ The following capabilities are in 0.9.4.
   revises it. `vericairn worker` carries one of a goal's assignments with a coding agent (the worker contract
   `vericairn.worker/1`): through an admitted Claude Code or Codex `/goal` run, in a workspace repository of
   its own on a work branch, with each run's cap from the goal's budget recorded before it starts and its observed usage
-  after, unknown usage charged at the cap and a stop's facts kept apart. The worker refuses every agent launch
-  when it cannot establish that no person's key available to it can sign without presence. A custody exception
-  leaves the launch guard in force. `vericairn goal next` routes a goal's eligible steps by
+  after, unknown usage charged at the cap and a stop's facts kept apart. In 0.9.4 the worker checks the operators' and the goal sponsor's
+  device custody before launch. An applicable, unexpired sponsor custody exception can allow the launch.
+  On main, RUN-06 strengthens the launch guard for 0.9.5. The worker checks available keys for people,
+  including keys for other estates, and refuses launch if it cannot establish that none can sign unattended.
+  A custody exception leaves that guard in force. `vericairn goal next` routes a goal's eligible steps by
   its roster from the machine it runs on: each reaches the first available principal of its role, an agent where a
   launcher for its harness, its admitted key and the goal's budget allow and a person where needed, while a reserved
   action reaches only a person who holds it or an agent under a grant in force; when none is available the sponsor is
