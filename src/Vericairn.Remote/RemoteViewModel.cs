@@ -24,6 +24,9 @@ public sealed class RemoteEstate(RuntimeConnection connection)
     /// <summary>Who this phone acts as, and where the runtime is.</summary>
     public string Detail => $"{Connection.PrincipalName ?? Connection.Principal} at {Connection.Address}";
 
+    /// <summary>The estate, acting account and runtime address spoken for a pairing choice.</summary>
+    public string PickerName => $"{Name}\n{Detail}";
+
     internal IEstateApi? Client { get; set; }
 
     internal RemoteObservation? Observation { get; set; }
@@ -39,7 +42,7 @@ public sealed class RemoteEstate(RuntimeConnection connection)
     internal string? CacheProblem { get; set; }
 
     /// <inheritdoc />
-    public override string ToString() => Name;
+    public override string ToString() => PickerName;
 }
 
 /// <summary>An assignment as the phone lists it: the work, who holds it, and its state's words.</summary>

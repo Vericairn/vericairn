@@ -56,7 +56,7 @@
             <vm:RemoteComboBox.Styles>
               <Style Selector="ComboBoxItem" x:DataType="vm:RemoteEstate">
                 <Setter Property="AutomationProperties.AutomationId" Value="{Binding Connection.Id, StringFormat='Remote.Connection.EstateItem-{0}'}" />
-                <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                <Setter Property="AutomationProperties.Name" Value="{Binding PickerName}" />
               </Style>
             </vm:RemoteComboBox.Styles>
             <vm:RemoteComboBox.ItemTemplate>
