@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
@@ -70,8 +73,22 @@ public sealed class RemotePresenceKeyTests(HeadlessFixture fixture)
 
             // The route the phone offers: a new code for the same person adds the presence key, which signs nothing by being added.
             Assert.False(model.AddPresenceKeyCommand.CanExecute(null));
-            model.PresenceCode = "ABCD-EFGH-JKMN-PQRS";
-            await model.AddPresenceKeyCommand.ExecuteAsync();
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var confirmation = view.GetControl<CheckBox>("DecisionConfirmation");
+                Assert.True(confirmation.IsChecked);
+                model.PresenceCode = string.Join('-', "ABCD", "EFGH", "JKMN", "PQRS");
+                await model.AddPresenceKeyCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.False(view.GetControl<Border>("PresenceKeyPanel").IsEffectivelyVisible);
+                Assert.False(confirmation.IsChecked);
+                var scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                var reason = Assert.Single(scroll.GetVisualDescendants().OfType<TextBlock>(), text =>
+                    text.IsEffectivelyVisible && text.Text?.Contains("changed this review's signing identity", StringComparison.Ordinal) == true);
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(reason));
+            }
+            finally { window.Close(); }
             Assert.Equal(1, connections.PresenceKeysAdded);
             Assert.True(model.HasPresenceKey);
             Assert.False(model.NeedsPresenceKey);

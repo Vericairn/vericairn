@@ -404,6 +404,8 @@ public sealed partial class RemoteViewModel
     private async Task AddPresenceKeyAsync()
     {
         if (Selected is not { Current: true } estate || HasPresenceKey) return;
+        RemoteDecisionDraft? review = decision;
+        bool admitted = false;
         Busy = true;
         PresenceMessage = "Adding the presence key. The phone asks for your presence once, to sign its own device record.";
         try
@@ -412,8 +414,9 @@ public sealed partial class RemoteViewModel
             estate.Connection = updated;
             if (Selected == estate) ShowNode(estate, ConnectionState, ConnectionMessage);
             PresenceCode = string.Empty;
-            PresenceMessage = connections.HasPresenceKey(updated)
-                ? "Presence key " + updated.PresenceDevice + " added and admitted. Decisions from this phone are signed only with it, after you confirm your presence. Review the material again before signing."
+            admitted = connections.HasPresenceKey(updated);
+            PresenceMessage = admitted
+                ? "Presence key " + updated.PresenceDevice + " added and admitted. Decisions from this phone are signed only with it, after you confirm your presence."
                 : "The runtime recorded no presence key this phone holds. Nothing will be signed; decide on the desktop.";
         }
         catch (PairingException exception) { PresenceMessage = $"No presence key added ({exception.Code}): {exception.Message}"; }
@@ -421,8 +424,14 @@ public sealed partial class RemoteViewModel
         catch (Exception exception) when (exception is NotSupportedException or ArgumentException or InvalidOperationException) { PresenceMessage = "No presence key added: " + exception.Message; }
         finally
         {
+            if (Selected == estate && ReferenceEquals(decision, review) && materialReviewed)
+            {
+                materialReviewed = false;
+                DecisionReviewReset = admitted
+                    ? "Adding the presence key changed this review's signing identity. Review the material and confirm again before signing."
+                    : "The attempt to add a presence key ended. Review the material and confirm again before signing.";
+            }
             Busy = false;
-            materialReviewed = false;
             NotifyDecision();
         }
     }
