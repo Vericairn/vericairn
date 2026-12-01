@@ -737,7 +737,11 @@
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
-                  <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Each decision's stake" />
+                  <StackPanel IsVisible="{Binding HasAnswerChoices}" Spacing="4">
+                    <TextBlock x:Name="AnswerStakeLabel" Text="Each decision's stake" />
+                    <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}"
+                              AutomationProperties.LabeledBy="{Binding #AnswerStakeLabel}" />
+                  </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
                   <TextBlock Text="{Binding AnswerStakeReviewMessage}" IsVisible="{Binding AnswerStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
                              AutomationProperties.LiveSetting="Polite" />
@@ -757,14 +761,20 @@
                         <Border Classes="card">
                           <StackPanel Spacing="2">
                             <SelectableTextBlock MinHeight="24" Text="{Binding Label}" TextWrapping="Wrap" />
-                            <vm:RemoteComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Choice}" AutomationProperties.Name="Sign, wait or dismiss this item" />
+                            <TextBlock x:Name="ReadyItemChoiceLabel" Text="What to do with this item" />
+                            <vm:RemoteComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Choice}"
+                                      AutomationProperties.LabeledBy="{Binding #ReadyItemChoiceLabel}" />
                             <TextBox Text="{Binding Reason}" PlaceholderText="Your reason, for a dismissal" AutomationProperties.Name="Your reason for dismissing this request" />
                           </StackPanel>
                         </Border>
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
-                  <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Each answer's decision stake" />
+                  <StackPanel IsVisible="{Binding HasActChoices}" Spacing="4">
+                    <TextBlock x:Name="ActStakeLabel" Text="Each answer's decision stake" />
+                    <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}"
+                              AutomationProperties.LabeledBy="{Binding #ActStakeLabel}" />
+                  </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
                   <TextBlock Text="{Binding ActStakeReviewMessage}" IsVisible="{Binding ActStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
                              AutomationProperties.LiveSetting="Polite" />
