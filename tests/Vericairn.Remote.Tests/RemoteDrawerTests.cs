@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -36,17 +37,19 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 var menu = view.GetControl<Button>("MenuButton");
                 var drawer = view.GetControl<Grid>("NavigationDrawer");
                 var areas = view.GetControl<ListBox>("DrawerAreas");
+                var close = view.GetControl<Button>("CloseMenuButton");
                 Assert.False(drawer.IsEffectivelyVisible);
                 Assert.Empty(view.GetVisualDescendants().OfType<TabControl>());
                 await Tap(window, menu);
                 Assert.True(drawer.IsEffectivelyVisible);
                 var nodes = Descendants(Peer(view)).ToArray();
-                Assert.Contains(Peer(view.GetControl<Button>("CloseMenuButton")), nodes);
+                Assert.Contains(Peer(close), nodes);
                 Assert.DoesNotContain(Peer(menu), nodes);
-                var focus = Assert.IsAssignableFrom<TextBlock>(window.FocusManager!.GetFocusedElement());
-                Assert.Equal(1, Peer(focus).GetHeadingLevel());
-                Assert.Same(focus, accessibilityFocus[^1]);
-                Assert.Contains(drawer, focus.GetSelfAndVisualAncestors());
+                Assert.Equal(1, Peer(view.GetControl<RemoteHeading>("NavigationHeading")).GetHeadingLevel());
+                Assert.Same(close, window.FocusManager!.GetFocusedElement());
+                Assert.Same(close, accessibilityFocus[^1]);
+                Assert.Equal(new Thickness(2), Presenter(close).BorderThickness);
+                Assert.Null(close.FocusAdorner);
                 Assert.Equal(AutomationControlType.List, Peer(areas).GetAutomationControlType());
                 ListBoxItem[] rows = [.. areas.GetVisualDescendants().OfType<ListBoxItem>()];
                 Assert.Equal(["Attention", "Work", "Products", "Nodes", "Handoffs", "Preferences"],
@@ -67,7 +70,8 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Assert.Equal("Work", Peer(selected).GetName());
                 var selection = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(selected));
                 Assert.True(selection.IsSelected);
-                var close = view.GetControl<Button>("CloseMenuButton");
+                Assert.Equal(default, Presenter(selected).BorderThickness);
+                Assert.Same(close, window.FocusManager.GetFocusedElement());
                 Assert.Contains("Close", Peer(close).GetName(), StringComparison.OrdinalIgnoreCase);
                 // Screen navigation stays behind the open drawer during keyboard focus traversal.
                 for (int step = 0; step < 8; step++)
@@ -93,6 +97,10 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
             }
         });
     }
+
+    private static ContentPresenter Presenter(Control control) =>
+        Assert.Single(control.GetVisualDescendants().OfType<ContentPresenter>(),
+            presenter => presenter.Name == "PART_ContentPresenter");
 
     [Theory]
     [InlineData(false)]

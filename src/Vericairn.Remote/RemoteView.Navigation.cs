@@ -230,7 +230,7 @@ public partial class RemoteView
             Dispatcher.UIThread.Post(() =>
             {
                 if (drawer.IsVisible != open) return;
-                Control target = open ? this.GetControl<TextBlock>("NavigationHeading") : this.GetControl<Button>("MenuButton");
+                Button target = this.GetControl<Button>(open ? "CloseMenuButton" : "MenuButton");
                 target.Focus(NavigationMethod.Tab);
                 FocusForAccessibility(target);
             }, DispatcherPriority.Loaded);

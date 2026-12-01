@@ -93,6 +93,33 @@
     <StreamGeometry x:Key="ReviewFileIcon">M14 3V7A1 1 0 0 0 15 8H19 M17 21H7A2 2 0 0 1 5 19V5A2 2 0 0 1 7 3H14L19 8V19A2 2 0 0 1 17 21Z M9 9H10 M9 13H15 M9 17H15</StreamGeometry>
     <StreamGeometry x:Key="ReviewShieldIcon">M12 22S19 18 20 12V5A12 12 0 0 1 12 2A12 12 0 0 1 4 5V12C5 18 12 22 12 22Z M9 12L11 14L15 10</StreamGeometry>
     <StreamGeometry x:Key="ReviewPauseIcon">M6 5H10V19H6Z M14 5H18V19H14Z</StreamGeometry>
+    <ControlTemplate x:Key="AttentionDisclosureTemplate" TargetType="vm:RemoteExpander">
+      <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}"
+              BorderThickness="1" CornerRadius="8">
+        <StackPanel>
+          <ToggleButton x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        Padding="12,8" Background="Transparent" FontWeight="SemiBold"
+                        IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                        Content="{TemplateBinding Header}" AutomationProperties.AccessibilityView="Raw">
+            <ToggleButton.Template>
+              <ControlTemplate>
+                <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                  <Grid ColumnDefinitions="9,*" ColumnSpacing="7">
+                    <Path Classes="summary-marker" Width="9" Height="9" VerticalAlignment="Center"
+                          Data="M0 0L9 4.5L0 9Z" Fill="{DynamicResource BrandText}"
+                          AutomationProperties.AccessibilityView="Raw" />
+                    <ContentPresenter x:Name="PART_ContentPresenter" Grid.Column="1" Content="{TemplateBinding Content}"
+                                      VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+              </ControlTemplate>
+            </ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter x:Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                            IsVisible="{TemplateBinding IsExpanded}" Margin="12,0,12,12" />
+        </StackPanel>
+      </Border>
+    </ControlTemplate>
     <DataTemplate x:Key="ReviewFieldTemplate" x:DataType="vm:RemoteReviewField">
       <StackPanel Spacing="3" Margin="0,0,0,8">
         <TextBlock FontWeight="SemiBold" Text="{Binding Label}" />
@@ -118,6 +145,9 @@
     </Style>
     <Style Selector="ListBox#DrawerAreas ListBoxItem">
       <Setter Property="MinHeight" Value="54" />
+    </Style>
+    <Style Selector="ToggleButton:checked /template/ Path.summary-marker">
+      <Setter Property="RenderTransform" Value="rotate(90deg)" />
     </Style>
     <Style Selector="Path.tabler">
       <Setter Property="Width" Value="22" />
@@ -157,8 +187,6 @@
     </Style>
     <Style Selector="ListBox#DrawerAreas ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
-      <Setter Property="BorderThickness" Value="2" />
       <Setter Property="CornerRadius" Value="8" />
     </Style>
   </UserControl.Styles>
@@ -569,7 +597,8 @@
                         <TextBlock Classes="muted" Text="{Binding State, StringFormat='State: {0}'}" />
                         <TextBlock Classes="muted" Text="{Binding AttentionDescription}" />
                         <TextBlock Classes="muted small" Text="{Binding AsOf, StringFormat='As of {0}'}" />
-                        <vm:RemoteExpander Header="Next action" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <vm:RemoteExpander Header="Next action" Template="{StaticResource AttentionDisclosureTemplate}"
+                                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                           <StackPanel Spacing="6">
                             <SelectableTextBlock Text="{Binding NextAction, StringFormat='Next: {0}'}" />
                             <SelectableTextBlock Classes="mono" Text="{Binding NextActionSubjectId, StringFormat='Subject: {0}'}"
@@ -1253,8 +1282,9 @@
           <StackPanel Margin="14,4,14,24" Spacing="12">
             <Grid ColumnDefinitions="*,Auto">
               <vm:RemoteHeading x:Name="NavigationHeading" AutomationProperties.AutomationId="Remote.Menu.Heading" Classes="heading" VerticalAlignment="Center"
-                                Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" Text="Remote" />
-              <Button Grid.Column="1" x:Name="CloseMenuButton" AutomationProperties.AutomationId="Remote.Menu.Close" Classes="icon-button" Click="CloseMenu" AutomationProperties.Name="Close menu">
+                                AutomationProperties.HeadingLevel="1" Text="Remote" />
+              <Button Grid.Column="1" x:Name="CloseMenuButton" AutomationProperties.AutomationId="Remote.Menu.Close" Classes="icon-button"
+                      FocusAdorner="{x:Null}" Click="CloseMenu" AutomationProperties.Name="Close menu">
                 <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Close}" />
               </Button>
             </Grid>

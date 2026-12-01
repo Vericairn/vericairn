@@ -56,6 +56,7 @@ worker observations and prepare desktop tasks for Workbench.
     for the current account.
 
 Remote follows the phone's text size in light and dark themes, with scrolling forms and controls at least 48 dp high and wide.
+Multiline draft fields grow with their contents and scroll with the page.
 Use **Close menu** or Android Back to dismiss the drawer and return focus to the menu button. On a review or detail, **Back**
 returns to its preceding screen and restores the originating row and scroll position. Android Back dismisses the keyboard first.
 
@@ -70,6 +71,7 @@ so your other devices, Workbench's attention list and human `vericairn status` s
 It creates no record, asks for no record signature, and never resolves, hides or removes the item. The underlying state and next
 action stay available. A changed item clears its acknowledgment; a stale tap is refused and asks you to refresh. Acknowledgment
 over the local network is kept in the runtime's write ledger even when the person's local signing devices require presence.
+Remote brings the outcome into view on the card you acknowledged.
 Record-authoring writes still follow their own signing and presence rules.
 
 A work detail retains the complete admitted brief and result fields, including limitations, unresolved effects and the next
@@ -87,15 +89,17 @@ or request an access change.
 
 TalkBack and VoiceOver speak heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
 headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
-from TalkBack's heading navigation. VoiceOver reads each checkbox's checked state as its value. Activate a picker or
-disclosure header to open it.
+from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
+label and reads the checked state as its value. Activate a picker or disclosure header to open it. Selecting a picker option
+closes the list. Estate choices include the acting account and runtime address. The batch review pickers link their labels
+to the selected values for TalkBack.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.
 
-Opening the drawer hides the page from the screen reader and moves focus to the drawer heading. Navigation focuses the new
-screen's heading. Back restores focus to the original control when it is still available. From a list detail, focus returns to the
-original row’s Open action. On Android 13 and earlier, Remote
+Opening the drawer hides the page from the screen reader and moves focus to **Close menu**. Navigation focuses the new
+screen's heading or the recommendation at the top of an ask review. Back restores focus to the original control when it is
+still available. From a list detail, focus returns to the original row’s Open action. On Android 13 and earlier, Remote
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
 Pairing feedback is a live region. Mobile announcements also cover pairing, policy review, handoff preparation, notification
@@ -230,8 +234,9 @@ missing evidence, binary material, desktop document readers and material exceedi
 desktop. Nothing is truncated to make a decision eligible. The runtime still judges every write and the device's current
 authority.
 
-Confirm review of the material and proposed record, then choose **Sign and submit**. Editing the statement or stake or
-refreshing the review clears that confirmation and explains why beside the checkbox. Eligibility, presence-key readiness and
+Confirm review of the material and proposed record, then choose **Sign and submit**. Editing the statement or stake,
+refreshing the review or admitting a presence key clears that confirmation and shows the reason beside the checkbox.
+Eligibility, presence-key readiness and
 signing or storage errors appear beside submission. Remote reads the subject, material and
 basis again, asks the runtime to prepare the exact record, checks that it matches what you reviewed, and rechecks the current
 material immediately before the phone's **presence key** signs its digest. The presence key asks for Face ID, Touch ID, a
