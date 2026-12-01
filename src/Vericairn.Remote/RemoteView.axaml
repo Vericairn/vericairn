@@ -260,7 +260,8 @@
         <StackPanel Margin="18,20" Spacing="14">
           <Border Classes="card">
             <StackPanel Spacing="10">
-              <TextBlock Classes="muted" IsVisible="{Binding IsAsk}" Text="{Binding DecisionRecommendation, StringFormat='Recommendation · {0}'}" />
+              <TextBlock x:Name="DecisionRecommendation" Classes="muted" Focusable="True" IsTabStop="False"
+                         IsVisible="{Binding IsAsk}" Text="{Binding DecisionRecommendation, StringFormat='Recommendation · {0}'}" />
               <vm:RemoteHeading x:Name="DecisionQuestion" AutomationProperties.AutomationId="Remote.Decision.Heading" Classes="title screen-heading" Text="{Binding DecisionHeading}"
                          AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
               <TextBlock Text="{Binding DecisionAlternatives, StringFormat='Alternatives · {0}'}"

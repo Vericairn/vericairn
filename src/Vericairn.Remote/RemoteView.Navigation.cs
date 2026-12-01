@@ -106,6 +106,8 @@ public partial class RemoteView
                 return;
 
             Control? target = FindOrigin(scroll, returning?.Origin) ??
+                (next == Page.Decision && this.GetControl<TextBlock>("DecisionRecommendation") is { IsEffectivelyVisible: true } recommendation
+                    ? recommendation : null) ??
                 scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
                     heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1);
             target?.Focus();

@@ -19,6 +19,49 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
 {
     private static readonly string[] Options = ["Change the limit.", "Keep the limit."];
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReviewEntryFocusStartsAtTheFirstReviewMaterial(bool isAsk)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope subject = isAsk ? RemoteDecisionSeed.Ask(estate) : RemoteDecisionSeed.Result(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Action<Control>? prior = RemoteApp.FocusAccessibilityElement;
+            Control? focused = null;
+            RemoteApp.FocusAccessibilityElement = control => focused = control;
+            try
+            {
+                await RemoteDecisionSeed.Open(model, subject);
+                RemotePhoneLayoutTests.Settle(window);
+                var question = view.GetControl<TextBlock>("DecisionQuestion");
+                if (isAsk)
+                {
+                    var recommendation = Assert.Single(view.GetControl<ScrollViewer>("DecisionScroll")
+                        .GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "Recommendation · Keep the limit.");
+                    Assert.Same(recommendation, focused);
+                    var peers = RemotePhoneLayoutTests.Peer(Assert.IsType<StackPanel>(question.Parent)).GetChildren()!;
+                    Assert.Equal(RemotePhoneLayoutTests.Peer(recommendation), peers[0]);
+                    Assert.Equal(RemotePhoneLayoutTests.Peer(question), peers[1]);
+                }
+                else
+                {
+                    Assert.Same(question, focused);
+                }
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = prior;
+                window.Close();
+            }
+        });
+    }
+
     [Fact]
     public async Task TheQuestionAndExactSubjectPrecedeTheDraftAndConfirmationReset()
     {
