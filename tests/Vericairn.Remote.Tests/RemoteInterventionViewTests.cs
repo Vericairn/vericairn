@@ -43,7 +43,7 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 picker.IsDropDownOpen = true;
                 RemotePhoneLayoutTests.Settle(window);
 
-                var option = Assert.IsType<ComboBoxItem>(picker.ContainerFromIndex(0));
+                var option = Assert.IsAssignableFrom<ComboBoxItem>(picker.ContainerFromIndex(0));
                 Assert.True(option.IsEffectivelyVisible);
                 Assert.Equal(target.Label, Assert.Single(option.GetVisualDescendants().OfType<TextBlock>()).Text);
                 AutomationPeer optionPeer = ControlAutomationPeer.CreatePeerForElement(option);

@@ -119,12 +119,19 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                 Assert.False(picker.IsDropDownOpen);
                 picker.SetCurrentValue(ComboBox.IsEnabledProperty, true);
 
-                activation.Invoke();
-                Settle(window);
-                var option = Assert.IsType<ComboBoxItem>(picker.ContainerFromIndex(0));
-                var choice = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(option).GetProvider<ISelectionItemProvider>());
-                choice.Select();
-                Assert.Equal(option.Content, model.DecisionStake);
+                Assert.NotEqual(RemoteViewModel.DecisionStakes[0], model.DecisionStake);
+                // Selecting a new option or selecting the current one both close the popup.
+                for (int selection = 0; selection < 2; selection++)
+                {
+                    activation.Invoke();
+                    Settle(window);
+                    Assert.True(picker.IsDropDownOpen);
+                    var option = Assert.IsAssignableFrom<ComboBoxItem>(picker.ContainerFromIndex(0));
+                    var choice = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(option).GetProvider<ISelectionItemProvider>());
+                    choice.Select();
+                    Assert.Equal(option.Content, model.DecisionStake);
+                    Assert.False(picker.IsDropDownOpen);
+                }
                 return true;
             }
             finally { window.Close(); }

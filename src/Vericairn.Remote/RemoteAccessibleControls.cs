@@ -153,6 +153,8 @@ public sealed class RemoteComboBox : ComboBox
     protected override Type StyleKeyOverride => typeof(ComboBox);
     /// <inheritdoc />
     protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
+    /// <inheritdoc />
+    protected override Control CreateContainerForItemOverride(object? item, int index, object? recycleKey) => new PickerItem();
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
         voiceOver ? new PickerPeer(this) : new ComboBoxAutomationPeer(this);
@@ -164,6 +166,24 @@ public sealed class RemoteComboBox : ComboBox
         {
             if (owner.IsEffectivelyEnabled)
                 owner.SetCurrentValue(IsDropDownOpenProperty, !owner.IsDropDownOpen);
+        }
+    }
+
+    private sealed class PickerItem : ComboBoxItem
+    {
+        protected override Type StyleKeyOverride => typeof(ComboBoxItem);
+        protected override AutomationPeer OnCreateAutomationPeer() => new PickerItemPeer(this);
+    }
+
+    private sealed class PickerItemPeer(PickerItem owner) : ListItemAutomationPeer(owner), ISelectionItemProvider
+    {
+        // VoiceOver selects through the automation peer without going through touch dismissal.
+        void ISelectionItemProvider.Select()
+        {
+            var picker = owner.Parent as RemoteComboBox;
+            base.Select();
+            if (picker is not null)
+                picker.SetCurrentValue(IsDropDownOpenProperty, false);
         }
     }
 }
