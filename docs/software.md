@@ -620,15 +620,18 @@ exactly `path:docs/**` when the goal supplies the typed path. The agents variant
 launcher's command. Establish the repository's baseline at the head captured when you registered the clone.
 After correcting the guides, render and review the range from that baseline to the corrected commit. Use
 `--json` on each `sources render-review`. Record the baseline and range reviews using the returned
-`subject`, `range` and `renderedHash`. Render the instruction inventory separately with `--instructions`
-and use the returned `subject` and exact `files` pins for its review. Sign these reviews with an admitted presence
-device on the runtime that will use them. [Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
+`subject`, `range` and `renderedHash`. For each `records new review --embedded` command, use an interactive
+terminal on the runtime's Mac. Inspect the exact material shown, enter `yes`, then sign with the admitted
+presence device so the runtime can verify the review when it admits the run.
+[Baseline and instruction review procedure](holds-reads-sends.md#establish-one-baseline)
 
 Preview both agent steps with the same repository and launcher settings they will use at dispatch. The
-first preview shows the refusal for unreviewed instruction bytes. After the file review, the custody guard
-still refuses a worker that can use a person's unattended signing key. The passing previews use a worker
-with separate custody. Save each passing JSON preview and pass that file to the matching dispatch with
-`--basis`. The worker launches the builder, whose run-bound MCP server records each attempt and result.
+first `docs-set` preview refuses because the instruction bytes lack a rendered review. Render the instruction
+inventory with `--instructions`, then record the review using its returned `subject` and exact `files` pins.
+The second preview reports `file-owner-only` when the worker can use a person's unattended signing key.
+The passing previews use a worker with separate custody. Save each passing JSON preview and pass that file
+to the matching dispatch with `--basis`. The worker launches the builder, whose run-bound MCP server records
+each attempt and result.
 In the people variant, record that evidence with the CLI. For `docs-set`, the result outputs are
 `manifest` and `notes`. For `release-commit`, record the `frozen-index` output from the release checkout.
 Supply each output's hash and media type. Use that exact checkout commit and the product hash for the gate.
@@ -655,7 +658,7 @@ vericairn templates show vericairn.software/release --version 1.0.0
 
 ```sh
 vericairn sources render-review '${resource}' --head '${previousCommit}' --json
-vericairn records new review --by '${operator}' --subject '${baselineSubject}' --body '${scratch}/baseline-review.json'
+vericairn records new review --by '${operator}' --subject '${baselineSubject}' --body '${scratch}/baseline-review.json' --embedded
 ```
 
 **Both variants**
@@ -706,7 +709,7 @@ vericairn goal show '${goal}'
 
 ```sh
 vericairn sources render-review '${resource}' --head '${commit}' --base '${previousCommit}' --json
-vericairn records new review --by '${operator}' --subject '${rangeSubject}' --body '${scratch}/range-review.json'
+vericairn records new review --by '${operator}' --subject '${rangeSubject}' --body '${scratch}/range-review.json' --embedded
 ```
 
 **People variant**
@@ -720,7 +723,7 @@ vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --ch
 ```sh
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
 vericairn sources render-review '${resource}' --head '${commit}' --instructions --json
-vericairn records new review --by '${operator}' --subject '${instructionsSubject}' --body '${scratch}/instructions-review.json'
+vericairn records new review --by '${operator}' --subject '${instructionsSubject}' --body '${scratch}/instructions-review.json' --embedded
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --check --json > '${scratch}/docs-set-preview.json'
 vericairn goal step '${goal}' --by '${operator}' --repository '${resource}' --setting 'command=${builderCommand}' --basis '${scratch}/docs-set-preview.json'

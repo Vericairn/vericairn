@@ -114,6 +114,10 @@
 > The standalone Remote instruction-file workflow and richer readers remain planned under REMOTE-13, DESIGN-70
 > and CODE-20.
 
+> The tally release example in the software guide uses rendered baseline, range and instruction-file reviews.
+> Its agent preview reports the missing instruction-file review first. After the exact review is recorded,
+> the preview can report `file-owner-only` if the worker can still use a person's unattended signing key.
+
 > An ordinary decision still answers its ask. An answer without a rendered cut carries the outside exposure of
 > its ask, including for decisions that predate the upgrade to 0.9.5.
 
