@@ -175,6 +175,48 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task WorkRowsAndActionsUseTheRecordIdWhenDisplayKeysCollide()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        string original = estate.Load().Current("work-order").Single().Id;
+        RecordEnvelope duplicate = estate.Add("work-order", estate.OperatorId,
+            """{"key":"REMOTE-TEST","kind":"ordinary","title":"Another record with the same key","intent":"Exercise duplicate-key display.","scope":["tests"],"exitQuestion":"Shown?","inputs":[],"deliverables":["evidence"]}""");
+        Assert.Contains(estate.Load().Findings, finding => finding.Code == "work.duplicate-key");
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 1;
+            Assert.Equal(2, model.Work.Count);
+            Assert.All(model.Work, row => Assert.Equal("REMOTE-TEST", row.Key));
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Settle(window);
+                var list = Id<ListBox>(view, "Remote.Work.List");
+                string[] ids = list.GetVisualDescendants().OfType<Control>()
+                    .Where(control => control.IsEffectivelyVisible)
+                    .Select(control => AutomationProperties.GetAutomationId(control))
+                    .OfType<string>()
+                    .Where(id => id.StartsWith("Remote.Work.Item-", StringComparison.Ordinal) ||
+                        id.StartsWith("Remote.Work.OpenWork-", StringComparison.Ordinal))
+                    .ToArray();
+                Assert.Equal(4, ids.Length);
+                Assert.Equal(4, ids.Distinct(StringComparer.Ordinal).Count());
+
+                foreach (string recordId in new[] { original, duplicate.Id })
+                {
+                    var item = Id<ListBoxItem>(list, "Remote.Work.Item-" + recordId);
+                    var open = Id<Button>(item, "Remote.Work.OpenWork-" + recordId);
+                    Assert.Equal("Open work REMOTE-TEST", Peer(open).GetName());
+                }
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public async Task TheRunControlsHaveOneIdBeforeAndAfterTheExactRunIsChosen()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -190,9 +232,10 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 Settle(window);
                 Id<TextBlock>(view, "Remote.Work.Heading");
                 var list = Id<ListBox>(view, "Remote.Work.List");
-                var item = Id<ListBoxItem>(list, "Remote.Work.Item-REMOTE-TEST");
-                Id<Button>(item, "Remote.Work.OpenWork-REMOTE-TEST");
-                model.SelectedWork = Assert.Single(model.Work);
+                var work = Assert.Single(model.Work);
+                var item = Id<ListBoxItem>(list, "Remote.Work.Item-" + work.Id);
+                Id<Button>(item, "Remote.Work.OpenWork-" + work.Id);
+                model.SelectedWork = work;
                 await model.OpenWorkCommand.ExecuteAsync();
                 Settle(window);
                 Id<TextBlock>(view, "Remote.WorkDetail.Heading");

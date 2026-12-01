@@ -816,7 +816,7 @@
               <ListBox Classes="in-page" x:Name="WorkList" AutomationProperties.AutomationId="Remote.Work.List" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:WorkOrderRow">
-                    <Setter Property="AutomationProperties.AutomationId" Value="{Binding Key, StringFormat='Remote.Work.Item-{0}'}" />
+                    <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id, StringFormat='Remote.Work.Item-{0}'}" />
                     <Setter Property="AutomationProperties.Name">
                       <MultiBinding StringFormat="{}{0}&#10;{1}&#10;{2}">
                         <Binding Path="Key" />
@@ -835,7 +835,7 @@
                         <TextBlock Classes="muted" Text="{Binding StatusLabel}" />
                         <Button Content="Open work" CommandParameter="{Binding}" Click="OpenWorkRow"
                                 IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
-                                AutomationProperties.AutomationId="{Binding Key, StringFormat='Remote.Work.OpenWork-{0}'}"
+                                AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.OpenWork-{0}'}"
                                 AutomationProperties.Name="{Binding Key, StringFormat='Open work {0}'}" />
                       </StackPanel>
                     </Border>
