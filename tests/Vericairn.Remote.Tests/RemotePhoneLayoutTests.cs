@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -202,7 +203,7 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task TheDecisionDraftGrowsInsideThePageScrollAtEnlargedText()
+    public async Task EveryMultilineEditorGrowsInsideItsPageScrollAtEnlargedText()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -210,34 +211,63 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
-            await RemoteDecisionSeed.Open(model, ask);
+            model.SelectedArea = 5;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
                 window.Width = 393;
                 window.Height = 852;
-                Settle(window);
-                var page = view.GetControl<ScrollViewer>("DecisionScroll");
-                var draft = view.GetControl<TextBox>("DecisionStatement");
-                Assert.Contains(page, draft.GetVisualAncestors());
-                double initialHeight = draft.Bounds.Height;
-                double initialPageExtent = page.Extent.Height;
-
                 string statement = string.Join('\n', Enumerable.Range(1, 20)
-                    .Select(line => $"Check {line}: Keep the existing limit until the comparison is complete."));
-                draft.Text = statement;
-                Settle(window);
+                    .Select(line => $"Check {line}: Keep the existing limit for review."));
+                HashSet<TextBox> exercised = [];
+                List<string> failures = [];
+                var access = Assert.Single(view.GetLogicalDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, "Preferences and access"));
+                access.IsExpanded = true;
+                CheckEditors("PreferencesScroll");
+                Assert.Equal(statement, model.AccessChange);
 
-                var editor = Assert.Single(draft.GetVisualDescendants().OfType<ScrollViewer>());
+                await RemoteDecisionSeed.Open(model, ask);
+                CheckEditors("DecisionScroll");
                 Assert.Equal(statement, model.DecisionStatement);
-                Assert.True(draft.Bounds.Height > initialHeight + 160,
-                    $"The draft grew from {initialHeight} to {draft.Bounds.Height} dp.");
-                Assert.True(editor.Extent.Height <= editor.Viewport.Height + 1,
-                    $"The draft editor shows {editor.Viewport.Height} of {editor.Extent.Height} dp.");
-                Assert.Equal(0, editor.ScrollBarMaximum.Y);
-                Assert.True(page.Extent.Height >= initialPageExtent + draft.Bounds.Height - initialHeight);
+
+                await model.ComposeDecisionHandoffCommand.ExecuteAsync();
+                Assert.Equal(statement, model.HandoffDraft);
+                CheckEditors("HandoffFormScroll");
+                Assert.Equal(statement, model.HandoffDraft);
+                Assert.All(view.GetLogicalDescendants().OfType<TextBox>().Where(editor => editor.AcceptsReturn),
+                    editor => Assert.Contains(editor, exercised));
+                Assert.Empty(failures);
                 return true;
+
+                void CheckEditors(string pageName)
+                {
+                    Settle(window);
+                    var page = view.GetControl<ScrollViewer>(pageName);
+                    Assert.True(page.IsEffectivelyVisible);
+                    TextBox[] editors = page.GetVisualDescendants().OfType<TextBox>()
+                        .Where(editor => editor.AcceptsReturn && editor.IsEffectivelyVisible).ToArray();
+                    Assert.NotEmpty(editors);
+                    foreach (TextBox editor in editors)
+                    {
+                        Assert.True(exercised.Add(editor));
+                        editor.Text = "";
+                        Settle(window);
+                        double initialHeight = editor.Bounds.Height;
+                        double initialPageExtent = page.Extent.Height;
+
+                        editor.Text = statement;
+                        Settle(window);
+                        var inner = Assert.Single(editor.GetVisualDescendants().OfType<ScrollViewer>());
+                        double growth = editor.Bounds.Height - initialHeight;
+                        if (growth <= 160 || inner.Extent.Height > inner.Viewport.Height + 1 ||
+                            inner.ScrollBarMaximum.Y != 0 || page.Extent.Height + 1 < initialPageExtent + growth)
+                            failures.Add($"{Peer(editor).GetName()} grew by {growth} dp. Its editor shows " +
+                                $"{inner.Viewport.Height} of {inner.Extent.Height} dp with a {inner.ScrollBarMaximum.Y} dp scroll range. " +
+                                $"Its page grew by {page.Extent.Height - initialPageExtent} dp.");
+                    }
+                }
             }
             finally
             {
