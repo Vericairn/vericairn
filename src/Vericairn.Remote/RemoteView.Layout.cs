@@ -115,15 +115,34 @@ public partial class RemoteView
 
     private void BringOutcomeIntoView(string outcomeName, string scrollName)
     {
-        var outcome = this.GetControl<TextBlock>(outcomeName);
+        BringOutcomeIntoView(this.GetControl<TextBlock>(outcomeName), this.GetControl<ScrollViewer>(scrollName));
+    }
+
+    private void BringAttentionAcknowledgmentIntoView()
+    {
+        if (page != Page.Attention || ViewportFor(page) is not { } scroll) return;
+        var outcome = scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(text =>
+            text.Name == "AttentionAcknowledgmentOutcome" && text.IsEffectivelyVisible);
+        if (outcome is not null) BringOutcomeIntoView(outcome, scroll);
+    }
+
+    private static void BringOutcomeIntoView(TextBlock outcome, ScrollViewer scroll)
+    {
         if (!outcome.IsEffectivelyVisible)
             return;
 
-        var scroll = this.GetControl<ScrollViewer>(scrollName);
         // Start with the first screen of an outcome that needs scrolling at large text sizes.
         double height = Math.Min(outcome.Bounds.Height, scroll.Viewport.Height);
         outcome.BringIntoView(new Rect(0, 0, outcome.Bounds.Width, height));
     }
+}
+
+internal static class RemoteAttentionLayout
+{
+    public static IMultiValueConverter AcknowledgmentForNotice { get; } =
+        new FuncMultiValueConverter<object, string?>((IReadOnlyList<object?> values) =>
+            values.Count == 2 && values[0] is string key &&
+            values[1] is RemoteAttentionAcknowledgment outcome && outcome.NoticeKey == key ? outcome.Message : null);
 }
 
 internal static class RemoteDecisionLayout

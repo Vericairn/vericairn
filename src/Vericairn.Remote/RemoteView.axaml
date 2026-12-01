@@ -585,6 +585,15 @@
                                   AutomationProperties.AutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionAcknowledge}}"
                                   AutomationProperties.Name="{Binding Subject, StringFormat='Acknowledge: {0}'}" />
                         </WrapPanel>
+                        <TextBlock x:Name="AttentionAcknowledgmentOutcome" AutomationProperties.LiveSetting="Polite"
+                                   IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
+                          <TextBlock.Text>
+                            <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.AcknowledgmentForNotice}">
+                              <Binding Path="Notice.Key" />
+                              <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).AttentionAcknowledgment" />
+                            </MultiBinding>
+                          </TextBlock.Text>
+                        </TextBlock>
                       </StackPanel>
                     </Border>
                   </DataTemplate>

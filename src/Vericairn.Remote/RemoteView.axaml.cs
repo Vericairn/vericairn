@@ -74,6 +74,7 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.NotificationPermissionMessage) => model.NotificationPermissionMessage,
             nameof(RemoteViewModel.NotificationFeedMessage) when page == Page.Preferences => model.NotificationFeedMessage,
             nameof(RemoteViewModel.DetailMessage) when page is Page.Home or Page.Attention => model.DetailMessage,
+            nameof(RemoteViewModel.AttentionAcknowledgment) when page == Page.Attention => model.AttentionAcknowledgment?.Message,
             nameof(RemoteViewModel.SigningStatus) => model.SigningStatus,
             nameof(RemoteViewModel.DecisionReviewReset) when page == Page.Decision => model.DecisionReviewReset,
             nameof(RemoteViewModel.ActStakeReviewMessage) when page == Page.Attention => model.ActStakeReviewMessage,
@@ -104,6 +105,8 @@ public partial class RemoteView : UserControl
                 Dispatcher.UIThread.Post(() => BringOutcomeIntoView("InterventionOutcome", "InterventionScroll"), DispatcherPriority.Loaded);
             else if (property == nameof(RemoteViewModel.DecisionDeferMessage))
                 Dispatcher.UIThread.Post(() => BringOutcomeIntoView("DecisionDeferOutcome", "DecisionScroll"), DispatcherPriority.Loaded);
+            else if (property == nameof(RemoteViewModel.AttentionAcknowledgment))
+                Dispatcher.UIThread.Post(BringAttentionAcknowledgmentIntoView, DispatcherPriority.Loaded);
             RemoteApp.AnnounceSigningStatus?.Invoke(message);
         }
     }

@@ -8,12 +8,16 @@ using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
 
+/// <summary>An acknowledgment outcome associated with the notice that was acted on.</summary>
+public sealed record RemoteAttentionAcknowledgment(string NoticeKey, string Message);
+
 public sealed partial class RemoteViewModel
 {
     private AttentionItem? selectedAttention;
     private WorkOrderRow? selectedWork;
     private AssignmentItem? selectedAssignment;
     private RemoteWorkDetail? workDetail;
+    private RemoteAttentionAcknowledgment? attentionAcknowledgment;
     private string detailMessage = string.Empty;
     private string communication = string.Empty;
     private string observationAge = "age unknown";
@@ -79,8 +83,10 @@ public sealed partial class RemoteViewModel
     public bool HasWorkDetail => WorkDetail is not null;
     /// <summary>The work list is replaced by the opened detail until the reader goes back.</summary>
     public bool ShowWorkList => !HasWorkDetail;
-    /// <summary>The result of inspection or acknowledgment.</summary>
+    /// <summary>The result of inspection.</summary>
     public string DetailMessage { get => detailMessage; private set => Set(ref detailMessage, value); }
+    /// <summary>The most recent outcome of acknowledging a card in Attention.</summary>
+    public RemoteAttentionAcknowledgment? AttentionAcknowledgment { get => attentionAcknowledgment; private set => Set(ref attentionAcknowledgment, value); }
     /// <summary>The person's effective communication settings, inheritance, conflicts and preview, read-only.</summary>
     public string Communication { get => communication; private set => Set(ref communication, value); }
     /// <summary>The age of the home observation; refreshing a connection never renews old content.</summary>
@@ -114,7 +120,7 @@ public sealed partial class RemoteViewModel
     private void InitializeInspectionCommands()
     {
         OpenAttentionCommand = Command(OpenAttentionAsync, () => !Busy && SelectedAttention is not null);
-        AcknowledgeCommand = Command(() => AcknowledgeAsync(message => DetailMessage = message),
+        AcknowledgeCommand = Command(AcknowledgeFromAttentionAsync,
             () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null });
         OpenWorkCommand = Command(() => OpenDetailAsync(SelectedWork!.Id, "work-order"), () => !Busy && SelectedWork is not null);
         OpenAssignmentCommand = Command(() => OpenDetailAsync(SelectedAssignment!.Id, "assignment"), () => !Busy && SelectedAssignment is not null);
@@ -181,6 +187,12 @@ public sealed partial class RemoteViewModel
         + (stop.AcknowledgedAt is null ? "" : $"\nHarness acknowledgment observed {stop.AcknowledgedAt}: {stop.Acknowledgment}")
         + (stop.EscalatedAt is null ? "" : $"\nEscalated {stop.EscalatedAt}: {stop.Escalation}")
         + (stop.ContainedAt is null ? "\nContainment not observed." : $"\nContainment observed {stop.ContainedAt}");
+
+    private Task AcknowledgeFromAttentionAsync()
+    {
+        string key = SelectedAttention!.Notice!.Key;
+        return AcknowledgeAsync(message => AttentionAcknowledgment = message.Length == 0 ? null : new(key, message));
+    }
 
     private async Task AcknowledgeAsync(Action<string> showOutcome)
     {

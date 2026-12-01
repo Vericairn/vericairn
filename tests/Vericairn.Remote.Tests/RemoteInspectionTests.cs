@@ -34,7 +34,7 @@ public sealed class RemoteAttentionTests(HeadlessFixture fixture)
             connections.LoseAcknowledgmentResponse = true;
             await model.AcknowledgeCommand.ExecuteAsync();
             Assert.Equal(ConnectionStates.Cached, model.ConnectionState);
-            Assert.Contains("not confirmed", model.DetailMessage, StringComparison.Ordinal);
+            Assert.Contains("not confirmed", model.AttentionAcknowledgment?.Message, StringComparison.Ordinal);
             Assert.Equal("unacknowledged", Assert.Single(model.Attention, a => a.Notice!.Key == key).AttentionState);
             int calls = connections.ApiCalls;
             clock.Advance(TimeSpan.FromSeconds(5));

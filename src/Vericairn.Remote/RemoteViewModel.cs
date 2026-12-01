@@ -171,6 +171,7 @@ public sealed partial class RemoteViewModel : Observable
             detailCurrent = false;
             workDetailReturnArea = WorkArea;
             SelectedAttention = null;
+            AttentionAcknowledgment = null;
             SelectedWork = null;
             SelectedAssignment = null;
             DetailMessage = string.Empty;
