@@ -8,6 +8,7 @@ using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Automation.Peers;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Selection;
 using Avalonia.VisualTree;
 
 namespace Vericairn.Remote;
@@ -207,18 +208,52 @@ public sealed class RemoteComboBox : ComboBox
     internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
         voiceOver ? new PickerPeer(this) : new AndroidPickerPeer(this);
 
-    private sealed class AndroidPickerPeer(RemoteComboBox owner) : ComboBoxAutomationPeer(owner)
+    private class GuardedPickerPeer(RemoteComboBox owner) : ComboBoxAutomationPeer(owner), IExpandCollapseProvider
+    {
+        void IExpandCollapseProvider.Expand() => SetOpen(true);
+        void IExpandCollapseProvider.Collapse() => SetOpen(false);
+
+        protected void SetOpen(bool open)
+        {
+            if (owner.IsEffectivelyEnabled)
+                owner.SetCurrentValue(IsDropDownOpenProperty, open);
+        }
+
+        protected override void OwnerSelectionChanged(object? sender, SelectionModelSelectionChangedEventArgs e)
+        {
+            base.OwnerSelectionChanged(sender, e);
+            // Both bridges refresh the picker value on this event.
+            RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty, null, ((IValueProvider)this).Value);
+        }
+    }
+
+    private sealed class AndroidPickerPeer(RemoteComboBox owner) : GuardedPickerPeer(owner)
     {
         protected override string GetClassNameCore() => "android.widget.Spinner";
     }
 
-    private sealed class PickerPeer(RemoteComboBox owner) : ComboBoxAutomationPeer(owner), IInvokeProvider
+    private sealed class PickerPeer(RemoteComboBox owner) : GuardedPickerPeer(owner), IInvokeProvider
     {
         // VoiceOver activation dispatches Invoke, but does not call ExpandCollapse.
-        void IInvokeProvider.Invoke()
+        void IInvokeProvider.Invoke() => SetOpen(!Owner.IsDropDownOpen);
+
+        // The iOS bridge has a button trait and a spoken hint, but no picker trait or expanded state.
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Button;
+        protected override string GetHelpTextCore() => HintWithState(Owner.IsDropDownOpen);
+
+        protected override void OwnerPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
-            if (owner.IsEffectivelyEnabled)
-                owner.SetCurrentValue(IsDropDownOpenProperty, !owner.IsDropDownOpen);
+            base.OwnerPropertyChanged(sender, e);
+            if (e.Property == IsDropDownOpenProperty)
+                RaisePropertyChangedEvent(AutomationElementIdentifiers.HelpTextProperty,
+                    HintWithState(e.GetOldValue<bool>()), HintWithState(Owner.IsDropDownOpen));
+        }
+
+        private string HintWithState(bool open)
+        {
+            string state = open ? "Picker expanded." : "Picker collapsed.";
+            string? hint = base.GetHelpTextCore();
+            return string.IsNullOrWhiteSpace(hint) ? state : $"{hint.Trim().TrimEnd('.')}. {state}";
         }
     }
 

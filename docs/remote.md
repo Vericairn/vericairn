@@ -96,8 +96,12 @@ iOS bridge omits a native edit field role, and its Android bridge omits the nati
 
 Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Estate choices include the
 acting account and runtime address. TalkBack receives native picker roles and reads the field labels with the selected
-values for estate, batch review and intervention pickers. VoiceOver speaks the purpose of a selected intervention picker
-through its hint.
+values for estate, batch review and intervention pickers. The iOS bridge has no native picker role or expanded state.
+VoiceOver receives the picker as a button with its field label, selected value and a hint that says whether the list is
+expanded or collapsed.
+
+TalkBack can navigate list rows and their actions. The Android bridge omits native collection and item metadata,
+including the total row count and each row's position.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.
