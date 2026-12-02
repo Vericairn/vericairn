@@ -129,7 +129,7 @@ public sealed partial class RemoteViewModel
 
     /// <summary>The selected original's last observation or the result of attempting to reread it.</summary>
     public string InterventionReceiptObservation => InterventionReconcileMessage.Length != 0
-        ? InterventionReconcileMessage : SelectedIntervention?.Observation ?? "";
+        ? InterventionReconcileMessage : RemoteIntervention.PresentStopMarker(SelectedIntervention?.Observation ?? "");
 
     /// <summary>The connection's original intervention requests, including requests whose outcome remains unknown.</summary>
     public IReadOnlyList<RemoteInterventionReceipt> Interventions

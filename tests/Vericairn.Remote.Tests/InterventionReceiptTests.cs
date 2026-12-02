@@ -525,6 +525,7 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
             var restarted = new RemoteViewModel(connections, new InspectionClock());
             await restarted.RefreshCommand.ExecuteAsync();
             restarted.SelectedIntervention = Assert.Single(restarted.Interventions);
+            Assert.Equal($"Stop contained. Stop run requested in Remote ({id}).", restarted.InterventionReceiptObservation);
             await restarted.ReconcileInterventionCommand.ExecuteAsync();
 
             Assert.Equal($"Stop contained. Stop run requested in Remote ({id}).", restarted.InterventionMessage);
