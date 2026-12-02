@@ -596,15 +596,15 @@
               <TextBlock Text="{Binding DecisionStorageProblem}"
                          IsVisible="{Binding DecisionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               <TextBlock Classes="muted" IsVisible="{Binding AttentionEmpty}" Text="Nothing needs attention in the last observation. The absence of notices never proves the absence of issues; refresh to check." />
-              <ListBox Classes="in-page" x:Name="AttentionList" AutomationProperties.AutomationId="Remote.Attention.List" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
+              <vm:RemoteListBox Classes="in-page" x:Name="AttentionList" AutomationProperties.AutomationId="Remote.Attention.List" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">
-                <ListBox.Styles>
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:AttentionItem">
                     <Setter Property="AutomationProperties.AutomationId" Value="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionCard}}" />
                     <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:AttentionItem">
                     <Border Classes="card">
                       <StackPanel Spacing="7">
@@ -644,18 +644,18 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.AttentionLater}" />
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStops}" Text="Stops of runs: what waits on a person" />
               <TextBlock Classes="muted" IsVisible="{Binding HasStops}" Text="{Binding StopsAsOf}" TextWrapping="Wrap" />
-              <ListBox Classes="in-page" ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:StopRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:StopRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -665,8 +665,8 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasReadingRuns}" Text="Open reading runs by machine" />
               <ItemsControl ItemsSource="{Binding ReadingRuns}" IsVisible="{Binding HasReadingRuns}" AutomationProperties.Name="Open reading runs by machine">
                 <ItemsControl.ItemTemplate>
@@ -676,13 +676,13 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasExposureStops}" Text="Exposure stops" />
-              <ListBox Classes="in-page" ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:ExposureStopView">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:ExposureStopView">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -691,16 +691,16 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasPossibleTodos}" Text="Possible todos: optional requests, which hold nothing" />
-              <ListBox Classes="in-page" ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:TodoRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:TodoRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -712,16 +712,16 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStanding}" Text="Standing agents: each one's state and next occurrence" />
-              <ListBox Classes="in-page" ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:StandingRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:StandingRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -730,16 +730,16 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDue}" Text="Due times of runs: when each timed step is due" />
-              <ListBox Classes="in-page" ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:DueRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:DueRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -748,16 +748,16 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDecisions}" Text="Decisions of runs: who decided what and why" />
-              <ListBox Classes="in-page" ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:DecisionRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:DecisionRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -766,8 +766,8 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <vm:RemoteExpander Header="Answer asks with their recommendations" AutomationProperties.Name="Answer asks with their recommendations" AutomationProperties.HelpText="Answer the asks waiting on you with their recommendations in one act">
                 <StackPanel Spacing="6">
                   <vm:RemoteActionButton Content="Read the asks waiting on me" Command="{Binding ReadAnswersCommand}" AutomationProperties.Name="Read the asks waiting on me" AutomationProperties.HelpText="Read the asks waiting on you, each with its recommendation; reading answers nothing" />
@@ -834,16 +834,16 @@
                 </StackPanel>
               </vm:RemoteExpander>
               <TextBlock FontWeight="SemiBold" Text="Local drafts and original submissions" />
-              <ListBox Classes="in-page" ItemsSource="{Binding DecisionDrafts}" SelectedItem="{Binding SelectedDraft}" AutomationProperties.Name="Drafts and submissions for this exact phone connection">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding DecisionDrafts}" SelectedItem="{Binding SelectedDraft}" AutomationProperties.Name="Drafts and submissions for this exact phone connection">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:RemoteDecisionDraft">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteDecisionDraft"><TextBlock Text="{Binding Label}" /></DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <vm:RemoteActionButton Content="Open retained draft or submission" Command="{Binding OpenDraftCommand}" AutomationProperties.Name="Open retained draft or submission" AutomationProperties.HelpText="Open the retained original without sending it" />
               <TextBlock Text="{Binding DecisionMessage}" />
             </StackPanel>
@@ -861,8 +861,8 @@
               <vm:RemoteHeading Classes="title screen-heading" Text="Work" AutomationProperties.AutomationId="Remote.Work.Heading" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
               <TextBlock Text="{Binding DetailMessage}" />
               <TextBlock Classes="muted" IsVisible="{Binding WorkEmpty}" Text="No open work in the last observation." />
-              <ListBox Classes="in-page" x:Name="WorkList" AutomationProperties.AutomationId="Remote.Work.List" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" x:Name="WorkList" AutomationProperties.AutomationId="Remote.Work.List" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:WorkOrderRow">
                     <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id, StringFormat='Remote.Work.Item-{0}'}" />
                     <Setter Property="AutomationProperties.Name">
@@ -873,8 +873,8 @@
                       </MultiBinding>
                     </Setter>
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="p:WorkOrderRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -888,10 +888,10 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <ListBox Classes="in-page" x:Name="AssignmentList" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
-                <ListBox.Styles>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
+              <vm:RemoteListBox Classes="in-page" x:Name="AssignmentList" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:AssignmentItem">
                     <Setter Property="AutomationProperties.Name">
                       <MultiBinding StringFormat="Assignment of {0}&#10;{1}&#10;{2}">
@@ -901,8 +901,8 @@
                       </MultiBinding>
                     </Setter>
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:AssignmentItem">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -915,8 +915,8 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
             </StackPanel>
           </StackPanel>
         </ScrollViewer>
@@ -1044,13 +1044,13 @@
             <StackPanel Margin="18,18,18,24" Spacing="10">
               <vm:RemoteHeading Classes="title screen-heading" Text="Products" AutomationProperties.AutomationId="Remote.Products.Heading" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
 
-              <ListBox Classes="in-page" x:Name="ProductList" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}" AutomationProperties.Name="Products">
-                <ListBox.Styles>
+              <vm:RemoteListBox Classes="in-page" x:Name="ProductList" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}" AutomationProperties.Name="Products">
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:ProductItem">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:ProductItem">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
@@ -1059,8 +1059,8 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <vm:RemoteActionButton Content="Continue in Workbench" Command="{Binding ComposeProductHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a desktop task for the selected product" />
               <vm:RemoteActionButton Content="Readable companions" Command="{Binding OpenCompanionsCommand}" AutomationProperties.Name="Open readable companions" />
             </StackPanel>
@@ -1080,36 +1080,36 @@
             </WrapPanel>
             <TextBlock Text="{Binding CompanionMessage}" />
             <StackPanel IsVisible="{Binding ShowCompanionCollections}" Spacing="6">
-              <ListBox Classes="in-page" ItemsSource="{Binding CompanionCollections}" SelectedItem="{Binding SelectedCompanionCollection}"
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding CompanionCollections}" SelectedItem="{Binding SelectedCompanionCollection}"
                        AutomationProperties.Name="Readable collections">
-                <ListBox.Styles>
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionCollectionRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteCompanionCollectionRow">
                     <TextBlock Text="{Binding Name}" />
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <vm:RemoteActionButton Content="Open collection" Command="{Binding OpenCompanionCollectionCommand}" AutomationProperties.Name="Open collection" />
             </StackPanel>
             <TextBlock Text="{Binding CompanionFreshness}" AutomationProperties.Name="Companion source and freshness" />
             <StackPanel IsVisible="{Binding ShowCompanionItems}" Spacing="6">
-              <ListBox Classes="in-page" ItemsSource="{Binding CompanionItems}" SelectedItem="{Binding SelectedCompanionItem}"
+              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding CompanionItems}" SelectedItem="{Binding SelectedCompanionItem}"
                        AutomationProperties.Name="Items on this page">
-                <ListBox.Styles>
+                <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:RemoteCompanionItem">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                   </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteCompanionItem">
                     <TextBlock Text="{Binding Label}" AutomationProperties.Name="{Binding Label}" TextWrapping="Wrap" />
                   </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <vm:RemoteActionButton Content="Read selected item" Command="{Binding OpenCompanionItemCommand}" AutomationProperties.Name="Read selected item" />
             </StackPanel>
             <WrapPanel IsVisible="{Binding ShowCompanionPages}">
@@ -1202,18 +1202,18 @@
                 <StackPanel Spacing="6">
                   <vm:RemoteHeading Classes="heading" Text="Notifications for the selected account" />
                   <TextBlock Text="{Binding NotificationFeedMessage}" AutomationProperties.LiveSetting="Polite" />
-                  <ListBox Classes="in-page" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
-                    <ListBox.Styles>
+                  <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Notifications}" SelectedItem="{Binding SelectedNotification}" AutomationProperties.Name="Private notification list">
+                    <vm:RemoteListBox.Styles>
                       <Style Selector="ListBoxItem" x:DataType="vm:RemoteNotification">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Text}" />
                       </Style>
-                    </ListBox.Styles>
-                    <ListBox.ItemTemplate>
+                    </vm:RemoteListBox.Styles>
+                    <vm:RemoteListBox.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteNotification">
                         <TextBlock Text="{Binding Text}" />
                       </DataTemplate>
-                    </ListBox.ItemTemplate>
-                  </ListBox>
+                    </vm:RemoteListBox.ItemTemplate>
+                  </vm:RemoteListBox>
                   <WrapPanel>
                     <vm:RemoteActionButton Content="Open notice" AutomationProperties.Name="Open notice" AutomationProperties.HelpText="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
                     <vm:RemoteActionButton Content="Dismiss on this phone" AutomationProperties.Name="Dismiss on this phone" AutomationProperties.HelpText="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
@@ -1230,14 +1230,14 @@
                 <StackPanel Spacing="8">
                   <vm:RemoteHeading Classes="heading" Text="Your devices" />
                   <TextBlock Text="{Binding AccessDeviceMessage}" />
-                  <ListBox Classes="in-page" ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}"
+                  <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding AccessDevices}" SelectedItem="{Binding SelectedAccessDevice}"
                            IsEnabled="{Binding !Busy}" AutomationProperties.Name="Your devices and their admission standing">
-                    <ListBox.Styles>
+                    <vm:RemoteListBox.Styles>
                       <Style Selector="ListBoxItem" x:DataType="vm:RemoteAccessDevice">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                       </Style>
-                    </ListBox.Styles>
-                    <ListBox.ItemTemplate>
+                    </vm:RemoteListBox.Styles>
+                    <vm:RemoteListBox.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteAccessDevice">
                         <StackPanel>
                           <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
@@ -1245,8 +1245,8 @@
                           <TextBlock Classes="muted" Text="{Binding Id}" />
                         </StackPanel>
                       </DataTemplate>
-                    </ListBox.ItemTemplate>
-                  </ListBox>
+                    </vm:RemoteListBox.ItemTemplate>
+                  </vm:RemoteListBox>
                   <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
                   <TextBlock x:Name="AccessChangeLabel" Text="Requested access change" />
                   <vm:RemoteTextBox AutomationProperties.LabeledBy="{Binding #AccessChangeLabel}" Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"

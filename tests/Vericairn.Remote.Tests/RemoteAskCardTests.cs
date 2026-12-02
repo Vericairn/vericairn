@@ -43,7 +43,7 @@ public sealed class RemoteAskCardTests(HeadlessFixture fixture)
                 model.SelectedArea = 0;
                 RemotePhoneLayoutTests.Settle(window);
                 var list = view.FindControl<ListBox>("AttentionList")!;
-                var row = Assert.IsType<ListBoxItem>(list.ContainerFromItem(card));
+                var row = Assert.IsAssignableFrom<ListBoxItem>(list.ContainerFromItem(card));
                 Visual[] visible = row.GetVisualDescendants().Where(visual => visual.IsEffectivelyVisible).ToArray();
                 string?[] cardText = visible.OfType<TextBlock>().Select(text => text.Text).ToArray();
                 Assert.Equal(new[] { card.Subject, card.KindLabel, card.Why }, cardText.Take(3));
