@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.LogicalTree;
 using Vericairn.Protocol;
@@ -16,6 +17,53 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteSignOutTests(HeadlessFixture fixture)
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SignOutFailureIsAnnouncedBesideTheSignOutAction(bool pairing)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded();
+        using var connections = new FakeConnections(estate.Root) { CannotSignOut = true };
+        if (!pairing)
+            await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections) { SelectedArea = 5 };
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var announced = new List<string>();
+            Action<string>? previous = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announced.Add;
+            try
+            {
+                var disclosure = Assert.Single(view.GetLogicalDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, pairing ? "Shared phone" : "Preferences and access"));
+                disclosure.IsExpanded = true;
+                await model.ReviewSignOutCommand.ExecuteAsync();
+                string review = model.AccessMessage;
+                model.ConfirmSignOut = true;
+                await model.SignOutCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+
+                var button = Assert.Single(disclosure.GetLogicalDescendants().OfType<Button>(),
+                    control => Equals(control.Content, "Sign out of this phone"));
+                var panel = Assert.IsType<StackPanel>(button.Parent);
+                var result = Assert.IsType<TextBlock>(panel.Children[panel.Children.IndexOf(button) + 1]);
+                string message = Assert.IsType<string>(result.Text);
+                Assert.Contains("Sign-out could not finish", message, StringComparison.Ordinal);
+                Assert.True(result.IsEffectivelyVisible);
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(result));
+                Assert.Equal(review, model.AccessMessage);
+                Assert.Equal([review, message], announced);
+                return true;
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = previous;
+                window.Close();
+            }
+        });
+    }
+
     [Fact]
     public async Task SignOutRemovesReplacedKeysAndUnreadableConnectionsWithoutChangingRuntimeAdmission()
     {

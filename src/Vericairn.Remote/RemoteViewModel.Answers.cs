@@ -41,6 +41,7 @@ public sealed partial class RemoteViewModel
 {
     private IReadOnlyList<RemoteAnswerChoice> answerChoices = [];
     private string answerMessage = string.Empty;
+    private string readAnswersMessage = string.Empty;
     private string answerStake = "low";
     private bool answersReviewed;
     private bool answersCurrent;
@@ -55,6 +56,9 @@ public sealed partial class RemoteViewModel
 
     /// <summary>What the act observed: a refusal, a stop or its decisions, never an inferred downstream effect.</summary>
     public string AnswerMessage { get => answerMessage; private set => Set(ref answerMessage, value); }
+
+    /// <summary>The observed result of reading the waiting asks.</summary>
+    public string ReadAnswersMessage { get => readAnswersMessage; private set => Set(ref readAnswersMessage, value); }
 
     /// <summary>Each decision's stake; the asks supply none.</summary>
     public string AnswerStake
@@ -149,18 +153,19 @@ public sealed partial class RemoteViewModel
     private async Task ReadAnswersAsync()
     {
         if (Selected is not { Current: true, Client: { } api } estate) return;
+        ReadAnswersMessage = string.Empty;
         Busy = true;
         try
         {
             OperatorAnswerCandidatesResponse listed = await api.OperatorAnswerCandidatesAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
             if (Selected != estate) return;
             SetAnswerChoices(listed.Ok ? listed.Items : [], listed.Ok);
-            AnswerMessage = !listed.Ok ? "The runtime cannot list the asks: " + listed.Problem!.Message
+            ReadAnswersMessage = !listed.Ok ? "The runtime cannot list the asks: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No open ask waits on you." : "Review each ask and its recommendation, leave out any you do not answer this way, then confirm the act.";
         }
         catch (Exception exception) when (DecisionFailure(exception))
         {
-            if (Selected == estate) { SetAnswerChoices([], false); AnswerMessage = "The asks could not be read. Refresh and read them again; nothing was signed or sent."; }
+            if (Selected == estate) { SetAnswerChoices([], false); ReadAnswersMessage = "The asks could not be read. Refresh and read them again; nothing was signed or sent."; }
         }
         finally { Busy = false; }
     }
@@ -168,6 +173,7 @@ public sealed partial class RemoteViewModel
     private async Task SignAnswersAsync()
     {
         if (Selected is not { Client: { } api } estate) return;
+        ReadAnswersMessage = string.Empty;
         OperatorAnswerItem[] chosen = [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();

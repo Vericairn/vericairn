@@ -47,7 +47,6 @@
           </Grid>
         </vm:RemoteExpander.Header>
         <StackPanel Margin="18,0,18,14" Spacing="8">
-          <TextBlock Text="{Binding ConnectionMessage}" />
           <TextBlock Text="{Binding Freshness}" />
           <SelectableTextBlock Text="{Binding Node.Runtime, StringFormat='Runtime identity: {0}', FallbackValue=''}" TextWrapping="Wrap" />
           <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as: {0}', FallbackValue=''}" />
@@ -73,10 +72,9 @@
               </DataTemplate>
             </vm:RemoteComboBox.ItemTemplate>
           </vm:RemoteComboBox>
-          <WrapPanel>
-            <vm:RemoteActionButton Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" AutomationProperties.AutomationId="Remote.Connection.Refresh" />
-            <vm:RemoteActionButton Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Add, pair with another estate" />
-          </WrapPanel>
+          <vm:RemoteActionButton Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh this estate" AutomationProperties.AutomationId="Remote.Connection.Refresh" />
+          <TextBlock Text="{Binding ConnectionMessage}" IsVisible="{Binding !!ConnectionMessage}" AutomationProperties.LiveSetting="Polite" />
+          <vm:RemoteActionButton Content="Add" Command="{Binding AddEstateCommand}" AutomationProperties.Name="Add, pair with another estate" />
         </StackPanel>
       </vm:RemoteExpander>
     </DataTemplate>
@@ -234,9 +232,10 @@
                                AutomationProperties.Name="Sign-out options for a shared phone">
               <StackPanel Spacing="8">
                 <vm:RemoteActionButton Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
-                <TextBlock Text="{Binding AccessMessage}" />
+                <TextBlock Text="{Binding AccessMessage}" IsVisible="{Binding !!AccessMessage}" AutomationProperties.LiveSetting="Polite" />
                 <vm:RemoteCheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Clear this phone before sharing it" AutomationProperties.HelpText="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
                 <vm:RemoteActionButton Content="Sign out of this phone" AutomationProperties.Name="Sign out of this phone" AutomationProperties.HelpText="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+                <TextBlock Text="{Binding SignOutMessage}" IsVisible="{Binding !!SignOutMessage}" AutomationProperties.LiveSetting="Polite" />
               </StackPanel>
             </vm:RemoteExpander>
           </StackPanel>
@@ -254,7 +253,7 @@
               <TextBlock Classes="muted" Text="{Binding PolicyFreshness}" />
             </StackPanel>
           </Border>
-          <TextBlock Text="{Binding PolicyMessage}" AutomationProperties.LiveSetting="Polite" />
+          <TextBlock Text="{Binding PolicyOpenMessage}" IsVisible="{Binding !!PolicyOpenMessage}" AutomationProperties.LiveSetting="Polite" />
           <Border Classes="card">
             <StackPanel Spacing="8">
               <vm:RemoteHeading Classes="heading" Text="Condition, occurrences, completion proofs and exception history" AutomationProperties.HeadingLevel="2" />
@@ -266,11 +265,13 @@
           </vm:RemoteExpander>
           <TextBlock Text="{Binding PolicyAuthority}" />
           <TextBlock Text="Acknowledge the notice in Attention or review the current material and authority in Workbench." />
-          <WrapPanel Orientation="Horizontal">
-            <vm:RemoteActionButton Content="Refresh policy" Command="{Binding RefreshPolicyCommand}" AutomationProperties.HelpText="Read the current policy basis and authority." />
-            <vm:RemoteActionButton Content="Read context package" Command="{Binding PolicyHandoffCommand}" AutomationProperties.HelpText="Read desktop context for the exact original subject." />
+          <StackPanel Spacing="8">
+            <vm:RemoteActionButton x:Name="RefreshPolicyAction" Content="Refresh policy" Command="{Binding RefreshPolicyCommand}" AutomationProperties.HelpText="Read the current policy basis and authority." />
+            <TextBlock x:Name="PolicyRefreshOutcome" Text="{Binding PolicyRefreshMessage}" IsVisible="{Binding !!PolicyRefreshMessage}" AutomationProperties.LiveSetting="Polite" />
+            <vm:RemoteActionButton x:Name="ReadPolicyContextAction" Content="Read context package" Command="{Binding PolicyHandoffCommand}" AutomationProperties.HelpText="Read desktop context for the exact original subject." />
+            <TextBlock x:Name="PolicyContextOutcome" Text="{Binding PolicyContextMessage}" IsVisible="{Binding !!PolicyContextMessage}" AutomationProperties.LiveSetting="Polite" />
             <vm:RemoteActionButton Content="Send task to Workbench" Command="{Binding ComposePolicyHandoffCommand}" AutomationProperties.HelpText="Compose a desktop task for this exact policy condition." />
-          </WrapPanel>
+          </StackPanel>
           <vm:RemoteExpander Header="Desktop context and original material">
             <SelectableTextBlock Text="{Binding PolicyHandoff}" />
           </vm:RemoteExpander>
@@ -430,12 +431,20 @@
                 <Binding Path="FontSize" ElementName="RefreshDecisionAction" />
               </MultiBinding>
             </WrapPanel.ItemWidth>
-            <vm:RemoteActionButton x:Name="RefreshDecisionAction" Classes="review-action" Command="{Binding RefreshDecisionCommand}" AutomationProperties.Name="Refresh review" AutomationProperties.HelpText="Read current material and keep the draft.">
-              <TextBlock Text="Refresh review" />
-            </vm:RemoteActionButton>
-            <vm:RemoteActionButton Classes="review-action" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.Name="Reconcile" AutomationProperties.HelpText="Read the outcome of the original submission.">
-              <TextBlock Text="Reconcile" />
-            </vm:RemoteActionButton>
+            <StackPanel Spacing="8">
+              <vm:RemoteActionButton x:Name="RefreshDecisionAction" Classes="review-action" Command="{Binding RefreshDecisionCommand}" AutomationProperties.Name="Refresh review" AutomationProperties.HelpText="Read current material and keep the draft.">
+                <TextBlock Text="Refresh review" />
+              </vm:RemoteActionButton>
+              <TextBlock x:Name="DecisionRefreshOutcome" Text="{Binding DecisionRefreshMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding DecisionRefreshMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
+            <StackPanel Spacing="8">
+              <vm:RemoteActionButton x:Name="ReconcileDecisionAction" Classes="review-action" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.Name="Reconcile" AutomationProperties.HelpText="Read the outcome of the original submission.">
+                <TextBlock Text="Reconcile" />
+              </vm:RemoteActionButton>
+              <TextBlock x:Name="DecisionReconcileOutcome" Text="{Binding DecisionReconcileMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding DecisionReconcileMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
             <StackPanel Spacing="8">
               <vm:RemoteActionButton x:Name="DecisionDeferAction" Classes="review-action" Command="{Binding DeferDecisionCommand}" AutomationProperties.Name="Defer" AutomationProperties.HelpText="Acknowledge this notice.">
                 <TextBlock Text="Defer" />
@@ -509,15 +518,17 @@
                     Command="{Binding SubmitInterventionCommand}"
                     AutomationProperties.Name="{Binding InterventionActionLabel}"
                     AutomationProperties.HelpText="Send this exact reviewed intervention once." />
-            <TextBlock x:Name="InterventionOutcome" AutomationProperties.AutomationId="Remote.Intervention.Outcome" Text="{Binding InterventionMessage}" AutomationProperties.LiveSetting="Polite"
-                       IsVisible="{Binding InterventionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+            <TextBlock x:Name="InterventionOutcome" AutomationProperties.AutomationId="Remote.Intervention.Outcome" Text="{Binding InterventionRequestMessage}" AutomationProperties.LiveSetting="Polite"
+                       IsVisible="{Binding InterventionRequestMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
           </StackPanel>
           <Border Classes="card">
             <StackPanel Spacing="8">
               <vm:RemoteHeading Classes="heading" Text="Intervention requests" AutomationProperties.HeadingLevel="2" />
               <SelectableTextBlock Text="{Binding InterventionReceipt}" />
-              <vm:RemoteActionButton Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" IsEnabled="{Binding CanReconcileReviewedIntervention}"
+              <vm:RemoteActionButton x:Name="InterventionReconcileAction" Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" IsEnabled="{Binding CanReconcileReviewedIntervention}"
                       AutomationProperties.HelpText="Read the outcome of the original request." />
+              <TextBlock x:Name="InterventionReconcileOutcome" Text="{Binding InterventionReconcileMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding !!InterventionReconcileMessage}" />
             </StackPanel>
           </Border>
         </StackPanel>
@@ -546,8 +557,11 @@
           </StackPanel>
           <vm:RemoteActionButton Classes="primary" HorizontalAlignment="Stretch" Content="{Binding PrepareHandoffLabel}" Command="{Binding PrepareHandoffCommand}"
                     AutomationProperties.Name="{Binding PrepareHandoffLabel}" AutomationProperties.HelpText="Keep this task for opening in Workbench." />
-          <TextBlock Text="{Binding HandoffMessage}" AutomationProperties.LiveSetting="Polite" />
-          <vm:RemoteActionButton Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.HelpText="Check the handoff list for this original request." />
+          <TextBlock Text="{Binding HandoffPreparationMessage}" IsVisible="{Binding !!HandoffPreparationMessage}" AutomationProperties.LiveSetting="Polite" />
+          <StackPanel Spacing="8">
+            <vm:RemoteActionButton x:Name="RefreshHandoffFormAction" Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.HelpText="Check the handoff list for this original request." />
+            <TextBlock x:Name="HandoffFormRefreshOutcome" Text="{Binding HandoffRefreshMessage}" IsVisible="{Binding !!HandoffRefreshMessage}" AutomationProperties.LiveSetting="Polite" />
+          </StackPanel>
         </StackPanel>
       </ScrollViewer>
 
@@ -771,7 +785,8 @@
               </vm:RemoteListBox>
               <vm:RemoteExpander Header="Answer asks with their recommendations" AutomationProperties.Name="Answer asks with their recommendations" AutomationProperties.HelpText="Answer the asks waiting on you with their recommendations in one act">
                 <StackPanel Spacing="6">
-                  <vm:RemoteActionButton Content="Read the asks waiting on me" Command="{Binding ReadAnswersCommand}" AutomationProperties.Name="Read the asks waiting on me" AutomationProperties.HelpText="Read the asks waiting on you, each with its recommendation; reading answers nothing" />
+                  <vm:RemoteActionButton x:Name="ReadAnswersAction" Content="Read the asks waiting on me" Command="{Binding ReadAnswersCommand}" AutomationProperties.Name="Read the asks waiting on me" AutomationProperties.HelpText="Read the asks waiting on you, each with its recommendation; reading answers nothing" />
+                  <TextBlock x:Name="ReadAnswersOutcome" Text="{Binding ReadAnswersMessage}" IsVisible="{Binding !!ReadAnswersMessage}" AutomationProperties.LiveSetting="Polite" />
                   <ItemsControl ItemsSource="{Binding AnswerChoices}" AutomationProperties.Name="Asks and their recommendations, by hash first">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteAnswerChoice">
@@ -795,13 +810,14 @@
                   <vm:RemoteCheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="I reviewed each ask and recommendation shown" AutomationProperties.HelpText="Confirm you reviewed each ask and recommendation shown" />
                   <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
                   <TextBlock IsVisible="{Binding AnswerSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
-                  <TextBlock Text="{Binding AnswerMessage}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding AnswerMessage}" IsVisible="{Binding !!AnswerMessage}" AutomationProperties.LiveSetting="Polite" />
                   <ItemsControl ItemsSource="{Binding AnswerReceipts}" AutomationProperties.Name="Decisions the act wrote" />
                 </StackPanel>
               </vm:RemoteExpander>
               <vm:RemoteExpander Header="Ready items: one reviewed act" AutomationProperties.Name="Ready items: one reviewed act" AutomationProperties.HelpText="Every operator item whose command is ready, signed in one reviewed act">
                 <StackPanel Spacing="6">
-                  <vm:RemoteActionButton Content="Read my ready items" Command="{Binding ReadActCommand}" AutomationProperties.Name="Read my ready items" AutomationProperties.HelpText="Read every operator item whose command is ready for you; reading signs nothing" />
+                  <vm:RemoteActionButton x:Name="ReadActAction" Content="Read my ready items" Command="{Binding ReadActCommand}" AutomationProperties.Name="Read my ready items" AutomationProperties.HelpText="Read every operator item whose command is ready for you; reading signs nothing" />
+                  <TextBlock x:Name="ReadActOutcome" Text="{Binding ReadActMessage}" IsVisible="{Binding !!ReadActMessage}" AutomationProperties.LiveSetting="Polite" />
                   <ItemsControl ItemsSource="{Binding ActChoices}" AutomationProperties.Name="Ready items, each with what its signature records">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteActChoice">
@@ -829,7 +845,7 @@
                   <vm:RemoteCheckBox IsChecked="{Binding ActReviewed}" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="I reviewed each item and what its signature records" AutomationProperties.HelpText="Confirm the reviewed act" />
                   <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Sign the chosen items, each with this phone's presence key" />
                   <TextBlock IsVisible="{Binding ActSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
-                  <TextBlock Text="{Binding ActMessage}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding ActMessage}" IsVisible="{Binding !!ActMessage}" AutomationProperties.LiveSetting="Polite" />
                   <ItemsControl ItemsSource="{Binding ActReceipts}" AutomationProperties.Name="Records the act wrote" />
                 </StackPanel>
               </vm:RemoteExpander>
@@ -1004,6 +1020,9 @@
                   </WrapPanel>
                 </StackPanel>
               </vm:RemoteExpander>
+              <vm:RemoteObservationText x:Name="WorkInterventionOutcome" Text="{Binding InterventionRequestMessage}" AutomationProperties.AutomationId="Remote.Work.InterventionStatus"
+                         AutomationProperties.Name="Most recent intervention observation" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding !!InterventionRequestMessage}" />
               <vm:RemoteExpander Header="Intervention requests" HeaderAutomationId="Remote.Work.InterventionRequests" AutomationProperties.Name="Intervention requests" AutomationProperties.HelpText="Original requests and their observed results">
                 <StackPanel Spacing="6">
                   <TextBlock Text="{Binding InterventionStorageProblem}" />
@@ -1020,13 +1039,11 @@
                       </Style>
                     </vm:RemoteComboBox.Styles>
                   </vm:RemoteComboBox>
-                  <TextBlock Text="{Binding SelectedIntervention.Observation, FallbackValue=''}" />
-                  <vm:RemoteActionButton Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Reconcile request" AutomationProperties.HelpText="Read the original intervention outcome without resending" />
+                  <vm:RemoteActionButton x:Name="WorkReconcileAction" Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Reconcile request" AutomationProperties.HelpText="Read the original intervention outcome without resending" />
+                  <TextBlock x:Name="WorkReconcileOutcome" Text="{Binding InterventionReceiptObservation}" AutomationProperties.LiveSetting="Polite"
+                             IsVisible="{Binding !!InterventionReceiptObservation}" />
                 </StackPanel>
               </vm:RemoteExpander>
-              <vm:RemoteObservationText Text="{Binding InterventionMessage}" AutomationProperties.AutomationId="Remote.Work.InterventionStatus"
-                         AutomationProperties.Name="Most recent intervention observation"
-                         IsVisible="{Binding InterventionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.WorkLater}" />
             </StackPanel>
           </StackPanel>
@@ -1137,11 +1154,10 @@
               <TextBlock Text="{Binding Node.LastCurrent, StringFormat='Last current: {0}', FallbackValue=''}" />
               <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.NodesNote}" />
               <TextBlock Text="{x:Static vm:RemoteViewModel.NodePath}" />
-              <WrapPanel Orientation="Horizontal">
-                <vm:RemoteActionButton Content="Reconnect" Command="{Binding RefreshCommand}" AutomationProperties.Name="Reconnect" AutomationProperties.HelpText="Recheck runtime identity and current access" />
-                <vm:RemoteActionButton Content="Check workers" Command="{Binding CheckWorkersCommand}" AutomationProperties.Name="Check workers" AutomationProperties.HelpText="Read worker liveness for in-flight work as seen by this runtime" />
-              </WrapPanel>
-              <TextBlock Text="{Binding WorkersMessage}" AutomationProperties.Name="Worker observation availability and work impact" />
+              <vm:RemoteActionButton Content="Reconnect" Command="{Binding RefreshCommand}" AutomationProperties.Name="Reconnect" AutomationProperties.HelpText="Recheck runtime identity and current access" />
+              <TextBlock Text="{Binding ConnectionMessage}" IsVisible="{Binding !!ConnectionMessage}" AutomationProperties.LiveSetting="Polite" />
+              <vm:RemoteActionButton Content="Check workers" Command="{Binding CheckWorkersCommand}" AutomationProperties.Name="Check workers" AutomationProperties.HelpText="Read worker liveness for in-flight work as seen by this runtime" />
+              <TextBlock Text="{Binding WorkersMessage}" AutomationProperties.LiveSetting="Polite" />
               <ItemsControl ItemsSource="{Binding Workers}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteWorkerNode">
@@ -1167,10 +1183,11 @@
               <Border Classes="card">
                 <StackPanel Spacing="8">
                   <vm:RemoteHeading Classes="heading" Text="Phone permission" />
-                  <TextBlock Text="{Binding NotificationPermissionStatus}" AutomationProperties.AutomationId="Remote.Preferences.PermissionStatus" AutomationProperties.LiveSetting="Polite" />
                   <TextBlock TextWrapping="Wrap" IsVisible="{Binding NotificationCategorySelectionRequired}"
                              Text="Select at least one notification category to enable delivery." />
                   <vm:RemoteActionButton Classes="primary" Content="Enable notifications" Command="{Binding EnableNotificationsCommand}" AutomationProperties.AutomationId="Remote.Preferences.EnableNotifications" />
+                  <TextBlock Text="{Binding NotificationPermissionStatus}" AutomationProperties.AutomationId="Remote.Preferences.PermissionStatus" AutomationProperties.LiveSetting="Polite" />
+                  <TextBlock Text="{Binding NotificationEnableMessage}" IsVisible="{Binding !!NotificationEnableMessage}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
               </Border>
               <Border Classes="card">
@@ -1194,6 +1211,7 @@
                   <TextBlock TextWrapping="Wrap" IsVisible="{Binding NotificationCategorySelectionRequired}"
                              Text="Select at least one notification category to enable delivery." />
                   <vm:RemoteActionButton Content="Save notification preferences" AutomationProperties.Name="Save notification preferences for this account" AutomationProperties.AutomationId="Remote.Preferences.SaveNotifications" Command="{Binding SaveNotificationPreferencesCommand}" />
+                  <TextBlock Text="{Binding NotificationSaveMessage}" IsVisible="{Binding !!NotificationSaveMessage}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
               </Border>
               <Border Classes="card">
@@ -1212,10 +1230,10 @@
                       </DataTemplate>
                     </vm:RemoteListBox.ItemTemplate>
                   </vm:RemoteListBox>
-                  <WrapPanel>
-                    <vm:RemoteActionButton Content="Open notice" AutomationProperties.Name="Open notice" AutomationProperties.HelpText="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
-                    <vm:RemoteActionButton Content="Dismiss on this phone" AutomationProperties.Name="Dismiss on this phone" AutomationProperties.HelpText="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
-                  </WrapPanel>
+                  <vm:RemoteActionButton Content="Open notice" AutomationProperties.Name="Open notice" AutomationProperties.HelpText="Check and open the selected notice" Command="{Binding OpenNotificationCommand}" />
+                  <TextBlock Text="{Binding NotificationOpenMessage}" IsVisible="{Binding !!NotificationOpenMessage}" AutomationProperties.LiveSetting="Polite" />
+                  <vm:RemoteActionButton Content="Dismiss on this phone" AutomationProperties.Name="Dismiss on this phone" AutomationProperties.HelpText="Dismiss the selected notice on this phone" Command="{Binding DismissNotificationCommand}" />
+                  <TextBlock Text="{Binding NotificationDismissMessage}" IsVisible="{Binding !!NotificationDismissMessage}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
               </Border>
               <vm:RemoteExpander Header="Communication" AutomationProperties.Name="Read-only communication settings">
@@ -1252,11 +1270,12 @@
                            AutomationProperties.Name="Requested access change for the selected device" />
                   <vm:RemoteActionButton Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"
                           AutomationProperties.Name="Request an access change" AutomationProperties.HelpText="Send an access request to the estate administrator" />
-                  <TextBlock Text="{Binding AccessRequestMessage}" />
+                  <TextBlock Text="{Binding AccessRequestMessage}" IsVisible="{Binding !!AccessRequestMessage}" AutomationProperties.LiveSetting="Polite" />
                   <vm:RemoteActionButton Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
-                  <TextBlock Text="{Binding AccessMessage}" />
+                  <TextBlock Text="{Binding AccessMessage}" IsVisible="{Binding !!AccessMessage}" AutomationProperties.LiveSetting="Polite" />
                   <vm:RemoteCheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Clear this phone before sharing it" AutomationProperties.HelpText="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
                   <vm:RemoteActionButton Content="Sign out of this phone" AutomationProperties.Name="Sign out of this phone" AutomationProperties.HelpText="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+                  <TextBlock Text="{Binding SignOutMessage}" IsVisible="{Binding !!SignOutMessage}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
               </vm:RemoteExpander>
             </StackPanel>
@@ -1267,9 +1286,12 @@
             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
             <StackPanel Margin="18,18,18,24" Spacing="10">
               <vm:RemoteHeading Classes="title screen-heading" Text="Handoffs" AutomationProperties.AutomationId="Remote.Handoffs.Heading" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
-              <vm:RemoteActionButton Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.Name="Refresh handoffs" AutomationProperties.HelpText="Read desktop tasks and observed Workbench openings" />
+              <TextBlock Text="{Binding HandoffPreparationMessage}" IsVisible="{Binding !!HandoffPreparationMessage}" AutomationProperties.LiveSetting="Polite" />
+              <StackPanel Spacing="8">
+                <vm:RemoteActionButton x:Name="RefreshHandoffsAction" Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.Name="Refresh handoffs" AutomationProperties.HelpText="Read desktop tasks and observed Workbench openings" />
+                <TextBlock x:Name="HandoffsRefreshOutcome" Text="{Binding HandoffRefreshMessage}" IsVisible="{Binding !!HandoffRefreshMessage}" AutomationProperties.LiveSetting="Polite" />
+              </StackPanel>
               <TextBlock Text="{Binding HandoffFreshness}" />
-              <TextBlock Text="{Binding HandoffMessage}" AutomationProperties.LiveSetting="Polite" />
               <ItemsControl ItemsSource="{Binding Handoffs}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:RemoteHandoffRow">

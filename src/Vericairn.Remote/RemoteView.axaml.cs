@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using System.ComponentModel;
 
 namespace Vericairn.Remote;
@@ -70,10 +71,23 @@ public partial class RemoteView : UserControl
         string? message = property switch
         {
             nameof(RemoteViewModel.PairingMessage) when page == Page.Pairing => model.PairingMessage,
-            nameof(RemoteViewModel.PolicyMessage) when page == Page.Policy => model.PolicyMessage,
-            nameof(RemoteViewModel.HandoffMessage) when page is Page.HandoffForm or Page.Handoffs => model.HandoffMessage,
+            nameof(RemoteViewModel.PolicyOpenMessage) when page == Page.Policy => model.PolicyOpenMessage,
+            nameof(RemoteViewModel.PolicyRefreshMessage) when page == Page.Policy => model.PolicyRefreshMessage,
+            nameof(RemoteViewModel.PolicyContextMessage) when page == Page.Policy => model.PolicyContextMessage,
+            nameof(RemoteViewModel.HandoffPreparationMessage) when page is Page.HandoffForm or Page.Handoffs => model.HandoffPreparationMessage,
+            nameof(RemoteViewModel.HandoffRefreshMessage) when page is Page.HandoffForm or Page.Handoffs => model.HandoffRefreshMessage,
             nameof(RemoteViewModel.NotificationPermissionMessage) => model.NotificationPermissionMessage,
             nameof(RemoteViewModel.NotificationFeedMessage) when page == Page.Preferences => model.NotificationFeedMessage,
+            nameof(RemoteViewModel.NotificationEnableMessage) when page == Page.Preferences => model.NotificationEnableMessage,
+            nameof(RemoteViewModel.NotificationSaveMessage) when page == Page.Preferences => model.NotificationSaveMessage,
+            nameof(RemoteViewModel.NotificationOpenMessage) when page == Page.Preferences => model.NotificationOpenMessage,
+            nameof(RemoteViewModel.NotificationDismissMessage) when page == Page.Preferences => model.NotificationDismissMessage,
+            nameof(RemoteViewModel.AccessRequestMessage) when page == Page.Preferences => model.AccessRequestMessage,
+            nameof(RemoteViewModel.AccessMessage) when page is Page.Preferences or Page.Pairing => model.AccessMessage,
+            nameof(RemoteViewModel.SignOutMessage) when page is Page.Preferences or Page.Pairing => model.SignOutMessage,
+            nameof(RemoteViewModel.ConnectionMessage) when page == Page.Nodes || this.GetVisualDescendants().OfType<RemoteExpander>()
+                .Any(expander => expander.Name == "ConnectionDisclosure" && expander.IsEffectivelyVisible && expander.IsExpanded) => model.ConnectionMessage,
+            nameof(RemoteViewModel.WorkersMessage) when page == Page.Nodes => model.WorkersMessage,
             nameof(RemoteViewModel.DetailMessage) when page is Page.Home or Page.Attention => model.DetailMessage,
             nameof(RemoteViewModel.AttentionAcknowledgment) when page == Page.Attention => model.AttentionAcknowledgment?.Message,
             nameof(RemoteViewModel.SigningStatus) => model.SigningStatus,
@@ -82,12 +96,17 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.AnswerStakeReviewMessage) when page == Page.Attention => model.AnswerStakeReviewMessage,
             nameof(RemoteViewModel.ActMessage) when page == Page.Attention => model.ActMessage,
             nameof(RemoteViewModel.AnswerMessage) when page == Page.Attention => model.AnswerMessage,
+            nameof(RemoteViewModel.ReadActMessage) when page == Page.Attention => model.ReadActMessage,
+            nameof(RemoteViewModel.ReadAnswersMessage) when page == Page.Attention => model.ReadAnswersMessage,
             nameof(RemoteViewModel.DecisionMessage) when page == Page.Decision => model.DecisionMessage,
+            nameof(RemoteViewModel.DecisionRefreshMessage) when page == Page.Decision => model.DecisionRefreshMessage,
+            nameof(RemoteViewModel.DecisionReconcileMessage) when page == Page.Decision => model.DecisionReconcileMessage,
             nameof(RemoteViewModel.DecisionDeferMessage) when page == Page.Decision => model.DecisionDeferMessage,
             nameof(RemoteViewModel.DecisionRequestChangesMessage) when page == Page.Decision => model.DecisionRequestChangesMessage,
             nameof(RemoteViewModel.PresenceMessage) when page == Page.Decision => model.PresenceMessage,
             nameof(RemoteViewModel.DecisionStorageProblem) when page == Page.Decision => model.DecisionStorageProblem,
-            nameof(RemoteViewModel.InterventionMessage) when page == Page.Intervention => model.InterventionMessage,
+            nameof(RemoteViewModel.InterventionRequestMessage) when page is Page.Intervention or Page.WorkDetail => model.InterventionRequestMessage,
+            nameof(RemoteViewModel.InterventionReconcileMessage) when page is Page.Intervention or Page.WorkDetail => model.InterventionReconcileMessage,
             nameof(RemoteViewModel.InterventionStorageProblem) when page == Page.Intervention => model.InterventionStorageProblem,
             _ => null,
         };
@@ -103,26 +122,38 @@ public partial class RemoteView : UserControl
         else if (announced.GetValueOrDefault(property) != message)
         {
             announced[property] = message;
-            if (property == nameof(RemoteViewModel.InterventionMessage))
-                Dispatcher.UIThread.Post(() => BringOutcomeIntoView("InterventionOutcome", "InterventionScroll"), DispatcherPriority.Loaded);
-            else if (property == nameof(RemoteViewModel.DecisionDeferMessage))
-                Dispatcher.UIThread.Post(() => BringDecisionOutcomeIntoView("DecisionDeferAction", "DecisionDeferOutcome"), DispatcherPriority.Loaded);
-            else if (property == nameof(RemoteViewModel.DecisionRequestChangesMessage))
-                Dispatcher.UIThread.Post(() => BringDecisionOutcomeIntoView("DecisionRequestChangesAction", "DecisionRequestChangesOutcome"), DispatcherPriority.Loaded);
-            else if (property == nameof(RemoteViewModel.AttentionAcknowledgment))
-                Dispatcher.UIThread.Post(BringAttentionAcknowledgmentIntoView, DispatcherPriority.Loaded);
+            Action? reveal = property switch
+            {
+                nameof(RemoteViewModel.InterventionRequestMessage) when page == Page.Intervention => () => BringOutcomeIntoView("InterventionOutcome", "InterventionScroll"),
+                nameof(RemoteViewModel.InterventionRequestMessage) when page == Page.WorkDetail => () => BringOutcomeIntoView("WorkInterventionOutcome", "WorkDetailScroll"),
+                nameof(RemoteViewModel.InterventionReconcileMessage) when page == Page.Intervention => () => BringActionOutcomeIntoView("InterventionReconcileAction", "InterventionReconcileOutcome", "InterventionScroll"),
+                nameof(RemoteViewModel.InterventionReconcileMessage) when page == Page.WorkDetail => () => BringActionOutcomeIntoView("WorkReconcileAction", "WorkReconcileOutcome", "WorkDetailScroll"),
+                nameof(RemoteViewModel.DecisionRefreshMessage) => () => BringActionOutcomeIntoView("RefreshDecisionAction", "DecisionRefreshOutcome", "DecisionScroll"),
+                nameof(RemoteViewModel.DecisionReconcileMessage) => () => BringActionOutcomeIntoView("ReconcileDecisionAction", "DecisionReconcileOutcome", "DecisionScroll"),
+                nameof(RemoteViewModel.DecisionDeferMessage) => () => BringActionOutcomeIntoView("DecisionDeferAction", "DecisionDeferOutcome", "DecisionScroll"),
+                nameof(RemoteViewModel.DecisionRequestChangesMessage) => () => BringActionOutcomeIntoView("DecisionRequestChangesAction", "DecisionRequestChangesOutcome", "DecisionScroll"),
+                nameof(RemoteViewModel.ReadActMessage) => () => BringActionOutcomeIntoView("ReadActAction", "ReadActOutcome", "AttentionScroll"),
+                nameof(RemoteViewModel.ReadAnswersMessage) => () => BringActionOutcomeIntoView("ReadAnswersAction", "ReadAnswersOutcome", "AttentionScroll"),
+                nameof(RemoteViewModel.PolicyRefreshMessage) => () => BringActionOutcomeIntoView("RefreshPolicyAction", "PolicyRefreshOutcome", "PolicyScroll"),
+                nameof(RemoteViewModel.PolicyContextMessage) => () => BringActionOutcomeIntoView("ReadPolicyContextAction", "PolicyContextOutcome", "PolicyScroll"),
+                nameof(RemoteViewModel.HandoffRefreshMessage) when page == Page.HandoffForm => () => BringActionOutcomeIntoView("RefreshHandoffFormAction", "HandoffFormRefreshOutcome", "HandoffFormScroll"),
+                nameof(RemoteViewModel.HandoffRefreshMessage) when page == Page.Handoffs => () => BringActionOutcomeIntoView("RefreshHandoffsAction", "HandoffsRefreshOutcome", "HandoffsScroll"),
+                nameof(RemoteViewModel.AttentionAcknowledgment) => BringAttentionAcknowledgmentIntoView,
+                _ => null,
+            };
+            if (reveal is not null) Dispatcher.UIThread.Post(reveal, DispatcherPriority.Loaded);
             RemoteApp.AnnounceSigningStatus?.Invoke(message);
         }
     }
 
-    private void BringDecisionOutcomeIntoView(string actionName, string outcomeName)
+    private void BringActionOutcomeIntoView(string actionName, string outcomeName, string scrollName)
     {
         var outcome = this.GetControl<TextBlock>(outcomeName);
         var action = this.GetControl<Button>(actionName);
-        if (!outcome.IsEffectivelyVisible || action.TranslatePoint(default, outcome) is not { } origin) return;
+        if (!action.IsEffectivelyVisible || !outcome.IsEffectivelyVisible || action.TranslatePoint(default, outcome) is not { } origin) return;
 
         // Keep the triggering action and as much of its feedback as fits in one viewport.
-        double viewportHeight = this.GetControl<ScrollViewer>("DecisionScroll").Viewport.Height;
+        double viewportHeight = this.GetControl<ScrollViewer>(scrollName).Viewport.Height;
         double visibleHeight = Math.Min(outcome.Bounds.Height - origin.Y, viewportHeight);
         outcome.BringIntoView(new Rect(0, origin.Y, outcome.Bounds.Width, visibleHeight));
     }

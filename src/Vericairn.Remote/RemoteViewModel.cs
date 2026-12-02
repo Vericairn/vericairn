@@ -167,8 +167,10 @@ public sealed partial class RemoteViewModel : Observable
             SetPolicyDetail(null);
             SetAnswerChoices([], false);
             AnswerMessage = string.Empty;
+            ReadAnswersMessage = string.Empty;
             SetActChoices([], false);
             ActMessage = string.Empty;
+            ReadActMessage = string.Empty;
             RestoreDecisions();
             DecisionMessage = string.Empty;
             detailCurrent = false;

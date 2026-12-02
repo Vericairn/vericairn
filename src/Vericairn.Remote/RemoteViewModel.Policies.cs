@@ -12,14 +12,23 @@ public sealed partial class RemoteViewModel
     private RemotePolicyDetail? policyDetail;
     private bool policyCurrent;
     private int policyEpoch;
-    private string policyMessage = string.Empty;
+    private string policyOpenMessage = string.Empty;
+    private string policyRefreshMessage = string.Empty;
+    private string policyContextMessage = string.Empty;
 
     /// <summary>The original policy notice and its independently dated inspection.</summary>
     public RemotePolicyDetail? PolicyDetail => policyDetail;
     /// <summary>Policy inspection replaces the home areas without opening a phone decision.</summary>
     public bool HasPolicyDetail => ShowHome && !HasHandoffForm && policyDetail is not null;
     /// <summary>Whether the inspection was refreshed, refused or retained as cached context.</summary>
-    public string PolicyMessage { get => policyMessage; private set => Set(ref policyMessage, value); }
+    public string PolicyMessage => PolicyContextMessage.Length != 0 ? PolicyContextMessage :
+        PolicyRefreshMessage.Length != 0 ? PolicyRefreshMessage : PolicyOpenMessage;
+    /// <summary>The outcome of opening the exact original policy notice.</summary>
+    public string PolicyOpenMessage { get => policyOpenMessage; private set { if (Set(ref policyOpenMessage, value)) Raise(nameof(PolicyMessage)); } }
+    /// <summary>The outcome of refreshing the policy and its authority.</summary>
+    public string PolicyRefreshMessage { get => policyRefreshMessage; private set { if (Set(ref policyRefreshMessage, value)) Raise(nameof(PolicyMessage)); } }
+    /// <summary>The outcome of reading the desktop context package.</summary>
+    public string PolicyContextMessage { get => policyContextMessage; private set { if (Set(ref policyContextMessage, value)) Raise(nameof(PolicyMessage)); } }
     /// <summary>The inspection's own age; home refresh never renews it.</summary>
     public string PolicyFreshness => policyDetail is null ? "not observed" :
         $"{(policyCurrent && Selected?.Current == true ? "observed" : "cached")} {policyDetail.AsOf}; {RemoteFreshness.Age(policyDetail.AsOf, clock)}";
@@ -45,8 +54,10 @@ public sealed partial class RemoteViewModel
 
     private void InitializePolicyCommands()
     {
-        RefreshPolicyCommand = Command(() => ReadPolicyAsync(policyDetail!.Notice, false), () => !Busy && policyDetail is not null && Selected?.Current == true);
-        PolicyHandoffCommand = Command(() => ReadPolicyAsync(policyDetail!.Notice, true), () => !Busy && policyDetail is not null && Selected?.Current == true);
+        RefreshPolicyCommand = Command(() => ReadPolicyAsync(policyDetail!.Notice, false, message => PolicyRefreshMessage = message),
+            () => !Busy && policyDetail is not null && Selected?.Current == true);
+        PolicyHandoffCommand = Command(() => ReadPolicyAsync(policyDetail!.Notice, true, message => PolicyContextMessage = message),
+            () => !Busy && policyDetail is not null && Selected?.Current == true);
         ClosePolicyCommand = Command(() => { SetPolicyDetail(null); return Task.CompletedTask; }, () => !Busy && policyDetail is not null);
     }
 
@@ -60,8 +71,15 @@ public sealed partial class RemoteViewModel
         policyEpoch++;
         policyDetail = detail;
         policyCurrent = false;
-        PolicyMessage = string.Empty;
+        ClearPolicyOutcomes();
         NotifyPolicy();
+    }
+
+    private void ClearPolicyOutcomes()
+    {
+        PolicyOpenMessage = string.Empty;
+        PolicyRefreshMessage = string.Empty;
+        PolicyContextMessage = string.Empty;
     }
 
     private void NotifyPolicy()
@@ -79,13 +97,14 @@ public sealed partial class RemoteViewModel
         RemotePolicyDetail? cached = observation.PolicyDetails.GetValueOrDefault(notice.Revision);
         SetDecision(null);
         SetPolicyDetail(cached ?? new(notice, observation.AsOf, null, null));
-        if (Selected.Current) await ReadPolicyAsync(notice, false).ConfigureAwait(true);
-        else PolicyMessage = "Cached condition. Nothing was sent. Reconnect and refresh before preparing desktop context.";
+        if (Selected.Current) await ReadPolicyAsync(notice, false, message => PolicyOpenMessage = message).ConfigureAwait(true);
+        else PolicyOpenMessage = "Cached condition. Nothing was sent. Reconnect and refresh before preparing desktop context.";
     }
 
-    private async Task ReadPolicyAsync(AttentionNotice notice, bool handoff)
+    private async Task ReadPolicyAsync(AttentionNotice notice, bool handoff, Action<string> report)
     {
         if (Selected is not { Current: true, Client: not null } estate || notice.Policy is not { } source) return;
+        ClearPolicyOutcomes();
         Busy = true;
         policyCurrent = false;
         int epoch = policyEpoch;
@@ -103,7 +122,7 @@ public sealed partial class RemoteViewModel
                     Show(estate);
                     ShowNode(estate, connection.State, connection.Message);
                     if (epoch == policyEpoch)
-                        PolicyMessage = "Current access is unavailable. Retained policy context is cached; nothing was submitted.";
+                        report("Current access is unavailable. Retained policy context is cached; nothing was submitted.");
                 }
                 return;
             }
@@ -140,7 +159,7 @@ public sealed partial class RemoteViewModel
             policyCurrent = true;
             if (policy is not null && policy.Basis.Digest != source.Finding.Basis)
                 message += " The basis changed since this notice. Compare the original condition with the refreshed history; the subject was not replaced.";
-            PolicyMessage = message;
+            report(message);
             if (estate.Observation is { } observation)
             {
                 var details = new Dictionary<string, RemotePolicyDetail>(observation.PolicyDetails, StringComparer.Ordinal) { [notice.Revision] = policyDetail };
@@ -156,7 +175,7 @@ public sealed partial class RemoteViewModel
                 if (estate.Client is null) SuspendNotifications();
                 Show(estate);
                 if (epoch == policyEpoch)
-                    PolicyMessage = "Current policy, authority or handoff material is unavailable. Retained context is cached. Nothing was approved, written or queued.";
+                    report("Current policy, authority or handoff material is unavailable. Retained context is cached. Nothing was approved, written or queued.");
             }
         }
         finally { Busy = false; NotifyPolicy(); }

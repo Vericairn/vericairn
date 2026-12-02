@@ -166,8 +166,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times, bool breakthrough = false) =>
         phoneAlertTimes[(connection.Estate, connection.Principal, breakthrough)] = times.ToArray();
 
+    public bool CannotSignOut { get; set; }
+
     public void SignOut()
     {
+        if (CannotSignOut) throw new IOException("Test sign-out storage is unavailable.");
         Kept.Clear();
         observations.Clear();
         decisions.Clear();

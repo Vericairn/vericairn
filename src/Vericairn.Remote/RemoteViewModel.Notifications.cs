@@ -32,8 +32,14 @@ public sealed partial class RemoteViewModel
     private RemoteNotification? selectedNotification;
     private string notificationPrivacy = "Off";
     private string notificationMessage = string.Empty;
+    private string notificationFeedMessage = string.Empty;
     private string notificationPermissionMessage = string.Empty;
+    private string notificationEnableMessage = string.Empty;
+    private string notificationSaveMessage = string.Empty;
+    private string notificationOpenMessage = string.Empty;
+    private string notificationDismissMessage = string.Empty;
     private string accessMessage = string.Empty;
+    private string signOutMessage = string.Empty;
     private bool confirmSignOut;
 
     /// <summary>The privacy options available on this phone.</summary>
@@ -104,13 +110,39 @@ public sealed partial class RemoteViewModel
     public string NotificationMessage
     {
         get => notificationMessage;
-        private set { if (Set(ref notificationMessage, value)) Raise(nameof(NotificationFeedMessage)); }
+        private set
+        {
+            Set(ref notificationMessage, value);
+            if (notificationFeedMessage == value) return;
+            notificationFeedMessage = value;
+            Raise(nameof(NotificationFeedMessage));
+        }
     }
 
     internal event Action<string>? NotificationFeedFailed;
 
-    /// <summary>The delivery or retrieval outcome below the separate permission state.</summary>
-    public string NotificationFeedMessage => NotificationMessage == NotificationPermissionMessage ? "" : NotificationMessage;
+    /// <summary>The delivery status shown with the notification list.</summary>
+    public string NotificationFeedMessage => notificationFeedMessage == NotificationPermissionMessage ? "" : notificationFeedMessage;
+
+    /// <summary>A refusal to enable delivery from the permission panel.</summary>
+    public string NotificationEnableMessage { get => notificationEnableMessage; private set => Set(ref notificationEnableMessage, value); }
+
+    /// <summary>The result of saving the account's notification preferences.</summary>
+    public string NotificationSaveMessage { get => notificationSaveMessage; private set => Set(ref notificationSaveMessage, value); }
+
+    /// <summary>The result of checking the selected notice through current access.</summary>
+    public string NotificationOpenMessage
+    {
+        get => notificationOpenMessage;
+        private set
+        {
+            Set(ref notificationOpenMessage, value);
+            Set(ref notificationMessage, value, nameof(NotificationMessage));
+        }
+    }
+
+    /// <summary>Confirmation of a dismissal from this phone's list.</summary>
+    public string NotificationDismissMessage { get => notificationDismissMessage; private set => Set(ref notificationDismissMessage, value); }
 
     /// <summary>Why the phone cannot post alerts even though the account opted in.</summary>
     public string NotificationPermissionMessage
@@ -133,7 +165,7 @@ public sealed partial class RemoteViewModel
             _ => "System notifications are unavailable on this device.",
         };
 
-    /// <summary>Device recovery and the sign-out outcome.</summary>
+    /// <summary>What remains on the runtime after signing out of this phone.</summary>
     public string AccessMessage
     {
         get => accessMessage;
@@ -144,6 +176,9 @@ public sealed partial class RemoteViewModel
             NotifyNotificationCommands();
         }
     }
+
+    /// <summary>A sign-out failure that requires another attempt.</summary>
+    public string SignOutMessage { get => signOutMessage; private set => Set(ref signOutMessage, value); }
 
     /// <summary>Whether the user explicitly reviewed what leaves this phone on sign-out.</summary>
     public bool ConfirmSignOut
@@ -172,18 +207,20 @@ public sealed partial class RemoteViewModel
 
     private void InitializeNotificationCommands()
     {
-        SaveNotificationPreferencesCommand = Command(SaveNotificationPreferencesAsync,
+        SaveNotificationPreferencesCommand = Command(() => SaveNotificationPreferencesAsync(fromPermissionPanel: false),
             () => !Busy && Selected is not null && (!NotificationDeliveryEnabled || !NotificationCategorySelectionRequired));
         EnableNotificationsCommand = Command(() =>
         {
             NotificationDeliveryEnabled = true;
-            return SaveNotificationPreferencesAsync();
+            return SaveNotificationPreferencesAsync(fromPermissionPanel: true);
         }, () => !Busy && Selected is not null && presenter is not null && !NotificationCategorySelectionRequired);
         OpenNotificationCommand = Command(OpenNotificationAsync, () => !Busy && SelectedNotification is not null);
         DismissNotificationCommand = Command(() =>
         {
+            NotificationDismissMessage = string.Empty;
             Notifications = Notifications.Where(item => item != SelectedNotification).ToArray();
             SelectedNotification = null;
+            NotificationDismissMessage = "Dismissed on this phone.";
             return Task.CompletedTask;
         }, () => !Busy && SelectedNotification is not null);
         ReviewSignOutCommand = Command(() =>
@@ -237,8 +274,11 @@ public sealed partial class RemoteViewModel
     {
         StopNotifications();
         ClearNotifications();
+        NotificationOpenMessage = string.Empty;
         NotificationMessage = string.Empty;
+        NotificationEnableMessage = NotificationSaveMessage = NotificationDismissMessage = string.Empty;
         AccessMessage = string.Empty;
+        SignOutMessage = string.Empty;
         ConfirmSignOut = false;
         notificationPreferences = RemoteNotificationPreferences.Default;
         if (Selected is { } estate)
@@ -255,21 +295,26 @@ public sealed partial class RemoteViewModel
         NotifyNotificationCommands();
     }
 
-    private Task SaveNotificationPreferencesAsync()
+    private Task SaveNotificationPreferencesAsync(bool fromPermissionPanel)
     {
+        NotificationEnableMessage = NotificationSaveMessage = string.Empty;
         RemoteEstate estate = Selected!;
         var preferences = new RemoteNotificationPreferences(NotificationPrivacy,
             NotificationCategories.Where(category => category.Selected).Select(category => category.Category).ToArray());
         try { connections.SaveNotificationPreferences(estate.Connection, preferences); }
         catch (Exception exception) when (StorageFailure(exception) || exception is ArgumentException)
         {
-            NotificationMessage = "Could not save the settings. The previous subscription is unchanged.";
+            const string failure = "Could not save the settings. The previous subscription is unchanged.";
+            if (fromPermissionPanel) NotificationEnableMessage = failure;
+            else NotificationSaveMessage = failure;
             return Task.CompletedTask;
         }
 
         StopNotifications();
         notificationPreferences = preferences;
         ClearNotifications();
+        if (!fromPermissionPanel && (!NotificationDeliveryRequested || presenter?.CanShow != false))
+            NotificationSaveMessage = "Notification preferences saved.";
         if (NotificationDeliveryRequested) presenter?.RequestPermission();
         StartNotifications(estate, null);
         return Task.CompletedTask;
@@ -891,7 +936,7 @@ public sealed partial class RemoteViewModel
         try { recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap)); }
         catch (Exception exception) when (StorageFailure(exception))
         {
-            NotificationMessage = "This phone could not check which account received the notice.";
+            NotificationOpenMessage = "This phone could not check which account received the notice.";
             return Task.CompletedTask;
         }
 
@@ -911,6 +956,7 @@ public sealed partial class RemoteViewModel
     {
         if (Selected is not { } estate) return;
         Busy = true;
+        NotificationOpenMessage = string.Empty;
         try
         {
             IEstateApi api = estate.Client ?? OpenClient(estate);
@@ -919,7 +965,7 @@ public sealed partial class RemoteViewModel
             if (item is not null && (item.To != estate.Connection.Principal || item.Key != key ||
                 item.Category is not string category || !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal)))
             {
-                NotificationMessage = "This notice is no longer available. Refresh Attention for current state.";
+                NotificationOpenMessage = "This notice is no longer available. Refresh Attention for current state.";
                 return;
             }
 
@@ -932,7 +978,7 @@ public sealed partial class RemoteViewModel
                     notice.Reminder is { } reminder && reminder.EventKey == key &&
                     notificationPreferences.Categories.Contains(ReminderCategory(reminder), StringComparer.Ordinal)))
                 {
-                    NotificationMessage = "This notice is no longer available. Refresh Attention for current state.";
+                    NotificationOpenMessage = "This notice is no longer available. Refresh Attention for current state.";
                     return;
                 }
             }
@@ -942,16 +988,16 @@ public sealed partial class RemoteViewModel
                 if (Selected != estate) return;
                 if (record is null || record.Hash != item.Subject.Hash || record.Type != item.Subject.Type || !record.Current)
                 {
-                    NotificationMessage = "This notice refers to an earlier or unavailable observation. Refresh Attention for current state.";
+                    NotificationOpenMessage = "This notice refers to an earlier or unavailable observation. Refresh Attention for current state.";
                     return;
                 }
             }
 
-            NotificationMessage = "Event retrieved under current access.";
+            NotificationOpenMessage = "Event retrieved under current access.";
         }
         catch (Exception exception) when (DecisionFailure(exception) || exception is NotSupportedException)
         {
-            if (Selected == estate) NotificationMessage = "The notice could not be checked. Refresh this estate before relying on it.";
+            if (Selected == estate) NotificationOpenMessage = "The notice could not be checked. Refresh this estate before relying on it.";
             return;
         }
         finally { Busy = false; }
@@ -967,6 +1013,7 @@ public sealed partial class RemoteViewModel
 
     private void ReviewSignOut()
     {
+        SignOutMessage = string.Empty;
         int unresolved = 0;
         bool incomplete = false;
         foreach (RemoteEstate estate in Estates)
@@ -987,6 +1034,7 @@ public sealed partial class RemoteViewModel
 
     private async Task SignOutAsync()
     {
+        SignOutMessage = string.Empty;
         Busy = true;
         StopNotifications();
         ClearNotifications();
@@ -1006,7 +1054,7 @@ public sealed partial class RemoteViewModel
         }
         catch (Exception exception) when (DecisionFailure(exception))
         {
-            AccessMessage = "Sign-out could not finish. Retry before sharing the phone. Any outstanding work or requests remain on the estate.";
+            SignOutMessage = "Sign-out could not finish. Retry before sharing the phone. Any outstanding work or requests remain on the estate.";
         }
         finally { Busy = false; }
     }

@@ -58,6 +58,7 @@ public sealed partial class RemoteViewModel
 {
     private IReadOnlyList<RemoteActChoice> actChoices = [];
     private string actMessage = string.Empty;
+    private string readActMessage = string.Empty;
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
@@ -72,6 +73,9 @@ public sealed partial class RemoteViewModel
 
     /// <summary>What the act observed: a refusal, a stop or its records, never an inferred downstream effect.</summary>
     public string ActMessage { get => actMessage; private set => Set(ref actMessage, value); }
+
+    /// <summary>The observed result of reading the ready items.</summary>
+    public string ReadActMessage { get => readActMessage; private set => Set(ref readActMessage, value); }
 
     /// <summary>Each answer's decision stake.</summary>
     public string ActStake
@@ -171,18 +175,19 @@ public sealed partial class RemoteViewModel
     private async Task ReadActAsync()
     {
         if (Selected is not { Current: true, Client: { } api } estate) return;
+        ReadActMessage = string.Empty;
         Busy = true;
         try
         {
             OperatorActListResponse listed = await api.OperatorActItemsAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
             if (Selected != estate) return;
             SetActChoices(listed.Ok ? listed.Items : [], listed.Ok);
-            ActMessage = !listed.Ok ? "The runtime cannot list the ready items: " + listed.Problem!.Message
+            ReadActMessage = !listed.Ok ? "The runtime cannot list the ready items: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No operator item is ready." : "Leave any item waiting, or dismiss a request with your reason; review the act and confirm it before signing.";
         }
         catch (Exception exception) when (DecisionFailure(exception))
         {
-            if (Selected == estate) { SetActChoices([], false); ActMessage = "The ready items could not be read. Refresh and read them again; nothing was signed or sent."; }
+            if (Selected == estate) { SetActChoices([], false); ReadActMessage = "The ready items could not be read. Refresh and read them again; nothing was signed or sent."; }
         }
         finally { Busy = false; }
     }
@@ -190,6 +195,7 @@ public sealed partial class RemoteViewModel
     private async Task SignActAsync()
     {
         if (Selected is not { Client: { } api } estate) return;
+        ReadActMessage = string.Empty;
         RemoteActChoice[] acting = [.. ActChoices.Where(c => c.Choice != "wait")];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();

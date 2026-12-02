@@ -17,6 +17,7 @@ public sealed partial class RemoteViewModel
     private RemoteIntervention? reviewedIntervention;
     private string interventionObservedAt = "";
     private string interventionMessage = "";
+    private string interventionReconcileMessage = "";
     private IReadOnlyList<RemoteInterventionReceipt> interventions = [];
     private RemoteInterventionReceipt? selectedIntervention;
     private string interventionStorageProblem = "";
@@ -101,11 +102,34 @@ public sealed partial class RemoteViewModel
     public string InterventionActionLabel => InterventionSigningInProgress ? SigningStatus : "Request reviewed action";
 
     /// <summary>The latest refusal, request receipt or observation.</summary>
-    public string InterventionMessage
+    public string InterventionMessage => InterventionReconcileMessage.Length != 0 ? InterventionReconcileMessage : InterventionRequestMessage;
+
+    /// <summary>The current review or request outcome, shown by its action.</summary>
+    public string InterventionRequestMessage
     {
         get => interventionMessage;
-        private set => Set(ref interventionMessage, RemoteIntervention.PresentStopMarker(value));
+        private set
+        {
+            if (Set(ref interventionMessage, RemoteIntervention.PresentStopMarker(value)))
+                Raise(nameof(InterventionMessage));
+        }
     }
+
+    /// <summary>The outcome of rereading an original request.</summary>
+    public string InterventionReconcileMessage
+    {
+        get => interventionReconcileMessage;
+        private set
+        {
+            if (!Set(ref interventionReconcileMessage, RemoteIntervention.PresentStopMarker(value))) return;
+            Raise(nameof(InterventionMessage));
+            Raise(nameof(InterventionReceiptObservation));
+        }
+    }
+
+    /// <summary>The selected original's last observation or the result of attempting to reread it.</summary>
+    public string InterventionReceiptObservation => InterventionReconcileMessage.Length != 0
+        ? InterventionReconcileMessage : SelectedIntervention?.Observation ?? "";
 
     /// <summary>The connection's original intervention requests, including requests whose outcome remains unknown.</summary>
     public IReadOnlyList<RemoteInterventionReceipt> Interventions
@@ -120,8 +144,11 @@ public sealed partial class RemoteViewModel
         get => selectedIntervention;
         set
         {
+            var previousKey = selectedIntervention?.Key;
             if (!Set(ref selectedIntervention, value)) return;
+            if (previousKey != value?.Key) InterventionReconcileMessage = "";
             Raise(nameof(InterventionReceipt)); Raise(nameof(CanReconcileReviewedIntervention));
+            Raise(nameof(InterventionReceiptObservation));
             NotifyInterventionCommands();
         }
     }
@@ -189,7 +216,8 @@ public sealed partial class RemoteViewModel
     private void RestoreInterventions()
     {
         InterventionStorageProblem = "";
-        InterventionMessage = "";
+        InterventionRequestMessage = "";
+        InterventionReconcileMessage = "";
         InterventionTarget = null;
         SelectedIntervention = null;
         Interventions = [];
@@ -224,13 +252,13 @@ public sealed partial class RemoteViewModel
         if (fresh is null)
         {
             SetIntervention(null, keepReview: true);
-            InterventionMessage = "The exact target could not be confirmed. Reopen the intervention review to check its current state.";
+            InterventionRequestMessage = "The exact target could not be confirmed. Reopen the intervention review to check its current state.";
             return;
         }
         interventionObservedAt = Now;
         SetIntervention(fresh);
         if (fresh != review)
-            InterventionMessage = "The target changed. Review the updated revision before requesting the action.";
+            InterventionRequestMessage = "The target changed. Review the updated revision before requesting the action.";
     }
 
     private async Task ReviewInterventionAsync(string operation)
@@ -238,12 +266,13 @@ public sealed partial class RemoteViewModel
         if (Selected is not { Current: true } estate || InterventionTarget is not { } target) return;
         Busy = true;
         SetIntervention(null);
-        InterventionMessage = "";
+        InterventionRequestMessage = "";
+        InterventionReconcileMessage = "";
         try
         {
             if (await CheckRuntimeAsync(estate).ConfigureAwait(true) is not { } api)
             {
-                if (Selected == estate) InterventionMessage = "Reconnect to the runtime before reviewing an intervention.";
+                if (Selected == estate) InterventionRequestMessage = "Reconnect to the runtime before reviewing an intervention.";
                 return;
             }
             await RefreshUndeliveredAsync(estate, api).ConfigureAwait(true);
@@ -251,13 +280,13 @@ public sealed partial class RemoteViewModel
             if (Selected != estate || InterventionTarget != target) return;
             if (review is null)
             {
-                InterventionMessage = "The runtime did not report an eligible current target." + InterventionHandoff;
+                InterventionRequestMessage = "The runtime did not report an eligible current target." + InterventionHandoff;
                 return;
             }
             if (Interventions.FirstOrDefault(r => r.Blocks(review)) is { } prior)
             {
                 SelectedIntervention = prior;
-                InterventionMessage = "This operation has an outstanding request. Reconcile it before acting again.";
+                InterventionRequestMessage = "This operation has an outstanding request. Reconcile it before acting again.";
                 return;
             }
             SetIntervention(review);
@@ -265,7 +294,7 @@ public sealed partial class RemoteViewModel
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
             if (Selected == estate)
-                InterventionMessage = ClientFailure.FromException(exception) is { Code: "refused" } refusal
+                InterventionRequestMessage = ClientFailure.FromException(exception) is { Code: "refused" } refusal
                     ? refusal.Message + InterventionHandoff
                     : "The exact target could not be read. Refresh the connection and review again.";
         }
@@ -330,7 +359,7 @@ public sealed partial class RemoteViewModel
             {
                 // The target can have changed because a request marked not delivered arrived late: read those receipts again.
                 if (api is not null) await RefreshUndeliveredAsync(estate, api).ConfigureAwait(true);
-                if (Selected == estate) InterventionMessage = "The reviewed target changed or could not be confirmed. Review it again. Nothing was sent.";
+                if (Selected == estate) InterventionRequestMessage = "The reviewed target changed or could not be confirmed. Review it again. Nothing was sent.";
                 return;
             }
 
@@ -339,11 +368,11 @@ public sealed partial class RemoteViewModel
             RemoteInterventionReceipt? retry = Interventions.LastOrDefault(r => r.State == "not-delivered" && r.Request.SameReviewedOperation(review));
             RemoteInterventionReceipt receipt = retry ?? new(review, Guid.NewGuid().ToString("N"), "not-delivered", "");
             if (await SendSignedInterventionAsync(estate, api, review, receipt, retry is not null).ConfigureAwait(true) is not { } result) return;
-            if (KeepIntervention(estate, result) && Selected == estate) InterventionMessage = result.Observation;
+            if (KeepIntervention(estate, result) && Selected == estate) InterventionRequestMessage = result.Observation;
         }
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
-            if (Selected == estate) InterventionMessage = "The live review could not be refreshed. Nothing was sent.";
+            if (Selected == estate) InterventionRequestMessage = "The live review could not be refreshed. Nothing was sent.";
         }
         finally
         {
@@ -365,16 +394,27 @@ public sealed partial class RemoteViewModel
     private async Task ReconcileInterventionAsync()
     {
         if (Selected is not { Current: true } estate || SelectedIntervention is not { } receipt) return;
+        InterventionRequestMessage = "";
+        InterventionReconcileMessage = "";
         Busy = true;
         try
         {
-            if (await CheckRuntimeAsync(estate).ConfigureAwait(true) is not { } api) return;
+            if (await CheckRuntimeAsync(estate).ConfigureAwait(true) is not { } api)
+            {
+                if (Selected == estate) InterventionReconcileMessage = "Reconnect to the runtime to reconcile this original request.";
+                return;
+            }
             RemoteInterventionReceipt observed = await ObserveInterventionAsync(api, estate.Connection.Principal, receipt).ConfigureAwait(true);
-            if (KeepIntervention(estate, observed) && Selected == estate) InterventionMessage = observed.Observation;
+            bool saved = KeepIntervention(estate, observed, message => InterventionReconcileMessage = message);
+            if (Selected == estate)
+            {
+                if (saved) InterventionReconcileMessage = observed.Observation;
+                else if (InterventionReconcileMessage.Length == 0) InterventionReconcileMessage = InterventionStorageProblem;
+            }
         }
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
-            if (Selected == estate) InterventionMessage = "The runtime did not answer this reconciliation. The last observation is retained.";
+            if (Selected == estate) InterventionReconcileMessage = "The runtime did not answer this reconciliation. The last observation is retained.";
         }
         finally { Busy = false; }
     }
@@ -448,7 +488,7 @@ public sealed partial class RemoteViewModel
         }
     }
 
-    private bool KeepIntervention(RemoteEstate estate, RemoteInterventionReceipt receipt)
+    private bool KeepIntervention(RemoteEstate estate, RemoteInterventionReceipt receipt, Action<string>? report = null)
     {
         try
         {
@@ -468,7 +508,8 @@ public sealed partial class RemoteViewModel
                 if (SelectedIntervention is { Record: not null } original && original.Key == receipt.Key)
                 {
                     InterventionStorageProblem = "The latest intervention outcome could not be saved.";
-                    InterventionMessage = "The request may have been sent. Reconcile the saved original to check its outcome.";
+                    (report ?? (message => InterventionRequestMessage = message))(
+                        "The request may have been sent. Reconcile the saved original to check its outcome.");
                 }
                 else ShowInterventionStorageProblem();
             }
