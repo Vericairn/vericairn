@@ -9,7 +9,10 @@ using Vericairn.Sdk;
 namespace Vericairn.Remote;
 
 /// <summary>An acknowledgment outcome associated with the notice that was acted on.</summary>
-public sealed record RemoteAttentionAcknowledgment(string NoticeKey, string Message);
+public sealed record RemoteAttentionAcknowledgment(string NoticeKey, string Revision, string Message)
+{
+    internal bool Matches(AttentionNotice notice) => notice.Key == NoticeKey && notice.Revision == Revision;
+}
 
 public sealed partial class RemoteViewModel
 {
@@ -190,8 +193,9 @@ public sealed partial class RemoteViewModel
 
     private Task AcknowledgeFromAttentionAsync()
     {
-        string key = SelectedAttention!.Notice!.Key;
-        return AcknowledgeAsync(message => AttentionAcknowledgment = message.Length == 0 ? null : new(key, message));
+        AttentionNotice notice = SelectedAttention!.Notice!;
+        return AcknowledgeAsync(message => AttentionAcknowledgment =
+            message.Length == 0 ? null : new(notice.Key, notice.Revision, message));
     }
 
     private async Task AcknowledgeAsync(Action<string> showOutcome)

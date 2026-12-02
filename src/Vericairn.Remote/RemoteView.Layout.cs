@@ -141,8 +141,8 @@ internal static class RemoteAttentionLayout
 {
     public static IMultiValueConverter AcknowledgmentForNotice { get; } =
         new FuncMultiValueConverter<object, string?>((IReadOnlyList<object?> values) =>
-            values.Count == 2 && values[0] is string key &&
-            values[1] is RemoteAttentionAcknowledgment outcome && outcome.NoticeKey == key ? outcome.Message : null);
+            values.Count == 2 && values[0] is Vericairn.Protocol.AttentionNotice notice &&
+            values[1] is RemoteAttentionAcknowledgment outcome && outcome.Matches(notice) ? outcome.Message : null);
 }
 
 internal static class RemoteDecisionLayout

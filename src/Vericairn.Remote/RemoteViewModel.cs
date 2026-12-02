@@ -605,6 +605,8 @@ public sealed partial class RemoteViewModel : Observable
         string? attentionKey = SelectedAttention?.Notice?.Key;
         string? orderId = SelectedWork?.Id;
         string? assignmentId = SelectedAssignment?.Id;
+        if (AttentionAcknowledgment is { } outcome && observation?.Attention.Items.Any(outcome.Matches) != true)
+            AttentionAcknowledgment = null;
         Attention = observation?.Attention.Items.Select(item => AttentionItem.From(item) with
         {
             Subject = AttentionSubject(item),

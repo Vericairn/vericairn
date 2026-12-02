@@ -619,7 +619,7 @@
                                    IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
                           <TextBlock.Text>
                             <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.AcknowledgmentForNotice}">
-                              <Binding Path="Notice.Key" />
+                              <Binding Path="Notice" />
                               <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).AttentionAcknowledgment" />
                             </MultiBinding>
                           </TextBlock.Text>
