@@ -128,7 +128,14 @@ public sealed class RemoteExpander : Expander
 
     private void UpdateHeaderName()
     {
-        if (headerButton is not null) AutomationProperties.SetName(headerButton, NameWithState(IsExpanded));
+        if (headerButton is not { } header) return;
+        string? oldName = AutomationProperties.GetName(header);
+        string name = NameWithState(IsExpanded);
+        if (oldName == name) return;
+
+        AutomationProperties.SetName(header, name);
+        // VoiceOver caches the label of the actionable toggle, which has its own peer.
+        ControlAutomationPeer.FromElement(header)?.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, oldName, name);
     }
 
     private string NameWithState(bool expanded)
