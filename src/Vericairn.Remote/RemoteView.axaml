@@ -544,7 +544,8 @@
             <TextBlock x:Name="HandoffDraftLabel" Text="Draft to carry to Workbench" />
             <vm:RemoteTextBox Text="{Binding HandoffDraft}" AutomationProperties.LabeledBy="{Binding #HandoffDraftLabel}" AcceptsReturn="True" TextWrapping="Wrap" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Draft to carry to Workbench" />
           </StackPanel>
-          <vm:RemoteActionButton Classes="primary" HorizontalAlignment="Stretch" Content="{Binding PrepareHandoffLabel}" Command="{Binding PrepareHandoffCommand}" AutomationProperties.HelpText="Keep this task for opening in Workbench." />
+          <vm:RemoteActionButton Classes="primary" HorizontalAlignment="Stretch" Content="{Binding PrepareHandoffLabel}" Command="{Binding PrepareHandoffCommand}"
+                    AutomationProperties.Name="{Binding PrepareHandoffLabel}" AutomationProperties.HelpText="Keep this task for opening in Workbench." />
           <TextBlock Text="{Binding HandoffMessage}" AutomationProperties.LiveSetting="Polite" />
           <vm:RemoteActionButton Content="Refresh handoffs" Command="{Binding RefreshHandoffsCommand}" AutomationProperties.HelpText="Check the handoff list for this original request." />
         </StackPanel>

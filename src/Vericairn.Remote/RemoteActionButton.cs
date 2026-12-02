@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
@@ -16,9 +18,19 @@ public sealed class RemoteActionButton : Button
     /// <inheritdoc />
     protected override AutomationPeer OnCreateAutomationPeer() => new ActionPeer(this);
 
+    /// <inheritdoc />
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        // Both mobile bridges use this event to update an already exposed button label.
+        if (change.Property == AutomationProperties.NameProperty && ControlAutomationPeer.FromElement(this) is { } peer)
+            peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
+    }
+
     private sealed class ActionPeer(RemoteActionButton owner) : ButtonAutomationPeer(owner), IInvokeProvider
     {
-        protected override string GetClassNameCore() => nameof(Button);
+        // Android forwards the native class name to TalkBack.
+        protected override string GetClassNameCore() => "android.widget.Button";
 
         void IInvokeProvider.Invoke()
         {
