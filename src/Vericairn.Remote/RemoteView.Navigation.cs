@@ -243,6 +243,8 @@ public partial class RemoteView
             SelectArea(section.Area);
     }
 
+    private void DrawerCurrentDestinationInvoked(object? sender, EventArgs args) => SetDrawerOpen(false);
+
     private void DrawerTapped(object? sender, TappedEventArgs args)
     {
         if (args.Source is Visual source && source.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not null)

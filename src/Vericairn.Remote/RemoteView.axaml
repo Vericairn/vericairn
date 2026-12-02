@@ -1303,17 +1303,18 @@
                 <TextBlock Classes="muted" Text="{Binding Node.ActingAs, FallbackValue=''}" />
               </StackPanel>
             </vm:RemoteActionButton>
-            <ListBox x:Name="DrawerAreas" Classes="in-page" ItemTemplate="{StaticResource AreaRow}"
+            <vm:RemoteDrawerList x:Name="DrawerAreas" Classes="in-page" ItemTemplate="{StaticResource AreaRow}"
                      ItemsSource="{x:Static vm:RemoteIcons.Sections}" IsEnabled="{Binding !Busy}" SelectionChanged="DrawerSelected" Tapped="DrawerTapped"
+                     CurrentDestinationInvoked="DrawerCurrentDestinationInvoked"
                      AutomationProperties.Name="Remote sections">
-              <ListBox.Styles>
+              <vm:RemoteDrawerList.Styles>
                 <Style Selector="ListBoxItem" x:DataType="vm:RemoteSection">
                   <Setter Property="AutomationProperties.AutomationId" Value="{Binding AutomationId}" />
                   <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                   <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 </Style>
-              </ListBox.Styles>
-            </ListBox>
+              </vm:RemoteDrawerList.Styles>
+            </vm:RemoteDrawerList>
           </StackPanel>
         </ScrollViewer>
       </Border>
