@@ -158,7 +158,7 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
                 Assert.Equal(requestLabel, Assert.Single(picker.GetVisualDescendants().OfType<TextBlock>(),
                     block => block.IsEffectivelyVisible && !string.IsNullOrEmpty(block.Text)).Text);
                 var peer = RemotePhoneLayoutTests.Peer(picker);
-                Assert.Equal(requestLabel, peer.GetName());
+                Assert.Equal("Original intervention request", peer.GetName());
                 Assert.Equal(requestLabel, Assert.IsAssignableFrom<IValueProvider>(peer.GetProvider<IValueProvider>()).Value);
 
                 await model.ReconcileInterventionCommand.ExecuteAsync();

@@ -38,16 +38,19 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                     Assert.Equal("android.widget.CheckBox", peer.GetClassName());
                     Assert.Equal(AutomationControlType.CheckBox, peer.GetAutomationControlType());
                     Assert.Null(peer.GetProvider<IValueProvider>());
-                    Assert.IsAssignableFrom<IToggleProvider>(peer.GetProvider<IToggleProvider>());
+                    var androidToggle = Assert.IsAssignableFrom<IToggleProvider>(peer.GetProvider<IToggleProvider>());
                     var voiceOver = box.CreateBridgePeer(voiceOver: true);
                     Assert.Equal(peer.GetName() + ", checkbox", voiceOver.GetName());
                     var toggle = Assert.IsAssignableFrom<IToggleProvider>(voiceOver.GetProvider<IToggleProvider>());
                     bool? initial = box.IsChecked;
                     bool enabled = box.IsEnabled;
                     box.SetCurrentValue(CheckBox.IsEnabledProperty, false);
+                    androidToggle.Toggle();
                     toggle.Toggle();
                     Assert.Equal(initial, box.IsChecked);
                     box.SetCurrentValue(CheckBox.IsEnabledProperty, enabled);
+                    androidToggle.Toggle();
+                    Assert.NotEqual(initial, box.IsChecked);
                 });
                 return true;
             }
@@ -131,6 +134,7 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
 
                 alternative.SetCurrentValue(RadioButton.IsEnabledProperty, false);
                 alternativeItem.Select();
+                Assert.IsAssignableFrom<IToggleProvider>(Peer(alternative).GetProvider<IToggleProvider>()).Toggle();
                 Assert.False(alternativeItem.IsSelected);
                 alternative.SetCurrentValue(RadioButton.IsEnabledProperty, true);
                 alternativeItem.Select();

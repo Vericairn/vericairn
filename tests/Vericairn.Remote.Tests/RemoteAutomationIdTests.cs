@@ -275,7 +275,7 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task EveryRemoteAutomationIdLeavesItsControlsAccessibleNameUnchanged()
+    public async Task EveryRemoteControlKeepsItsAccessibleNameWithAndWithoutAnAutomationId()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -296,6 +296,7 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
             try
             {
                 HashSet<string> visibleIds = [];
+                Dictionary<Control, AutomationPeer?> spokenPeers = [];
                 Settle(window);
                 CheckIds(view);
                 OpenAndCheckPicker("Remote.Connection.Row", "Remote.Connection.EstateSelector");
@@ -376,28 +377,58 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 ];
                 Assert.All(expectedIds, id => Assert.Contains(id, visibleIds));
                 Assert.Contains(visibleIds, id => id.StartsWith("RemoteFocus", StringComparison.Ordinal));
+                await model.AddEstateCommand.ExecuteAsync();
+                Settle(window);
+                CheckIds(view);
                 return true;
 
                 void CheckIds(Control root)
                 {
-                    foreach (Control control in root.GetVisualDescendants().OfType<Control>())
+                    foreach (Control control in root.GetVisualDescendants().OfType<Control>().Prepend(root))
                     {
-                        if (AutomationProperties.GetAutomationId(control) is not { Length: > 0 } id)
-                            continue;
-
-                        if (control.IsEffectivelyVisible) visibleIds.Add(id);
+                        string? id = AutomationProperties.GetAutomationId(control);
+                        if (control.IsEffectivelyVisible && !string.IsNullOrEmpty(id)) visibleIds.Add(id);
                         var peer = Peer(control);
+                        if (!spokenPeers.TryGetValue(control, out AutomationPeer? spoken))
+                        {
+                            spoken = control switch
+                            {
+                                RemoteAnswerRadioButton radio => radio.CreateBridgePeer(voiceOver: true),
+                                RemoteCheckBox checkbox => checkbox.CreateBridgePeer(voiceOver: true),
+                                RemoteComboBox picker => picker.CreateBridgePeer(voiceOver: true),
+                                RemoteObservationText observation => observation.CreateBridgePeer(voiceOver: true),
+                                RemoteTextBox editor => editor.CreateBridgePeer(voiceOver: true),
+                                _ => null,
+                            };
+                            spokenPeers.Add(control, spoken);
+                        }
                         string? name = peer.GetName();
-                        Assert.Equal(id, peer.GetAutomationId());
+                        string? spokenName = spoken?.GetName();
+                        string? actualId = peer.GetAutomationId();
                         // An empty ID also bypasses Avalonia's x:Name fallback for named controls.
                         control.SetCurrentValue(AutomationProperties.AutomationIdProperty, string.Empty);
                         try
                         {
                             Assert.Equal(string.Empty, peer.GetAutomationId());
-                            Assert.True(name == peer.GetName(),
-                                $"Removing {id} changed its accessible name from '{name}' to '{peer.GetName()}'.");
+                            AssertNamesUnchanged();
+                            if (string.IsNullOrEmpty(actualId))
+                            {
+                                const string probeId = "Remote.NameStabilityProbe";
+                                control.SetCurrentValue(AutomationProperties.AutomationIdProperty, probeId);
+                                Assert.Equal(probeId, peer.GetAutomationId());
+                                AssertNamesUnchanged();
+                            }
                         }
                         finally { control.SetCurrentValue(AutomationProperties.AutomationIdProperty, id); }
+
+                        void AssertNamesUnchanged()
+                        {
+                            string context = $"{control.GetType().Name} ({actualId ?? "no ID"})";
+                            Assert.True(name == peer.GetName(),
+                                $"Changing the ID of {context} changed its name from '{name}' to '{peer.GetName()}'.");
+                            Assert.True(spokenName == spoken?.GetName(),
+                                $"Changing the ID of {context} changed its VoiceOver name from '{spokenName}' to '{spoken?.GetName()}'.");
+                        }
                     }
                 }
 

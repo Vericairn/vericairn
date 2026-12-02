@@ -259,15 +259,16 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                         double initialHeight = editor.Bounds.Height;
                         double initialPageExtent = page.Extent.Height;
 
-                        editor.Text = statement;
-                        Settle(window);
                         var talkBack = Peer(editor);
+                        var talkBackValue = Assert.IsAssignableFrom<IValueProvider>(talkBack.GetProvider<IValueProvider>());
+                        talkBackValue.SetValue(statement);
+                        Settle(window);
                         var label = Assert.IsType<TextBlock>(AutomationProperties.GetLabeledBy(editor));
                         Assert.True(label.IsEffectivelyVisible);
                         Assert.Equal(label.Text, talkBack.GetLabeledBy()?.GetName());
                         Assert.Equal("android.widget.EditText", talkBack.GetClassName());
                         Assert.Equal(AutomationControlType.Edit, talkBack.GetAutomationControlType());
-                        Assert.Equal(statement, Assert.IsAssignableFrom<IValueProvider>(talkBack.GetProvider<IValueProvider>()).Value);
+                        Assert.Equal(statement, talkBackValue.Value);
                         var inner = Assert.Single(editor.GetVisualDescendants().OfType<ScrollViewer>());
                         double growth = editor.Bounds.Height - initialHeight;
                         if (growth <= 160 || inner.Extent.Height > inner.Viewport.Height + 1 ||
@@ -277,12 +278,24 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                                 $"Its page grew by {page.Extent.Height - initialPageExtent} dp.");
 
                         var voiceOver = Assert.IsType<RemoteTextBox>(editor).CreateBridgePeer(voiceOver: true);
-                        Assert.Equal(AutomationProperties.GetName(editor), voiceOver.GetName());
+                        Assert.Contains(label.Text!, voiceOver.GetName(), StringComparison.Ordinal);
                         Assert.Equal(AutomationControlType.Edit, voiceOver.GetAutomationControlType());
                         Assert.Equal("Multi-line text field", voiceOver.GetHelpText());
-                        Assert.Equal(statement, Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>()).Value);
+                        var voiceOverValue = Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>());
+                        Assert.Equal(statement, voiceOverValue.Value);
                         Assert.IsAssignableFrom<IInvokeProvider>(voiceOver.GetProvider<IInvokeProvider>()).Invoke();
                         Assert.True(editor.IsFocused);
+
+                        editor.SetCurrentValue(TextBox.IsEnabledProperty, false);
+                        talkBackValue.SetValue("Disabled");
+                        voiceOverValue.SetValue("Disabled");
+                        Assert.Equal(statement, editor.Text);
+                        editor.SetCurrentValue(TextBox.IsEnabledProperty, true);
+                        editor.SetCurrentValue(TextBox.IsReadOnlyProperty, true);
+                        talkBackValue.SetValue("Read-only");
+                        voiceOverValue.SetValue("Read-only");
+                        Assert.Equal(statement, editor.Text);
+                        editor.SetCurrentValue(TextBox.IsReadOnlyProperty, false);
                     }
                 }
             }

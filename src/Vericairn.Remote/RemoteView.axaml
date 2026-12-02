@@ -812,8 +812,7 @@
                             <vm:RemoteComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Choice}"
                                       AutomationProperties.LabeledBy="{Binding #ReadyItemChoiceLabel}" />
                             <TextBlock x:Name="DismissalReasonLabel" Text="Reason for dismissal" />
-                            <vm:RemoteTextBox Text="{Binding Reason}" AutomationProperties.LabeledBy="{Binding #DismissalReasonLabel}"
-                                              AutomationProperties.Name="Your reason for dismissing this request" />
+                            <vm:RemoteTextBox Text="{Binding Reason}" AutomationProperties.LabeledBy="{Binding #DismissalReasonLabel}" />
                           </StackPanel>
                         </Border>
                       </DataTemplate>
@@ -989,7 +988,6 @@
                   <vm:RemoteComboBox ItemsSource="{Binding InterventionTargets}" AutomationProperties.AutomationId="Remote.Work.RunPicker" SelectedItem="{Binding InterventionTarget}"
                             ItemTemplate="{StaticResource InterventionRunLabel}"
                             SelectionBoxItemTemplate="{StaticResource InterventionRunLabel}"
-                            AutomationProperties.Name="{Binding InterventionTarget.Label, FallbackValue='Select the exact run to review'}"
                             AutomationProperties.LabeledBy="{Binding #InterventionRunPickerLabel}" AutomationProperties.HelpText="Select the exact run to review"
                             HorizontalAlignment="Stretch">
                     <vm:RemoteComboBox.Styles>
@@ -1013,7 +1011,6 @@
                   <vm:RemoteComboBox ItemsSource="{Binding Interventions}" AutomationProperties.AutomationId="Remote.Work.RequestPicker" SelectedItem="{Binding SelectedIntervention}"
                             ItemTemplate="{StaticResource InterventionRequestLabel}"
                             SelectionBoxItemTemplate="{StaticResource InterventionRequestLabel}"
-                            AutomationProperties.Name="{Binding SelectedIntervention.Label, FallbackValue='Select an original intervention request'}"
                             AutomationProperties.LabeledBy="{Binding #OriginalInterventionRequestLabel}" AutomationProperties.HelpText="Select an original intervention request"
                             HorizontalAlignment="Stretch">
                     <vm:RemoteComboBox.Styles>

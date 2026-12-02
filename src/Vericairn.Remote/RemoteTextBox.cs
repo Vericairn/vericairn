@@ -19,23 +19,32 @@ public sealed class RemoteTextBox : TextBox
     internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
         voiceOver ? new SpokenEditorPeer(this) : new AndroidEditorPeer(this);
 
-    private sealed class AndroidEditorPeer(RemoteTextBox owner) : TextBoxAutomationPeer(owner)
+    private class GuardedEditorPeer(RemoteTextBox owner) : TextBoxAutomationPeer(owner), IValueProvider
+    {
+        void IValueProvider.SetValue(string? value)
+        {
+            if (owner.IsEffectivelyEnabled && !owner.IsReadOnly)
+                SetValue(value);
+        }
+    }
+
+    private sealed class AndroidEditorPeer(RemoteTextBox owner) : GuardedEditorPeer(owner)
     {
         protected override string GetClassNameCore() => "android.widget.EditText";
     }
 
-    private sealed class SpokenEditorPeer(RemoteTextBox owner) : TextBoxAutomationPeer(owner), IInvokeProvider
+    private sealed class SpokenEditorPeer(RemoteTextBox owner) : GuardedEditorPeer(owner), IInvokeProvider
     {
         protected override string GetClassNameCore() => nameof(TextBox);
 
         protected override string? GetHelpTextCore() =>
-            owner.AcceptsReturn ? "Multi-line text field" : base.GetHelpTextCore();
+            Owner.AcceptsReturn ? "Multi-line text field" : base.GetHelpTextCore();
 
         // The iOS bridge does not activate an editor through its value provider.
         void IInvokeProvider.Invoke()
         {
-            if (owner.IsEffectivelyEnabled && !owner.IsReadOnly)
-                owner.Focus();
+            if (Owner.IsEffectivelyEnabled && !Owner.IsReadOnly)
+                Owner.Focus();
         }
     }
 }

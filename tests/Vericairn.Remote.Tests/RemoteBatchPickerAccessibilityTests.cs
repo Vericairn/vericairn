@@ -46,10 +46,14 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
                 CheckLabel(readyPickers[0], "What to do with this item", "wait");
                 CheckLabel(readyPickers[1], "Each answer's decision stake", "high");
                 var dismissal = Assert.Single(ready.GetVisualDescendants().OfType<TextBox>(),
-                    field => Peer(field).GetName() == "Your reason for dismissing this request");
+                    field => Peer(field).GetLabeledBy()?.GetName() == "Reason for dismissal");
                 var dismissalPeer = Peer(dismissal);
-                Assert.Equal("Reason for dismissal", dismissalPeer.GetLabeledBy()?.GetName());
-                Assert.Equal(readyItem.Reason, Assert.IsAssignableFrom<IValueProvider>(dismissalPeer.GetProvider<IValueProvider>()).Value);
+                var voiceOver = Assert.IsType<RemoteTextBox>(dismissal).CreateBridgePeer(voiceOver: true);
+                foreach (var peer in new[] { dismissalPeer, voiceOver })
+                {
+                    Assert.Equal("Reason for dismissal", peer.GetName());
+                    Assert.Equal(readyItem.Reason, Assert.IsAssignableFrom<IValueProvider>(peer.GetProvider<IValueProvider>()).Value);
+                }
                 return true;
             }
             finally { window.Close(); }
@@ -74,8 +78,7 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
                 model.InterventionTarget = run;
                 RemoteComboBox runPicker = ExpandPicker("Intervene on a run");
                 CheckLabel(runPicker, "Run to review", run.Label);
-                Assert.Equal(run.Label, runPicker.CreateBridgePeer(voiceOver: true).GetName());
-                Assert.Equal("Select the exact run to review", runPicker.CreateBridgePeer(voiceOver: true).GetHelpText());
+                Assert.StartsWith("Select the exact run to review", runPicker.CreateBridgePeer(voiceOver: true).GetHelpText(), StringComparison.Ordinal);
 
                 await model.ReviewPauseCommand.ExecuteAsync();
                 await model.SubmitInterventionCommand.ExecuteAsync();
@@ -84,8 +87,7 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
                 model.SelectedIntervention = receipt;
                 RemoteComboBox requestPicker = ExpandPicker("Intervention requests");
                 CheckLabel(requestPicker, "Original intervention request", receipt.Label);
-                Assert.Equal(receipt.Label, requestPicker.CreateBridgePeer(voiceOver: true).GetName());
-                Assert.Equal("Select an original intervention request", requestPicker.CreateBridgePeer(voiceOver: true).GetHelpText());
+                Assert.StartsWith("Select an original intervention request", requestPicker.CreateBridgePeer(voiceOver: true).GetHelpText(), StringComparison.Ordinal);
                 return true;
 
                 RemoteComboBox ExpandPicker(string header)
@@ -112,5 +114,8 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
         Assert.True(label.IsEffectivelyVisible);
         Assert.Same(Peer(label), peer.GetLabeledBy());
         Assert.Equal(purpose, peer.GetLabeledBy()!.GetName());
+        var voiceOver = picker.CreateBridgePeer(voiceOver: true);
+        Assert.Equal(purpose, voiceOver.GetName());
+        Assert.Equal(selected, Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>()).Value);
     }
 }

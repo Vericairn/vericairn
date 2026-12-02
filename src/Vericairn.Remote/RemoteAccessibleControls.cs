@@ -55,14 +55,27 @@ public sealed class RemoteCheckBox : CheckBox
                 SpokenCheckStatePeer.SpokenState(change.GetOldValue<bool?>()), SpokenCheckStatePeer.SpokenState(IsChecked));
     }
 
-    private class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner)
+    private class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner), IToggleProvider
     {
         // The Android bridge forwards this string directly to AccessibilityNodeInfo.
         protected override string GetClassNameCore() => "android.widget.CheckBox";
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.CheckBox;
+
+        ToggleState IToggleProvider.ToggleState => owner.IsChecked switch
+        {
+            true => ToggleState.On,
+            false => ToggleState.Off,
+            null => ToggleState.Indeterminate,
+        };
+
+        void IToggleProvider.Toggle()
+        {
+            if (owner.IsEffectivelyEnabled)
+                owner.OnClick();
+        }
     }
 
-    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider, IToggleProvider
+    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider
     {
         private RemoteCheckBox CheckOwner => (RemoteCheckBox)Owner;
 
@@ -75,19 +88,6 @@ public sealed class RemoteCheckBox : CheckBox
         bool IValueProvider.IsReadOnly => true;
         string IValueProvider.Value => SpokenState(CheckOwner.IsChecked);
         void IValueProvider.SetValue(string? value) => throw new InvalidOperationException("Use the checkbox to change its state.");
-
-        ToggleState IToggleProvider.ToggleState => CheckOwner.IsChecked switch
-        {
-            true => ToggleState.On,
-            false => ToggleState.Off,
-            null => ToggleState.Indeterminate,
-        };
-
-        void IToggleProvider.Toggle()
-        {
-            if (CheckOwner.IsEffectivelyEnabled)
-                CheckOwner.OnClick();
-        }
 
         internal static string SpokenState(bool? state) => state switch
         {
@@ -252,7 +252,7 @@ public sealed class RemoteAnswerRadioButton : RadioButton
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) => new AnswerPeer(this, voiceOver);
 
-    private sealed class AnswerPeer(RemoteAnswerRadioButton owner, bool voiceOver) : RadioButtonAutomationPeer(owner), ISelectionItemProvider
+    private sealed class AnswerPeer(RemoteAnswerRadioButton owner, bool voiceOver) : RadioButtonAutomationPeer(owner), ISelectionItemProvider, IToggleProvider
     {
         protected override string GetClassNameCore() =>
             voiceOver ? nameof(RadioButton) : "android.widget.RadioButton";
@@ -266,6 +266,19 @@ public sealed class RemoteAnswerRadioButton : RadioButton
         {
             if (owner.IsEffectivelyEnabled)
                 Select();
+        }
+
+        ToggleState IToggleProvider.ToggleState => owner.IsChecked switch
+        {
+            true => ToggleState.On,
+            false => ToggleState.Off,
+            null => ToggleState.Indeterminate,
+        };
+
+        void IToggleProvider.Toggle()
+        {
+            if (owner.IsEffectivelyEnabled)
+                owner.OnClick();
         }
 
         protected override string GetNameCore()

@@ -38,7 +38,7 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 section.IsExpanded = true;
                 RemotePhoneLayoutTests.Settle(window);
                 RemoteComboBox picker = Assert.Single(section.GetVisualDescendants().OfType<RemoteComboBox>());
-                Assert.Equal("Select the exact run to review", picker.CreateBridgePeer(voiceOver: false).GetName());
+                Assert.Equal("Run to review", picker.CreateBridgePeer(voiceOver: false).GetName());
                 picker.BringIntoView();
                 picker.IsDropDownOpen = true;
                 RemotePhoneLayoutTests.Settle(window);
@@ -59,8 +59,8 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 var selection = Assert.IsAssignableFrom<ISelectionProvider>(androidPeer.GetProvider<ISelectionProvider>());
                 Assert.Equal(target.Label, Assert.Single(selection.GetSelection()).GetName());
                 Assert.Equal(target.Label, Assert.IsAssignableFrom<IValueProvider>(androidPeer.GetProvider<IValueProvider>()).Value);
-                Assert.Equal(target.Label, androidPeer.GetName());
-                Assert.Equal(target.Label, picker.CreateBridgePeer(voiceOver: true).GetName());
+                Assert.Equal("Run to review", androidPeer.GetName());
+                Assert.Equal("Run to review", picker.CreateBridgePeer(voiceOver: true).GetName());
                 return true;
             }
             finally { window.Close(); }
