@@ -124,12 +124,19 @@ public sealed partial class RemoteViewModel
             if (!Set(ref interventionReconcileMessage, RemoteIntervention.PresentStopMarker(value))) return;
             Raise(nameof(InterventionMessage));
             Raise(nameof(InterventionReceiptObservation));
+            Raise(nameof(InterventionRetainedObservation));
         }
     }
 
     /// <summary>The selected original's last observation or the result of attempting to reread it.</summary>
     public string InterventionReceiptObservation => InterventionReconcileMessage.Length != 0
-        ? InterventionReconcileMessage : RemoteIntervention.PresentStopMarker(SelectedIntervention?.Observation ?? "");
+        ? InterventionReconcileMessage : SelectedInterventionObservation;
+
+    /// <summary>The original's last known observation when the reread reports a different result.</summary>
+    public string InterventionRetainedObservation => InterventionReconcileMessage.Length != 0 &&
+        InterventionReconcileMessage != SelectedInterventionObservation ? SelectedInterventionObservation : "";
+
+    private string SelectedInterventionObservation => RemoteIntervention.PresentStopMarker(SelectedIntervention?.Observation ?? "");
 
     /// <summary>The connection's original intervention requests, including requests whose outcome remains unknown.</summary>
     public IReadOnlyList<RemoteInterventionReceipt> Interventions
@@ -149,6 +156,7 @@ public sealed partial class RemoteViewModel
             if (previousKey != value?.Key) InterventionReconcileMessage = "";
             Raise(nameof(InterventionReceipt)); Raise(nameof(CanReconcileReviewedIntervention));
             Raise(nameof(InterventionReceiptObservation));
+            Raise(nameof(InterventionRetainedObservation));
             NotifyInterventionCommands();
         }
     }

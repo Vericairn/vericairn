@@ -155,7 +155,9 @@ public sealed partial class RemoteViewModel
     {
         if (Selected is not { Current: true, Client: { } api } estate) return;
         ReadAnswersMessage = string.Empty;
+        AnswerMessage = string.Empty;
         string reviewReset = AnswersReviewed ? "The asks were read again. Review the current choices and confirm again." : "";
+        answerReviewReset = string.Empty;
         Busy = true;
         try
         {
@@ -176,6 +178,7 @@ public sealed partial class RemoteViewModel
     {
         if (Selected is not { Client: { } api } estate) return;
         ReadAnswersMessage = string.Empty;
+        AnswerMessage = string.Empty;
         OperatorAnswerItem[] chosen = [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();

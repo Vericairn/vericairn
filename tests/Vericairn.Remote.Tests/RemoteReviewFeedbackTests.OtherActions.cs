@@ -19,16 +19,26 @@ public sealed partial class RemoteReviewFeedbackTests
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         _ = RemoteDecisionSeed.Ask(estate);
-        using var connections = new FakeConnections(estate.Root);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             model.SelectedArea = 0;
+            connections.PresenceKeys.Decline = true;
+            var read = readyItems ? model.ReadActCommand : model.ReadAnswersCommand;
+            var sign = readyItems ? model.SignActCommand : model.SignAnswersCommand;
+            await read.ExecuteAsync();
+            if (readyItems) model.ActReviewed = true;
+            else model.AnswersReviewed = true;
+            await sign.ExecuteAsync();
+            Assert.StartsWith("The act signed nothing", readyItems ? model.ActMessage : model.AnswerMessage, StringComparison.Ordinal);
+
             string header = readyItems ? "Ready items: one reviewed act" : "Answer asks with their recommendations";
-            await ExerciseFeedbackAsync(model, "AttentionScroll", readyItems ? model.ReadActCommand : model.ReadAnswersCommand,
+            await ExerciseFeedbackAsync(model, "AttentionScroll", read,
                 readyItems ? "Leave any item waiting" : "Review each ask and its recommendation",
                 scroll => Assert.Single(scroll.GetVisualDescendants().OfType<Expander>(),
                     expander => Equals(expander.Header, header)).IsExpanded = true);
+            Assert.Empty(readyItems ? model.ActMessage : model.AnswerMessage);
             Assert.Equal(0, connections.SignedWrites);
             return true;
         });

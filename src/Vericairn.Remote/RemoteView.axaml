@@ -1040,6 +1040,8 @@
                   <vm:RemoteActionButton x:Name="WorkReconcileAction" Content="Reconcile request" Command="{Binding ReconcileInterventionCommand}" AutomationProperties.Name="Reconcile request" AutomationProperties.HelpText="Read the original intervention outcome without resending" />
                   <TextBlock x:Name="WorkReconcileOutcome" Text="{Binding InterventionReceiptObservation}" AutomationProperties.LiveSetting="Polite"
                              IsVisible="{Binding !!InterventionReceiptObservation}" />
+                  <TextBlock Text="{Binding InterventionRetainedObservation, StringFormat='Last observation: {0}'}"
+                             IsVisible="{Binding !!InterventionRetainedObservation}" />
                 </StackPanel>
               </vm:RemoteExpander>
               <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.WorkLater}" />

@@ -5,8 +5,10 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Sdk;
 using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
 
 namespace Vericairn.Remote.Tests;
@@ -73,9 +75,10 @@ public sealed partial class RemoteReviewFeedbackTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReconcileInterventionShowsFeedbackBesideItsActionOnReviewAndWork(bool onWork)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ReconcileInterventionShowsFeedbackBesideItsActionOnReviewAndWork(bool onWork, bool failedRead)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
@@ -121,15 +124,27 @@ public sealed partial class RemoteReviewFeedbackTests(HeadlessFixture fixture)
                 }
                 var command = model.ReconcileInterventionCommand;
                 Button action = RevealAction(window, scroll, command);
+                if (failedRead)
+                {
+                    connections.BeforeApiCall = operation =>
+                    {
+                        if (operation is nameof(IEstateApi.RecordAsync) or nameof(IEstateApi.RecordsAsync))
+                            throw new HttpRequestException("Lost the reconciliation response.");
+                    };
+                }
                 await command.ExecuteAsync();
                 Settle(window);
 
+                string prefix = failedRead ? "The runtime did not answer this reconciliation." : "The runtime recorded a paused goal";
                 TextBlock outcome = Assert.Single(scroll.GetVisualDescendants().OfType<TextBlock>(), block =>
-                    block.IsEffectivelyVisible && block.Text?.StartsWith("The runtime recorded a paused goal", StringComparison.Ordinal) == true);
+                    block.IsEffectivelyVisible && block.Text?.StartsWith(prefix, StringComparison.Ordinal) == true);
                 AssertLocalFeedback(action, outcome, scroll);
                 Assert.Equal(outcome.Text, Assert.Single(announcements));
                 Assert.Equal(original.Id, model.SelectedIntervention?.Id);
-                Assert.Equal("completed", model.SelectedIntervention?.State);
+                Assert.Equal(failedRead ? "uncertain" : "completed", model.SelectedIntervention?.State);
+                if (failedRead)
+                    Assert.Contains(scroll.GetVisualDescendants().OfType<TextBlock>(), block =>
+                        block.IsEffectivelyVisible && block.Text == "Last observation: " + original.Observation);
                 Assert.Equal(sent, connections.SignedWrites);
                 return true;
             }
