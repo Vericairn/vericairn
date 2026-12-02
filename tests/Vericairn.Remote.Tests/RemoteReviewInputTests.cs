@@ -73,6 +73,8 @@ public sealed class RemoteReviewInputTests(HeadlessFixture fixture)
                 if (readyItems) model.ActReviewed = true;
                 else model.AnswersReviewed = true;
                 Assert.True(sign.CanExecute(null));
+                Assert.Empty(readyItems ? model.ActReviewReset : model.AnswerReviewReset);
+                RemotePhoneLayoutTests.Settle(window);
                 Assert.False(reset.IsEffectivelyVisible);
                 await sign.ExecuteAsync();
 

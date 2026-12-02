@@ -26,8 +26,6 @@ public sealed class RemotePreferenceFeedbackTests(HeadlessFixture fixture)
             RemoteApp.AnnounceSigningStatus = announced.Add;
             try
             {
-                model.NotificationCategories[0].Selected = true;
-                await model.SaveNotificationPreferencesCommand.ExecuteAsync();
                 Settle(window);
                 var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
                     control => AutomationProperties.GetAutomationId(control) == "Remote.Preferences.SaveNotifications");
@@ -35,6 +33,11 @@ public sealed class RemotePreferenceFeedbackTests(HeadlessFixture fixture)
                 int index = panel.Children.IndexOf(button) + 1;
                 Assert.True(index < panel.Children.Count, "Save must have its own adjacent result.");
                 var result = Assert.IsType<TextBlock>(panel.Children[index]);
+                Assert.False(result.IsEffectivelyVisible);
+
+                model.NotificationCategories[0].Selected = true;
+                await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                Settle(window);
                 Assert.Equal("Notification preferences saved.", result.Text);
                 Assert.True(result.IsEffectivelyVisible);
                 Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(result));
