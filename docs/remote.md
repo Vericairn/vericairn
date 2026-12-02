@@ -94,9 +94,10 @@ label and reads the checked state as its value. TalkBack receives native checkbo
 VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
 iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
 
-Activate a picker or disclosure header to open it. Selecting a picker option
-closes the list. Estate choices include the acting account and runtime address. The batch review pickers link their labels
-to the selected values for TalkBack.
+Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Estate choices include the
+acting account and runtime address. TalkBack receives native picker roles and reads the field labels with the selected
+values for estate, batch review and intervention pickers. VoiceOver speaks the purpose of a selected intervention picker
+through its hint.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.

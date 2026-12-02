@@ -25,7 +25,9 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
             await model.ReadActCommand.ExecuteAsync();
             model.AnswerStake = "low";
             model.ActStake = "high";
-            Assert.Single(model.ActChoices).Choice = "wait";
+            var readyItem = Assert.Single(model.ActChoices);
+            readyItem.Choice = "wait";
+            readyItem.Reason = "Review has to happen on the desktop.";
 
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
@@ -43,7 +45,58 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
                 Assert.Equal(2, readyPickers.Length);
                 CheckLabel(readyPickers[0], "What to do with this item", "wait");
                 CheckLabel(readyPickers[1], "Each answer's decision stake", "high");
+                var dismissal = Assert.Single(ready.GetVisualDescendants().OfType<TextBox>(),
+                    field => Peer(field).GetName() == "Your reason for dismissing this request");
+                var dismissalPeer = Peer(dismissal);
+                Assert.Equal("Reason for dismissal", dismissalPeer.GetLabeledBy()?.GetName());
+                Assert.Equal(readyItem.Reason, Assert.IsAssignableFrom<IValueProvider>(dismissalPeer.GetProvider<IValueProvider>()).Value);
                 return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task InterventionPickersKeepTheirPurposeAfterAnExactItemIsSelected()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedWork = Assert.Single(model.Work);
+            await model.OpenWorkCommand.ExecuteAsync();
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var run = Assert.Single(model.InterventionTargets);
+                model.InterventionTarget = run;
+                RemoteComboBox runPicker = ExpandPicker("Intervene on a run");
+                CheckLabel(runPicker, "Run to review", run.Label);
+                Assert.Equal(run.Label, runPicker.CreateBridgePeer(voiceOver: true).GetName());
+                Assert.Equal("Select the exact run to review", runPicker.CreateBridgePeer(voiceOver: true).GetHelpText());
+
+                await model.ReviewPauseCommand.ExecuteAsync();
+                await model.SubmitInterventionCommand.ExecuteAsync();
+                Assert.True(model.NavigateBack());
+                var receipt = Assert.Single(model.Interventions);
+                model.SelectedIntervention = receipt;
+                RemoteComboBox requestPicker = ExpandPicker("Intervention requests");
+                CheckLabel(requestPicker, "Original intervention request", receipt.Label);
+                Assert.Equal(receipt.Label, requestPicker.CreateBridgePeer(voiceOver: true).GetName());
+                Assert.Equal("Select an original intervention request", requestPicker.CreateBridgePeer(voiceOver: true).GetHelpText());
+                return true;
+
+                RemoteComboBox ExpandPicker(string header)
+                {
+                    Settle(window);
+                    var expander = Assert.Single(view.GetVisualDescendants().OfType<RemoteExpander>(),
+                        section => section.IsEffectivelyVisible && Equals(section.Header, header));
+                    expander.IsExpanded = true;
+                    Settle(window);
+                    return Assert.Single(expander.GetVisualDescendants().OfType<RemoteComboBox>());
+                }
             }
             finally { window.Close(); }
         });
@@ -52,6 +105,7 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
     private static void CheckLabel(RemoteComboBox picker, string purpose, string selected)
     {
         var peer = Peer(picker);
+        Assert.Equal("android.widget.Spinner", peer.GetClassName());
         // Avalonia.Android uses the provider value as node text and exports LabeledBy separately.
         Assert.Equal(selected, Assert.IsAssignableFrom<IValueProvider>(peer.GetProvider<IValueProvider>()).Value);
         var label = Assert.Single(Assert.IsType<StackPanel>(picker.Parent).Children.OfType<TextBlock>(), text => text.Text == purpose);

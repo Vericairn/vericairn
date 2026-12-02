@@ -182,7 +182,12 @@ public sealed class RemoteComboBox : ComboBox
     protected override Control CreateContainerForItemOverride(object? item, int index, object? recycleKey) => new PickerItem();
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
-        voiceOver ? new PickerPeer(this) : new ComboBoxAutomationPeer(this);
+        voiceOver ? new PickerPeer(this) : new AndroidPickerPeer(this);
+
+    private sealed class AndroidPickerPeer(RemoteComboBox owner) : ComboBoxAutomationPeer(owner)
+    {
+        protected override string GetClassNameCore() => "android.widget.Spinner";
+    }
 
     private sealed class PickerPeer(RemoteComboBox owner) : ComboBoxAutomationPeer(owner), IInvokeProvider
     {
@@ -205,6 +210,7 @@ public sealed class RemoteComboBox : ComboBox
         // VoiceOver selects through the automation peer without going through touch dismissal.
         void ISelectionItemProvider.Select()
         {
+            if (!owner.IsEffectivelyEnabled) return;
             var picker = owner.Parent as RemoteComboBox;
             base.Select();
             if (picker is not null)

@@ -128,6 +128,10 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                     Assert.True(picker.IsDropDownOpen);
                     var option = Assert.IsAssignableFrom<ComboBoxItem>(picker.ContainerFromIndex(0));
                     var choice = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(option).GetProvider<ISelectionItemProvider>());
+                    option.IsEnabled = false;
+                    choice.Select();
+                    Assert.True(picker.IsDropDownOpen);
+                    option.IsEnabled = true;
                     choice.Select();
                     Assert.Equal(option.Content, model.DecisionStake);
                     Assert.False(picker.IsDropDownOpen);
