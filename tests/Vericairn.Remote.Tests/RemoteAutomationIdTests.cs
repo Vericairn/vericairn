@@ -7,6 +7,7 @@ using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.VisualTree;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
@@ -272,6 +273,161 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
             finally { window.Close(); }
         });
     }
+
+    [Fact]
+    public async Task EveryRemoteAutomationIdLeavesItsControlsAccessibleNameUnchanged()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            var ordinaryNotice = new AttentionNotice("failed check", "Configuration", "The check found a problem.", "open",
+                "2026-11-01T12:00:00Z", "Review the finding.", "finding", "configuration", "revision");
+            AttentionResponse attention = connections.Service.AttentionGet();
+            connections.NotificationAttention = attention with { Items = [.. attention.Items, ordinaryNotice] };
+            await model.RefreshCommand.ExecuteAsync();
+            var decisionNotice = Assert.IsType<AttentionNotice>(Assert.Single(model.Attention, row => row.SubjectId == ask.Id).Notice);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Action<Control>? previousFocus = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = _ => { };
+            try
+            {
+                HashSet<string> visibleIds = [];
+                Settle(window);
+                CheckIds(view);
+                OpenAndCheckPicker("Remote.Connection.Row", "Remote.Connection.EstateSelector");
+                Invoke(Id<Button>(view, "Remote.Menu.Open"));
+                Settle(window);
+                CheckIds(view);
+                Invoke(Id<Button>(view, "Remote.Menu.Close"));
+
+                foreach (int area in Enumerable.Range(0, Sections.Length))
+                {
+                    model.SelectedArea = area;
+                    Settle(window);
+                    CheckIds(view);
+                }
+
+                model.SelectedArea = 1;
+                var work = Assert.Single(model.Work);
+                model.SelectedWork = work;
+                await model.OpenWorkCommand.ExecuteAsync();
+                Settle(window);
+                OpenAndCheckPicker("Remote.Work.Intervene", "Remote.Work.RunPicker");
+                var run = Assert.Single(model.InterventionTargets);
+                model.InterventionTarget = run;
+                await model.ReviewPauseCommand.ExecuteAsync();
+                Assert.True(model.ShowInterventionReview);
+                Settle(window);
+                CheckIds(view);
+                await model.SubmitInterventionCommand.ExecuteAsync();
+                Settle(window);
+                CheckIds(view);
+                Assert.True(model.NavigateBack());
+                Settle(window);
+                OpenAndCheckPicker("Remote.Work.InterventionRequests", "Remote.Work.RequestPicker");
+
+                var status = Id<TextBlock>(view, "Remote.Work.InterventionStatus");
+                const string statusName = "Most recent intervention observation";
+                Assert.Equal(statusName, Peer(status).GetName());
+                Assert.Equal(model.InterventionMessage, Peer(status).GetHelpText());
+                var observation = Assert.IsType<RemoteObservationText>(status);
+                var voiceOver = observation.CreateBridgePeer(voiceOver: true);
+                Assert.Equal(statusName, voiceOver.GetName());
+                var value = Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>());
+                Assert.True(value.IsReadOnly);
+                Assert.Equal(model.InterventionMessage, value.Value);
+                CheckIds(view);
+
+                await RemoteDecisionSeed.Open(model, ask);
+                await model.ComposeDecisionHandoffCommand.ExecuteAsync();
+                Settle(window);
+                CheckIds(view);
+                Assert.True(model.NavigateBack());
+                RemoteDecisionSeed.Ready(model, "Keep the limit.");
+                await model.SubmitDecisionCommand.ExecuteAsync();
+                Settle(window);
+                CheckIds(view);
+                string[] expectedIds =
+                [
+                    "Remote.Connection.Row", "Remote.Connection.EstateSelector", "Remote.Connection.Refresh",
+                    "Remote.Connection.EstateItem-" + model.Selected!.Connection.Id,
+                    "Remote.Menu.Open", "Remote.Menu.Close", "Remote.Menu.Heading", "Remote.Menu.Home",
+                    .. Sections.Select(section => "Remote.Menu." + section),
+                    "Remote.Navigation.Back", "Remote.Home.Heading", "Remote.Home.OpenSubject",
+                    "Remote.Attention.Heading", "Remote.Attention.List",
+                    "Remote.Attention.DecisionCard-" + decisionNotice.Key, "Remote.Attention.Card-" + ordinaryNotice.Key,
+                    "Remote.Attention.OpenSubject-" + decisionNotice.Key, "Remote.Attention.Acknowledge-" + decisionNotice.Key,
+                    "Remote.Decision.Heading", "Remote.Decision.Statement", "Remote.Decision.Review",
+                    "Remote.Decision.SignAndSubmit", "Remote.Decision.Outcome",
+                    "Remote.Work.Heading", "Remote.Work.List", "Remote.WorkDetail.Heading",
+                    "Remote.Work.Item-" + work.Id, "Remote.Work.OpenWork-" + work.Id,
+                    "Remote.Work.Intervene", "Remote.Work.RunPicker", "Remote.Work.RunItem-" + run.Run,
+                    "Remote.Work.ReviewPause", "Remote.Work.ReviewStop", "Remote.Work.InterventionRequests",
+                    "Remote.Work.RequestPicker", "Remote.Work.RequestItem-" + Assert.Single(model.Interventions).Id,
+                    "Remote.Work.InterventionStatus", "Remote.Intervention.Heading", "Remote.Intervention.Request",
+                    "Remote.Intervention.Outcome", "Remote.Products.Heading", "Remote.Nodes.Heading", "Remote.Handoffs.Heading",
+                    "Remote.Preferences.Heading", "Remote.Preferences.PermissionStatus", "Remote.Preferences.EnableNotifications",
+                    "Remote.Preferences.AccountOptIn", "Remote.Preferences.SaveNotifications",
+                    .. model.NotificationCategories.Select(category => "Remote.Preferences.Category-" + category.Category),
+                ];
+                Assert.All(expectedIds, id => Assert.Contains(id, visibleIds));
+                Assert.Contains(visibleIds, id => id.StartsWith("RemoteFocus", StringComparison.Ordinal));
+                return true;
+
+                void CheckIds(Control root)
+                {
+                    foreach (Control control in root.GetVisualDescendants().OfType<Control>())
+                    {
+                        if (AutomationProperties.GetAutomationId(control) is not { Length: > 0 } id)
+                            continue;
+
+                        if (control.IsEffectivelyVisible) visibleIds.Add(id);
+                        var peer = Peer(control);
+                        string? name = peer.GetName();
+                        Assert.Equal(id, peer.GetAutomationId());
+                        // An empty ID also bypasses Avalonia's x:Name fallback for named controls.
+                        control.SetCurrentValue(AutomationProperties.AutomationIdProperty, string.Empty);
+                        try
+                        {
+                            Assert.Equal(string.Empty, peer.GetAutomationId());
+                            Assert.True(name == peer.GetName(),
+                                $"Removing {id} changed its accessible name from '{name}' to '{peer.GetName()}'.");
+                        }
+                        finally { control.SetCurrentValue(AutomationProperties.AutomationIdProperty, id); }
+                    }
+                }
+
+                void OpenAndCheckPicker(string disclosureId, string pickerId)
+                {
+                    var header = Id<ToggleButton>(view, disclosureId);
+                    var toggle = Assert.IsAssignableFrom<IToggleProvider>(Peer(header).GetProvider<IToggleProvider>());
+                    if (toggle.ToggleState != ToggleState.On) toggle.Toggle();
+                    Settle(window);
+                    var picker = Id<RemoteComboBox>(view, pickerId);
+                    picker.BringIntoView();
+                    picker.IsDropDownOpen = true;
+                    Settle(window);
+                    var item = Assert.IsAssignableFrom<ComboBoxItem>(picker.ContainerFromIndex(0));
+                    CheckIds(TopLevel.GetTopLevel(item)!);
+                    picker.IsDropDownOpen = false;
+                    Settle(window);
+                    CheckIds(view);
+                }
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previousFocus;
+                window.Close();
+            }
+        });
+    }
+
+    private static void Invoke(Button button) =>
+        Assert.IsAssignableFrom<IInvokeProvider>(Peer(button).GetProvider<IInvokeProvider>()).Invoke();
 
     private static T Id<T>(Control view, string id) where T : Control
     {
