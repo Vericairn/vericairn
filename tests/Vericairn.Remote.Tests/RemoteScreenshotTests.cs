@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Media.Imaging;
@@ -68,15 +69,17 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
             {
                 Items = attention.Items.OrderByDescending(item => item.SubjectId == ask.Id).ToArray(),
             };
-            var model = new RemoteViewModel(connections, clock, presenter: new PermissionDeniedPresenter());
+            var presenter = new PermissionPreviewPresenter();
+            var model = new RemoteViewModel(connections, clock, presenter);
             await model.RefreshCommand.ExecuteAsync();
             initial.Selected = null;
             clock.Advance(TimeSpan.FromSeconds(49));
             model.RefreshFreshness();
             var view = new RemoteView { DataContext = model };
+            var surface = new Grid { Children = { view } };
             var window = new Window
             {
-                Content = view, Width = width, Height = height,
+                Content = surface, Width = width, Height = height,
                 RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light,
             };
             window.Show();
@@ -119,9 +122,17 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                     await Capture(file);
                 }
 
-                model.NotificationDeliveryEnabled = true;
-                await model.SaveNotificationPreferencesCommand.ExecuteAsync();
+                var enableNotifications = Assert.Single(view.GetVisualDescendants().OfType<Button>(), button =>
+                    AutomationProperties.GetAutomationId(button) == "Remote.Preferences.EnableNotifications" && button.IsEffectivelyVisible);
+                Assert.Equal(0, presenter.Requests);
+                await RemoteDrawerTests.Tap(window, enableNotifications);
+                Assert.Equal(1, presenter.Requests);
+                Assert.False(presenter.CanShow);
+                Assert.Equal(presenter.PermissionBlockedMessage, model.NotificationPermissionStatus);
+                Control permission = RemoteScreenshotSystemOverlays.Permission(window, phone == "iphone");
+                surface.Children.Add(permission);
                 await Capture("notifications-permission");
+                surface.Children.Remove(permission);
 
                 model.SelectedArea = 0;
                 await RemoteDecisionSeed.Open(model, ask);
@@ -149,11 +160,21 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await model.CloseDecisionCommand.ExecuteAsync();
 
                 await model.AddEstateCommand.ExecuteAsync();
+                bool ios = phone == "iphone";
+                model.Address = "192.0.2.20:7443";
+                model.DeviceName = ios ? "iPhone" : "Galaxy A16";
                 Settle(window);
-                Assert.True(view.GetControl<TextBox>("NameBox").Focus());
-                view.SetKeyboardHeight(320);
+                var name = view.GetControl<TextBox>("NameBox");
+                int keyboardHeight = ios ? 276 : 256;
+                Assert.True(name.Focus());
+                view.SetKeyboardHeight(keyboardHeight);
                 Settle(window);
-                view.GetControl<Button>("PairButton").BringIntoView();
+                var pairing = view.GetControl<ScrollViewer>("PairingScroll");
+                AssertInViewport(name, pairing);
+                AssertInViewport(view.GetControl<Button>("PairButton"), pairing);
+                AssertInViewport(view.GetControl<Expander>("SharedPhoneDisclosure"), pairing);
+                pairing.Offset = new Vector(0, pairing.ScrollBarMaximum.Y);
+                surface.Children.Add(RemoteScreenshotSystemOverlays.Keyboard(window, ios, keyboardHeight));
                 await Capture("pairing-keyboard");
             }
             finally
@@ -187,10 +208,12 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
         });
     }
 
-    private sealed class PermissionDeniedPresenter : IRemoteNotificationPresenter
+    private sealed class PermissionPreviewPresenter : IRemoteNotificationPresenter
     {
+        public int Requests { get; private set; }
         public bool CanShow => false;
-        public void RequestPermission() { }
+        public string PermissionBlockedMessage => "Permission required to show notifications on this phone.";
+        public void RequestPermission() => Requests++;
         public void Show(RemoteNotificationTap tap) { }
         public void Clear() { }
     }

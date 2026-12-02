@@ -31,16 +31,18 @@ public sealed class RemoteConnectionResumeTests(HeadlessFixture fixture)
                 RemotePhoneLayoutTests.Settle(window);
                 TextBlock status = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
                     text => text.Name == "StatusText" && text.IsEffectivelyVisible);
+                TextBlock details = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Name == "StatusDetails" && text.IsEffectivelyVisible);
 
                 clock.Advance(TimeSpan.FromSeconds(59));
                 model.RefreshFreshness();
                 Assert.Equal(ConnectionStates.Current, model.ConnectionState);
-                Assert.StartsWith("Connection current", status.Text, StringComparison.Ordinal);
+                Assert.Equal("Connection current", status.Text);
                 clock.Advance(TimeSpan.FromSeconds(1));
                 model.RefreshFreshness();
                 Assert.Equal(ConnectionStates.Cached, model.ConnectionState);
                 Assert.StartsWith("Connection cached", status.Text, StringComparison.Ordinal);
-                Assert.Contains("60 seconds old", status.Text, StringComparison.Ordinal);
+                Assert.Contains("60 seconds old", details.Text, StringComparison.Ordinal);
                 Assert.StartsWith("cached from ", model.Freshness, StringComparison.Ordinal);
                 Assert.StartsWith("cached", model.Node!.State, StringComparison.Ordinal);
                 Assert.Equal("60 seconds old", model.ObservationAge);

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Vericairn.Protocol;
@@ -29,16 +31,24 @@ public sealed class RemotePairedPathTests(HeadlessFixture fixture) : IDisposable
                 RemotePhoneLayoutTests.Settle(window);
                 TextBlock status = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
                     text => text.Name == "StatusText" && text.IsEffectivelyVisible);
-                Assert.Contains("current · direct", status.Text, StringComparison.Ordinal);
+                TextBlock details = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Name == "StatusDetails" && text.IsEffectivelyVisible);
+                Assert.Equal("Connection current", status.Text);
+                Assert.Equal(FontWeight.SemiBold, status.FontWeight);
+                Assert.Equal(FontWeight.Normal, details.FontWeight);
+                Assert.True(Application.Current!.TryGetResource("BrandTextMuted", details.ActualThemeVariant, out object? muted));
+                Assert.Equal(muted, details.Foreground);
+                Assert.StartsWith("direct · ", details.Text, StringComparison.Ordinal);
                 FakeConnections.CountingApi client = Assert.IsType<FakeConnections.CountingApi>(connections.ActiveClient, exactMatch: false);
 
                 await Task.Run(() => client.ChangeConnectionPath(ConnectionPaths.Relayed), TestContext.Current.CancellationToken);
                 Dispatcher.UIThread.RunJobs();
-                Assert.Contains("current · relayed", status.Text, StringComparison.Ordinal);
+                Assert.Equal("Connection current", status.Text);
+                Assert.StartsWith("relayed · ", details.Text, StringComparison.Ordinal);
                 Assert.Equal("current · relayed", model.Node!.State);
 
                 client.ChangeConnectionPath(ConnectionPaths.Direct);
-                Assert.Contains("current · direct", status.Text, StringComparison.Ordinal);
+                Assert.StartsWith("direct · ", details.Text, StringComparison.Ordinal);
                 Assert.Equal(1, connections.ConnectionsMade);
                 return true;
             }

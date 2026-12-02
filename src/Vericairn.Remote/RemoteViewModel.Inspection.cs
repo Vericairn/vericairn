@@ -93,7 +93,16 @@ public sealed partial class RemoteViewModel
     /// <summary>The person's effective communication settings, inheritance, conflicts and preview, read-only.</summary>
     public string Communication { get => communication; private set => Set(ref communication, value); }
     /// <summary>The age of the home observation; refreshing a connection never renews old content.</summary>
-    public string ObservationAge { get => observationAge; private set { if (Set(ref observationAge, value)) Raise(nameof(CompactStatus)); } }
+    public string ObservationAge
+    {
+        get => observationAge;
+        private set
+        {
+            if (!Set(ref observationAge, value)) return;
+            Raise(nameof(CompactStatus));
+            Raise(nameof(CompactConnectionDetails));
+        }
+    }
     /// <summary>The work detail's own observation time, separate from the home refresh.</summary>
     public string DetailFreshness => WorkDetail is null ? "not observed" : $"{(detailCurrent && Selected?.Current == true ? "observed" : "cached")} {WorkDetail.AsOf}; {RemoteFreshness.Age(WorkDetail.AsOf, clock)}";
     /// <summary>Each run's state and independently dated worker observation.</summary>

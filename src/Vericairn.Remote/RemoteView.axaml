@@ -36,7 +36,12 @@
         <vm:RemoteExpander.Header>
           <Grid ColumnDefinitions="8,*,14" ColumnSpacing="10">
             <Ellipse Width="8" Height="8" Fill="{DynamicResource BrandAccent}" />
-            <TextBlock Grid.Column="1" x:Name="StatusText" Classes="small" FontWeight="SemiBold" Text="{Binding CompactStatus}" />
+            <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock x:Name="StatusText" Classes="small" Margin="0,0,8,0" FontWeight="SemiBold" Text="{Binding CompactConnectionState}"
+                         Foreground="{DynamicResource BrandText}" AutomationProperties.AccessibilityView="Raw" />
+              <TextBlock x:Name="StatusDetails" Classes="small muted" FontWeight="Normal" Text="{Binding CompactConnectionDetails}"
+                         AutomationProperties.AccessibilityView="Raw" />
+            </WrapPanel>
             <Path Grid.Column="2" Classes="tabler chevron" Classes.flipped="{Binding #ConnectionDisclosure.IsExpanded}"
                   Data="{x:Static vm:RemoteIcons.Disclosure}" />
           </Grid>
@@ -93,7 +98,7 @@
     <StreamGeometry x:Key="ReviewFileIcon">M14 3V7A1 1 0 0 0 15 8H19 M17 21H7A2 2 0 0 1 5 19V5A2 2 0 0 1 7 3H14L19 8V19A2 2 0 0 1 17 21Z M9 9H10 M9 13H15 M9 17H15</StreamGeometry>
     <StreamGeometry x:Key="ReviewShieldIcon">M12 22S19 18 20 12V5A12 12 0 0 1 12 2A12 12 0 0 1 4 5V12C5 18 12 22 12 22Z M9 12L11 14L15 10</StreamGeometry>
     <StreamGeometry x:Key="ReviewPauseIcon">M6 5H10V19H6Z M14 5H18V19H14Z</StreamGeometry>
-    <ControlTemplate x:Key="AttentionDisclosureTemplate" TargetType="vm:RemoteExpander">
+    <ControlTemplate x:Key="CardDisclosureTemplate" TargetType="vm:RemoteExpander">
       <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}"
               BorderThickness="1" CornerRadius="8">
         <StackPanel>
@@ -212,25 +217,29 @@
           <vm:RemoteHeading Classes="title screen-heading" Text="Pair with an estate" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
           <TextBlock Text="{x:Static vm:RemoteViewModel.Companion}" />
           <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PairingHelp}" />
-          <TextBlock x:Name="AddressLabel" Text="Runtime address" />
+          <TextBlock x:Name="AddressLabel" FontWeight="SemiBold" Text="Runtime address" />
           <vm:RemoteTextBox x:Name="AddressBox" Text="{Binding Address}" PlaceholderText="192.168.1.20:7443" AutomationProperties.Name="Runtime address, host and port" AutomationProperties.LabeledBy="{Binding #AddressLabel}" />
-          <TextBlock x:Name="PairingCodeLabel" Text="Pairing code" />
+          <TextBlock x:Name="PairingCodeLabel" FontWeight="SemiBold" Text="Pairing code" />
           <vm:RemoteTextBox x:Name="CodeBox" Text="{Binding Code}" PlaceholderText="One-time code" AutomationProperties.Name="Pairing code" AutomationProperties.LabeledBy="{Binding #PairingCodeLabel}" />
-          <TextBlock x:Name="DeviceNameLabel" Text="This phone's name" />
-          <vm:RemoteTextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" AutomationProperties.LabeledBy="{Binding #DeviceNameLabel}" />
-          <WrapPanel>
-            <vm:RemoteActionButton x:Name="PairButton" Classes="primary" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
-            <vm:RemoteActionButton Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Cancel, back to home" />
-          </WrapPanel>
-          <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" AutomationProperties.LiveSetting="Polite" />
-          <vm:RemoteExpander Header="Shared phone" AutomationProperties.Name="Sign-out options for a shared phone">
-            <StackPanel Spacing="8">
-              <vm:RemoteActionButton Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
-              <TextBlock Text="{Binding AccessMessage}" />
-              <vm:RemoteCheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Clear this phone before sharing it" AutomationProperties.HelpText="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
-              <vm:RemoteActionButton Content="Sign out of this phone" AutomationProperties.Name="Sign out of this phone" AutomationProperties.HelpText="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
-            </StackPanel>
-          </vm:RemoteExpander>
+          <StackPanel x:Name="PairingActions" Spacing="10">
+            <TextBlock x:Name="DeviceNameLabel" FontWeight="SemiBold" Text="This phone's name" />
+            <vm:RemoteTextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" AutomationProperties.LabeledBy="{Binding #DeviceNameLabel}" />
+            <WrapPanel>
+              <vm:RemoteActionButton x:Name="PairButton" Classes="primary" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
+              <vm:RemoteActionButton Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Cancel, back to home" />
+            </WrapPanel>
+            <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" IsVisible="{Binding !!PairingMessage}" AutomationProperties.LiveSetting="Polite" />
+            <vm:RemoteExpander x:Name="SharedPhoneDisclosure" Header="Shared phone" Template="{StaticResource CardDisclosureTemplate}"
+                               HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                               AutomationProperties.Name="Sign-out options for a shared phone">
+              <StackPanel Spacing="8">
+                <vm:RemoteActionButton Content="Review sign-out" AutomationProperties.Name="Review sign-out" AutomationProperties.HelpText="Review what remains on the estate when this phone signs out" Command="{Binding ReviewSignOutCommand}" />
+                <TextBlock Text="{Binding AccessMessage}" />
+                <vm:RemoteCheckBox IsChecked="{Binding ConfirmSignOut}" Content="Clear this phone before sharing it" AutomationProperties.Name="Clear this phone before sharing it" AutomationProperties.HelpText="Confirm removal of accounts, keys and cached data from this phone" IsVisible="{Binding SignOutReviewed}" />
+                <vm:RemoteActionButton Content="Sign out of this phone" AutomationProperties.Name="Sign out of this phone" AutomationProperties.HelpText="Sign out of all accounts on this phone" Command="{Binding SignOutCommand}" IsVisible="{Binding SignOutReviewed}" />
+              </StackPanel>
+            </vm:RemoteExpander>
+          </StackPanel>
         </StackPanel>
       </ScrollViewer>
 
@@ -605,7 +614,7 @@
                         <TextBlock Classes="muted" Text="{Binding State, StringFormat='State: {0}'}" />
                         <TextBlock Classes="muted" Text="{Binding AttentionDescription}" />
                         <TextBlock Classes="muted small" Text="{Binding AsOf, StringFormat='As of {0}'}" />
-                        <vm:RemoteExpander Header="Next action" Template="{StaticResource AttentionDisclosureTemplate}"
+                        <vm:RemoteExpander Header="Next action" Template="{StaticResource CardDisclosureTemplate}"
                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                           <StackPanel Spacing="6">
                             <SelectableTextBlock Text="{Binding NextAction, StringFormat='Next: {0}'}" />

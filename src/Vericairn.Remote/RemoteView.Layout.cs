@@ -96,6 +96,12 @@ public partial class RemoteView
     {
         if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not TextBox field ||
             !this.IsVisualAncestorOf(field) || field.FindAncestorOfType<ScrollViewer>() is not { } scroll) return;
+        // Keep the pairing choices with the last field when all of them fit above the keyboard.
+        if (field.Parent is StackPanel { Name: "PairingActions" } actions && actions.Bounds.Height <= scroll.Viewport.Height)
+        {
+            actions.BringIntoView();
+            return;
+        }
         var fieldBounds = new Rect(field.Bounds.Size);
         // A long statement can be taller than the viewport. Keep its editing position visible.
         if (fieldBounds.Height > scroll.Viewport.Height &&

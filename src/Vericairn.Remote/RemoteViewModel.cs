@@ -250,7 +250,14 @@ public sealed partial class RemoteViewModel : Observable
     public string ConnectionState
     {
         get => connectionState;
-        private set { if (Set(ref connectionState, value)) { Raise(nameof(ConnectionLabel)); Raise(nameof(StatusLine)); Raise(nameof(CompactStatus)); } }
+        private set
+        {
+            if (!Set(ref connectionState, value)) return;
+            Raise(nameof(ConnectionLabel));
+            Raise(nameof(StatusLine));
+            Raise(nameof(CompactStatus));
+            Raise(nameof(CompactConnectionState));
+        }
     }
 
     /// <summary>The state's words in the shared state language.</summary>
@@ -270,6 +277,12 @@ public sealed partial class RemoteViewModel : Observable
 
     /// <summary>The compact connection state and observation age.</summary>
     public string CompactStatus => $"Connection {ConnectionWithPath} · {ObservationAge}";
+
+    /// <summary>The primary text on the collapsed connection row.</summary>
+    public string CompactConnectionState => $"Connection {ConnectionLabel}";
+
+    /// <summary>The connection path and the home observation age shown beside the state.</summary>
+    public string CompactConnectionDetails => connectionPath is null ? ObservationAge : $"{connectionPath} · {ObservationAge}";
 
     /// <summary>The first actionable observation on the estate home.</summary>
     public AttentionItem? HomeAttention => Attention.FirstOrDefault(item => item.CanOpenSubject);
@@ -731,6 +744,7 @@ public sealed partial class RemoteViewModel : Observable
         if (!Set(ref connectionPath, path)) return;
         Raise(nameof(StatusLine));
         Raise(nameof(CompactStatus));
+        Raise(nameof(CompactConnectionDetails));
     }
 
     private void ShowNode(RemoteEstate estate, string state, string message)
