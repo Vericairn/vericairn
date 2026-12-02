@@ -371,7 +371,7 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
         Assert.True(text.TextLayout.Height <= text.Bounds.Height + 1, $"Wrapped text was clipped in {value}");
     }
 
-    private static double Contrast(Color foreground, Color background)
+    internal static double Contrast(Color foreground, Color background)
     {
         double a = Luminance(foreground);
         double b = Luminance(background);

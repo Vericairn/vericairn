@@ -187,6 +187,8 @@
     </Style>
     <Style Selector="ListBox#DrawerAreas ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+      <Setter Property="BorderThickness" Value="4,0,0,0" />
       <Setter Property="CornerRadius" Value="8" />
     </Style>
   </UserControl.Styles>

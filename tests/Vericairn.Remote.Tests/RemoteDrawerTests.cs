@@ -9,7 +9,9 @@ using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Rendering.Composition;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using Vericairn.Presentation;
 using Vericairn.Records.Model;
@@ -20,8 +22,10 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteDrawerTests(HeadlessFixture fixture)
 {
-    [Fact]
-    public async Task TheDrawerAnnouncesItsDestinationsAndSelectionAndRestoresMenuFocus()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheDrawerAnnouncesItsDestinationsAndSelectionAndRestoresMenuFocus(bool dark)
     {
         using TestEstate estate = RemoteFixtures.Seeded();
         using var connections = new FakeConnections(estate.Root);
@@ -34,6 +38,7 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
             RemoteApp.FocusAccessibilityElement = accessibilityFocus.Add;
             try
             {
+                window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
                 var menu = view.GetControl<Button>("MenuButton");
                 var drawer = view.GetControl<Grid>("NavigationDrawer");
                 var areas = view.GetControl<ListBox>("DrawerAreas");
@@ -70,7 +75,14 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 Assert.Equal("Work", Peer(selected).GetName());
                 var selection = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(selected));
                 Assert.True(selection.IsSelected);
-                Assert.Equal(default, Presenter(selected).BorderThickness);
+                ContentPresenter selectionPresenter = Presenter(selected);
+                Assert.Equal(new Thickness(4, 0, 0, 0), selectionPresenter.BorderThickness);
+                Color indicator = Assert.IsAssignableFrom<ISolidColorBrush>(selectionPresenter.BorderBrush).Color;
+                Color fill = Assert.IsAssignableFrom<ISolidColorBrush>(selectionPresenter.Background).Color;
+                var drawerPanel = Assert.Single(drawer.Children.OfType<Border>(), border => border.Child is ScrollViewer);
+                Color drawerSurface = Assert.IsAssignableFrom<ISolidColorBrush>(drawerPanel.Background).Color;
+                Assert.True(Contrast(indicator, fill) >= 3, "The selection mark must contrast with its row fill.");
+                Assert.True(Contrast(indicator, drawerSurface) >= 3, "The selection mark must contrast with the drawer.");
                 Assert.Same(close, window.FocusManager.GetFocusedElement());
                 Assert.Contains("Close", Peer(close).GetName(), StringComparison.OrdinalIgnoreCase);
                 // Screen navigation stays behind the open drawer during keyboard focus traversal.
