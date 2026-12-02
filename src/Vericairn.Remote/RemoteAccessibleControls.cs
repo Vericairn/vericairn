@@ -51,9 +51,14 @@ public sealed class RemoteCheckBox : CheckBox
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsCheckedProperty && ControlAutomationPeer.FromElement(this) is SpokenCheckStatePeer peer)
-            peer.RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty,
-                SpokenCheckStatePeer.SpokenState(change.GetOldValue<bool?>()), SpokenCheckStatePeer.SpokenState(IsChecked));
+        if (change.Property == IsCheckedProperty && ControlAutomationPeer.FromElement(this) is CheckStatePeer peer)
+        {
+            if (peer is SpokenCheckStatePeer)
+                peer.RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty,
+                    SpokenCheckStatePeer.SpokenState(change.GetOldValue<bool?>()), SpokenCheckStatePeer.SpokenState(IsChecked));
+            else
+                RemoteAndroidAutomation.RefreshState(peer);
+        }
     }
 
     private class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner), IToggleProvider
@@ -261,6 +266,16 @@ public sealed class RemoteComboBox : ComboBox
     {
         protected override Type StyleKeyOverride => typeof(ComboBoxItem);
         protected override AutomationPeer OnCreateAutomationPeer() => new PickerItemPeer(this);
+
+        protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+        {
+            base.OnPropertyChanged(change);
+            if (ControlAutomationPeer.FromElement(this) is not { } peer) return;
+            if (change.Property == AutomationProperties.NameProperty)
+                peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
+            else if (change.Property == IsSelectedProperty && !OperatingSystem.IsIOS())
+                RemoteAndroidAutomation.RefreshState(peer);
+        }
     }
 
     private sealed class PickerItemPeer(PickerItem owner) : ListItemAutomationPeer(owner), ISelectionItemProvider
@@ -284,6 +299,15 @@ public sealed class RemoteAnswerRadioButton : RadioButton
     protected override Type StyleKeyOverride => typeof(RadioButton);
     /// <inheritdoc />
     protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
+
+    /// <inheritdoc />
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsCheckedProperty && !OperatingSystem.IsIOS() &&
+            ControlAutomationPeer.FromElement(this) is { } peer)
+            RemoteAndroidAutomation.RefreshState(peer);
+    }
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) => new AnswerPeer(this, voiceOver);
 
@@ -327,5 +351,16 @@ public sealed class RemoteAnswerRadioButton : RadioButton
                 ? $"{groupName}, radio option, {name}"
                 : $"Radio option, {name}";
         }
+    }
+}
+
+internal static class RemoteAndroidAutomation
+{
+    internal static void RefreshState(AutomationPeer peer)
+    {
+        // Avalonia.Android invalidates the node for a name event. Its toggle and selection
+        // providers only read their state when the node is populated.
+        string? name = peer.GetName();
+        peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, name, name);
     }
 }

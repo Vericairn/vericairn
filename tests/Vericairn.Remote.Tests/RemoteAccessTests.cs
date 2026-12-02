@@ -68,8 +68,15 @@ public sealed class RemoteAccessTests(HeadlessFixture fixture)
             var currentPeer = RemotePhoneLayoutTests.Peer(currentDevice);
             Assert.Equal("Current phone", currentPeer.GetName());
             var selection = Assert.IsAssignableFrom<ISelectionItemProvider>(currentPeer);
-            Assert.IsAssignableFrom<ISelectionItemProvider>(RemotePhoneLayoutTests.Peer(oldDevice)).Select();
+            var oldPeer = RemotePhoneLayoutTests.Peer(oldDevice);
+            int selectionUpdates = 0;
+            oldPeer.PropertyChanged += (_, change) =>
+            {
+                if (change.Property == AutomationElementIdentifiers.NameProperty) selectionUpdates++;
+            };
+            Assert.IsAssignableFrom<ISelectionItemProvider>(oldPeer).Select();
             Assert.Equal(older.Id, model.SelectedAccessDevice?.Id);
+            Assert.Equal(1, selectionUpdates);
 
             Button request = Assert.Single(preferences.GetLogicalDescendants().OfType<Button>(), x => Equals(x.Content, "Request an access change"));
             Assert.True(request.IsEnabled);

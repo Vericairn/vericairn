@@ -127,7 +127,20 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                     Settle(window);
                     Assert.True(picker.IsDropDownOpen);
                     var option = Assert.IsAssignableFrom<ComboBoxItem>(picker.ContainerFromIndex(0));
-                    var choice = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(option).GetProvider<ISelectionItemProvider>());
+                    var optionPeer = Peer(option);
+                    var choice = Assert.IsAssignableFrom<ISelectionItemProvider>(optionPeer.GetProvider<ISelectionItemProvider>());
+                    int refreshes = 0;
+                    optionPeer.PropertyChanged += (_, change) =>
+                    {
+                        if (change.Property == AutomationElementIdentifiers.NameProperty) refreshes++;
+                    };
+                    if (selection == 0)
+                    {
+                        AutomationProperties.SetName(option, "Updated option label");
+                        Assert.Equal("Updated option label", optionPeer.GetName());
+                        Assert.Equal(1, refreshes);
+                        refreshes = 0;
+                    }
                     option.IsEnabled = false;
                     choice.Select();
                     Assert.True(picker.IsDropDownOpen);
@@ -135,6 +148,7 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                     choice.Select();
                     Assert.Equal(option.Content, model.DecisionStake);
                     Assert.False(picker.IsDropDownOpen);
+                    if (selection == 0) Assert.Equal(1, refreshes);
                 }
                 return true;
             }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
@@ -30,6 +32,16 @@ public class RemoteListBox : ListBox
     {
         protected override Type StyleKeyOverride => typeof(ListBoxItem);
         protected override AutomationPeer OnCreateAutomationPeer() => new RowPeer(this);
+
+        protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+        {
+            base.OnPropertyChanged(change);
+            if (ControlAutomationPeer.FromElement(this) is not { } peer) return;
+            if (change.Property == AutomationProperties.NameProperty)
+                peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
+            else if (change.Property == IsSelectedProperty && !OperatingSystem.IsIOS())
+                RemoteAndroidAutomation.RefreshState(peer);
+        }
 
         private void InvokeSelected() => list.InvokeSelectedItem();
 

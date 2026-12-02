@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
@@ -44,6 +45,11 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                     var toggle = Assert.IsAssignableFrom<IToggleProvider>(voiceOver.GetProvider<IToggleProvider>());
                     bool? initial = box.IsChecked;
                     bool enabled = box.IsEnabled;
+                    int refreshes = 0;
+                    peer.PropertyChanged += (_, change) =>
+                    {
+                        if (change.Property == AutomationElementIdentifiers.NameProperty) refreshes++;
+                    };
                     box.SetCurrentValue(CheckBox.IsEnabledProperty, false);
                     androidToggle.Toggle();
                     toggle.Toggle();
@@ -51,6 +57,7 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                     box.SetCurrentValue(CheckBox.IsEnabledProperty, enabled);
                     androidToggle.Toggle();
                     Assert.NotEqual(initial, box.IsChecked);
+                    Assert.Equal(1, refreshes);
                 });
                 return true;
             }
@@ -132,9 +139,15 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                 Assert.True(selectedItem.IsSelected);
                 Assert.False(alternativeItem.IsSelected);
 
+                int refreshes = 0;
+                var androidAlternative = Peer(alternative);
+                androidAlternative.PropertyChanged += (_, change) =>
+                {
+                    if (change.Property == AutomationElementIdentifiers.NameProperty) refreshes++;
+                };
                 alternative.SetCurrentValue(RadioButton.IsEnabledProperty, false);
                 alternativeItem.Select();
-                Assert.IsAssignableFrom<IToggleProvider>(Peer(alternative).GetProvider<IToggleProvider>()).Toggle();
+                Assert.IsAssignableFrom<IToggleProvider>(androidAlternative.GetProvider<IToggleProvider>()).Toggle();
                 Assert.False(alternativeItem.IsSelected);
                 alternative.SetCurrentValue(RadioButton.IsEnabledProperty, true);
                 alternativeItem.Select();
@@ -142,6 +155,7 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                 Assert.Equal("Change the limit.", model.DecisionStatement);
                 Assert.True(alternativeItem.IsSelected);
                 Assert.False(selectedItem.IsSelected);
+                Assert.Equal(1, refreshes);
                 Assert.False(model.MaterialReviewed);
                 return true;
             }
