@@ -213,11 +213,11 @@
           <TextBlock Text="{x:Static vm:RemoteViewModel.Companion}" />
           <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PairingHelp}" />
           <TextBlock x:Name="AddressLabel" Text="Runtime address" />
-          <TextBox x:Name="AddressBox" Text="{Binding Address}" PlaceholderText="192.168.1.20:7443" AutomationProperties.Name="Runtime address, host and port" AutomationProperties.LabeledBy="{Binding #AddressLabel}" />
+          <vm:RemoteTextBox x:Name="AddressBox" Text="{Binding Address}" PlaceholderText="192.168.1.20:7443" AutomationProperties.Name="Runtime address, host and port" AutomationProperties.LabeledBy="{Binding #AddressLabel}" />
           <TextBlock x:Name="PairingCodeLabel" Text="Pairing code" />
-          <TextBox x:Name="CodeBox" Text="{Binding Code}" PlaceholderText="One-time code" AutomationProperties.Name="Pairing code" AutomationProperties.LabeledBy="{Binding #PairingCodeLabel}" />
+          <vm:RemoteTextBox x:Name="CodeBox" Text="{Binding Code}" PlaceholderText="One-time code" AutomationProperties.Name="Pairing code" AutomationProperties.LabeledBy="{Binding #PairingCodeLabel}" />
           <TextBlock x:Name="DeviceNameLabel" Text="This phone's name" />
-          <TextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" AutomationProperties.LabeledBy="{Binding #DeviceNameLabel}" />
+          <vm:RemoteTextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" AutomationProperties.LabeledBy="{Binding #DeviceNameLabel}" />
           <WrapPanel>
             <vm:RemoteActionButton x:Name="PairButton" Classes="primary" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
             <vm:RemoteActionButton Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Cancel, back to home" />
@@ -355,7 +355,7 @@
           </GroupBox>
           <StackPanel Spacing="6">
             <TextBlock x:Name="DecisionStatementLabel" Text="Your exact statement" />
-            <TextBox x:Name="DecisionStatement" AutomationProperties.AutomationId="Remote.Decision.Statement" Text="{Binding DecisionStatement}" AutomationProperties.LabeledBy="{Binding #DecisionStatementLabel}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
+            <vm:RemoteTextBox x:Name="DecisionStatement" AutomationProperties.AutomationId="Remote.Decision.Statement" Text="{Binding DecisionStatement}" AutomationProperties.LabeledBy="{Binding #DecisionStatementLabel}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="100"
                      IsEnabled="{Binding CanEditDecision}" AutomationProperties.Name="Your exact statement, saved as a draft" />
           </StackPanel>
           <StackPanel IsVisible="{Binding IsAsk}" Spacing="6">
@@ -397,7 +397,7 @@
               <TextBlock Classes="muted" Text="{x:Static vm:RemoteViewModel.PresenceHelp}" />
               <StackPanel Spacing="6">
                 <TextBlock x:Name="PresenceCodeLabel" Text="One-time pairing code" />
-                <TextBox x:Name="PresenceCodeBox" Text="{Binding PresenceCode}" AutomationProperties.LabeledBy="{Binding #PresenceCodeLabel}" PlaceholderText="One-time code for this person" AutomationProperties.Name="One-time pairing code for the presence key" />
+                <vm:RemoteTextBox x:Name="PresenceCodeBox" Text="{Binding PresenceCode}" AutomationProperties.LabeledBy="{Binding #PresenceCodeLabel}" PlaceholderText="One-time code for this person" AutomationProperties.Name="One-time pairing code for the presence key" />
               </StackPanel>
               <vm:RemoteActionButton x:Name="AddPresenceKey" Content="Add presence key" Command="{Binding AddPresenceKeyCommand}"
                       AutomationProperties.HelpText="Asks for your presence once." />
@@ -525,15 +525,15 @@
           </Border>
           <StackPanel Spacing="6">
             <TextBlock x:Name="HandoffTaskLabel" Text="Next task" />
-            <TextBox Text="{Binding HandoffTask}" AutomationProperties.LabeledBy="{Binding #HandoffTaskLabel}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Next task" TextWrapping="Wrap" />
+            <vm:RemoteTextBox Text="{Binding HandoffTask}" AutomationProperties.LabeledBy="{Binding #HandoffTaskLabel}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Next task" TextWrapping="Wrap" />
           </StackPanel>
           <StackPanel Spacing="6">
             <TextBlock x:Name="HandoffReasonLabel" Text="Reason to continue on the desktop" />
-            <TextBox Text="{Binding HandoffReason}" AutomationProperties.LabeledBy="{Binding #HandoffReasonLabel}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Reason to continue on the desktop" TextWrapping="Wrap" />
+            <vm:RemoteTextBox Text="{Binding HandoffReason}" AutomationProperties.LabeledBy="{Binding #HandoffReasonLabel}" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Reason to continue on the desktop" TextWrapping="Wrap" />
           </StackPanel>
           <StackPanel Spacing="6">
             <TextBlock x:Name="HandoffDraftLabel" Text="Draft to carry to Workbench" />
-            <TextBox Text="{Binding HandoffDraft}" AutomationProperties.LabeledBy="{Binding #HandoffDraftLabel}" AcceptsReturn="True" TextWrapping="Wrap" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Draft to carry to Workbench" />
+            <vm:RemoteTextBox Text="{Binding HandoffDraft}" AutomationProperties.LabeledBy="{Binding #HandoffDraftLabel}" AcceptsReturn="True" TextWrapping="Wrap" IsEnabled="{Binding HandoffEditable}" AutomationProperties.Name="Draft to carry to Workbench" />
           </StackPanel>
           <vm:RemoteActionButton Classes="primary" HorizontalAlignment="Stretch" Content="{Binding PrepareHandoffLabel}" Command="{Binding PrepareHandoffCommand}" AutomationProperties.HelpText="Keep this task for opening in Workbench." />
           <TextBlock Text="{Binding HandoffMessage}" AutomationProperties.LiveSetting="Polite" />
@@ -1234,7 +1234,7 @@
                   </ListBox>
                   <TextBlock Text="An estate administrator reviews access requests. For a lost phone, request revocation of both its request and presence devices. Pair a replacement with a new code." />
                   <TextBlock x:Name="AccessChangeLabel" Text="Requested access change" />
-                  <TextBox AutomationProperties.LabeledBy="{Binding #AccessChangeLabel}" Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
+                  <vm:RemoteTextBox AutomationProperties.LabeledBy="{Binding #AccessChangeLabel}" Text="{Binding AccessChange}" MaxLength="1000" AcceptsReturn="True" TextWrapping="Wrap"
                            IsEnabled="{Binding !Busy}" PlaceholderText="Describe the change for the selected device"
                            AutomationProperties.Name="Requested access change for the selected device" />
                   <vm:RemoteActionButton Content="Request an access change" Command="{Binding RequestAccessChangeCommand}"

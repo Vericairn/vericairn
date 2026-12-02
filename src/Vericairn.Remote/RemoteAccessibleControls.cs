@@ -57,19 +57,37 @@ public sealed class RemoteCheckBox : CheckBox
 
     private class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner)
     {
-        protected override string GetClassNameCore() => nameof(CheckBox);
+        // The Android bridge forwards this string directly to AccessibilityNodeInfo.
+        protected override string GetClassNameCore() => "android.widget.CheckBox";
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.CheckBox;
     }
 
-    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider
+    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider, IToggleProvider
     {
+        private RemoteCheckBox CheckOwner => (RemoteCheckBox)Owner;
+
+        protected override string GetClassNameCore() => nameof(CheckBox);
+
         // The iOS bridge has no native checkbox trait.
         protected override string GetNameCore() =>
             base.GetNameCore() is { Length: > 0 } name ? $"{name}, checkbox" : "Checkbox";
 
         bool IValueProvider.IsReadOnly => true;
-        string IValueProvider.Value => SpokenState(((RemoteCheckBox)Owner).IsChecked);
+        string IValueProvider.Value => SpokenState(CheckOwner.IsChecked);
         void IValueProvider.SetValue(string? value) => throw new InvalidOperationException("Use the checkbox to change its state.");
+
+        ToggleState IToggleProvider.ToggleState => CheckOwner.IsChecked switch
+        {
+            true => ToggleState.On,
+            false => ToggleState.Off,
+            null => ToggleState.Indeterminate,
+        };
+
+        void IToggleProvider.Toggle()
+        {
+            if (CheckOwner.IsEffectivelyEnabled)
+                CheckOwner.OnClick();
+        }
 
         internal static string SpokenState(bool? state) => state switch
         {
@@ -205,14 +223,21 @@ public sealed class RemoteAnswerRadioButton : RadioButton
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) => new AnswerPeer(this, voiceOver);
 
-    private sealed class AnswerPeer(RemoteAnswerRadioButton owner, bool voiceOver) : RadioButtonAutomationPeer(owner)
+    private sealed class AnswerPeer(RemoteAnswerRadioButton owner, bool voiceOver) : RadioButtonAutomationPeer(owner), ISelectionItemProvider
     {
-        protected override string GetClassNameCore() => nameof(RadioButton);
+        protected override string GetClassNameCore() =>
+            voiceOver ? nameof(RadioButton) : "android.widget.RadioButton";
 
         // The iOS bridge maps RadioButton to Image. Button gives VoiceOver an actionable native trait
         // and the selection provider still supplies the Selected trait and handles activation.
         protected override AutomationControlType GetAutomationControlTypeCore() =>
             voiceOver ? AutomationControlType.Button : base.GetAutomationControlTypeCore();
+
+        void ISelectionItemProvider.Select()
+        {
+            if (owner.IsEffectivelyEnabled)
+                Select();
+        }
 
         protected override string GetNameCore()
         {

@@ -4,7 +4,9 @@
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.LogicalTree;
@@ -203,7 +205,7 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task EveryMultilineEditorGrowsInsideItsPageScrollAtEnlargedText()
+    public async Task EveryMultilineEditorKeepsItsLabelAndValueAndGrowsInsideItsPageScroll()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -259,6 +261,13 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
 
                         editor.Text = statement;
                         Settle(window);
+                        var talkBack = Peer(editor);
+                        var label = Assert.IsType<TextBlock>(AutomationProperties.GetLabeledBy(editor));
+                        Assert.True(label.IsEffectivelyVisible);
+                        Assert.Equal(label.Text, talkBack.GetLabeledBy()?.GetName());
+                        Assert.Equal("android.widget.EditText", talkBack.GetClassName());
+                        Assert.Equal(AutomationControlType.Edit, talkBack.GetAutomationControlType());
+                        Assert.Equal(statement, Assert.IsAssignableFrom<IValueProvider>(talkBack.GetProvider<IValueProvider>()).Value);
                         var inner = Assert.Single(editor.GetVisualDescendants().OfType<ScrollViewer>());
                         double growth = editor.Bounds.Height - initialHeight;
                         if (growth <= 160 || inner.Extent.Height > inner.Viewport.Height + 1 ||
@@ -266,6 +275,14 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
                             failures.Add($"{Peer(editor).GetName()} grew by {growth} dp. Its editor shows " +
                                 $"{inner.Viewport.Height} of {inner.Extent.Height} dp with a {inner.ScrollBarMaximum.Y} dp scroll range. " +
                                 $"Its page grew by {page.Extent.Height - initialPageExtent} dp.");
+
+                        var voiceOver = Assert.IsType<RemoteTextBox>(editor).CreateBridgePeer(voiceOver: true);
+                        Assert.Equal(AutomationProperties.GetName(editor), voiceOver.GetName());
+                        Assert.Equal(AutomationControlType.Edit, voiceOver.GetAutomationControlType());
+                        Assert.Equal("Multi-line text field", voiceOver.GetHelpText());
+                        Assert.Equal(statement, Assert.IsAssignableFrom<IValueProvider>(voiceOver.GetProvider<IValueProvider>()).Value);
+                        Assert.IsAssignableFrom<IInvokeProvider>(voiceOver.GetProvider<IInvokeProvider>()).Invoke();
+                        Assert.True(editor.IsFocused);
                     }
                 }
             }

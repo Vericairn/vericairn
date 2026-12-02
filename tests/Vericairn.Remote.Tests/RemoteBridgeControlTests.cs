@@ -15,7 +15,7 @@ namespace Vericairn.Remote.Tests;
 public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
 {
     [Fact]
-    public async Task NotificationCheckboxesKeepTheirNamesWithNativeToggleState()
+    public async Task NotificationCheckboxesKeepTheirNamesWithNativeRolesAndToggleState()
     {
         using TestEstate estate = RemoteFixtures.Seeded();
         using var connections = new FakeConnections(estate.Root);
@@ -35,11 +35,19 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                 Assert.All(boxes, box =>
                 {
                     var peer = Peer(box);
+                    Assert.Equal("android.widget.CheckBox", peer.GetClassName());
+                    Assert.Equal(AutomationControlType.CheckBox, peer.GetAutomationControlType());
                     Assert.Null(peer.GetProvider<IValueProvider>());
                     Assert.IsAssignableFrom<IToggleProvider>(peer.GetProvider<IToggleProvider>());
                     var voiceOver = box.CreateBridgePeer(voiceOver: true);
                     Assert.Equal(peer.GetName() + ", checkbox", voiceOver.GetName());
-                    Assert.IsAssignableFrom<IToggleProvider>(voiceOver.GetProvider<IToggleProvider>());
+                    var toggle = Assert.IsAssignableFrom<IToggleProvider>(voiceOver.GetProvider<IToggleProvider>());
+                    bool? initial = box.IsChecked;
+                    bool enabled = box.IsEnabled;
+                    box.SetCurrentValue(CheckBox.IsEnabledProperty, false);
+                    toggle.Toggle();
+                    Assert.Equal(initial, box.IsChecked);
+                    box.SetCurrentValue(CheckBox.IsEnabledProperty, enabled);
                 });
                 return true;
             }
@@ -104,6 +112,14 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                 var alternative = Assert.Single(choices, choice => choice.IsChecked == false);
                 var selectedPeer = selected.CreateBridgePeer(voiceOver: true);
                 var alternativePeer = alternative.CreateBridgePeer(voiceOver: true);
+                foreach (var choice in choices)
+                {
+                    var talkBack = choice.CreateBridgePeer(voiceOver: false);
+                    Assert.Equal("android.widget.RadioButton", talkBack.GetClassName());
+                    Assert.Equal(AutomationControlType.RadioButton, talkBack.GetAutomationControlType());
+                    Assert.Equal(choice.IsChecked == true ? ToggleState.On : ToggleState.Off,
+                        Assert.IsAssignableFrom<IToggleProvider>(talkBack.GetProvider<IToggleProvider>()).ToggleState);
+                }
 
                 Assert.Equal(AutomationControlType.Button, selectedPeer.GetAutomationControlType());
                 Assert.Equal("Choose an answer’s exact words, radio option, Keep the limit.", selectedPeer.GetName());
@@ -113,6 +129,10 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                 Assert.True(selectedItem.IsSelected);
                 Assert.False(alternativeItem.IsSelected);
 
+                alternative.SetCurrentValue(RadioButton.IsEnabledProperty, false);
+                alternativeItem.Select();
+                Assert.False(alternativeItem.IsSelected);
+                alternative.SetCurrentValue(RadioButton.IsEnabledProperty, true);
                 alternativeItem.Select();
                 Settle(window);
                 Assert.Equal("Change the limit.", model.DecisionStatement);

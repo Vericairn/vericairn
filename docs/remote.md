@@ -90,7 +90,11 @@ or request an access change.
 TalkBack and VoiceOver speak heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
 headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
 from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
-label and reads the checked state as its value. Activate a picker or disclosure header to open it. Selecting a picker option
+label and reads the checked state as its value. TalkBack receives native checkbox, radio button and edit field roles.
+VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
+iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
+
+Activate a picker or disclosure header to open it. Selecting a picker option
 closes the list. Estate choices include the acting account and runtime address. The batch review pickers link their labels
 to the selected values for TalkBack.
 
