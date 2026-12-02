@@ -194,7 +194,8 @@ public sealed partial class RemoteViewModel
         NotifyPolicy();
     }
 
-    private static string StopObservation(RunStop stop) => $"Stop {stop.State}: requested {stop.RequestedAt} by {stop.RequestedBy}; {stop.Reason ?? "no reason recorded"}"
+    private static string StopObservation(RunStop stop) => $"Stop {stop.State}: requested {stop.RequestedAt} by {stop.RequestedBy}; " +
+        (stop.Reason is { } reason ? RemoteIntervention.PresentStopMarker(reason) : "no reason recorded")
         + (stop.TransmittedAt is null ? "" : $"\nTransmitted {stop.TransmittedAt}: {stop.Transmission}")
         + (stop.AcknowledgedAt is null ? "" : $"\nHarness acknowledgment observed {stop.AcknowledgedAt}: {stop.Acknowledgment}")
         + (stop.EscalatedAt is null ? "" : $"\nEscalated {stop.EscalatedAt}: {stop.Escalation}")

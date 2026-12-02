@@ -14,6 +14,10 @@ public sealed record RemoteIntervention(string Operation, string Target, string 
 
     internal string OperationLabel => Operation == CancelRunOperation ? "Stop run" : Operation;
 
+    // The runtime and original receipts keep the same marker so reconciliation can match them.
+    internal static string PresentStopMarker(string text) =>
+        text.Replace(CancelRunOperation + " requested in Remote (", "Stop run requested in Remote (", StringComparison.Ordinal);
+
     /// <summary>The earlier stop a reviewed containment will tighten, when there is one.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedStopReason { get; init; }

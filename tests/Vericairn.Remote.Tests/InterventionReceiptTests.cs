@@ -508,6 +508,32 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task AStoredStopOutcomeUsesCurrentWordingWhenTheRuntimeHasNoMatchingRecord()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        _ = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await OpenRun(connections);
+            await model.ReviewCancelCommand.ExecuteAsync();
+            string id = Guid.NewGuid().ToString("N");
+            var previous = new RemoteInterventionReceipt(model.Intervention!, id, "contained",
+                $"Stop contained. Cancel run requested in Remote ({id}).");
+            connections.SaveIntervention(connections.Kept.Single(), previous);
+
+            var restarted = new RemoteViewModel(connections, new InspectionClock());
+            await restarted.RefreshCommand.ExecuteAsync();
+            restarted.SelectedIntervention = Assert.Single(restarted.Interventions);
+            await restarted.ReconcileInterventionCommand.ExecuteAsync();
+
+            Assert.Equal($"Stop contained. Stop run requested in Remote ({id}).", restarted.InterventionMessage);
+            Assert.Equal(previous, Assert.Single(connections.LoadInterventions(connections.Kept.Single())));
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task ARefusedStopOfAnEndedRunReportsTheRefusalEvenWithEarlierStopFacts()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

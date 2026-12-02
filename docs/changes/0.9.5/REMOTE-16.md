@@ -8,7 +8,7 @@
 >
 > Decision reviews show the question and choices, exact target, complete evidence, answer and stake, estate basis and proposed record in reading order. Editing the answer or stake clears confirmation. If a live recheck finds a changed revision before submission, the proposed record is rebuilt for that revision and the confirmation explains why it must be given again. Intervention reviews show the acting account and runtime, exact target revision, dispatch state, effect, reversibility and uncertainty. Signing progress and refusals appear beside the action. Attention acknowledgment feedback follows the exact notice revision. Defer and Request changes each show feedback directly below their own button. Screen readers announce these outcomes.
 >
-> To ask the worker to stop a run, select it under **Intervene on a run**, choose **Review stop** and inspect the **Stop run** review. The original request remains available for reconciliation and shows the runtime's recorded state.
+> To ask the worker to stop a run, select it under **Intervene on a run**, choose **Review stop** and inspect the **Stop run** review. The original request remains available for reconciliation and shows the runtime's recorded state. Remote uses stop wording in new and retained outcomes.
 >
 > Selection indicators for the drawer and offered answers meet AA contrast in both themes. Multiline fields grow with the draft and scroll with the page.
 >

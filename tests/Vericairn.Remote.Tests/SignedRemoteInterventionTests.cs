@@ -142,7 +142,10 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
                 Assert.Equal("cancel", signed.Body.GetProperty("operation").GetString());
                 string reason = $"Cancel run requested in Remote ({receipt.Id}).";
                 Assert.Equal(reason, signed.Body.GetProperty("reason").GetString());
-                Assert.Contains(reason, view.GetControl<TextBlock>("InterventionOutcome").Text, StringComparison.Ordinal);
+                string displayReason = $"Stop run requested in Remote ({receipt.Id}).";
+                var outcome = view.GetControl<TextBlock>("InterventionOutcome").Text;
+                Assert.Contains(displayReason, outcome, StringComparison.Ordinal);
+                Assert.DoesNotContain("Cancel run", outcome, StringComparison.Ordinal);
 
                 await model.CloseInterventionReviewCommand.ExecuteAsync();
                 RemotePhoneLayoutTests.Settle(window);
@@ -157,6 +160,11 @@ public sealed class SignedRemoteInterventionTests(HeadlessFixture fixture)
                 var peer = RemotePhoneLayoutTests.Peer(picker);
                 Assert.Equal(requestLabel, peer.GetName());
                 Assert.Equal(requestLabel, Assert.IsAssignableFrom<IValueProvider>(peer.GetProvider<IValueProvider>()).Value);
+
+                await model.ReconcileInterventionCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Contains(displayReason, model.InterventionMessage, StringComparison.Ordinal);
+                Assert.DoesNotContain("Cancel run", model.InterventionMessage, StringComparison.Ordinal);
                 return true;
             }
             finally { window.Close(); }

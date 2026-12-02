@@ -101,7 +101,11 @@ public sealed partial class RemoteViewModel
     public string InterventionActionLabel => InterventionSigningInProgress ? SigningStatus : "Request reviewed action";
 
     /// <summary>The latest refusal, request receipt or observation.</summary>
-    public string InterventionMessage { get => interventionMessage; private set => Set(ref interventionMessage, value); }
+    public string InterventionMessage
+    {
+        get => interventionMessage;
+        private set => Set(ref interventionMessage, RemoteIntervention.PresentStopMarker(value));
+    }
 
     /// <summary>The connection's original intervention requests, including requests whose outcome remains unknown.</summary>
     public IReadOnlyList<RemoteInterventionReceipt> Interventions
