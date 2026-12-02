@@ -480,6 +480,7 @@ public sealed partial class RemoteViewModel
     }
 
     private const string StakeChangeReviewMessage = "Changing the stake changed the proposed record. Review it and confirm again before signing.";
+    private const string BatchPresenceReviewMessage = "Presence was not confirmed. Review the current choices and confirm again before signing.";
 
     private static string AnswerTitle(string? question)
     {
@@ -504,6 +505,7 @@ public sealed partial class RemoteViewModel
         RemoteDecisionDraft retained = original;
         RemoteDecisionReview? changed = null;
         string? signingTimeProblem = null;
+        string confirmationReset = "Signing stopped before submission. Review the retained draft and confirm again.";
         try
         {
             RemoteDecisionReview fresh = await new RemoteDecisionReader(api).ReadAsync(original.Review.Subject.Id, estate.Connection.Principal, Now).ConfigureAwait(true);
@@ -563,7 +565,10 @@ public sealed partial class RemoteViewModel
             else if (signingTimeProblem is not null)
                 retained = retained with { State = "draft", Message = signingTimeProblem };
             else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" } unsigned)
+            {
                 retained = retained with { State = "draft", Message = "Nothing was signed or sent: " + unsigned.Message + " Your words remain a draft; review them again before signing." };
+                confirmationReset = "Presence was not confirmed. Review the retained draft and confirm again before signing.";
+            }
             else if (changed is null && outcome.Problem is { } refusal)
                 retained = retained with { State = "rejected", Problem = refusal, Message = "Rejected: " + refusal.Message +
                     string.Concat(refusal.Findings.Select(f => "\n" + f.Code + ": " + f.Message)) };
@@ -588,11 +593,13 @@ public sealed partial class RemoteViewModel
             {
                 retained = retained with { Review = changed, State = "draft", Message = "The subject or evidence changed before signing. Nothing was signed or sent. Your words remain a draft beside the new revision; review again." };
                 KeepDecision(estate, retained);
-                DecisionReviewReset = "The subject or its review material changed. Review the current revision and confirm again before signing.";
+                confirmationReset = "The subject or its review material changed. Review the current revision and confirm again before signing.";
             }
             if (Selected == estate && epoch == decisionEpoch)
             {
+                bool showReset = materialReviewed && !retained.Attempted;
                 ReplaceDecision(retained); materialReviewed = false; decisionCurrent = changed is not null;
+                if (showReset) DecisionReviewReset = confirmationReset;
                 DecisionMessage = retained.Message; NotifyDecision();
             }
         }

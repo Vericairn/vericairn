@@ -118,8 +118,23 @@ public sealed class RemotePresenceKeyTests(HeadlessFixture fixture)
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             await RemoteDecisionSeed.Open(model, ask);
             RemoteDecisionSeed.Ready(model, "Keep the limit.");
-            connections.PresenceKeys.Decline = true;
-            await model.SubmitDecisionCommand.ExecuteAsync();
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                CheckBox checkbox = view.GetControl<CheckBox>("DecisionConfirmation");
+                Assert.True(checkbox.IsChecked);
+                connections.PresenceKeys.Decline = true;
+                await model.SubmitDecisionCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Border card = Assert.IsType<Border>(checkbox.GetVisualParent());
+                Panel form = Assert.IsAssignableFrom<Panel>(card.GetVisualParent());
+                TextBlock reason = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(card) + 1]);
+                Assert.False(checkbox.IsChecked);
+                Assert.True(reason.IsEffectivelyVisible);
+                Assert.Equal("Presence was not confirmed. Review the retained draft and confirm again before signing.", reason.Text);
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(reason));
+            }
+            finally { window.Close(); }
             Assert.Equal(1, connections.PreparedCalls);
             Assert.Equal(0, connections.SignedWrites);
             Assert.Equal("draft", model.Decision!.State);
@@ -138,6 +153,80 @@ public sealed class RemotePresenceKeyTests(HeadlessFixture fixture)
             Assert.Equal(model.Selected.Connection.PresenceDevice, Assert.Single(Assert.Single(estate.Load().Current("decision")).Signatures).Device);
             Assert.Equal(1, connections.SignedWrites);
             return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DecliningBatchPresenceExplainsTheResetBesideItsCheckbox(bool readyItems)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        _ = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
+            string header;
+            string confirmation;
+            if (readyItems)
+            {
+                await model.ReadActCommand.ExecuteAsync();
+                model.ActReviewed = true;
+                header = "Ready items: one reviewed act";
+                confirmation = "I reviewed each item and what its signature records";
+            }
+            else
+            {
+                await model.ReadAnswersCommand.ExecuteAsync();
+                model.AnswersReviewed = true;
+                header = "Answer asks with their recommendations";
+                confirmation = "I reviewed each ask and recommendation shown";
+            }
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                ScrollViewer attention = view.GetControl<ScrollViewer>("AttentionScroll");
+                Expander batch = Assert.Single(attention.GetVisualDescendants().OfType<Expander>(), expander => Equals(expander.Header, header));
+                batch.IsExpanded = true;
+                RemotePhoneLayoutTests.Settle(window);
+                CheckBox checkbox = Assert.Single(batch.GetVisualDescendants().OfType<CheckBox>(), check => Equals(check.Content, confirmation));
+                Assert.True(checkbox.IsChecked);
+                connections.PresenceKeys.Decline = true;
+                var command = readyItems ? model.SignActCommand : model.SignAnswersCommand;
+                Assert.True(command.CanExecute(null));
+                await command.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Panel form = Assert.IsAssignableFrom<Panel>(checkbox.GetVisualParent());
+                TextBlock reason = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(checkbox) + 1]);
+                Assert.False(checkbox.IsChecked);
+                Assert.True(reason.IsEffectivelyVisible);
+                Assert.Equal("Presence was not confirmed. Review the current choices and confirm again before signing.", reason.Text);
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(reason));
+                Assert.False(command.CanExecute(null));
+                Assert.Equal(0, connections.SignedWrites);
+                Assert.Empty(estate.Load().Current("decision"));
+
+                if (readyItems)
+                {
+                    await model.ReadActCommand.ExecuteAsync();
+                    model.ActReviewed = true;
+                }
+                else
+                {
+                    await model.ReadAnswersCommand.ExecuteAsync();
+                    model.AnswersReviewed = true;
+                }
+                Assert.True(checkbox.IsChecked);
+                await model.RefreshCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.False(checkbox.IsChecked);
+                Assert.True(reason.IsEffectivelyVisible);
+                Assert.StartsWith("The connection was refreshed.", reason.Text, StringComparison.Ordinal);
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 }

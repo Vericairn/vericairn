@@ -516,9 +516,12 @@ public sealed partial class RemoteViewModel : Observable
         decisionCurrent = false;
         ClearConfirmationForRefresh();
         NotifyDecision();
+        const string batchReviewReset = "The connection was refreshed. Review the current choices and confirm again before signing.";
         answersCurrent = false;
+        if (AnswersReviewed) answerReviewReset = batchReviewReset;
         AnswersReviewed = false;
         actCurrent = false;
+        if (ActReviewed) actReviewReset = batchReviewReset;
         ActReviewed = false;
         SetConnectionPath(null);
         if (CompanionsOpen) ShowCompanion(null);

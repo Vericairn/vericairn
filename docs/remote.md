@@ -90,7 +90,7 @@ or request an access change.
 TalkBack and VoiceOver speak heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
 headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
 from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
-label and reads the checked state as its value. TalkBack receives native checkbox, radio button and edit field roles.
+label and reads the checked state as its value. TalkBack receives native button, checkbox, radio button and edit field roles.
 VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
 iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
 
@@ -111,10 +111,12 @@ screen's heading or the recommendation at the top of an ask review. Back restore
 still available. From a list detail, focus returns to the original row’s Open action. On Android 13 and earlier, Remote
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
-Pairing feedback is a live region. Mobile announcements also cover pairing, policy review, handoff preparation, notification
-denial and notification feed failures, including an unreadable checkpoint at startup. Attention shows and announces
-acknowledgment feedback on the notice revision that was acted on. Reported feedback for **Defer** and **Request changes**
-appears directly below its button and is announced. Review confirmation changes and signing progress stay with their controls.
+Pairing feedback is a live region. Mobile announcements also cover policy review, handoffs, notification permission and
+feed failures, including an unreadable checkpoint at startup. Attention shows and announces acknowledgment feedback on the
+notice revision you acted on. **Sign and submit**, **Refresh review**, **Reconcile**, **Defer** and **Request changes**
+show their outcomes beneath their own buttons and announce them. **Reconcile request** does the same in Work and in the
+intervention review. When you decline presence, the reason appears beside the confirmation checkbox and Remote announces it.
+The compact connection disclosure updates its spoken label as the observation becomes cached.
 
 ## Notifications
 

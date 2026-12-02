@@ -65,7 +65,7 @@ public sealed class RemoteReviewInputTests(HeadlessFixture fixture)
                 RemotePhoneLayoutTests.Settle(window);
                 Assert.True(confirmation.IsEffectivelyVisible);
                 Assert.False(confirmation.IsChecked);
-                var reset = Assert.IsType<TextBlock>(review.Children[review.Children.IndexOf(confirmation) - 1]);
+                var reset = Assert.IsType<TextBlock>(review.Children[review.Children.IndexOf(confirmation) + 1]);
                 Assert.True(reset.IsEffectivelyVisible);
                 Assert.Contains("Changing the stake changed the proposed record", reset.Text, StringComparison.Ordinal);
                 Assert.Equal(0, connections.PreparedCalls);

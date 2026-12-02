@@ -45,7 +45,7 @@ public sealed partial class RemoteViewModel
     private string answerStake = "low";
     private bool answersReviewed;
     private bool answersCurrent;
-    private bool answerStakeChangedSinceConfirmation;
+    private string answerReviewReset = "";
     private IReadOnlyList<string> answerReceipts = [];
 
     /// <summary>The asks waiting on the signed-in operator, each with its recommendation, as last read from the runtime.</summary>
@@ -67,7 +67,7 @@ public sealed partial class RemoteViewModel
         set
         {
             if (!Set(ref answerStake, value)) return;
-            answerStakeChangedSinceConfirmation |= AnswersReviewed;
+            if (AnswersReviewed) answerReviewReset = StakeChangeReviewMessage;
             AnswersReviewed = false;
             NotifyAnswerCommands();
         }
@@ -80,13 +80,13 @@ public sealed partial class RemoteViewModel
         set
         {
             if (!Set(ref answersReviewed, value && answersCurrent && Selected?.Current == true)) return;
-            if (answersReviewed) answerStakeChangedSinceConfirmation = false;
+            if (answersReviewed) answerReviewReset = "";
             NotifyAnswerCommands();
         }
     }
 
-    /// <summary>Why the person needs to confirm again after changing the stake.</summary>
-    public string AnswerStakeReviewMessage => answerStakeChangedSinceConfirmation ? StakeChangeReviewMessage : "";
+    /// <summary>Why the person needs to confirm the answers again.</summary>
+    public string AnswerReviewReset => answerReviewReset;
 
     /// <summary>The decisions the last act wrote, each by its record id and hash.</summary>
     public IReadOnlyList<string> AnswerReceipts { get => answerReceipts; private set => Set(ref answerReceipts, value); }
@@ -127,23 +127,24 @@ public sealed partial class RemoteViewModel
         ReadAnswersCommand?.NotifyCanExecuteChanged();
         SignAnswersCommand?.NotifyCanExecuteChanged();
         Raise(nameof(AnswerReview));
-        Raise(nameof(AnswerStakeReviewMessage));
+        Raise(nameof(AnswerReviewReset));
     }
 
-    private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current)
+    private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current, string reviewReset = "")
     {
         foreach (RemoteAnswerChoice old in AnswerChoices) old.PropertyChanged -= ChoiceChanged;
         RemoteAnswerChoice[] choices = [.. items.Select(i => new RemoteAnswerChoice(i))];
         foreach (RemoteAnswerChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         answersCurrent = current;
         answersReviewed = false;
-        answerStakeChangedSinceConfirmation = false;
+        answerReviewReset = choices.Length == 0 ? "" : reviewReset;
         Raise(nameof(AnswersReviewed));
         AnswerChoices = choices;
         NotifyAnswerCommands();
 
         void ChoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
+            if (answersReviewed) answerReviewReset = "The selected asks changed. Review the proposed answers and confirm again.";
             answersReviewed = false;
             Raise(nameof(AnswersReviewed));
             NotifyAnswerCommands();
@@ -154,12 +155,13 @@ public sealed partial class RemoteViewModel
     {
         if (Selected is not { Current: true, Client: { } api } estate) return;
         ReadAnswersMessage = string.Empty;
+        string reviewReset = AnswersReviewed ? "The asks were read again. Review the current choices and confirm again." : "";
         Busy = true;
         try
         {
             OperatorAnswerCandidatesResponse listed = await api.OperatorAnswerCandidatesAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
             if (Selected != estate) return;
-            SetAnswerChoices(listed.Ok ? listed.Items : [], listed.Ok);
+            SetAnswerChoices(listed.Ok ? listed.Items : [], listed.Ok, reviewReset);
             ReadAnswersMessage = !listed.Ok ? "The runtime cannot list the asks: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No open ask waits on you." : "Review each ask and its recommendation, leave out any you do not answer this way, then confirm the act.";
         }
@@ -177,6 +179,7 @@ public sealed partial class RemoteViewModel
         OperatorAnswerItem[] chosen = [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();
+        string reviewReset = "The act read the remaining asks. Review the current choices and confirm again.";
         try
         {
             // The act refuses whole, before any signature, when an ask or its recommendation changed since it was shown.
@@ -212,6 +215,7 @@ public sealed partial class RemoteViewModel
                 }
 
                 string reason = outcome.Written is { } stored ? $"decision {stored.Id} was stored with a recovery problem: {outcome.Problem!.Message}" : outcome.Problem?.Message ?? "no receipt and no refusal was returned";
+                if (outcome.Problem?.Code is "not-signed" or "presence-required") reviewReset = BatchPresenceReviewMessage;
                 AnswerMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {chosen.Length} decisions") +
                     $": {reason} Read the asks again before answering the rest; an ask already answered is never answered again.";
                 if (outcome.Written is { } kept) receipts.Add("Decision " + kept.Id + " at " + kept.Hash + " answers ask " + item.Ask.Id + " (reconcile on the desktop)");
@@ -233,7 +237,7 @@ public sealed partial class RemoteViewModel
                 try
                 {
                     OperatorAnswerCandidatesResponse after = await api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok);
+                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok, reviewReset);
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetAnswerChoices([], false); }
             }

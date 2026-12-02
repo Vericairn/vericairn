@@ -805,9 +805,8 @@
                               AutomationProperties.LabeledBy="{Binding #AnswerStakeLabel}" />
                   </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
-                  <TextBlock Text="{Binding AnswerStakeReviewMessage}" IsVisible="{Binding AnswerStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
-                             AutomationProperties.LiveSetting="Polite" />
                   <vm:RemoteCheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="I reviewed each ask and recommendation shown" AutomationProperties.HelpText="Confirm you reviewed each ask and recommendation shown" />
+                  <TextBlock Text="{Binding AnswerReviewReset}" IsVisible="{Binding !!AnswerReviewReset}" AutomationProperties.LiveSetting="Polite" />
                   <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
                   <TextBlock IsVisible="{Binding AnswerSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
                   <TextBlock Text="{Binding AnswerMessage}" IsVisible="{Binding !!AnswerMessage}" AutomationProperties.LiveSetting="Polite" />
@@ -840,9 +839,8 @@
                               AutomationProperties.LabeledBy="{Binding #ActStakeLabel}" />
                   </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
-                  <TextBlock Text="{Binding ActStakeReviewMessage}" IsVisible="{Binding ActStakeReviewMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}"
-                             AutomationProperties.LiveSetting="Polite" />
                   <vm:RemoteCheckBox IsChecked="{Binding ActReviewed}" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="I reviewed each item and what its signature records" AutomationProperties.HelpText="Confirm the reviewed act" />
+                  <TextBlock Text="{Binding ActReviewReset}" IsVisible="{Binding !!ActReviewReset}" AutomationProperties.LiveSetting="Polite" />
                   <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Sign the chosen items, each with this phone's presence key" />
                   <TextBlock IsVisible="{Binding ActSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
                   <TextBlock Text="{Binding ActMessage}" IsVisible="{Binding !!ActMessage}" AutomationProperties.LiveSetting="Polite" />

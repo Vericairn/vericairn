@@ -62,7 +62,7 @@ public sealed partial class RemoteViewModel
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
-    private bool actStakeChangedSinceConfirmation;
+    private string actReviewReset = "";
     private IReadOnlyList<string> actReceipts = [];
 
     /// <summary>The ready items of the signed-in operator, as last read from the runtime.</summary>
@@ -86,7 +86,7 @@ public sealed partial class RemoteViewModel
             if (!Set(ref actStake, value)) return;
             if (ActChoices.Any(choice => choice.Item.Kind == "answer" && choice.Choice == "sign"))
             {
-                actStakeChangedSinceConfirmation |= ActReviewed;
+                if (ActReviewed) actReviewReset = StakeChangeReviewMessage;
                 ActReviewed = false;
             }
             NotifyActCommands();
@@ -100,13 +100,13 @@ public sealed partial class RemoteViewModel
         set
         {
             if (!Set(ref actReviewed, value && actCurrent && Selected?.Current == true)) return;
-            if (actReviewed) actStakeChangedSinceConfirmation = false;
+            if (actReviewed) actReviewReset = "";
             NotifyActCommands();
         }
     }
 
-    /// <summary>Why the person needs to confirm again after changing the stake for a selected answer.</summary>
-    public string ActStakeReviewMessage => actStakeChangedSinceConfirmation ? StakeChangeReviewMessage : "";
+    /// <summary>Why the person needs to confirm the ready items again.</summary>
+    public string ActReviewReset => actReviewReset;
 
     /// <summary>The records the last act wrote.</summary>
     public IReadOnlyList<string> ActReceipts { get => actReceipts; private set => Set(ref actReceipts, value); }
@@ -149,23 +149,24 @@ public sealed partial class RemoteViewModel
         ReadActCommand?.NotifyCanExecuteChanged();
         SignActCommand?.NotifyCanExecuteChanged();
         Raise(nameof(ActReview));
-        Raise(nameof(ActStakeReviewMessage));
+        Raise(nameof(ActReviewReset));
     }
 
-    private void SetActChoices(IReadOnlyList<OperatorActItem> items, bool current)
+    private void SetActChoices(IReadOnlyList<OperatorActItem> items, bool current, string reviewReset = "")
     {
         foreach (RemoteActChoice old in ActChoices) old.PropertyChanged -= ChoiceChanged;
         RemoteActChoice[] choices = [.. items.Select(i => new RemoteActChoice(i))];
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         actCurrent = current;
         actReviewed = false;
-        actStakeChangedSinceConfirmation = false;
+        actReviewReset = choices.Length == 0 ? "" : reviewReset;
         Raise(nameof(ActReviewed));
         ActChoices = choices;
         NotifyActCommands();
 
         void ChoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
+            if (actReviewed) actReviewReset = "The choices or dismissal reason changed. Review the proposed act and confirm again.";
             actReviewed = false;
             Raise(nameof(ActReviewed));
             NotifyActCommands();
@@ -176,12 +177,13 @@ public sealed partial class RemoteViewModel
     {
         if (Selected is not { Current: true, Client: { } api } estate) return;
         ReadActMessage = string.Empty;
+        string reviewReset = ActReviewed ? "The ready items were read again. Review the current choices and confirm again." : "";
         Busy = true;
         try
         {
             OperatorActListResponse listed = await api.OperatorActItemsAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
             if (Selected != estate) return;
-            SetActChoices(listed.Ok ? listed.Items : [], listed.Ok);
+            SetActChoices(listed.Ok ? listed.Items : [], listed.Ok, reviewReset);
             ReadActMessage = !listed.Ok ? "The runtime cannot list the ready items: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No operator item is ready." : "Leave any item waiting, or dismiss a request with your reason; review the act and confirm it before signing.";
         }
@@ -199,6 +201,7 @@ public sealed partial class RemoteViewModel
         RemoteActChoice[] acting = [.. ActChoices.Where(c => c.Choice != "wait")];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();
+        string reviewReset = "The act read the remaining ready items. Review the current choices and confirm again.";
         try
         {
             // The act refuses whole, before any signature, when an item changed since it was shown or another became ready.
@@ -243,6 +246,7 @@ public sealed partial class RemoteViewModel
                 }
 
                 string reason = outcome.Written is { } stored ? $"record {stored.Id} was stored with a recovery problem: {outcome.Problem!.Message}" : outcome.Problem?.Message ?? "no receipt and no refusal was returned";
+                if (outcome.Problem?.Code is "not-signed" or "presence-required") reviewReset = BatchPresenceReviewMessage;
                 ActMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {acting.Length} records") +
                     $": {reason} Read the ready items again before acting on the rest; an item already signed is no longer ready, so nothing is signed twice.";
                 if (outcome.Written is { } kept) receipts.Add("Signed " + item.Id + " as " + kept.Id + " at " + kept.Hash + " (reconcile on the desktop)");
@@ -264,7 +268,7 @@ public sealed partial class RemoteViewModel
                 try
                 {
                     OperatorActListResponse after = await api.OperatorActItemsAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    if (Selected == estate) SetActChoices(after.Ok ? after.Items : [], after.Ok);
+                    if (Selected == estate) SetActChoices(after.Ok ? after.Items : [], after.Ok, reviewReset);
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetActChoices([], false); }
             }
