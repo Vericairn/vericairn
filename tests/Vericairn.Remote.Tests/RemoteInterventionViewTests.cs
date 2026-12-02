@@ -157,6 +157,9 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                     RemotePhoneLayoutTests.Settle(window);
                     Point disabledPoint = await RequestPointAsync();
                     TapRequest(disabledPoint);
+                    var activation = Assert.IsAssignableFrom<IInvokeProvider>(
+                        ControlAutomationPeer.CreatePeerForElement(action).GetProvider<IInvokeProvider>());
+                    activation.Invoke();
                     Assert.Equal(0, Volatile.Read(ref signingAttempts));
                     Assert.Equal(0, Volatile.Read(ref submittedRequests));
                     Assert.Single(estate.Load().About(goal.Id, "goal-status"));
