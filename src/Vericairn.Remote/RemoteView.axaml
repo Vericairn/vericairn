@@ -24,7 +24,7 @@
           <ControlTemplate>
             <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,0,1">
               <StackPanel>
-                <ToggleButton x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                <vm:RemoteDisclosureHeader x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                               Padding="18,6" Background="Transparent" BorderThickness="0"
                               IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                               Content="{TemplateBinding Header}" AutomationProperties.AccessibilityView="Raw" />
@@ -102,11 +102,11 @@
       <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}"
               BorderThickness="1" CornerRadius="8">
         <StackPanel>
-          <ToggleButton x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+          <vm:RemoteDisclosureHeader x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                         Padding="12,8" Background="Transparent" FontWeight="SemiBold"
                         IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                         Content="{TemplateBinding Header}" AutomationProperties.AccessibilityView="Raw">
-            <ToggleButton.Template>
+            <vm:RemoteDisclosureHeader.Template>
               <ControlTemplate>
                 <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
                   <Grid ColumnDefinitions="9,*" ColumnSpacing="7">
@@ -118,8 +118,8 @@
                   </Grid>
                 </Border>
               </ControlTemplate>
-            </ToggleButton.Template>
-          </ToggleButton>
+            </vm:RemoteDisclosureHeader.Template>
+          </vm:RemoteDisclosureHeader>
           <ContentPresenter x:Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
                             IsVisible="{TemplateBinding IsExpanded}" Margin="12,0,12,12" />
         </StackPanel>

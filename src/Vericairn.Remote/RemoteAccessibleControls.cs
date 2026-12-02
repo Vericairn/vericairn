@@ -138,9 +138,8 @@ public sealed class RemoteExpander : Expander
         if (change.Property == IsExpandedProperty || change.Property == HeaderProperty || change.Property == AutomationProperties.NameProperty)
         {
             UpdateHeaderName();
-            if (change.Property == IsExpandedProperty && ControlAutomationPeer.FromElement(this) is DisclosurePeer peer)
-                peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty,
-                    NameWithState(change.GetOldValue<bool>()), NameWithState(IsExpanded));
+            if (ControlAutomationPeer.FromElement(this) is DisclosurePeer peer)
+                peer.PublishNameChange();
         }
     }
 
@@ -164,10 +163,34 @@ public sealed class RemoteExpander : Expander
 
     private static string State(bool expanded) => expanded ? "expanded" : "collapsed";
 
-    private sealed class DisclosurePeer(RemoteExpander owner) : ExpanderAutomationPeer(owner)
+    private sealed class DisclosurePeer(RemoteExpander owner) : ExpanderAutomationPeer(owner), IExpandCollapseProvider, IInvokeProvider
     {
-        protected override string GetClassNameCore() => nameof(Expander);
+        private string publishedName = owner.NameWithState(owner.IsExpanded);
+
+        protected override string GetClassNameCore() =>
+            OperatingSystem.IsIOS() ? nameof(Expander) : "android.widget.Button";
+
         protected override string GetNameCore() => owner.NameWithState(owner.IsExpanded);
+
+        void IExpandCollapseProvider.Expand() => SetExpanded(true);
+        void IExpandCollapseProvider.Collapse() => SetExpanded(false);
+        void IInvokeProvider.Invoke() => SetExpanded(!owner.IsExpanded);
+
+        private void SetExpanded(bool expanded)
+        {
+            if (owner.IsEffectivelyEnabled)
+                owner.SetCurrentValue(IsExpandedProperty, expanded);
+        }
+
+        internal void PublishNameChange()
+        {
+            string name = GetName();
+            if (publishedName == name) return;
+            string oldName = publishedName;
+            publishedName = name;
+            // The Android bridge invalidates the outer disclosure's virtual node on this event.
+            RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, oldName, name);
+        }
     }
 }
 

@@ -13,8 +13,10 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteConnectionAccessibilityTests(HeadlessFixture fixture)
 {
-    [Fact]
-    public async Task TheActionableHeaderPublishesItsNewLabelWhenTheConnectionExpires()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheActionableConnectionPeerPublishesItsNewLabelWhenTheConnectionExpires(bool voiceOver)
     {
         using TestEstate estate = RemoteFixtures.Seeded();
         using var connections = new FakeConnections(estate.Root);
@@ -28,9 +30,11 @@ public sealed class RemoteConnectionAccessibilityTests(HeadlessFixture fixture)
                 Settle(window);
                 var disclosure = Assert.Single(view.GetVisualDescendants().OfType<RemoteExpander>(),
                     expander => expander.Name == "ConnectionDisclosure" && expander.IsEffectivelyVisible);
-                var header = Assert.Single(disclosure.GetVisualDescendants().OfType<ToggleButton>(),
-                    toggle => toggle.Name == "PART_HeaderSite");
-                var peer = Peer(header);
+                Control actionable = voiceOver
+                    ? Assert.Single(disclosure.GetVisualDescendants().OfType<ToggleButton>(),
+                        toggle => toggle.Name == "PART_HeaderSite")
+                    : disclosure;
+                var peer = Peer(actionable);
                 string initialName = peer.GetName();
                 Assert.StartsWith("Connection current", initialName, StringComparison.Ordinal);
                 var published = new List<(string? OldName, string? NewName)>();
