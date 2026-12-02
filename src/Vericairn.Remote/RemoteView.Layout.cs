@@ -151,7 +151,12 @@ internal static class RemoteDecisionLayout
         new FuncMultiValueConverter<string, bool>((IReadOnlyList<string?> values) =>
             values.Count == 2 && string.Equals(values[0], values[1], StringComparison.Ordinal));
 
-    public static IMultiValueConverter DecisionActionColumns { get; } =
-        new FuncMultiValueConverter<double, int>((IReadOnlyList<double> values) =>
-            values.Count == 2 && values[0] >= (2 * 145) * (values[1] / 16) + 8 ? 2 : 1);
+    public static IMultiValueConverter DecisionActionWidth { get; } =
+        new FuncMultiValueConverter<double, double>((IReadOnlyList<double> values) =>
+        {
+            if (values.Count != 2 || values[0] <= 0 || values[1] <= 0) return double.NaN;
+            double width = values[0];
+            double scaledMinimum = 145 * values[1] / 16;
+            return width >= 2 * scaledMinimum + 8 ? Math.Floor((width - 8) / 2) : width;
+        });
 }

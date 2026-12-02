@@ -23,6 +23,7 @@ public sealed partial class RemoteViewModel
     private IReadOnlyList<RemoteDecisionDraft> decisionDrafts = [];
     private string decisionMessage = string.Empty;
     private string decisionDeferMessage = string.Empty;
+    private string decisionRequestChangesMessage = string.Empty;
     private string decisionStorageProblem = string.Empty;
     private bool decisionCurrent;
     private bool materialReviewed;
@@ -45,6 +46,8 @@ public sealed partial class RemoteViewModel
     public string DecisionMessage { get => decisionMessage; private set => Set(ref decisionMessage, value); }
     /// <summary>The outcome of acknowledging the notice from this review.</summary>
     public string DecisionDeferMessage { get => decisionDeferMessage; private set => Set(ref decisionDeferMessage, value); }
+    /// <summary>The desktop route shown after requesting changes from this review.</summary>
+    public string DecisionRequestChangesMessage { get => decisionRequestChangesMessage; private set => Set(ref decisionRequestChangesMessage, value); }
     /// <summary>A storage problem blocks signing because an original submission could otherwise be lost.</summary>
     public string DecisionStorageProblem { get => decisionStorageProblem; private set { if (Set(ref decisionStorageProblem, value)) NotifyDecisionCommands(); } }
     /// <summary>The selected estate, runtime and person stay explicit throughout review, with the presence key that alone signs here.</summary>
@@ -247,7 +250,8 @@ public sealed partial class RemoteViewModel
                 decision is not null && notice.SubjectId == decision.Review.Subject.Id);
         RequestDecisionChangesCommand = Command(() =>
         {
-            DecisionMessage = "Request changes on the desktop in Workbench. This phone flow has no suitable change-request record; your words remain a draft and nothing was sent.";
+            DecisionRequestChangesMessage = string.Empty;
+            DecisionRequestChangesMessage = "Request changes on the desktop in Workbench. This phone flow has no suitable change-request record; your words remain a draft and nothing was sent.";
             return Task.CompletedTask;
         }, () => !Busy && decision is { Attempted: false });
         AddPresenceKeyCommand = Command(AddPresenceKeyAsync, () => !Busy && Selected?.Current == true && !HasPresenceKey && PresenceCode.Trim().Length > 0);
@@ -283,6 +287,7 @@ public sealed partial class RemoteViewModel
         Interlocked.Increment(ref decisionEpoch);
         ReplaceDecision(value);
         DecisionDeferMessage = string.Empty;
+        DecisionRequestChangesMessage = string.Empty;
         materialReviewed = false;
         DecisionReviewReset = reviewReset;
         decisionCurrent = false;

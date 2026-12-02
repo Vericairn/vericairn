@@ -64,7 +64,7 @@ public sealed class RemoteAcknowledgmentFeedbackTests(HeadlessFixture fixture)
                 window.Height = 420;
                 Settle(window);
                 Button button = defer
-                    ? Assert.Single(view.GetControl<Panel>("DecisionActions").Children.OfType<Button>(),
+                    ? Assert.Single(view.GetControl<Panel>("DecisionActions").GetVisualDescendants().OfType<Button>(),
                         candidate => ReferenceEquals(action, candidate.Command))
                     : Assert.Single(scroll.GetVisualDescendants().OfType<Button>(), candidate =>
                         Equals(candidate.Content, "Acknowledge") &&
@@ -97,6 +97,7 @@ public sealed class RemoteAcknowledgmentFeedbackTests(HeadlessFixture fixture)
                 AssertInViewport(outcome, scroll);
                 if (defer)
                 {
+                    AssertActionFeedback(button, outcome, scroll);
                     Assert.Same(back, window.FocusManager!.GetFocusedElement());
                     Assert.Equal(reviewStatus, view.GetControl<TextBlock>("DecisionOutcome").Text);
                 }
@@ -120,5 +121,65 @@ public sealed class RemoteAcknowledgmentFeedbackTests(HeadlessFixture fixture)
                 window.Close();
             }
         });
+    }
+
+    [Fact]
+    public async Task RequestChangesShowsAndAnnouncesFeedbackBesideItsOwnAction()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var announcements = new List<string>();
+            Action<string>? prior = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announcements.Add;
+            try
+            {
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
+                window.Width = 393;
+                window.Height = 480;
+                Settle(window);
+                var scroll = view.GetControl<ScrollViewer>("DecisionScroll");
+                Button button = Assert.Single(scroll.GetVisualDescendants().OfType<Button>(),
+                    candidate => ReferenceEquals(model.RequestDecisionChangesCommand, candidate.Command));
+                button.BringIntoView();
+                Settle(window);
+                AssertInViewport(button, scroll);
+                string? signingStatus = view.GetControl<TextBlock>("DecisionOutcome").Text;
+
+                await model.RequestDecisionChangesCommand.ExecuteAsync();
+                Settle(window);
+
+                var outcome = Assert.Single(scroll.GetVisualDescendants().OfType<TextBlock>(), text =>
+                    text.Text?.StartsWith("Request changes on the desktop in Workbench.", StringComparison.Ordinal) == true);
+                Assert.True(outcome.IsEffectivelyVisible);
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(outcome));
+                AssertActionFeedback(button, outcome, scroll);
+                Assert.Equal(signingStatus, view.GetControl<TextBlock>("DecisionOutcome").Text);
+                Assert.Equal(outcome.Text, Assert.Single(announcements));
+                return true;
+            }
+            finally
+            {
+                RemoteApp.AnnounceSigningStatus = prior;
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 1);
+                window.Close();
+            }
+        });
+    }
+
+    private static void AssertActionFeedback(Button action, TextBlock outcome, ScrollViewer scroll)
+    {
+        double afterAction = outcome.TranslatePoint(default, action)!.Value.Y - action.Bounds.Height;
+        Assert.InRange(afterAction, 0, 9);
+        AssertInViewport(action, scroll);
+        if (action.Bounds.Height + afterAction + outcome.Bounds.Height <= scroll.Viewport.Height)
+            AssertInViewport(outcome, scroll);
+        else
+            Assert.InRange(outcome.TranslatePoint(default, scroll)!.Value.Y, 0, scroll.Viewport.Height / 2);
     }
 }

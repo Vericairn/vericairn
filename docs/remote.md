@@ -103,8 +103,9 @@ still available. From a list detail, focus returns to the original row’s Open 
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
 Pairing feedback is a live region. Mobile announcements also cover pairing, policy review, handoff preparation, notification
-denial and notification feed failures, including an unreadable checkpoint at startup. Acknowledgment and Defer outcomes
-are shown and announced on their action screens, alongside review confirmation changes and signing progress.
+denial and notification feed failures, including an unreadable checkpoint at startup. Attention shows and announces
+acknowledgment feedback on the notice revision that was acted on. Reported feedback for **Defer** and **Request changes**
+appears directly below its button and is announced. Review confirmation changes and signing progress stay with their controls.
 
 ## Notifications
 

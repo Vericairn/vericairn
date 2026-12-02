@@ -450,7 +450,7 @@ public sealed class RemoteDecisionTests(HeadlessFixture fixture)
             Assert.False(view.FindControl<Button>("SignDecision")!.IsEffectivelyEnabled);
             model.DecisionStatement = "Please supply the missing comparison.";
             await model.RequestDecisionChangesCommand.ExecuteAsync();
-            Assert.Contains("desktop", model.DecisionMessage, StringComparison.Ordinal);
+            Assert.Contains("desktop", model.DecisionRequestChangesMessage, StringComparison.Ordinal);
             int before = estate.Load().Records.Count;
             await model.DeferDecisionCommand.ExecuteAsync();
             Assert.Equal(before, estate.Load().Records.Count);

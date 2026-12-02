@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Input;
@@ -83,6 +84,7 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.AnswerMessage) when page == Page.Attention => model.AnswerMessage,
             nameof(RemoteViewModel.DecisionMessage) when page == Page.Decision => model.DecisionMessage,
             nameof(RemoteViewModel.DecisionDeferMessage) when page == Page.Decision => model.DecisionDeferMessage,
+            nameof(RemoteViewModel.DecisionRequestChangesMessage) when page == Page.Decision => model.DecisionRequestChangesMessage,
             nameof(RemoteViewModel.PresenceMessage) when page == Page.Decision => model.PresenceMessage,
             nameof(RemoteViewModel.DecisionStorageProblem) when page == Page.Decision => model.DecisionStorageProblem,
             nameof(RemoteViewModel.InterventionMessage) when page == Page.Intervention => model.InterventionMessage,
@@ -104,10 +106,24 @@ public partial class RemoteView : UserControl
             if (property == nameof(RemoteViewModel.InterventionMessage))
                 Dispatcher.UIThread.Post(() => BringOutcomeIntoView("InterventionOutcome", "InterventionScroll"), DispatcherPriority.Loaded);
             else if (property == nameof(RemoteViewModel.DecisionDeferMessage))
-                Dispatcher.UIThread.Post(() => BringOutcomeIntoView("DecisionDeferOutcome", "DecisionScroll"), DispatcherPriority.Loaded);
+                Dispatcher.UIThread.Post(() => BringDecisionOutcomeIntoView("DecisionDeferAction", "DecisionDeferOutcome"), DispatcherPriority.Loaded);
+            else if (property == nameof(RemoteViewModel.DecisionRequestChangesMessage))
+                Dispatcher.UIThread.Post(() => BringDecisionOutcomeIntoView("DecisionRequestChangesAction", "DecisionRequestChangesOutcome"), DispatcherPriority.Loaded);
             else if (property == nameof(RemoteViewModel.AttentionAcknowledgment))
                 Dispatcher.UIThread.Post(BringAttentionAcknowledgmentIntoView, DispatcherPriority.Loaded);
             RemoteApp.AnnounceSigningStatus?.Invoke(message);
         }
+    }
+
+    private void BringDecisionOutcomeIntoView(string actionName, string outcomeName)
+    {
+        var outcome = this.GetControl<TextBlock>(outcomeName);
+        var action = this.GetControl<Button>(actionName);
+        if (!outcome.IsEffectivelyVisible || action.TranslatePoint(default, outcome) is not { } origin) return;
+
+        // Keep the triggering action and as much of its feedback as fits in one viewport.
+        double viewportHeight = this.GetControl<ScrollViewer>("DecisionScroll").Viewport.Height;
+        double visibleHeight = Math.Min(outcome.Bounds.Height - origin.Y, viewportHeight);
+        outcome.BringIntoView(new Rect(0, origin.Y, outcome.Bounds.Width, visibleHeight));
     }
 }

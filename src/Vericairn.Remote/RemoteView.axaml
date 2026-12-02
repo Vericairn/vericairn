@@ -414,31 +414,37 @@
           </Grid>
           <TextBlock x:Name="DecisionOutcome" AutomationProperties.AutomationId="Remote.Decision.Outcome" Text="{Binding DecisionMessage}" AutomationProperties.LiveSetting="Polite"
                      IsVisible="{Binding DecisionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-          <TextBlock x:Name="DecisionDeferOutcome" Text="{Binding DecisionDeferMessage}" AutomationProperties.LiveSetting="Polite"
-                     IsVisible="{Binding DecisionDeferMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-          <UniformGrid x:Name="DecisionActions" ColumnSpacing="8" RowSpacing="8" AutomationProperties.Name="Other review actions">
-            <UniformGrid.Columns>
-              <MultiBinding Converter="{x:Static vm:RemoteDecisionLayout.DecisionActionColumns}">
-                <Binding Path="Bounds.Width" ElementName="DecisionScroll" />
+          <WrapPanel x:Name="DecisionActions" ItemSpacing="8" LineSpacing="8" AutomationProperties.Name="Other review actions">
+            <WrapPanel.ItemWidth>
+              <MultiBinding Converter="{x:Static vm:RemoteDecisionLayout.DecisionActionWidth}">
+                <Binding Path="Bounds.Width" ElementName="DecisionActions" />
                 <Binding Path="FontSize" ElementName="RefreshDecisionAction" />
               </MultiBinding>
-            </UniformGrid.Columns>
+            </WrapPanel.ItemWidth>
             <vm:RemoteActionButton x:Name="RefreshDecisionAction" Classes="review-action" Command="{Binding RefreshDecisionCommand}" AutomationProperties.Name="Refresh review" AutomationProperties.HelpText="Read current material and keep the draft.">
               <TextBlock Text="Refresh review" />
             </vm:RemoteActionButton>
             <vm:RemoteActionButton Classes="review-action" Command="{Binding ReconcileDecisionCommand}" AutomationProperties.Name="Reconcile" AutomationProperties.HelpText="Read the outcome of the original submission.">
               <TextBlock Text="Reconcile" />
             </vm:RemoteActionButton>
-            <vm:RemoteActionButton Classes="review-action" Command="{Binding DeferDecisionCommand}" AutomationProperties.Name="Defer" AutomationProperties.HelpText="Acknowledge this notice.">
-              <TextBlock Text="Defer" />
-            </vm:RemoteActionButton>
-            <vm:RemoteActionButton Classes="review-action" Command="{Binding RequestDecisionChangesCommand}" AutomationProperties.Name="Request changes" AutomationProperties.HelpText="Show the desktop route for requesting changes.">
-              <TextBlock Text="Request changes" />
-            </vm:RemoteActionButton>
+            <StackPanel Spacing="8">
+              <vm:RemoteActionButton x:Name="DecisionDeferAction" Classes="review-action" Command="{Binding DeferDecisionCommand}" AutomationProperties.Name="Defer" AutomationProperties.HelpText="Acknowledge this notice.">
+                <TextBlock Text="Defer" />
+              </vm:RemoteActionButton>
+              <TextBlock x:Name="DecisionDeferOutcome" Text="{Binding DecisionDeferMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding DecisionDeferMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
+            <StackPanel Spacing="8">
+              <vm:RemoteActionButton x:Name="DecisionRequestChangesAction" Classes="review-action" Command="{Binding RequestDecisionChangesCommand}" AutomationProperties.Name="Request changes" AutomationProperties.HelpText="Show the desktop route for requesting changes.">
+                <TextBlock Text="Request changes" />
+              </vm:RemoteActionButton>
+              <TextBlock x:Name="DecisionRequestChangesOutcome" Text="{Binding DecisionRequestChangesMessage}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding DecisionRequestChangesMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
             <vm:RemoteActionButton Classes="review-action" Command="{Binding ComposeDecisionHandoffCommand}" AutomationProperties.Name="Continue in Workbench" AutomationProperties.HelpText="Compose a desktop task from this original decision and draft.">
               <TextBlock Text="Continue in Workbench" />
             </vm:RemoteActionButton>
-          </UniformGrid>
+          </WrapPanel>
           <SelectableTextBlock Classes="muted" Text="{Binding DecisionReceipt}" />
         </StackPanel>
       </ScrollViewer>
