@@ -165,10 +165,12 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(393, 852, true, false)]
-    [InlineData(412, 915, false, false)]
-    [InlineData(393, 852, false, true)]
-    public async Task OnlyTheExactReviewActionStartsPresenceAfterTheCompleteView(int width, int height, bool dark, bool repeatedTitle)
+    [InlineData(393, 852, true, null, null)]
+    [InlineData(412, 915, false, null, null)]
+    [InlineData(393, 852, false, "approval.txt", "approval.txt")]
+    [InlineData(393, 852, false, "Résumé.txt", "Re\u0301sume\u0301.txt")]
+    public async Task OnlyTheExactReviewActionStartsPresenceAfterTheCompleteView(
+        int width, int height, bool dark, string? firstTitle, string? secondTitle)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -176,7 +178,7 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
         using var connections = new FakeConnections(estate.Root)
         {
             EnableSignedWrites = true,
-            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft, ask, repeatedTitle),
+            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft, ask, firstTitle, secondTitle),
         };
         int presenceRequests = 0;
         connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
@@ -229,8 +231,8 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
                 Assert.All(material.TextLayout.TextLines, line => Assert.True(line.Width <= material.Bounds.Width + 1));
                 var materials = view.GetControl<ItemsControl>("CutReviewMaterials");
                 var sections = materials.GetVisualDescendants().OfType<RemoteHeading>().ToArray();
-                string[] evidenceHeadings = repeatedTitle
-                    ? ["Evidence 1 · approval.txt", "Evidence 2 · approval.txt"]
+                string[] evidenceHeadings = firstTitle is not null
+                    ? [$"Evidence 1 · {firstTitle}", $"Evidence 2 · {secondTitle}"]
                     : ["Evidence · approval.txt", "Evidence · review-notes.txt"];
                 Assert.Equal(["Proposed record", .. evidenceHeadings, "Ask record"], sections.Select(section => section.Text));
                 Assert.All(sections, section => Assert.Equal(3, Peer(section).GetHeadingLevel()));
@@ -327,7 +329,7 @@ internal static class RemoteCutReviewSeed
 
     internal static JsonElement Render(RecordDraft draft) => Render(draft, null);
 
-    internal static JsonElement Render(RecordDraft draft, RecordEnvelope? ask, bool repeatedTitle = false)
+    internal static JsonElement Render(RecordDraft draft, RecordEnvelope? ask, string? firstTitle = null, string? secondTitle = null)
     {
         const string Notes = "Evidence includes the original scope.\nCheck the formatting here\u200B before signing.";
         return JsonSerializer.SerializeToElement(new
@@ -336,8 +338,8 @@ internal static class RemoteCutReviewSeed
             cut = new { draft.Type, draft.By, draft.Subject, draft.Supersedes, draft.Body },
             files = new[]
             {
-                new { name = "approval.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Material)), text = Material },
-                new { name = repeatedTitle ? "approval.txt" : "review-notes.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Notes)), text = Notes },
+                new { name = firstTitle ?? "approval.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Material)), text = Material },
+                new { name = secondTitle ?? "review-notes.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Notes)), text = Notes },
             },
             records = ask is null ? [] : new[] { new { ask.Type, ask.Id, hash = ask.ComputedHash, ask.Body } },
         }, ProtocolJson.Options);

@@ -205,6 +205,31 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
             RemoteDecisionReader.MaterialCards(decision, original).Select(card => card.Heading));
     }
 
+    [Theory]
+    [InlineData(false, "Evidence")]
+    [InlineData(true, "Original evidence")]
+    public void CanonicallyEquivalentEvidenceTitlesKeepDistinctHeadingsAndOriginalMaterial(bool original, string heading)
+    {
+        const string Composed = "Résumé";
+        const string Decomposed = "Re\u0301sume\u0301";
+        var decision = new RemoteDecisionReview("result", new("", "result", "result", "", true, default), "", [],
+            [new("first", "First file") { Title = Composed }, new("second", "Second file") { Title = Decomposed }], [], []);
+
+        Assert.Collection(RemoteDecisionReader.MaterialCards(decision, original),
+            card =>
+            {
+                Assert.Equal($"{heading} 1 · {Composed}", card.Heading);
+                Assert.Equal("first", card.Hash);
+                Assert.Equal("First file", card.Text);
+            },
+            card =>
+            {
+                Assert.Equal($"{heading} 2 · {Decomposed}", card.Heading);
+                Assert.Equal("second", card.Hash);
+                Assert.Equal("Second file", card.Text);
+            });
+    }
+
     [Fact]
     public async Task ALongQuestionKeepsItsFullTextAndOnlyWholeCharactersInTheTitle()
     {

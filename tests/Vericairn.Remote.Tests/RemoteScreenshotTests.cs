@@ -240,7 +240,8 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await Capture("decision-review-200-draft", view.GetControl<TextBlock>("DecisionStatementLabel"));
                 RemoteApp.ApplyTextScale(Application.Current.Resources, 1);
 
-                connections.RenderPreparedCut = draft => RemoteCutReviewSeed.Render(draft, ask);
+                const string EvidenceTitle = "Résumé.txt";
+                connections.RenderPreparedCut = draft => RemoteCutReviewSeed.Render(draft, ask, EvidenceTitle, "Re\u0301sume\u0301.txt");
                 RemoteDecisionSeed.Ready(model, "Turn the cache on.");
                 var exactReviewReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 model.PropertyChanged += (_, change) =>
@@ -262,7 +263,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                     exactReview.Offset = default;
                     await Capture("cut-review-200-top");
                     var evidence = Assert.Single(view.GetControl<ItemsControl>("CutReviewMaterials").GetVisualDescendants().OfType<RemoteHeading>(),
-                        heading => heading.Text == "Evidence · approval.txt");
+                        heading => heading.Text == $"Evidence 1 · {EvidenceTitle}");
                     await Capture("cut-review-200-material", evidence);
                     await Capture("cut-review-200-actions", confirm);
                 }

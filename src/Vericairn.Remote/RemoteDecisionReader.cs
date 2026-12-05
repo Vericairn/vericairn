@@ -8,6 +8,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Text;
 using Vericairn.Records.Types;
 
 namespace Vericairn.Remote;
@@ -246,12 +247,17 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
 
     internal static IEnumerable<RemoteReviewMaterial> EvidenceCards(IReadOnlyList<RemoteDecisionEvidence> evidence, string label)
     {
-        var titles = evidence.ToLookup(item => item.Title?.Trim() ?? "", StringComparer.OrdinalIgnoreCase);
-        return evidence.Select((item, index) =>
+        var files = evidence.Select(file =>
         {
-            string title = item.Title?.Trim() ?? "";
-            string heading = title.Length == 0 || titles[title].Count() > 1 ? $"{label} {index + 1}" : label;
-            return new RemoteReviewMaterial(title.Length == 0 ? heading : $"{heading} · {title}", "Verified text", item.Hash, item.Text, false);
+            string title = file.Title?.Trim() ?? "";
+            return (File: file, Title: title, Key: UnicodeFolding.Nfc(title));
+        }).ToArray();
+        var titles = files.ToLookup(item => item.Key, StringComparer.OrdinalIgnoreCase);
+        return files.Select((item, index) =>
+        {
+            string heading = item.Title.Length == 0 || titles[item.Key].Count() > 1 ? $"{label} {index + 1}" : label;
+            return new RemoteReviewMaterial(item.Title.Length == 0 ? heading : $"{heading} · {item.Title}",
+                "Verified text", item.File.Hash, item.File.Text, false);
         });
     }
 
