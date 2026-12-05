@@ -34,6 +34,7 @@ public partial class RemoteView : UserControl
             {
                 model.PropertyChanged -= DetailChanged;
                 model.NotificationFeedFailed -= NotifyFeedFailure;
+                model.PhoneNoticeAttentionOpened -= FocusPhoneNoticeAttention;
                 model.CancelCutReview();
             }
             model = DataContext as RemoteViewModel;
@@ -47,6 +48,7 @@ public partial class RemoteView : UserControl
             {
                 model.PropertyChanged += DetailChanged;
                 model.NotificationFeedFailed += NotifyFeedFailure;
+                model.PhoneNoticeAttentionOpened += FocusPhoneNoticeAttention;
             }
             ResetInterventionEvidence();
             UpdatePage();
@@ -61,6 +63,13 @@ public partial class RemoteView : UserControl
         };
         AttachedToVisualTree += (_, _) => { timer.Start(); TicketTimer.Start(); };
         DetachedFromVisualTree += (_, _) => { timer.Stop(); TicketTimer.Stop(); model?.CancelCutReview(); };
+    }
+
+    private void FocusPhoneNoticeAttention(object? sender, EventArgs args)
+    {
+        ForgetViewports();
+        page = Page.None;
+        UpdatePage();
     }
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)
@@ -94,17 +103,17 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.ConnectionMessage) when page == Page.Nodes || this.GetVisualDescendants().OfType<RemoteExpander>()
                 .Any(expander => expander.Name == "ConnectionDisclosure" && expander.IsEffectivelyVisible && expander.IsExpanded) => model.ConnectionMessage,
             nameof(RemoteViewModel.WorkersMessage) when page == Page.Nodes => model.WorkersMessage,
-            nameof(RemoteViewModel.DetailMessage) when page is Page.Home or Page.Attention => model.DetailMessage,
-            nameof(RemoteViewModel.AttentionAcknowledgment) when page == Page.Attention => model.AttentionAcknowledgment?.Message,
-            nameof(RemoteViewModel.AttentionOpenFailure) when page is Page.Home or Page.Attention or Page.WorkDetail => model.AttentionOpenFailure?.Message,
+            nameof(RemoteViewModel.DetailMessage) when page == Page.Home || ShowingAttention => model.DetailMessage,
+            nameof(RemoteViewModel.AttentionAcknowledgment) when ShowingAttention => model.AttentionAcknowledgment?.Message,
+            nameof(RemoteViewModel.AttentionOpenFailure) when page is Page.Home or Page.WorkDetail || ShowingAttention => model.AttentionOpenFailure?.Message,
             nameof(RemoteViewModel.SigningStatus) => model.SigningStatus,
             nameof(RemoteViewModel.DecisionReviewReset) when page == Page.Decision => model.DecisionReviewReset,
-            nameof(RemoteViewModel.ActReviewReset) when page == Page.Attention => model.ActReviewReset,
-            nameof(RemoteViewModel.AnswerReviewReset) when page == Page.Attention => model.AnswerReviewReset,
-            nameof(RemoteViewModel.ActMessage) when page == Page.Attention => model.ActMessage,
-            nameof(RemoteViewModel.AnswerMessage) when page == Page.Attention => model.AnswerMessage,
-            nameof(RemoteViewModel.ReadActMessage) when page == Page.Attention => model.ReadActMessage,
-            nameof(RemoteViewModel.ReadAnswersMessage) when page == Page.Attention => model.ReadAnswersMessage,
+            nameof(RemoteViewModel.ActReviewReset) when ShowingAttention => model.ActReviewReset,
+            nameof(RemoteViewModel.AnswerReviewReset) when ShowingAttention => model.AnswerReviewReset,
+            nameof(RemoteViewModel.ActMessage) when ShowingAttention => model.ActMessage,
+            nameof(RemoteViewModel.AnswerMessage) when ShowingAttention => model.AnswerMessage,
+            nameof(RemoteViewModel.ReadActMessage) when ShowingAttention => model.ReadActMessage,
+            nameof(RemoteViewModel.ReadAnswersMessage) when ShowingAttention => model.ReadAnswersMessage,
             nameof(RemoteViewModel.DecisionMessage) when page == Page.Decision => model.DecisionMessage,
             nameof(RemoteViewModel.DecisionRefreshMessage) when page == Page.Decision => model.DecisionRefreshMessage,
             nameof(RemoteViewModel.DecisionReconcileMessage) when page == Page.Decision => model.DecisionReconcileMessage,

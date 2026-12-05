@@ -128,7 +128,7 @@ public partial class RemoteView
 
     private void BringAttentionAcknowledgmentIntoView()
     {
-        if (page != Page.Attention || ViewportFor(page) is not { } scroll) return;
+        if (!ShowingAttention || ViewportFor(page) is not { } scroll) return;
         var outcome = scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(text =>
             text.Name == "AttentionAcknowledgmentOutcome" && text.IsEffectivelyVisible);
         if (outcome is not null) BringOutcomeIntoView(outcome, scroll);

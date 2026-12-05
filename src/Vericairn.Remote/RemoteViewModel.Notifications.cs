@@ -278,6 +278,7 @@ public sealed partial class RemoteViewModel
 
     private void ChangeNotificationAccount()
     {
+        noticePreferencesOrigin = null;
         StopNotifications();
         ClearNotifications();
         NotificationOpenMessage = string.Empty;
@@ -925,6 +926,21 @@ public sealed partial class RemoteViewModel
         SelectedNotification = null;
     }
 
+    private int? noticePreferencesOrigin;
+
+    internal bool NoticeAttentionOpen => noticePreferencesOrigin is not null;
+    internal event EventHandler? PhoneNoticeAttentionOpened;
+
+    private bool BackToNoticePreferences()
+    {
+        if (SelectedArea != AttentionArea || noticePreferencesOrigin is not int origin) return false;
+        noticePreferencesOrigin = null;
+        SelectedArea = PreferencesArea;
+        preferencesReturnArea = origin;
+        Raise(nameof(AreaAfterBack));
+        return true;
+    }
+
     internal void OpenPhoneNotification(RemoteNotificationTap tap) => Command(() => OpenPhoneNotificationAsync(tap), () => !Busy).Execute(null);
 
     internal Task OpenPhoneNotificationAsync(RemoteNotificationTap tap)
@@ -935,80 +951,100 @@ public sealed partial class RemoteViewModel
             return Task.CompletedTask;
 
         RemoteEstate? recipient;
-        try { recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap)); }
+        try
+        {
+            recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap));
+            if (recipient is null) return Task.CompletedTask;
+            RemoteNotificationPreferences preferences = recipient == Selected
+                ? notificationPreferences : connections.LoadNotificationPreferences(recipient.Connection);
+            if (preferences.Privacy == "Off") return Task.CompletedTask;
+        }
         catch (Exception exception) when (StorageFailure(exception))
         {
             NotificationOpenMessage = "This phone could not check which account received the notice.";
             return Task.CompletedTask;
         }
 
-        if (recipient is null) return Task.CompletedTask;
-        Selected = recipient;
-        if (notificationPreferences.Privacy == "Off") return Task.CompletedTask;
-        Pairing = false;
-        SelectedNotification = Notifications.FirstOrDefault(notice => notice.Key == key);
-        return ReadNotificationAsync(key);
+        return ReadNotificationAsync(recipient, key, fromPhone: true);
     }
 
-    private Task OpenNotificationAsync() => SelectedNotification is { } notice && Notifications.Contains(notice)
-        ? ReadNotificationAsync(notice.Key)
+    private Task OpenNotificationAsync() => Selected is { } estate && SelectedNotification is { } notice && Notifications.Contains(notice)
+        ? ReadNotificationAsync(estate, notice.Key, fromPhone: false)
         : Task.CompletedTask;
 
-    private async Task ReadNotificationAsync(string key)
+    private async Task ReadNotificationAsync(RemoteEstate estate, string key, bool fromPhone)
     {
-        if (Selected is not { } estate) return;
+        string? problem;
         Busy = true;
-        NotificationOpenMessage = string.Empty;
         try
         {
-            IEstateApi api = estate.Client ?? OpenClient(estate);
-            EventEnvelope? item = await api.EventGetAsync(key, estate.Connection.Principal).ConfigureAwait(true);
-            if (Selected != estate) return;
-            if (item is not null && (item.To != estate.Connection.Principal || item.Key != key ||
-                item.Category is not string category || !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal)))
-            {
-                NotificationOpenMessage = "This notice is no longer available. Refresh Attention for current state.";
-                return;
-            }
-
-            if (item is null or { Kind: "due" })
-            {
-                // A reminder can still be checked in current attention after its journal entry expires.
-                AttentionResponse attention = await api.AttentionGetAsync(estate.Connection.Principal).ConfigureAwait(true);
-                if (Selected != estate) return;
-                if (attention.Principal != estate.Connection.Principal || !attention.Items.Any(notice =>
-                    notice.Reminder is { } reminder && reminder.EventKey == key &&
-                    notificationPreferences.Categories.Contains(ReminderCategory(reminder), StringComparer.Ordinal)))
-                {
-                    NotificationOpenMessage = "This notice is no longer available. Refresh Attention for current state.";
-                    return;
-                }
-            }
-            else if (item.Subject.Hash is not null)
-            {
-                RecordResponse? record = await api.RecordAsync(item.Subject.Id).ConfigureAwait(true);
-                if (Selected != estate) return;
-                if (record is null || record.Hash != item.Subject.Hash || record.Type != item.Subject.Type || !record.Current)
-                {
-                    NotificationOpenMessage = "This notice refers to an earlier or unavailable observation. Refresh Attention for current state.";
-                    return;
-                }
-            }
-
-            NotificationOpenMessage = "Event retrieved under current access.";
+            Selected = estate;
+            NotificationOpenMessage = string.Empty;
+            problem = await ReadNotificationProblemAsync(estate, key).ConfigureAwait(true);
         }
         catch (Exception exception) when (DecisionFailure(exception) || exception is NotSupportedException)
         {
-            if (Selected == estate) NotificationOpenMessage = "The notice could not be checked. Refresh this estate before relying on it.";
-            return;
+            problem = "The notice could not be checked. Refresh this estate before relying on it.";
         }
         finally { Busy = false; }
 
-        if (Selected == estate)
+        if (Selected != estate) return;
+        if (fromPhone)
+        {
+            // End the previous route before refreshing so a review cannot reopen over the checked result.
+            noticePreferencesOrigin = null;
+            SelectedArea = AttentionArea;
+            CancelCutReview();
+            SetDecision(null);
+            SetPolicyDetail(null);
+            SetIntervention(null);
+            SetHandoff(null);
+            RestorePendingHandoffMessage();
+            Pairing = false;
+        }
+        if (problem is null)
         {
             await RefreshAsync().ConfigureAwait(true);
-            if (Selected == estate && estate.Current) SelectedArea = AttentionArea;
+            if (Selected != estate) return;
+            if (!estate.Current) problem = "The notice was checked, but current Attention could not be read. Refresh this estate.";
+            else if (!fromPhone)
+            {
+                if (SelectedArea == PreferencesArea) noticePreferencesOrigin = preferencesReturnArea;
+                SelectedArea = AttentionArea;
+            }
         }
+        NotificationOpenMessage = problem ?? "Event retrieved under current access.";
+        if (fromPhone || problem is null) DetailMessage = NotificationOpenMessage;
+        if (fromPhone) PhoneNoticeAttentionOpened?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task<string?> ReadNotificationProblemAsync(RemoteEstate estate, string key)
+    {
+        const string unavailable = "This notice is no longer available. Refresh Attention for current state.";
+        IEstateApi api = estate.Client ?? OpenClient(estate);
+        EventEnvelope? item = await api.EventGetAsync(key, estate.Connection.Principal).ConfigureAwait(true);
+        if (Selected != estate) return unavailable;
+        if (item is not null && (item.To != estate.Connection.Principal || item.Key != key ||
+            item.Category is not string category || !notificationPreferences.Categories.Contains(category, StringComparer.Ordinal)))
+            return unavailable;
+
+        if (item is null or { Kind: "due" })
+        {
+            // A reminder can still be checked in current attention after its journal entry expires.
+            AttentionResponse attention = await api.AttentionGetAsync(estate.Connection.Principal).ConfigureAwait(true);
+            if (Selected != estate || attention.Principal != estate.Connection.Principal || !attention.Items.Any(notice =>
+                notice.Reminder is { } reminder && reminder.EventKey == key &&
+                notificationPreferences.Categories.Contains(ReminderCategory(reminder), StringComparer.Ordinal)))
+                return unavailable;
+        }
+        else if (item.Subject.Hash is not null)
+        {
+            RecordResponse? record = await api.RecordAsync(item.Subject.Id).ConfigureAwait(true);
+            if (record is null || record.Hash != item.Subject.Hash || record.Type != item.Subject.Type || !record.Current)
+                return "This notice refers to an earlier or unavailable observation. Refresh Attention for current state.";
+        }
+
+        return null;
     }
 
     private static string ReminderCategory(WindowReminder reminder) => reminder.Kind == "reminder-missed" ? "blocked" : "information";

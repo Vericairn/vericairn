@@ -139,7 +139,9 @@ Open **Preferences** from the drawer. Choose the categories you want and set not
 **Show category**. To opt in, choose at least one category, select the **Enable notifications** checkbox and save the
 preferences. The button in the phone permission panel also saves the selected categories with delivery on. Either route
 opens the platform permission prompt when required. **Show category** adds the category in Remote. The system alert uses generic
-text and its tap opens **Attention** through an authenticated read of the paired account.
+text. Tapping it opens **Attention** at the top for the paired account that received it, through an authenticated read. If the
+notice can no longer be checked, Attention explains its currentness. Open a notice from Preferences and use Back to return to
+the **Open notice** action at its prior scroll position.
 
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
 On Android, the phone permission panel waits for your answer before giving Settings directions. If you decline

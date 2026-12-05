@@ -70,6 +70,8 @@ public sealed partial class RemoteViewModel
             return true;
         }
 
+        if (BackToNoticePreferences()) return true;
+
         if (SelectedArea == HomeArea) return false;
         SelectedArea = HomeArea;
         return true;
@@ -77,6 +79,7 @@ public sealed partial class RemoteViewModel
 
     internal void LeaveCutReviewForArea(int area)
     {
+        noticePreferencesOrigin = null;
         SelectedArea = area;
         if (HasDecisionReview) SetDecision(null);
         CancelCutReview();
