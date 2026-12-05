@@ -18,6 +18,7 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
     private NSObject? clockChanges;
     private NSObject? textSizeChanges;
     private NSObject? foregroundChanges;
+    private IDisposable? nativePickerOpening;
 
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
@@ -33,6 +34,7 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
         });
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), Keys(), PresenceKeys());
         RemoteApp.FocusAccessibilityElement = FocusAccessibilityElement;
+        nativePickerOpening ??= ObserveNativePickerOpening();
         // Avalonia's iOS bridge does not announce live regions. Publish status messages to VoiceOver directly.
         RemoteApp.AnnounceSigningStatus = status =>
         {
@@ -53,6 +55,7 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
             clockChanges?.Dispose();
             textSizeChanges?.Dispose();
             foregroundChanges?.Dispose();
+            nativePickerOpening?.Dispose();
         }
         base.Dispose(disposing);
     }

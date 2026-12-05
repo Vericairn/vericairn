@@ -94,21 +94,24 @@ TalkBack and VoiceOver speak heading levels and whether disclosures are expanded
 headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
 from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
 label and reads the checked state as its value. TalkBack receives native button, checkbox, radio button and edit field roles.
-Action buttons speak their visible name before their extra help.
+Action buttons, offered answers and confirmation checkboxes speak their visible name before their extra help.
+TalkBack reads the label of the most recent intervention observation followed by the result.
 VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
 iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
 
 Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Estate choices include the
 acting account and runtime address. TalkBack receives native picker roles and reads the field labels with the selected
-values. The Android bridge advertises both expand and collapse actions regardless of the current state. Remote uses the
-picker's standard activation action and includes its current expanded or collapsed state in the spoken description.
-The iOS bridge has no native picker role or expanded state.
-VoiceOver receives the picker as a button with its field label, selected value and a hint that says whether the list is
-expanded or collapsed.
+values. The Android bridge advertises both expand and collapse actions regardless of the current state. Remote uses
+standard activation for pickers and disclosures, and speaks the current expanded or collapsed state with the label.
+The iOS bridge has no native picker role or expanded state. VoiceOver receives the picker as a button with its field
+label and selected value. The estate, run, request and ready-item pickers open a native list on iOS. Swipe to a choice
+to hear its label and whether it is selected. Double-tap to choose it and return to the picker.
 
 TalkBack can navigate list rows and their actions. The Android bridge omits native collection and item metadata,
 including the total row count and each row's position.
-**Open work** speaks the work key and title from its row.
+VoiceOver reads the summary of each Attention and Work card in one swipe. The following swipes reach its individual
+actions. **Open work** speaks the work key, title and state. **Open assignment** speaks the work key, contributor and
+assignment state.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.
@@ -269,8 +272,12 @@ draft beside the new revision. The proposed record uses the new revision for you
 presence prompt signs and sends nothing, and your words stay a draft for another review.
 
 When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
-screen. Read the complete rendering and choose **Confirm and sign** to return to the decision and start the presence check.
-**Back** or **Cancel** discards the preparation and restores the decision's signing row and scroll position.
+screen. It identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key.
+The proposed record and each file and related record have their own heading and hash. Evidence files keep their
+original line breaks. You can also read the complete canonical rendering.
+Choose **Confirm and sign** to return to the originating review and start the presence check.
+**Back** or **Cancel** discards the preparation and restores the originating signing action and scroll position,
+including from a later approval in a batch.
 Choosing a drawer destination also discards the preparation. The next approval review starts at the top.
 Signing progress and the outcome appear beside **Sign and submit** on the decision.
 

@@ -45,6 +45,27 @@ public sealed class RemoteEstatePickerAccessibilityTests(HeadlessFixture fixture
                 var selectedValue = Assert.IsAssignableFrom<IValueProvider>(Peer(picker).GetProvider<IValueProvider>());
                 var selected = Assert.IsType<RemoteEstate>(picker.SelectedItem);
                 Assert.Equal($"{selected.Name}\n{selected.Detail}", selectedValue.Value);
+
+                RemotePickerPresentation native = Assert.IsType<RemotePickerPresentation>(RemotePickerPresentation.Capture(picker));
+                Assert.Equal("Paired estate and account", native.Name);
+                RemotePickerChoice current = Assert.Single(native.Choices, choice => choice.Selected);
+                Assert.Same(selected, current.Item);
+                foreach (RemotePickerChoice choice in native.Choices)
+                {
+                    var paired = Assert.IsType<RemoteEstate>(choice.Item);
+                    Assert.Equal(paired.PickerName, choice.Name);
+                    Assert.Equal($"Remote.Connection.EstateItem-{paired.Connection.Id}", choice.AutomationId);
+                }
+
+                RemotePickerChoice change = Assert.Single(native.Choices, choice => !choice.Selected);
+                picker.IsEnabled = false;
+                RemotePickerPresentation.Select(picker, change);
+                Assert.Same(selected, model.Selected);
+                picker.IsEnabled = true;
+                RemotePickerPresentation.Select(picker, change);
+                Assert.Same(change.Item, model.Selected);
+                native = Assert.IsType<RemotePickerPresentation>(RemotePickerPresentation.Capture(picker));
+                Assert.Equal(change.AutomationId, Assert.Single(native.Choices, choice => choice.Selected).AutomationId);
                 return true;
             }
             finally { window.Close(); }
