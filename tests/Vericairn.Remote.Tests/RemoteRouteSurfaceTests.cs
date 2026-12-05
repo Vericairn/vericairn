@@ -724,10 +724,13 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             await screen.Invoke(review, () => model.SignOutReviewed);
             Assert.True(screen.Viewport(origin).IsEffectivelyVisible);
             Assert.NotEmpty(model.Estates);
+            Button back = screen.View.GetControl<Button>("BackButton");
+            Assert.True(back.IsEffectivelyVisible);
             model.ConfirmSignOut = true;
             await screen.Invoke(screen.FindButton(origin, "Sign out of this phone"), () => model.Pairing && !model.Busy);
             Assert.Empty(model.Estates);
             Assert.True(screen.Viewport("Pairing").IsEffectivelyVisible);
+            Assert.False(back.IsEffectivelyVisible);
             Assert.False(screen.View.GetControl<Button>("CancelPairingAction").IsEffectivelyVisible);
             Assert.True(screen.Back());
             Assert.True(model.Pairing);

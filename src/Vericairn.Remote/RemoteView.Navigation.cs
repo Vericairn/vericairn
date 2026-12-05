@@ -130,7 +130,7 @@ public partial class RemoteView
         Page next = CurrentPage(model);
         if (next == page)
         {
-            UpdateBackNames();
+            UpdateBackButton();
             if (model?.Busy == false && restoreCompanionViewport is { } restore)
             {
                 restoreCompanionViewport = null;
@@ -277,12 +277,9 @@ public partial class RemoteView
     private void UpdateBar()
     {
         bool areaRoot = page is Page.Attention or Page.Work or Page.Product or Page.Nodes or Page.Handoffs;
-        bool backOnly = IsCompanionPage(page) || ShowingPreferences || page is Page.NoticeAttention or Page.ApprovalNoticeAttention
-            or Page.WorkDetail or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm;
         this.GetControl<Button>("MenuButton").IsVisible = areaRoot || page == Page.Home;
         this.GetControl<Button>("CutReviewMenuButton").IsVisible = page == Page.CutReview;
-        this.GetControl<Button>("BackButton").IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
-        UpdateBackNames();
+        UpdateBackButton();
         this.GetControl<TextBlock>("PageTitle").Text = page switch
         {
             Page.WorkDetail => "Work",
@@ -297,9 +294,12 @@ public partial class RemoteView
         };
     }
 
-    private void UpdateBackNames()
+    private void UpdateBackButton()
     {
         var back = this.GetControl<Button>("BackButton");
+        bool backOnly = IsCompanionPage(page) || ShowingPreferences || page is Page.NoticeAttention or Page.ApprovalNoticeAttention
+            or Page.WorkDetail or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm;
+        back.IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
         if (model is not { } current || !back.IsVisible) return;
 
         Page destination = page switch

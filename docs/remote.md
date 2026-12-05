@@ -459,6 +459,9 @@ If the phone cannot make the presence key (an iPhone without a passcode, an Andr
 decline the prompt, the phone pairs with its request key alone. A 0.9.5 runtime offers Remote 0.9.0 through 0.9.4 only a request
 key, even if the phone has a secure lock screen. The connection pins the runtime's identity.
 
+When you sign out from **Add estate** or **Preferences**, Remote returns to first pairing and hides the header Back and
+**Cancel** actions. Android Back stays in first pairing.
+
 From 0.9.5 (FIX-164), Remote pairs on Android. Before, it closed when **Pair** was tapped: .NET's TLS on Android ends the
 process when it is given the local network's list of cipher suites, so an Android phone now offers none, the runtime chooses
 from its own list, and the phone refuses any other suite before it sends any request. Neither of the phone's keys, the request
