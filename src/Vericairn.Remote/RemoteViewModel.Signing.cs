@@ -39,6 +39,9 @@ public sealed partial class RemoteViewModel
     /// <summary>Whether the person can review and confirm the complete approval now.</summary>
     public bool HasCutReview => cutReviewText.Length > 0;
 
+    /// <summary>The estate, runtime and signer pinned to this prepared approval.</summary>
+    public IReadOnlyList<RemoteReviewField> CutReviewDestination { get; private set; } = [];
+
     /// <summary>Confirm the complete approval on this device and continue to its native presence prompt.</summary>
     public AsyncCommand ConfirmCutReviewCommand { get; private set; } = null!;
 
@@ -62,6 +65,8 @@ public sealed partial class RemoteViewModel
         TaskCompletionSource<bool>? pending = cutReview;
         cutReview = null;
         CutReviewText = string.Empty;
+        CutReviewDestination = [];
+        Raise(nameof(CutReviewDestination));
         pending?.TrySetResult(confirmed);
         return Task.CompletedTask;
     }
@@ -166,6 +171,17 @@ public sealed partial class RemoteViewModel
             {
                 cutReview = confirmation;
                 SigningStatus = string.Empty;
+                CutReviewDestination =
+                [
+                    new("Estate", estate.Name),
+                    new("Estate ID", connection.Estate, true),
+                    new("Runtime fingerprint", RuntimeIdentityScheme.Fingerprint(connection.Identity), true),
+                    new("Acting as", connection.PrincipalName ?? connection.Principal),
+                    new("Account ID", connection.Principal, true),
+                    new("Phone device", connection.Device, true),
+                    new("Presence key", connection.PresenceDevice!, true),
+                ];
+                Raise(nameof(CutReviewDestination));
                 CutReviewText = text;
             }
             else confirmation.TrySetResult(false);

@@ -497,11 +497,13 @@
           <vm:RemoteHeading x:Name="CutReviewHeading" Classes="title screen-heading" Text="Review the exact approval"
                             AutomationProperties.HeadingLevel="1" AutomationProperties.AutomationId="Remote.CutReview.Heading"
                             Focusable="True" IsTabStop="False" />
-          <StackPanel Spacing="4">
-            <TextBlock FontWeight="SemiBold" Text="{Binding Selected.Name, StringFormat='Estate · {0}'}" />
-            <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as · {0}', FallbackValue=''}" />
-            <TextBlock Classes="muted" Text="{Binding Freshness, StringFormat='Connection · {0}'}" />
-          </StackPanel>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <vm:RemoteHeading Classes="heading" Text="Estate and signing identity" AutomationProperties.HeadingLevel="2" />
+              <ItemsControl x:Name="CutReviewDestination" ItemsSource="{Binding CutReviewDestination}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+              <TextBlock Classes="muted" Text="{Binding Freshness, StringFormat='Connection · {0}'}" />
+            </StackPanel>
+          </Border>
           <Border Classes="card">
             <StackPanel Spacing="8">
               <vm:RemoteHeading Classes="heading" Text="Complete approval material" AutomationProperties.HeadingLevel="2" />

@@ -191,6 +191,20 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
 
                 var review = view.GetControl<ScrollViewer>("CutReviewScroll");
                 var heading = view.GetControl<TextBlock>("CutReviewHeading");
+
+                var destination = view.GetControl<ItemsControl>("CutReviewDestination");
+                var fields = destination.GetVisualDescendants().OfType<StackPanel>()
+                    .Where(panel => panel.Children is [TextBlock, SelectableTextBlock])
+                    .ToDictionary(panel => ((TextBlock)panel.Children[0]).Text!, panel => ((SelectableTextBlock)panel.Children[1]).Text);
+                var selected = model.Selected!;
+                var connection = selected.Connection;
+                Assert.Equal(selected.Name, fields["Estate"]);
+                Assert.Equal(connection.Estate, fields["Estate ID"]);
+                Assert.Equal(RuntimeIdentityScheme.Fingerprint(connection.Identity), fields["Runtime fingerprint"]);
+                Assert.Equal(connection.PrincipalName ?? connection.Principal, fields["Acting as"]);
+                Assert.Equal(connection.Principal, fields["Account ID"]);
+                Assert.Equal(connection.Device, fields["Phone device"]);
+                Assert.Equal(connection.PresenceDevice, fields["Presence key"]);
                 var material = view.GetControl<SelectableTextBlock>("CutReviewMaterial");
                 var confirm = view.GetControl<Button>("ConfirmCutReviewAction");
                 var cancel = view.GetControl<Button>("CancelCutReviewAction");
