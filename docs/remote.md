@@ -145,6 +145,7 @@ the **Open notice** action at its prior scroll position. If an exact approval is
 recognized alert, Remote closes the preparation and keeps the draft before opening the recipient's checked Attention.
 
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
+With delivery enabled, an iOS permission prompt on launch or resume appears over the screen already open.
 The phone permission panel waits for your answer before giving Settings directions. If you decline permission,
 follow those directions and return to Remote.
 **Save notification preferences** confirms that the account settings were saved even if the phone still needs posting permission.
