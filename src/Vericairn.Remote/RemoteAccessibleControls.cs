@@ -21,17 +21,15 @@ public sealed class RemoteHeading : TextBlock
     /// <inheritdoc />
     protected override AutomationPeer OnCreateAutomationPeer() => new HeadingPeer(this);
 
+    internal static string? NameWithLevel(string? name, int level) =>
+        level > 0 && name is { Length: > 0 } ? $"{name}, heading level {level}" : name;
+
     private sealed class HeadingPeer(RemoteHeading owner) : TextBlockAutomationPeer(owner)
     {
         protected override string GetClassNameCore() => nameof(TextBlock);
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Header;
 
-        protected override string GetNameCore()
-        {
-            string name = base.GetNameCore() ?? string.Empty;
-            int level = GetHeadingLevel();
-            return level > 0 && name.Length > 0 ? $"{name}, heading level {level}" : name;
-        }
+        protected override string GetNameCore() => NameWithLevel(base.GetNameCore(), GetHeadingLevel()) ?? string.Empty;
     }
 }
 

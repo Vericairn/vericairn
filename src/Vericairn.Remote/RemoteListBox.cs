@@ -118,8 +118,11 @@ public sealed class RemoteCardSummary : StackPanel
             RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, CardName(oldRowName, wasSelected), GetName());
 
         // Keep the summary a speech-only leaf so selecting a row never hides its actions.
-        private static string? CardName(string? name, bool selected) =>
-            selected && name is { Length: > 0 } ? $"{name}, selected" : name;
+        private string? CardName(string? name, bool selected)
+        {
+            name = RemoteHeading.NameWithLevel(name, GetHeadingLevel());
+            return selected && name is { Length: > 0 } ? $"{name}, selected" : name;
+        }
 
         protected override bool IsControlElementCore() => voiceOver;
         protected override IReadOnlyList<AutomationPeer>? GetChildrenCore() => voiceOver ? null : base.GetChildrenCore();
