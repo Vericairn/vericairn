@@ -17,7 +17,7 @@ public partial class RemoteView
 {
     private enum Page
     {
-        None, Pairing, Home, Attention, Work, WorkDetail, Product, Companion, Nodes, Handoffs, Preferences,
+        None, Pairing, Home, Attention, Work, WorkDetail, Product, CompanionCatalog, CompanionCollection, CompanionItem, Nodes, Handoffs, Preferences,
         Policy, Decision, CutReview, Intervention, HandoffForm,
     }
 
@@ -30,6 +30,7 @@ public partial class RemoteView
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
     private FocusOrigin? viewportOrigin;
     private Viewport? restoringViewport;
+    private Action? restoreCompanionViewport;
     private int routeChange;
     private int accessibilityTargetId;
 
@@ -67,7 +68,9 @@ public partial class RemoteView
         RemoteViewModel.AttentionArea => Page.Attention,
         RemoteViewModel.WorkArea when current.HasWorkDetail && closing != Page.WorkDetail => Page.WorkDetail,
         RemoteViewModel.WorkArea => Page.Work,
-        RemoteViewModel.ProductsArea when current.CompanionsOpen && closing != Page.Companion => Page.Companion,
+        RemoteViewModel.ProductsArea when current.CompanionItemOpen => Page.CompanionItem,
+        RemoteViewModel.ProductsArea when current.CompanionCollectionOpen => Page.CompanionCollection,
+        RemoteViewModel.ProductsArea when current.CompanionsOpen => Page.CompanionCatalog,
         RemoteViewModel.ProductsArea => Page.Product,
         RemoteViewModel.NodesArea => Page.Nodes,
         RemoteViewModel.HandoffsArea => Page.Handoffs,
@@ -75,9 +78,11 @@ public partial class RemoteView
         _ => Page.Home,
     };
 
+    private static bool IsCompanionPage(Page target) => target is Page.CompanionCatalog or Page.CompanionCollection or Page.CompanionItem;
+
     private ScrollViewer? ViewportFor(Page target) => target == Page.None
         ? null
-        : this.FindControl<ScrollViewer>(target + "Scroll");
+        : this.FindControl<ScrollViewer>(IsCompanionPage(target) ? "CompanionScroll" : target + "Scroll");
 
     private void ResetCutReviewViewport() => this.GetControl<ScrollViewer>("CutReviewScroll").Offset = default;
 
@@ -87,8 +92,15 @@ public partial class RemoteView
         if (next == page)
         {
             UpdateBackNames();
+            if (model?.Busy == false && restoreCompanionViewport is { } restore)
+            {
+                restoreCompanionViewport = null;
+                restore();
+            }
             return;
         }
+
+        restoreCompanionViewport = null;
 
         bool leavingCutReview = page == Page.CutReview;
         if (!leavingCutReview && ViewportFor(page) is { } previous)
@@ -123,7 +135,13 @@ public partial class RemoteView
         UpdateBar();
 
         int change = ++routeChange;
-        Dispatcher.UIThread.Post(() =>
+        // A companion Back rechecks the source and repopulates the list before its action can receive focus.
+        if (returning is not null && IsCompanionPage(next) && model?.Busy == true)
+            restoreCompanionViewport = RestoreViewport;
+        else
+            RestoreViewport();
+
+        void RestoreViewport() => Dispatcher.UIThread.Post(() =>
         {
             if (change != routeChange || ViewportFor(next) is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } scroll)
                 return;
@@ -136,8 +154,7 @@ public partial class RemoteView
             target ??=
                 (next == Page.Decision && this.GetControl<TextBlock>("DecisionRecommendation") is { IsEffectivelyVisible: true } recommendation
                     ? recommendation : null) ??
-                scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
-                    heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1);
+                ViewportHeading(scroll);
             target?.Focus();
             // A batch can open its next approval while the original action is still disabled.
             // Keep that action as the origin when keyboard focus falls back to its row.
@@ -152,6 +169,22 @@ public partial class RemoteView
                 if (returning is not null) scroll.Offset = offset;
                 FocusForAccessibility(origin ?? target, allowDisabled: leavingCutReview);
             }, DispatcherPriority.Background);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private static TextBlock? ViewportHeading(ScrollViewer scroll) => scroll.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(heading => heading.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(heading) == 1);
+
+    private void FocusCompanionPageHeading()
+    {
+        int change = routeChange;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (change != routeChange || ViewportFor(page) is not { IsEffectivelyVisible: true } scroll) return;
+            TextBlock? heading = ViewportHeading(scroll);
+            heading?.Focus();
+            scroll.Offset = default;
+            FocusForAccessibility(heading);
         }, DispatcherPriority.Loaded);
     }
 
@@ -191,7 +224,7 @@ public partial class RemoteView
     private void UpdateBar()
     {
         bool areaRoot = page is Page.Attention or Page.Work or Page.Product or Page.Nodes or Page.Handoffs;
-        bool backOnly = page is Page.WorkDetail or Page.Companion or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm or Page.Preferences;
+        bool backOnly = IsCompanionPage(page) || page is Page.WorkDetail or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm or Page.Preferences;
         this.GetControl<Button>("MenuButton").IsVisible = areaRoot || page == Page.Home;
         this.GetControl<Button>("CutReviewMenuButton").IsVisible = page == Page.CutReview;
         this.GetControl<Button>("BackButton").IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
@@ -199,7 +232,7 @@ public partial class RemoteView
         this.GetControl<TextBlock>("PageTitle").Text = page switch
         {
             Page.WorkDetail => "Work",
-            Page.Companion => "Products",
+            Page.CompanionCatalog or Page.CompanionCollection or Page.CompanionItem => "Products",
             Page.Policy => "Policy review",
             Page.Decision => "Decision review",
             Page.CutReview => "Approval",
@@ -218,11 +251,11 @@ public partial class RemoteView
         Page destination = page is Page.WorkDetail or Page.Preferences
             ? AreaPage(current, current.AreaAfterBack, page)
             : CurrentPage(current, page);
-        string name = page == Page.Companion && current.CompanionBackDestination is { } companion ? companion : destination switch
+        string name = IsCompanionPage(page) ? current.CompanionBackDestination ?? "Products" : destination switch
         {
             Page.Product => "Products",
             Page.WorkDetail => "Work details",
-            Page.Companion => "Readable companions",
+            Page.CompanionCatalog or Page.CompanionCollection or Page.CompanionItem => current.CompanionHeading,
             Page.Decision => "Decision review",
             Page.Policy => "Policy review",
             Page.Intervention => "Intervention review",

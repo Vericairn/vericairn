@@ -1239,7 +1239,7 @@
             </MultiBinding>
           </ScrollViewer.IsVisible>
           <StackPanel Margin="18,18,18,24" Spacing="10">
-            <vm:RemoteHeading Classes="title screen-heading" Text="Readable companions" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
+            <vm:RemoteHeading Classes="title screen-heading" Text="{Binding CompanionHeading}" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
             <WrapPanel>
 
               <vm:RemoteActionButton Content="Refresh" Command="{Binding RefreshCompanionCommand}" AutomationProperties.Name="Refresh readable companion" />

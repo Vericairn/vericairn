@@ -71,8 +71,8 @@ public partial class RemoteView : UserControl
         UpdatePage();
         if (args.PropertyName == nameof(RemoteViewModel.InterventionReviewText))
             ResetInterventionEvidence();
-        if (args.PropertyName == nameof(RemoteViewModel.CompanionText))
-            Dispatcher.UIThread.Post(() => ViewportFor(Page.Companion)!.Offset = default);
+        if (args.PropertyName == nameof(RemoteViewModel.CompanionPageNumber) && IsCompanionPage(page))
+            FocusCompanionPageHeading();
 
         if (model is null || args.PropertyName is not { } property) return;
         string? message = property switch

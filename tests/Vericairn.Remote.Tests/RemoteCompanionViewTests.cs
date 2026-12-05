@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Avalonia.Automation;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Vericairn.Records.Tests;
@@ -11,6 +12,132 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
 {
+    [Theory]
+    [InlineData("catalog")]
+    [InlineData("collection")]
+    [InlineData("item")]
+    [InlineData("paged item")]
+    [InlineData("handoff")]
+    public async Task RenderedBackRestoresTheCompanionActionAndItsViewport(string destination)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, WithoutPresenceKey = true };
+        if (destination == "handoff") connections.CompanionRenditionUnavailable = request => request.Revision is not null;
+        if (destination == "paged item")
+        {
+            // Supply two fixture pages without generating a quarter megabyte of record text.
+            connections.MapCompanionRenditionRequest = request => request with { Page = 1 };
+            connections.TransformCompanionRendition = (request, response) => request.Revision is not null ? response
+                : response with { Page = response.Page! with { Number = request.Page, Total = 2 } };
+        }
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.ProductsArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            Control? focused = null;
+            RemoteApp.FocusAccessibilityElement = control => focused = control;
+            try
+            {
+                window.Width = 393;
+                window.Height = 300;
+                var companion = view.GetControl<ScrollViewer>("CompanionScroll");
+                var origin = view.GetControl<ScrollViewer>("ProductScroll");
+                string label = "Readable companions";
+                RemoteCompanionCollectionRow? collection = null;
+                RemoteCompanionItem? item = null;
+                if (destination != "catalog")
+                {
+                    await model.OpenCompanionsCommand.ExecuteAsync();
+                    model.SelectedCompanionCollection = collection = Assert.Single(model.CompanionCollections, row => row.Name == "Estate records");
+                    origin = companion;
+                    label = "Open collection";
+                }
+                if (destination is "item" or "paged item" or "handoff")
+                {
+                    await model.OpenCompanionCollectionCommand.ExecuteAsync();
+                    if (destination == "paged item")
+                    {
+                        RemotePhoneLayoutTests.Settle(window);
+                        Button next = FindAction(companion, "Next page");
+                        next.BringIntoView();
+                        RemotePhoneLayoutTests.Settle(window);
+                        Assert.True(companion.Offset.Y > 0);
+                        await InvokeAndWait(next);
+                        Assert.Equal(0, companion.Offset.Y);
+                        Assert.Equal("Estate records", Assert.IsAssignableFrom<TextBlock>(focused).Text);
+                        Assert.Contains("Page 2 of 2", model.CompanionFreshness, StringComparison.Ordinal);
+                    }
+                    model.SelectedCompanionItem = item = model.CompanionItems[^1];
+                    label = "Read selected item";
+                    if (destination == "handoff")
+                    {
+                        await model.OpenCompanionItemCommand.ExecuteAsync();
+                        label = "Continue in Workbench";
+                    }
+                }
+
+                RemotePhoneLayoutTests.Settle(window);
+                var opener = FindAction(origin, label);
+                opener.BringIntoView();
+                RemotePhoneLayoutTests.Settle(window);
+                var offset = origin.Offset;
+                if (destination is "item" or "paged item") Assert.True(offset.Y > 0);
+
+                await InvokeAndWait(opener);
+                ScrollViewer opened = destination == "handoff" ? view.GetControl<ScrollViewer>("HandoffFormScroll") : companion;
+                Assert.True(opened.IsEffectivelyVisible);
+                Assert.Equal(0, opened.Offset.Y);
+                Assert.IsAssignableFrom<TextBlock>(focused);
+                Assert.Equal(1, AutomationProperties.GetHeadingLevel(focused!));
+
+                await InvokeAndWait(view.GetControl<Button>("BackButton"));
+                Assert.True(origin.IsEffectivelyVisible);
+                Assert.Same(opener, focused);
+                Assert.Same(opener, window.FocusManager!.GetFocusedElement());
+                Assert.Equal(offset, origin.Offset);
+                if (destination == "collection") Assert.Equal(collection?.Generator.Id, model.SelectedCompanionCollection?.Generator.Id);
+                if (destination is "item" or "paged item") Assert.Equal(item?.Source, model.SelectedCompanionItem?.Source);
+                if (destination == "paged item")
+                {
+                    Assert.Contains("Page 2 of 2", model.CompanionFreshness, StringComparison.Ordinal);
+                    await InvokeAndWait(FindAction(companion, "Previous page"));
+                    Assert.Contains("Page 1 of 2", model.CompanionFreshness, StringComparison.Ordinal);
+                    Assert.Equal(0, companion.Offset.Y);
+                    Assert.Equal("Estate records", Assert.IsAssignableFrom<TextBlock>(focused).Text);
+                }
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
+
+            async Task InvokeAndWait(Button button)
+            {
+                var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+                {
+                    if (args.PropertyName == nameof(model.Busy) && !model.Busy) idle.TrySetResult();
+                }
+                model.PropertyChanged += Observe;
+                try
+                {
+                    Assert.IsAssignableFrom<IInvokeProvider>(RemotePhoneLayoutTests.Peer(button)).Invoke();
+                    RemotePhoneLayoutTests.Settle(window);
+                    if (model.Busy) await idle.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                    RemotePhoneLayoutTests.Settle(window);
+                }
+                finally { model.PropertyChanged -= Observe; }
+            }
+        });
+    }
+
+    private static Button FindAction(ScrollViewer origin, string label) => Assert.Single(origin.GetVisualDescendants().OfType<Button>(),
+        button => Equals(button.Content, label) && button.IsEffectivelyVisible);
+
     [Fact]
     public async Task CompanionItemRowsShowAndAnnounceTheirLabels()
     {

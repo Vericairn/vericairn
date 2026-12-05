@@ -290,6 +290,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Func<StatusResponse, StatusResponse>? RewriteStatus { get; set; }
     public Func<IEstateApi>? ConnectOverride { get; set; }
     public Func<CompanionRequest, bool>? CompanionRenditionUnavailable { get; set; }
+    public Func<CompanionRequest, CompanionRequest>? MapCompanionRenditionRequest { get; set; }
     public Func<CompanionRequest, CompanionResponse, CompanionResponse>? TransformCompanionRendition { get; set; }
     public Func<Task>? WaitBeforeReview { get; set; }
     public Func<Task>? WaitBeforeOperatorListReply { get; set; }
@@ -339,7 +340,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 
     private async Task<CompanionResponse> RenderCompanionAsync(RuntimeConnection connection, CompanionRequest request, CancellationToken token)
     {
-        CompanionResponse response = await ReadCompanionAsync(connection, api => api.CompanionRenderAsync(request, token)).ConfigureAwait(false);
+        CompanionResponse response = await ReadCompanionAsync(connection,
+            api => api.CompanionRenderAsync(MapCompanionRenditionRequest?.Invoke(request) ?? request, token)).ConfigureAwait(false);
         if (response.Status != "success") return response;
         if (CompanionRenditionUnavailable?.Invoke(request) == true)
             return CompanionResponse.Unavailable("The rendition is unavailable on this phone.");
