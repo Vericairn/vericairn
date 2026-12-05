@@ -237,9 +237,14 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
             .Select(record => new RemoteReviewMaterial((original ? "Original " : "Complete ") + record.Type.Replace('-', ' ') + " record",
                 original ? "Retained revision" : record.Current ? "Current at observation" : "Historical revision", record.Hash,
                 CanonicalJson.SerializePretty(record.Envelope), true));
-        IEnumerable<RemoteReviewMaterial> evidence = review.Evidence.Select(item =>
-            new RemoteReviewMaterial(original ? "Original evidence" : "Evidence",
-                item.Title is null ? "Verified text" : "Verified text · " + item.Title, item.Hash, item.Text, false));
+        string evidenceHeading = original ? "Original evidence" : "Evidence";
+        var evidenceTitles = review.Evidence.ToLookup(item => item.Title?.Trim() ?? "", StringComparer.OrdinalIgnoreCase);
+        IEnumerable<RemoteReviewMaterial> evidence = review.Evidence.Select((item, index) =>
+        {
+            string title = item.Title?.Trim() ?? "";
+            string heading = title.Length == 0 || evidenceTitles[title].Count() > 1 ? $"{evidenceHeading} {index + 1}" : evidenceHeading;
+            return new RemoteReviewMaterial(title.Length == 0 ? heading : $"{heading} · {title}", "Verified text", item.Hash, item.Text, false);
+        });
 
         return original
             ? [.. records, .. evidence]

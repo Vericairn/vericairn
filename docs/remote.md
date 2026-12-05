@@ -256,8 +256,10 @@ without usable time information can still show the usual connection or pairing m
 
 A decision review leads with the question or choice, recommendation, alternatives and consequence when supplied. The exact
 target follows with its type, revision, hash, freshness, estate and signer. A result or candidate review includes its complete
-recorded fields, reviews of that exact subject, verification records and individually headed evidence with its full hash and
-readable contents. Review the answer and stake after the evidence, followed by the estate basis and **Proposed record**. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
+recorded fields, reviews of that exact subject, verification records and evidence. Each evidence heading names its file when a
+title is available. Untitled files and repeated titles have distinct numbered headings. The current review and **Original draft material**
+both show each file's full hash and readable contents. Review the answer and stake after the evidence, followed by the estate basis
+and **Proposed record**. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
 the same revision, and its self-attribution follows who authored the subject. An acceptance records your judgment. It does
 not publish a release or establish another external effect.
 

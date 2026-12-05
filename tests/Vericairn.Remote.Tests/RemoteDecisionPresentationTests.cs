@@ -142,8 +142,8 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
             {
                 window.UpdateLayout();
                 ItemsControl material = view.GetControl<ItemsControl>("DecisionMaterial");
-                CheckEvidence("Cache check", firstHash, first);
-                CheckEvidence("Recovery check", secondHash, second);
+                CheckEvidence(material, "Evidence · Cache check", firstHash, first);
+                CheckEvidence(material, "Evidence · Recovery check", secondHash, second);
                 Assert.Contains(material.GetVisualDescendants().OfType<SelectableTextBlock>(),
                     block => block.Text?.Contains("No downstream effect is claimed.", StringComparison.Ordinal) == true);
 
@@ -165,16 +165,19 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
                     .Where(block => block.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(block) == 3)
                     .Select(block => block.Text!).ToArray();
                 Assert.Equal("Original result record", headings[0]);
-                Assert.True(headings.TakeWhile(heading => heading != "Original evidence").All(heading => heading.EndsWith(" record", StringComparison.Ordinal)));
-                Assert.Equal(["Original evidence", "Original evidence"], headings.SkipWhile(heading => heading != "Original evidence"));
+                Assert.All(headings[..^2], heading => Assert.EndsWith(" record", heading, StringComparison.Ordinal));
+                Assert.Equal(["Original evidence · Cache check", "Original evidence · Recovery check"], headings[^2..].Order(StringComparer.Ordinal));
+                CheckEvidence(originalMaterial, "Original evidence · Cache check", firstHash, first);
+                CheckEvidence(originalMaterial, "Original evidence · Recovery check", secondHash, second);
                 return true;
 
-                void CheckEvidence(string title, string hash, string fullText)
+                static void CheckEvidence(ItemsControl cards, string title, string hash, string fullText)
                 {
-                    SelectableTextBlock contents = Assert.Single(material.GetVisualDescendants().OfType<SelectableTextBlock>(), block => block.Text == fullText);
+                    SelectableTextBlock contents = Assert.Single(cards.GetVisualDescendants().OfType<SelectableTextBlock>(), block => block.Text == fullText);
                     var card = Assert.IsType<StackPanel>(contents.GetVisualParent());
-                    Assert.Contains(card.Children.OfType<TextBlock>(), block => block.Text == "Evidence" && AutomationProperties.GetHeadingLevel(block) == 3);
-                    Assert.Contains(card.Children.OfType<TextBlock>(), block => block.Text?.Contains(title, StringComparison.Ordinal) == true);
+                    TextBlock heading = Assert.Single(card.Children.OfType<TextBlock>(), block => AutomationProperties.GetHeadingLevel(block) == 3);
+                    Assert.Equal(title, heading.Text);
+                    Assert.Equal(title + ", heading level 3", RemotePhoneLayoutTests.Peer(heading).GetName());
                     AssertField(card, "Hash", hash);
                 }
 
@@ -187,6 +190,19 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
             }
             finally { window.Close(); }
         });
+    }
+
+    [Theory]
+    [InlineData(false, "Evidence")]
+    [InlineData(true, "Original evidence")]
+    public void UnnamedAndRepeatedEvidenceTitlesHaveDistinctHeadings(bool original, string heading)
+    {
+        var decision = new RemoteDecisionReview("result", new("", "result", "result", "", true, default), "", [],
+            [new("first", "First file") { Title = "Log" }, new("second", "Second file") { Title = "LOG" },
+             new("third", "Third file"), new("fourth", "Fourth file")], [], []);
+
+        Assert.Equal([$"{heading} 1 · Log", $"{heading} 2 · LOG", $"{heading} 3", $"{heading} 4"],
+            RemoteDecisionReader.MaterialCards(decision, original).Select(card => card.Heading));
     }
 
     [Fact]

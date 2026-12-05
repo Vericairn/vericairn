@@ -12,6 +12,8 @@
 >
 > Choosing a destination in the drawer starts at its heading. Back from Preferences restores the menu button and the previous screen's scroll position. Successful pairing opens Home for the paired account. On Android, Back dismisses the keyboard before it leaves the form.
 >
+> In a decision review and its original draft material, each evidence file's heading includes its title when supplied. Unnamed files and repeated titles have distinct numbered headings. Each file retains its own hash and full readable contents.
+>
 > When a decision has an exact approval rendering, Sign and submit opens that material on its own screen. Confirm the exact approval to continue to the presence prompt. The screen identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key. It gives the proposed record, each related record and each evidence file its own heading, with hashes and readable contents. Back discards the preparation and restores the originating signing action and scroll position. In Attention, this includes later approvals from Answer asks with their recommendations and Ready items. The confirmation reset explains that the exact approval closed before confirmation. A declined presence prompt gives its own reason. Choosing a drawer destination also discards the preparation. Signing status and the outcome appear beside Sign and submit on the decision.
 >
 > To ask the worker to stop a run, select it under **Intervene on a run**, choose **Review stop** and inspect the **Stop run** review. The original request remains available for reconciliation and shows the runtime's recorded state. Remote uses stop wording in new and retained outcomes.
