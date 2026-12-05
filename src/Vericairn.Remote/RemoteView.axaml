@@ -719,7 +719,8 @@
                   <DataTemplate x:DataType="p:AttentionItem">
                     <Border Classes="card">
                       <StackPanel Spacing="7">
-                        <vm:RemoteCardSummary Spacing="7" AutomationProperties.HeadingLevel="2">
+                        <vm:RemoteCardSummary Spacing="7" AutomationProperties.HeadingLevel="2"
+                                              AutomationProperties.AutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionSummary}}">
                           <vm:RemoteHeading Classes="heading" AutomationProperties.HeadingLevel="2" Text="{Binding Subject}" />
                           <ContentControl Content="{Binding}" ContentTemplate="{StaticResource AttentionBadge}" />
                           <TextBlock Text="{Binding Why}" />
@@ -831,7 +832,7 @@
                   <DataTemplate x:DataType="p:TodoRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <vm:RemoteCardSummary>
+                        <vm:RemoteCardSummary AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Attention.PossibleTodoSummary-{0}'}">
                           <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
                         </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
@@ -1024,7 +1025,7 @@
                   <DataTemplate x:DataType="p:WorkOrderRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <vm:RemoteCardSummary Spacing="2">
+                        <vm:RemoteCardSummary Spacing="2" AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.WorkSummary-{0}'}">
                           <TextBlock FontWeight="SemiBold" Text="{Binding Key}" />
                           <TextBlock Text="{Binding Title}" />
                           <TextBlock Classes="muted" Text="{Binding StatusLabel}" />
@@ -1060,7 +1061,7 @@
                   <DataTemplate x:DataType="vm:AssignmentItem">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <vm:RemoteCardSummary Spacing="2">
+                        <vm:RemoteCardSummary Spacing="2" AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.AssignmentSummary-{0}'}">
                           <TextBlock FontWeight="SemiBold" Text="{Binding Key, StringFormat='Assignment of {0}'}" />
                           <TextBlock Text="{Binding Contributor}" />
                           <TextBlock Classes="muted" Text="{Binding State}" />

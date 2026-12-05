@@ -11,6 +11,9 @@ internal static class RemoteAutomationIds
     public static IValueConverter AttentionCard { get; } = new FuncValueConverter<AttentionItem, string?>(
         item => AttentionId(item?.Kind == "decision needed" ? "DecisionCard" : "Card", item));
 
+    public static IValueConverter AttentionSummary { get; } = new FuncValueConverter<AttentionItem, string?>(
+        item => AttentionId("Summary", item));
+
     public static IValueConverter AttentionOpenSubject { get; } = new FuncValueConverter<AttentionItem, string?>(
         item => AttentionId("OpenSubject", item));
 

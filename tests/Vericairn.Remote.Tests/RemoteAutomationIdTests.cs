@@ -135,6 +135,8 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 {
                     string key = item.Notice!.Key;
                     var card = Id<ListBoxItem>(view, "Remote.Attention.DecisionCard-" + key);
+                    var summary = Id<RemoteCardSummary>(card, "Remote.Attention.Summary-" + key);
+                    Assert.Contains("\nunacknowledged\n", summary.CreateBridgePeer(voiceOver: true).GetName(), StringComparison.Ordinal);
                     Id<Button>(card, "Remote.Attention.OpenSubject-" + key);
                     Id<Button>(card, "Remote.Attention.Acknowledge-" + key);
                     var next = Id<ToggleButton>(card, "Remote.Attention.NextAction-" + key);
@@ -171,6 +173,7 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 Assert.Equal(2, model.PossibleTodos.Count);
                 foreach (var todo in new[] { a, b })
                 {
+                    Id<RemoteCardSummary>(view, "Remote.Attention.PossibleTodoSummary-" + todo.Id);
                     var guide = Id<ToggleButton>(view, "Remote.Attention.PossibleTodoGuide-" + todo.Id);
                     Assert.Equal("Guide for Perform action 1, collapsed", Peer(guide).GetName());
                     var toggle = Assert.IsAssignableFrom<IToggleProvider>(Peer(guide).GetProvider<IToggleProvider>());
@@ -248,6 +251,7 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 foreach (string recordId in new[] { original, duplicate.Id })
                 {
                     var item = Id<ListBoxItem>(list, "Remote.Work.Item-" + recordId);
+                    Id<RemoteCardSummary>(item, "Remote.Work.WorkSummary-" + recordId);
                     var open = Id<Button>(item, "Remote.Work.OpenWork-" + recordId);
                     var work = Assert.Single(model.Work, row => row.Id == recordId);
                     string name = Peer(open).GetName();
@@ -281,6 +285,7 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 var item = Id<ListBoxItem>(list, "Remote.Work.Item-" + work.Id);
                 Id<Button>(item, "Remote.Work.OpenWork-" + work.Id);
                 var assignment = Assert.Single(model.Assignments);
+                Id<RemoteCardSummary>(view.GetControl<ListBox>("AssignmentList"), "Remote.Work.AssignmentSummary-" + assignment.Id);
                 Id<Button>(view, "Remote.Work.OpenAssignment-" + assignment.Id);
                 model.SelectedWork = work;
                 await model.OpenWorkCommand.ExecuteAsync();
