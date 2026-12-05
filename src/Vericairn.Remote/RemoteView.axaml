@@ -979,9 +979,10 @@
                                 IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
                                 AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.OpenWork-{0}'}">
                           <AutomationProperties.Name>
-                            <MultiBinding StringFormat="Open work {0}: {1}">
+                            <MultiBinding StringFormat="Open work {0}: {1}, {2}">
                               <Binding Path="Key" />
                               <Binding Path="Title" />
+                              <Binding Path="StatusLabel" />
                             </MultiBinding>
                           </AutomationProperties.Name>
                         </vm:RemoteActionButton>
@@ -1011,7 +1012,15 @@
                         <TextBlock Classes="muted" Text="{Binding State}" />
                         <vm:RemoteActionButton Content="Open assignment" CommandParameter="{Binding}" Click="OpenAssignmentRow"
                                 IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
-                                AutomationProperties.Name="{Binding Key, StringFormat='Open assignment of {0}'}" />
+                                AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.OpenAssignment-{0}'}">
+                          <AutomationProperties.Name>
+                            <MultiBinding StringFormat="Open assignment of {0}: {1}, {2}">
+                              <Binding Path="Key" />
+                              <Binding Path="Contributor" />
+                              <Binding Path="State" />
+                            </MultiBinding>
+                          </AutomationProperties.Name>
+                        </vm:RemoteActionButton>
                       </StackPanel>
                     </Border>
                   </DataTemplate>
