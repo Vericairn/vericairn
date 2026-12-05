@@ -35,10 +35,7 @@ public sealed class RemoteActionButton : Button
         protected override string? GetHelpTextCore()
         {
             string? hint = base.GetHelpTextCore();
-            // Android places this in ContentDescription, which TalkBack reads ahead of the name.
-            return !voiceOver && !string.IsNullOrWhiteSpace(hint) && GetName() is { Length: > 0 } name
-                ? $"{name}. {hint}"
-                : hint;
+            return voiceOver ? hint : RemoteAndroidAutomation.NameWithHelp(GetName(), hint);
         }
 
         void IInvokeProvider.Invoke()

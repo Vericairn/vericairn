@@ -339,7 +339,7 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 var status = Id<TextBlock>(view, "Remote.Work.InterventionStatus");
                 const string statusName = "Most recent intervention observation";
                 Assert.Equal(statusName, Peer(status).GetName());
-                Assert.Equal(model.InterventionMessage, Peer(status).GetHelpText());
+                Assert.Equal($"{statusName}. {model.InterventionMessage}", Peer(status).GetHelpText());
                 var observation = Assert.IsType<RemoteObservationText>(status);
                 var voiceOver = observation.CreateBridgePeer(voiceOver: true);
                 Assert.Equal(statusName, voiceOver.GetName());

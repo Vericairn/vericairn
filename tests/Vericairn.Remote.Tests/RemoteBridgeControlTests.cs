@@ -65,6 +65,47 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData("ready")]
+    [InlineData("sign-out")]
+    public async Task TalkBackConfirmationHelpStartsWithTheVisibleLabel(string section)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        _ = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = section == "ready" ? 0 : 5;
+            if (section == "ready") await model.ReadActCommand.ExecuteAsync();
+            else await model.ReviewSignOutCommand.ExecuteAsync();
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var (scrollName, heading, label) = section == "ready"
+                    ? ("AttentionScroll", "Ready items: one reviewed act", "I reviewed each item and what its signature records")
+                    : ("PreferencesScroll", "Preferences and access", "Clear this phone before sharing it");
+                var scroll = view.GetControl<ScrollViewer>(scrollName);
+                var disclosure = Assert.Single(scroll.GetVisualDescendants().OfType<RemoteExpander>(),
+                    expander => Equals(expander.Header, heading));
+                disclosure.IsExpanded = true;
+                Settle(window);
+                CheckConfirmation(disclosure, label);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+
+        static void CheckConfirmation(Control scope, string label)
+        {
+            var box = Assert.Single(scope.GetVisualDescendants().OfType<RemoteCheckBox>(),
+                control => Equals(control.Content, label));
+            var peer = box.CreateBridgePeer(voiceOver: false);
+            Assert.Equal(label, peer.GetName());
+            Assert.StartsWith(label + ". ", peer.GetHelpText(), StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task OrdinaryDisclosureExposesItsStateOnTheOperableFluentHeader()
     {
@@ -127,6 +168,7 @@ public sealed class RemoteBridgeControlTests(HeadlessFixture fixture)
                     var talkBack = choice.CreateBridgePeer(voiceOver: false);
                     Assert.Equal("android.widget.RadioButton", talkBack.GetClassName());
                     Assert.Equal(AutomationControlType.RadioButton, talkBack.GetAutomationControlType());
+                    Assert.StartsWith(talkBack.GetName() + ". ", talkBack.GetHelpText(), StringComparison.Ordinal);
                     Assert.Equal(choice.IsChecked == true ? ToggleState.On : ToggleState.Off,
                         Assert.IsAssignableFrom<IToggleProvider>(talkBack.GetProvider<IToggleProvider>()).ToggleState);
                 }

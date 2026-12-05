@@ -57,7 +57,7 @@ public sealed class RemoteCheckBox : CheckBox
 
     // Android's bridge uses IValueProvider.Value as the node's text in place of its name.
     internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
-        voiceOver ? new SpokenCheckStatePeer(this) : new CheckStatePeer(this);
+        voiceOver ? new SpokenCheckStatePeer(this) : new CheckStatePeer(this, voiceOver: false);
 
     /// <inheritdoc />
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -73,11 +73,17 @@ public sealed class RemoteCheckBox : CheckBox
         }
     }
 
-    private class CheckStatePeer(RemoteCheckBox owner) : ToggleButtonAutomationPeer(owner), IToggleProvider
+    private class CheckStatePeer(RemoteCheckBox owner, bool voiceOver) : ToggleButtonAutomationPeer(owner), IToggleProvider
     {
         // The Android bridge forwards this string directly to AccessibilityNodeInfo.
         protected override string GetClassNameCore() => "android.widget.CheckBox";
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.CheckBox;
+
+        protected override string? GetHelpTextCore()
+        {
+            string? hint = base.GetHelpTextCore();
+            return voiceOver ? hint : RemoteAndroidAutomation.NameWithHelp(GetName(), hint);
+        }
 
         ToggleState IToggleProvider.ToggleState => owner.IsChecked switch
         {
@@ -93,7 +99,7 @@ public sealed class RemoteCheckBox : CheckBox
         }
     }
 
-    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner), IValueProvider
+    private sealed class SpokenCheckStatePeer(RemoteCheckBox owner) : CheckStatePeer(owner, voiceOver: true), IValueProvider
     {
         private RemoteCheckBox CheckOwner => (RemoteCheckBox)Owner;
 
@@ -367,6 +373,12 @@ public sealed class RemoteAnswerRadioButton : RadioButton
                 Select();
         }
 
+        protected override string? GetHelpTextCore()
+        {
+            string? hint = base.GetHelpTextCore();
+            return voiceOver ? hint : RemoteAndroidAutomation.NameWithHelp(GetName(), hint);
+        }
+
         ToggleState IToggleProvider.ToggleState => owner.IsChecked switch
         {
             true => ToggleState.On,
@@ -396,6 +408,10 @@ public sealed class RemoteAnswerRadioButton : RadioButton
 
 internal static class RemoteAndroidAutomation
 {
+    // Avalonia puts HelpText in ContentDescription, which TalkBack reads before the node name.
+    internal static string? NameWithHelp(string? name, string? help) =>
+        !string.IsNullOrWhiteSpace(help) && name is { Length: > 0 } ? $"{name}. {help}" : help;
+
     internal static void RefreshState(AutomationPeer peer)
     {
         // Avalonia.Android invalidates the node for a name event. Its toggle and selection

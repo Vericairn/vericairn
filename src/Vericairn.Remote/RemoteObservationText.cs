@@ -27,10 +27,10 @@ public sealed class RemoteObservationText : TextBlock
         base.OnPropertyChanged(change);
         if (change.Property == TextProperty && ControlAutomationPeer.FromElement(this) is { } peer)
         {
-            AutomationProperty property = peer is SpokenObservationPeer
-                ? ValuePatternIdentifiers.ValueProperty
-                : AutomationElementIdentifiers.HelpTextProperty;
-            peer.RaisePropertyChangedEvent(property, change.OldValue, change.NewValue);
+            if (peer is SpokenObservationPeer)
+                peer.RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty, change.OldValue, change.NewValue);
+            else
+                RemoteAndroidAutomation.RefreshState(peer);
         }
     }
 
@@ -41,7 +41,7 @@ public sealed class RemoteObservationText : TextBlock
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Text;
 
         // Android would use a value provider's result in place of the node's name.
-        protected override string? GetHelpTextCore() => Observation;
+        protected override string? GetHelpTextCore() => RemoteAndroidAutomation.NameWithHelp(GetName(), Observation);
     }
 
     private sealed class SpokenObservationPeer(RemoteObservationText owner) : ObservationPeer(owner), IValueProvider
