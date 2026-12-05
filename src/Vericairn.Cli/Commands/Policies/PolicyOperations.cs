@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Policies;
 using static Vericairn.Cli.CommandContext;
 
@@ -10,12 +11,23 @@ namespace Vericairn.Cli;
 
 internal sealed class PolicyOperations(CommandContext context)
 {
-    internal int Hash(string path, bool json) => context.WithBody(path, body =>
+    internal int Hash(string root, string path, bool json, bool retain) => context.WithBody(path, body =>
     {
         PolicyHashResponse response = PolicyPreparation.Hash(new(body));
         if (response.Problem is { } problem) return context.Fail(problem.Message);
-        context.Output.WriteLine(json ? JsonSerializer.Serialize(response, ProtocolJson.Options) : response.DefinitionHash);
-        return Clean;
+        if (!retain) return ReportHash();
+        return context.WithApi(root, api =>
+        {
+            (ObjectStored? stored, Problem? problem) = api.ObjectPut(PolicyRequirements.DefinitionBytes(body));
+            return stored?.Hash == response.DefinitionHash ? ReportHash()
+                : context.Fail(problem?.Message ?? "The estate could not retain the exact policy definition.");
+        }, presence: false);
+
+        int ReportHash()
+        {
+            context.Output.WriteLine(json ? JsonSerializer.Serialize(response, ProtocolJson.Options) : response.DefinitionHash);
+            return Clean;
+        }
     });
 
     internal int List(string root, bool json) => context.WithApi(root, api => Report(api.Policies(), json));

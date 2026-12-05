@@ -35,6 +35,12 @@ public sealed partial class EstateService
         internal IReadOnlyDictionary<string, string> CarriedFiles => Carried ?? new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
+    // This proof stays inside the operator action. The adapter verified this exact head, its sole parent, and all
+    // of its changed paths and bytes. Public change requests and saved checkpoints alone cannot supply it.
+    private sealed record OperatorCommit(string RepositoryHash, string Branch, string Head, string Parent,
+        string Title, string Body, bool RuntimeMetadata, IReadOnlyDictionary<RecordReference, (string Path, string Hash)> Records,
+        IReadOnlySet<RecordReference> RegisterSources, IReadOnlyList<RecordReference> TrailerPolicies);
+
     // How far an action went, from its checkpoint and its records: the signed record, the pull request and, once merged, its target run.
     private sealed record OperatorProgress(string Identity, OperatorCheckpoint Checkpoint, RecordEnvelope? Record, string Stage,
         string? PullRequest = null, RecordEnvelope? Merge = null, RecordEnvelope? Target = null, string? CheckStatus = null, RecordEnvelope? Ask = null)
@@ -177,7 +183,7 @@ public sealed partial class EstateService
                 {
                     if (existing.ComputedHash != checkpoint.Hash || existing.By != request.By || existing.Type != request.Type || existing.Signatures.Count == 0
                         || existing.Subject != subject || existing.Supersedes != request.Supersedes
-                        || CanonicalJson.Serialize(existing.Body) != CanonicalJson.Serialize(request.Body))
+                        || !MatchesAuthoredBody(existing, request.Body))
                         throw new ProviderRefusedException("The original signed record no longer matches this action; inspect it before continuing.");
                     written = new(existing.ExpectedPath, existing.Id, existing.ComputedHash);
                 }
@@ -185,7 +191,7 @@ public sealed partial class EstateService
                 {
                     if (written is null || !OperatorCompletionRecorded(checkpoint, completed, ChangeConfigurationFor(checkpoint.Product, currentDeclaration: false)))
                         throw new ProviderRefusedException("The completed action's recorded evidence is unavailable; restore it before resuming.");
-                    adapter.Verify(Root, checkpoint.Head!, checkpoint.Basis.Head, OperatorRecordFiles(written), checkpoint.CarriedFiles);
+                    adapter.Verify(Root, checkpoint.Head!, checkpoint.Basis.Head, OperatorRecordFiles(written).Files, checkpoint.CarriedFiles);
                     if (session.Live.Meta(OperatorActive) == identity) session.Live.SetMeta(OperatorActive, string.Empty);
                     return Answer("completed", completed.Message, true, CompletedStep(checkpoint), completed);
                 }
@@ -241,7 +247,8 @@ public sealed partial class EstateService
             }
 
             IReadOnlyDictionary<string, string> files;
-            lock (gate) files = OperatorRecordFiles(written!);
+            IReadOnlySet<RecordReference> registerSources;
+            lock (gate) (files, registerSources) = OperatorRecordFiles(written!);
             // Retain the signed bytes and journaled members before a fallible branch step.
             // A branch failure can then resume from those bytes without another signing prompt.
             stage = "branch";
@@ -249,21 +256,47 @@ public sealed partial class EstateService
             adapter.Branch(Root, checkpoint.Basis, checkpoint.Branch, files, Receipts());
             stage = "commit";
             // The commit carries the trailer lines the estate requires on every pushed commit, so its checked push finds them (CODE-81).
-            IReadOnlyList<string> trailers;
-            lock (gate) trailers = [.. CommitMessages.In(session.Load(), DateTimeOffset.UtcNow).Trailers.Select(t => t.Line)];
-            string head = adapter.Commit(Root, checkpoint.Branch, checkpoint.Basis.Head, files, Receipts(), checkpoint.CarriedFiles, trailers);
+            IReadOnlyList<CommitMessages.Trailer> trailers;
+            RecordReference[] trailerPolicies;
+            lock (gate)
+            {
+                EstateModel model = session.Load();
+                trailers = CommitMessages.In(model, DateTimeOffset.UtcNow).Trailers;
+                trailerPolicies = [.. model.Current("estate-policy").Where(policy => trailers.Any(t => t.Policy == model.Chain(policy)[0]))
+                    .Select(policy => policy.Reference)];
+            }
+            string[] trailerLines = [.. trailers.Select(t => t.Line)];
+            string head = adapter.Commit(Root, checkpoint.Branch, checkpoint.Basis.Head, files, Receipts(), checkpoint.CarriedFiles, trailerLines);
+            bool runtimeMetadata = adapter.HasRuntimeCommitMetadata(Root, head, written!.Path, checkpoint.CarriedFiles.Count, trailerLines);
             if (checkpoint.Head is not null && checkpoint.Head != head) throw new ProviderRefusedException("The recorded commit changed; reconcile it before continuing.");
             checkpoint = checkpoint with { Head = head };
-            lock (gate) SaveOperatorCheckpoint(identity, checkpoint);
+            OperatorCommit operatorCommit;
+            lock (gate)
+            {
+                SaveOperatorCheckpoint(identity, checkpoint);
+                EstateModel model = session.Load();
+                var recordPin = new RecordReference(request.Type, written!.Id, written.Hash);
+                var pins = new Dictionary<RecordReference, (string Path, string Hash)>
+                {
+                    [recordPin] = (written.Path, files[written.Path]),
+                };
+                foreach (RecordEnvelope record in model.Records.Where(r => checkpoint.CarriedFiles.ContainsKey(r.ExpectedPath)))
+                    pins.Add(record.Reference, (record.ExpectedPath, checkpoint.CarriedFiles[record.ExpectedPath]));
+                if (pins.Count != 1 + checkpoint.CarriedFiles.Count)
+                    throw new ProviderRefusedException("A carried operation record is unavailable.");
+                operatorCommit = new(checkpoint.RepositoryHash, checkpoint.Branch, head, checkpoint.Basis.Head,
+                    "Record operator " + request.Type, "Signed record " + written.Id + " at " + written.Hash + ".",
+                    runtimeMetadata, pins, registerSources, trailerPolicies);
+            }
 
             stage = "push";
             Guard();
-            change = Step("change-push", checkpoint.Branch, reconciliation => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation)));
+            change = Step("change-push", checkpoint.Branch, reconciliation => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation), null, operatorCommit));
             if (!change.Ok) return Stopped(change);
             stage = "open";
             Guard();
             change = Step("change-open", checkpoint.Branch, reconciliation => ChangesOpen(new(checkpoint.Product, checkpoint.Branch, head,
-                "Record operator " + request.Type, "Signed record " + written!.Id + " at " + written.Hash + ".", request.By, reconciliation)));
+                operatorCommit.Title, operatorCommit.Body, request.By, reconciliation), null, operatorCommit));
             if (!change.Ok || change.PullRequest is null) return Stopped(change);
             string pullRequest = change.PullRequest;
             RecordWritten opening = change.Operation!;
@@ -309,7 +342,7 @@ public sealed partial class EstateService
                 }
                 stage = "merge";
                 Guard();
-                change = Step("change-merge", pullRequest, reconciliation => ChangesMerge(new(checkpoint.Product, pullRequest, head, request.By, reconciliation)));
+                change = Step("change-merge", pullRequest, reconciliation => ChangesMerge(new(checkpoint.Product, pullRequest, head, request.By, reconciliation), null, operatorCommit));
             }
             // Where the target branch requires a merge queue, the merge waits there; its place is observed again until the queue settles it,
             // as is a queued merge whose outcome is not yet confirmed, such as one just out of the queue whose pull request does not yet
@@ -730,7 +763,7 @@ public sealed partial class EstateService
 
     // Derive membership and bytes from the same versioned generators used by record writes and estate checks.
     // A resumed action reads its stored signed record; neither missing output nor a changed member permits signing again.
-    private Dictionary<string, string> OperatorRecordFiles(RecordWritten written)
+    private (IReadOnlyDictionary<string, string> Files, IReadOnlySet<RecordReference> RegisterSources) OperatorRecordFiles(RecordWritten written)
     {
         EstateModel model = session.Load();
         RecordEnvelope record = model.ById[written.Id];
@@ -740,6 +773,7 @@ public sealed partial class EstateService
         {
             [written.Path] = ContentHash.Sha256(session.Files().Single(f => f.Path == written.Path).Bytes),
         };
+        var sources = new HashSet<RecordReference>();
         foreach (RecordEnvelope declaration in model.Current("living-document").Where(d => EstateModel.BodyString(d, "repository") is null
             && EstateModel.BodyString(d, "pathPattern") is not null && GeneratedDocumentContract.IsStrict(model, d)
             && !GeneratedDocumentContract.IsRetired(model, d)))
@@ -752,9 +786,14 @@ public sealed partial class EstateService
             if (members.Status != DocumentGenerationStatus.Success || !plan.Current)
                 throw new ProviderRefusedException("The declared register members are incomplete or changed; recover their original generated bytes before resuming.");
             foreach (DocumentMember member in members.Members.Where(m => m.Context.Sources[0].Identity == record.Id))
+            {
                 files.Add(member.Path, plan.Expected.Single(f => f.Path == member.Path).Hash);
+                sources.Add(declaration.Reference);
+                foreach (DocumentSourceSnapshot source in member.Context.Sources.Skip(1))
+                    sources.Add(new(source.RecordType!, source.Identity, source.Hash));
+            }
         }
-        return files;
+        return (files, sources);
     }
 
     private EstateModel RequireOperatorRecord(string by, bool requiresLocalSigner = true)

@@ -147,7 +147,8 @@ public class DocsTests
             Assert.Contains("--body <", section, StringComparison.Ordinal);
             Assert.Contains("Required.", section, StringComparison.Ordinal);
             Assert.Contains("standard input", section, StringComparison.Ordinal);
-            Assert.Contains("writes nothing", section, StringComparison.Ordinal);
+            Assert.Contains("Without --retain, the command reads only the body and writes nothing.", section, StringComparison.Ordinal);
+            Assert.Contains("Store the canonical definition, with basis omitted, in this estate's object store for rendered approval.", section, StringComparison.Ordinal);
             Assert.Contains("POST /v1/estate-policies/hash", File.ReadAllText(Path.Combine(output, "api-reference.md")), StringComparison.Ordinal);
             using JsonDocument inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, "reference-inventory.json")));
             Assert.Contains("policies hash", inventory.RootElement.GetRawText(), StringComparison.Ordinal);

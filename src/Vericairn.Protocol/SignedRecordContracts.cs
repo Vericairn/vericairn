@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Vericairn.Protocol;
 
@@ -16,7 +17,16 @@ namespace Vericairn.Protocol;
 /// <param name="Hash">The record's content hash; the device signs its record-signing digest.</param>
 /// <param name="ExpiresAt">When the plan lapses unsigned.</param>
 /// <param name="Record">The unsigned record envelope exactly as it will be written.</param>
-public sealed record RecordPrepared(string Plan, string Id, string At, string Hash, string ExpiresAt, JsonElement Record);
+public sealed record RecordPrepared(string Plan, string Id, string At, string Hash, string ExpiresAt, JsonElement Record)
+{
+    /// <summary>The runtime's complete canonical approval material when this plan can make a cut.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? CutRendering { get; init; }
+
+    /// <summary>The exact presence device bound to the cut rendering.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SigningDevice { get; init; }
+}
 
 /// <summary>What preparing a device-signed record found: the plan, or why there is none.</summary>
 /// <param name="Ok">True when a plan was made.</param>
@@ -36,4 +46,8 @@ public sealed record SignedRecordRequest(string Plan, string Signature)
     /// If preparation named a signing device, it must be the device that made this signature.
     /// </summary>
     public string? Device { get; init; }
+
+    /// <summary>Hash of the canonical rendering reviewed on the device that signed the cut.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RenderedHash { get; init; }
 }

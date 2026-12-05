@@ -26,6 +26,9 @@ internal static class CliHarness
         TestPrerequisites.RequireGit();
     }
 
+    // Initialize the scratch home before a journey opens its own runtime.
+    internal static void EnsureHome() { }
+
     internal static string BuiltExecutable
     {
         get

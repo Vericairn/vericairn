@@ -23,6 +23,25 @@ public sealed class OperatorRequestApiTests
 {
     public OperatorRequestApiTests() => DaemonTestHome.Ensure();
 
+    [Fact]
+    public async Task ChangesObserveReportsTheDuplicateRequestAndDispatchesNothing()
+    {
+        using var fixture = new StoppedChangeDuplicateFixture();
+        await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        var routes = new MemoryRoutes(services);
+        ApiRoutes.Map(routes, fixture.Service, () => Assert.Fail("Observing a change cannot shut down the runtime."));
+        using var http = new HttpClient(new RouteTransport(routes, services)) { BaseAddress = new Uri("http://localhost/") };
+        using var client = new VericairnClient(http);
+
+        ChangeResponse result = client.ChangesObserve(fixture.Resume);
+
+        Assert.False(result.Ok);
+        Problem problem = Assert.IsType<Problem>(result.Problem);
+        Assert.Equal("operator-request.duplicate-stop", problem.Code);
+        Assert.Equal(fixture.Duplicate.ExpectedPath, Assert.Single(problem.Findings).Location);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

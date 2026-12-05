@@ -24,9 +24,9 @@ public sealed class WritePresenceSigner : IDisposable
     private readonly MemoryKey store;
     private readonly SyntheticAndroidAttestation? attestation;
 
-    public WritePresenceSigner(TestEstate estate, EstateService service, string presence, string? charterPresence = "per-signature", bool holdKey = true)
+    public WritePresenceSigner(TestEstate estate, EstateService service, string presence, string? charterPresence = "per-signature", bool holdKey = true, bool standInAndroidTrust = false)
     {
-        if (presence == "required") SyntheticAndroidAttestation.RequireNativeTrust();
+        if (presence == "required" && !standInAndroidTrust) SyntheticAndroidAttestation.RequireNativeTrust();
         this.service = service;
         originalStores = service.KeyStores;
         if (charterPresence is not null)
@@ -72,7 +72,7 @@ public sealed class WritePresenceSigner : IDisposable
         if (presence == "required")
         {
             attestation = new SyntheticAndroidAttestation();
-            service.PairingAttestation = attestation.Verifier();
+            service.PairingAttestation = standInAndroidTrust ? attestation.VerifierWithChainTrustStandIn() : attestation.Verifier();
             certificates = attestation.Issue(store.PublicKey(store.Identity)!, Base64Url.DecodeFromChars(plan.RuntimeNonce));
         }
         var device = new PairingDevice("Test phone", platform, custody, PublicKey, presence) { AndroidAttestation = certificates };

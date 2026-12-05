@@ -2,11 +2,15 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Vericairn.Cli;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli.Tests;
 
@@ -66,6 +70,14 @@ public class DocsNotesRevisionTests
         Assert.DoesNotContain("Original wording", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain("Later wording", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain(later.Id, rendered, StringComparison.Ordinal);
+        string estate = notes.Estate.Estate.Id;
+        string hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(rendered));
+        IReadOnlyList<RecordReference> carried = Assert.IsAssignableFrom<IReadOnlyList<RecordReference>>(
+            ReleaseNoteExposure.Read(VericairnHome.Path(), estate, hash));
+        Assert.Contains(second.Reference, carried);
+        Assert.DoesNotContain(first.Reference, carried);
+        Assert.DoesNotContain(later.Reference, carried);
+        Assert.Null(ReleaseNoteExposure.Read(VericairnHome.Path(), estate, ContentHash.Sha256(Encoding.UTF8.GetBytes(rendered + "\n"))));
     }
 
     [Theory]

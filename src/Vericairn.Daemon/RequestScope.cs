@@ -121,6 +121,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             !operation.Equals("POST /v1/context/brief", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/overlaps/preview", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/goals/{id}/step/check", StringComparison.OrdinalIgnoreCase) &&
+            !operation.Equals("POST /v1/goals/check", StringComparison.OrdinalIgnoreCase) &&
             !context.Arguments.OfType<RunReconcileRequest>().Any(request => request.Settlements is null || request.PresenceDevice is not null) &&
             // The index is derived machine-local state, never a record: updating it is part of reading.
             !operation.Equals("POST /v1/search", StringComparison.OrdinalIgnoreCase) &&
@@ -377,6 +378,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ["POST /v1/operator/close"] = typeof(OperatorCloseRequest),
         ["GET /v1/goals"] = null,
         ["POST /v1/goals"] = typeof(GoalProposeRequest),
+        ["POST /v1/goals/check"] = typeof(GoalProposeCheckRequest),
         ["GET /v1/goals/{id}"] = null,
         ["GET /v1/goals/{id}/next"] = null,
         ["GET /v1/goals/{id}/due"] = null,
@@ -539,6 +541,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         [typeof(DocumentPassAssignRequest)] = (_, r, d) => Acting(((DocumentPassAssignRequest)r).By, d),
         [typeof(DocumentAdoptRequest)] = (_, r, d) => Acting(((DocumentAdoptRequest)r).By, d),
         [typeof(GoalProposeRequest)] = (_, r, d) => Acting(((GoalProposeRequest)r).By, d),
+        [typeof(GoalProposeCheckRequest)] = (_, r, d) => Acting(((GoalProposeCheckRequest)r).By, d),
         [typeof(GoalActionRequest)] = (_, r, d) => Acting(((GoalActionRequest)r).By, d),
         [typeof(GoalEvaluateRequest)] = (_, r, d) => Acting(((GoalEvaluateRequest)r).By, d),
         [typeof(GoalAcceptRequest)] = (_, r, d) => Acting(((GoalAcceptRequest)r).By, d),

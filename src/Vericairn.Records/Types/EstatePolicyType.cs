@@ -78,9 +78,7 @@ public sealed class EstatePolicyType : IRecordType
             if (state != "retired") body.Error("policy.retirement", "retirement", "An active policy has no retirement.");
         }
         RecordEnvelope? previous = context.Find(context.Record.Supersedes);
-        string action = previous is null ? "declare" : state == "retired" ? "retire" : "revise";
-        bool behavior = previous is null || !PolicyRecords.SameFields(previous, context.Record, "rules", "appliesTo", "state", "level", "startsAt", "maxExceptionDays", "predecessor", "retirement") || body.Has("dutyDispositions");
-        PolicyRequirements.Basis(context, action, previous, behavior);
+        PolicyRequirements.Basis(context, Action(context.Record, previous), previous, RequiresApproval(context.Record, previous));
         DutyRecords.Dispositions(context, previous);
         body.NoOtherKeys();
 
@@ -96,4 +94,11 @@ public sealed class EstatePolicyType : IRecordType
         else if (state != "active") context.Error("policy.lifecycle", "A declaration starts active.");
         if (predecessor is not null && (EstateModel.BodyString(predecessor, "state") != "retired" || EstateModel.BodyString(predecessor, "key") == key)) body.RelationshipError("policy.predecessor", "predecessor", "A predecessor is an exact retired policy with a different key.");
     }
+
+    internal static string Action(RecordEnvelope policy, RecordEnvelope? previous) =>
+        previous is null ? "declare" : EstateModel.BodyString(policy, "state") == "retired" ? "retire" : "revise";
+
+    internal static bool RequiresApproval(RecordEnvelope policy, RecordEnvelope? previous) =>
+        previous is null || !PolicyRecords.SameFields(previous, policy, "rules", "appliesTo", "state", "level", "startsAt",
+            "maxExceptionDays", "predecessor", "retirement") || PolicyRecords.Property(policy.Body, "dutyDispositions").ValueKind != JsonValueKind.Undefined;
 }

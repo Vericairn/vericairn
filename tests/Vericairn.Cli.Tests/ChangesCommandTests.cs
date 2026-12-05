@@ -3,6 +3,7 @@
 
 using System.CommandLine;
 using Vericairn.Cli;
+using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
 
@@ -28,12 +29,32 @@ public sealed class ChangesCommandTests
     [Fact]
     public void ObservationKeepsTheOriginalIdentityAndMakesOperatorReconciliationExplicit()
     {
-        Command changes = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken).Subcommands.Single(c => c.Name == "changes");
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command changes = root.Subcommands.Single(c => c.Name == "changes");
         Assert.Equal(Actions, changes.Subcommands.Select(c => c.Name).Order());
         Command observe = changes.Subcommands.Single(c => c.Name == "observe");
         Assert.True(observe.Options.Single(o => o.Name == "--operation").Required);
         Assert.True(observe.Options.Single(o => o.Name == "--by").Required);
         Assert.False(observe.Options.Single(o => o.Name == "--cancel").Required);
+        Option<bool> resume = Assert.IsType<Option<bool>>(observe.Options.Single(o => o.Name == "--resume"));
+        ParseResult parsed = root.Parse(["changes", "observe", "--operation", "recorded-intent", "--by", "operator", "--resume"]);
+        Assert.Empty(parsed.Errors);
+        Assert.True(parsed.GetValue(resume));
         Assert.DoesNotContain(observe.Options, o => o.Name is "--product" or "--head" or "--provider");
+    }
+
+    [Fact]
+    public void ResumeReportsTheDuplicateRequestAndDispatchesNothing()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeDuplicateFixture();
+        CliHarness.Outcome result = CliHarness.RunWithApi(fixture.Service, null, "--estate", fixture.Service.Session.Root, "--json", "changes", "observe",
+            "--operation", fixture.Resume.Operation, "--by", fixture.Resume.By, "--resume");
+
+        Assert.Equal(1, result.Code);
+        var problem = result.Json.GetProperty("problem");
+        Assert.Equal("operator-request.duplicate-stop", problem.GetProperty("code").GetString());
+        Assert.Equal(fixture.Duplicate.ExpectedPath, Assert.Single(problem.GetProperty("findings").EnumerateArray()).GetProperty("location").GetString());
+        Assert.Equal(0, fixture.Pushes);
     }
 }

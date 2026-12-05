@@ -535,6 +535,10 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     public WriteOutcome GoalPropose(GoalProposeRequest request) => Post<GoalProposeRequest, WriteOutcome>("/v1/goals", request)!;
 
     /// <inheritdoc />
+    public GoalProposeCheckResponse GoalProposeCheck(GoalProposeCheckRequest request) =>
+        Post<GoalProposeCheckRequest, GoalProposeCheckResponse>("/v1/goals/check", request)!;
+
+    /// <inheritdoc />
     public WriteOutcome GoalActivate(string goal, GoalActionRequest request) => Post<GoalActionRequest, WriteOutcome>(GoalPath(goal, "activate"), request)!;
 
     /// <inheritdoc />

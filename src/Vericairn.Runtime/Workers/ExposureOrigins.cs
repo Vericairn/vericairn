@@ -12,7 +12,7 @@ namespace Vericairn.Runtime.Workers;
 
 /// <summary>Derives the origin of records independently of their authors' stated times or labels.</summary>
 internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, long?> observed,
-    Func<RecordEnvelope, RecordReference?>? supervisedExit = null, Func<RecordEnvelope, string?>? reportedPresence = null, IReadOnlySet<string>? unlaunched = null)
+    Func<RecordEnvelope, RecordReference?>? supervisedExit = null, Func<RecordEnvelope, string?>? reportedPresence = null)
 {
     internal const string SessionWritePrefix = "mcp-session-write:";
     internal static string SessionWriteKey(RecordEnvelope record) => SessionWritePrefix + record.Id + ":" + record.ComputedHash;
@@ -22,6 +22,8 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal sealed record Evidence(string Source, bool Holds, bool Reads, bool Unknown);
 
     internal Func<RecordEnvelope, IReadOnlyList<Evidence>>? WrittenEvidence { get; init; }
+
+    internal Func<RecordEnvelope, bool>? IsUnlaunchedWrite { get; init; }
 
     internal Func<RecordEnvelope, IReadOnlyList<RecordReference>>? SettlementsSeenAtWrite { get; init; }
 
@@ -45,6 +47,14 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             .Select(interval => interval.Run);
 
     internal bool IsOpenReadingRun(string id) => OpenReadingRuns(_ => false).Any(run => run.Id == id);
+
+    internal Origin OfRun(AgentRuns.Run run)
+    {
+        Interval? interval = intervals.FirstOrDefault(candidate => candidate.Run.Id == run.Id);
+        return interval is null || interval.Legacy
+            ? new(run.Intent.Reference.ToString(), true, true, true, run)
+            : new(run.Intent.Reference.ToString(), interval.Holds, interval.Reads, false, run);
+    }
 
     internal int OpenRuns => intervals.Count(interval => interval.OpenForReconciliation);
 
@@ -232,7 +242,9 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         return stamp;
     }
 
-    public IEnumerable<Origin> Of(RecordEnvelope record)
+    public IEnumerable<Origin> Of(RecordEnvelope record) => Of(record, includeAnsweredAsks: true);
+
+    private IEnumerable<Origin> Of(RecordEnvelope record, bool includeAnsweredAsks)
     {
         var counted = new HashSet<Evidence>();
         foreach (Origin origin in Derive(record))
@@ -242,6 +254,20 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             {
                 Origin inherited = origin with { Source = retained + " via " + origin.Source };
                 if (counted.Add(new(inherited.Source, inherited.Holds, inherited.Reads, inherited.Unknown))) yield return inherited;
+            }
+        // An ordinary answer still disposes of the ask. Only a locally verified cut clears the
+        // outside material the answer inherits from the ask.
+        if (includeAnsweredAsks && record.Type == "decision"
+            && Child(record.Body, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0
+            && !CanCut(record))
+            foreach (string id in EstateModel.AnswerIds(record).Distinct(StringComparer.Ordinal))
+            {
+                if (model.ById.GetValueOrDefault(id) is not { Type: "ask" } ask) continue;
+                foreach (Origin origin in Of(ask).Where(origin => origin.Reads))
+                {
+                    Origin inherited = origin with { Source = ask.Reference + " via " + origin.Source };
+                    if (counted.Add(new(inherited.Source, inherited.Holds, inherited.Reads, inherited.Unknown))) yield return inherited;
+                }
             }
         foreach (Evidence evidence in WrittenEvidence?.Invoke(record) ?? [])
             if (counted.Add(evidence))
@@ -345,7 +371,7 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
         }
         // A run device by itself cannot establish that the run's MCP server logged this signature.
         if (agent && !attributed) yield return new("unbound agent " + record.By, true, true, true);
-        if (unlaunched?.Contains(SessionWriteKey(record)) == true)
+        if (IsUnlaunchedWrite?.Invoke(record) == true)
             yield return new("unlaunched session of " + record.By, true, true, true);
     }
 
@@ -389,11 +415,37 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
             : StringValues(Child(record.Body, "reconciliationBasis"));
     }
 
-    public bool CanCut(RecordEnvelope record)
+    internal Func<RecordEnvelope, (string? Device, string? Hash)>? RenderedAtWrite { get; init; }
+
+    internal Func<RecordEnvelope, WorkspaceHistory?, string?>? RenderCutHash { get; init; }
+
+    public bool CanCut(RecordEnvelope record) => CanCut(record, null);
+
+    internal bool CanCut(RecordEnvelope record, WorkspaceHistory? history) =>
+        CutRendering.IsCut(record) && (record.Type != "decision" || EstateModel.BodyString(record, "decidedBy") == record.By)
+        && EstateModel.BodyString(record, CutRendering.Field) is { } recorded
+        && RenderedAtWrite?.Invoke(record) is { Device: string device, Hash: string rendered } && rendered == recorded
+        && record.Signatures.Count == 1 && Identity(record.Signatures[0].Device) == device
+        && CanEstablishHumanOrigin(record) && RenderCutHash?.Invoke(record, history) == recorded
+        && (record.Type != "acceptance" || ReviewBasisStillCuts(record));
+
+    private bool ReviewBasisStillCuts(RecordEnvelope acceptance)
     {
-        return Observed(record) is not null && !Of(record).Any() && SignatureChecks.IsAuthentic(model, record)
-            && SignedWithHumanPresence(model, record, reportedPresence);
+        foreach (string id in StringValues(Child(acceptance.Body, "basis")))
+        {
+            if (!model.ById.TryGetValue(id, out RecordEnvelope? review) || review.Type != "review") return false;
+            if (EstateModel.BodyString(review, CutRendering.Field) is not null && (!model.IsCurrent(review) || !CanCut(review)))
+                return false;
+        }
+        return true;
     }
+
+    internal bool ObservedWithoutExposure(RecordEnvelope record) => Observed(record) is not null && !Of(record).Any();
+
+    // Judge the signer independently of the material this cut would clear.
+    internal bool CanEstablishHumanOrigin(RecordEnvelope record) =>
+        Observed(record) is not null && !Of(record, includeAnsweredAsks: false).Any() && SignatureChecks.IsAuthentic(model, record)
+        && SignedWithHumanPresence(model, record, reportedPresence);
 
     internal string? InstructionReviewProblem(RecordEnvelope review)
     {
@@ -422,10 +474,31 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal static bool SignedWithHumanPresence(EstateModel model, RecordEnvelope record, Func<RecordEnvelope, string?>? reportedPresence) =>
         reportedPresence is not null && SignatureChecks.SignedWithHumanPresence(model, record, reportedPresence);
 
-    public RecordEnvelope? Cut(RecordEnvelope input) =>
-        model.IsCurrent(input) ? model.About(input.Id, "review").FirstOrDefault(review => model.IsCurrent(review)
-            && review.Subject?.Hash == input.ComputedHash && EstateModel.BodyString(review, "outcome") == "pass"
-            && EstateModel.BodyString(review, "renderedHash") == input.ComputedHash && CanCut(review)) : null;
+    public RecordEnvelope? Cut(RecordEnvelope input)
+    {
+        if (!model.IsCurrent(input)) return null;
+        var judgments = model.About(input.Id, "review").Where(review => EstateModel.BodyString(review, "outcome") == "pass"
+                && !review.Body.TryGetProperty("range", out _) && !review.Body.TryGetProperty("files", out _))
+            .Concat(model.About(input.Id, "acceptance"));
+        if (input.Type == "ask")
+            judgments = judgments.Concat(model.DecisionsAnswering([input.Id]).Where(decision =>
+                decision.By == EstateModel.BodyString(input, "to") && decision.By == EstateModel.BodyString(decision, "decidedBy")));
+        return judgments.FirstOrDefault(judgment => model.IsCurrent(judgment)
+            && (judgment.Type == "decision" || judgment.Subject == input.Reference) && CanCut(judgment));
+    }
+
+    internal RecordEnvelope? CuttingAdoption(RecordReference possibility, RecordEnvelope order)
+    {
+        if (possibility.Type != "possibility" || order.Type != "work-order"
+            || !model.ById.TryGetValue(possibility.Id, out RecordEnvelope? source) || source.Type != "possibility"
+            || model.Latest(source) is not { Supersedes: string previous } adopted
+            || possibility.Hash is not null && (previous != source.Id || possibility.Hash != source.ComputedHash))
+            return null;
+
+        JsonElement target = Child(adopted.Body, "adoptedAs");
+        return Text(target, "type") == order.Type && Text(target, "id") == order.Id && Text(target, "hash") == order.ComputedHash
+            && CanCut(adopted) ? adopted : null;
+    }
 
     internal static bool Counted(JsonElement exposure, string kind) =>
         exposure.ValueKind != JsonValueKind.Object || Items(Child(exposure, "facts"))

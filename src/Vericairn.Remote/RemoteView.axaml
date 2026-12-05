@@ -199,17 +199,27 @@
   <vm:RemoteModalHost x:Name="Screen">
     <Grid x:Name="PageShell" RowDefinitions="Auto,*">
       <Border Background="{DynamicResource BrandSurface}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,0,1">
-        <Grid ColumnDefinitions="Auto,*" Margin="10,0,10,4" ColumnSpacing="8">
+        <Grid ColumnDefinitions="Auto,*,Auto" Margin="10,0,10,4">
           <vm:RemoteActionButton x:Name="MenuButton" AutomationProperties.AutomationId="Remote.Menu.Open" Classes="icon-button" Click="OpenMenu" AutomationProperties.Name="Open menu">
             <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Menu}" />
           </vm:RemoteActionButton>
           <vm:RemoteActionButton x:Name="BackButton" AutomationProperties.AutomationId="Remote.Navigation.Back" Classes="icon-button" Click="GoBack" AutomationProperties.Name="Back" IsVisible="False">
             <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Back}" />
           </vm:RemoteActionButton>
-          <vm:RemoteHeading x:Name="PageTitle" Grid.Column="1" Classes="heading" VerticalAlignment="Center" Text="Remote" />
+          <vm:RemoteHeading x:Name="PageTitle" Grid.Column="1" Classes="heading" Margin="8,0,0,0" VerticalAlignment="Center" Text="Remote" />
+          <vm:RemoteActionButton x:Name="CutReviewMenuButton" Grid.Column="2" Margin="8,0,0,0" AutomationProperties.AutomationId="Remote.CutReview.Menu"
+                                 Classes="icon-button" Click="OpenMenu" AutomationProperties.Name="Open menu" IsVisible="False">
+            <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Menu}" />
+          </vm:RemoteActionButton>
         </Grid>
       </Border>
-      <ScrollViewer Grid.Row="1" x:Name="PairingScroll" IsVisible="{Binding Pairing}">
+      <ScrollViewer Grid.Row="1" x:Name="PairingScroll">
+        <ScrollViewer.IsVisible>
+          <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+            <Binding Path="Pairing" />
+            <Binding Path="!HasCutReview" />
+          </MultiBinding>
+        </ScrollViewer.IsVisible>
         <StackPanel Margin="18,20" Spacing="10">
           <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.BuildLabel}" />
           <vm:RemoteHeading Classes="title screen-heading" Text="Pair with an estate" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
@@ -242,7 +252,13 @@
         </StackPanel>
       </ScrollViewer>
 
-      <ScrollViewer Grid.Row="1" x:Name="PolicyScroll" IsVisible="{Binding HasPolicyDetail}" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer Grid.Row="1" x:Name="PolicyScroll" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.IsVisible>
+          <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+            <Binding Path="HasPolicyDetail" />
+            <Binding Path="!HasCutReview" />
+          </MultiBinding>
+        </ScrollViewer.IsVisible>
         <StackPanel Margin="18,20" Spacing="14">
           <vm:RemoteHeading Classes="title screen-heading" Text="Policy condition and duty history" AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
           <Border Classes="card">
@@ -278,7 +294,13 @@
         </StackPanel>
       </ScrollViewer>
 
-      <ScrollViewer Grid.Row="1" x:Name="DecisionScroll" IsVisible="{Binding HasDecisionReview}" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer Grid.Row="1" x:Name="DecisionScroll" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.IsVisible>
+          <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+            <Binding Path="HasDecisionReview" />
+            <Binding Path="!HasCutReview" />
+          </MultiBinding>
+        </ScrollViewer.IsVisible>
         <ScrollViewer.Resources>
           <DataTemplate x:Key="ReviewMaterialTemplate" x:DataType="vm:RemoteReviewMaterial">
             <Border Classes="card" Margin="0,0,0,12">
@@ -415,15 +437,18 @@
                          IsVisible="{Binding PresenceMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
           </Border>
-          <vm:RemoteActionButton x:Name="SignDecision" AutomationProperties.AutomationId="Remote.Decision.SignAndSubmit" Classes="primary" HorizontalAlignment="Stretch" Content="Sign and submit"
-                  Command="{Binding SubmitDecisionCommand}" AutomationProperties.HelpText="Uses this phone's presence key and asks for your presence." />
-          <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding DecisionSigningInProgress}">
-            <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding DecisionSigningInProgress}"
-                         AutomationProperties.AccessibilityView="Raw" />
-            <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
-          </Grid>
-          <TextBlock x:Name="DecisionOutcome" AutomationProperties.AutomationId="Remote.Decision.Outcome" Text="{Binding DecisionMessage}" AutomationProperties.LiveSetting="Polite"
-                     IsVisible="{Binding DecisionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <vm:RemoteFocusGroup x:Name="DecisionSigningRow" Spacing="14" Focusable="True" IsTabStop="False"
+                               AutomationProperties.Name="Decision signing" AutomationProperties.AutomationId="Remote.Decision.SigningRow">
+            <vm:RemoteActionButton x:Name="SignDecision" AutomationProperties.AutomationId="Remote.Decision.SignAndSubmit" Classes="primary" HorizontalAlignment="Stretch" Content="Sign and submit"
+                    Command="{Binding SubmitDecisionCommand}" AutomationProperties.HelpText="Uses this phone's presence key and asks for your presence." />
+            <Grid x:Name="SigningProgress" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding DecisionSigningInProgress}">
+              <ProgressBar Width="32" Height="4" VerticalAlignment="Center" IsIndeterminate="{Binding DecisionSigningInProgress}"
+                           AutomationProperties.AccessibilityView="Raw" />
+              <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
+            </Grid>
+            <TextBlock x:Name="DecisionOutcome" AutomationProperties.AutomationId="Remote.Decision.Outcome" Text="{Binding DecisionMessage}" AutomationProperties.LiveSetting="Polite"
+                       IsVisible="{Binding DecisionMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          </vm:RemoteFocusGroup>
           <WrapPanel x:Name="DecisionActions" ItemSpacing="8" LineSpacing="8" AutomationProperties.Name="Other review actions">
             <WrapPanel.ItemWidth>
               <MultiBinding Converter="{x:Static vm:RemoteDecisionLayout.DecisionActionWidth}">
@@ -467,6 +492,35 @@
         </StackPanel>
       </ScrollViewer>
 
+      <ScrollViewer Grid.Row="1" x:Name="CutReviewScroll" IsVisible="{Binding HasCutReview}" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,20" Spacing="14">
+          <vm:RemoteHeading x:Name="CutReviewHeading" Classes="title screen-heading" Text="Review the exact approval"
+                            AutomationProperties.HeadingLevel="1" AutomationProperties.AutomationId="Remote.CutReview.Heading"
+                            Focusable="True" IsTabStop="False" />
+          <StackPanel Spacing="4">
+            <TextBlock FontWeight="SemiBold" Text="{Binding Selected.Name, StringFormat='Estate · {0}'}" />
+            <TextBlock Text="{Binding Node.ActingAs, StringFormat='Acting as · {0}', FallbackValue=''}" />
+            <TextBlock Classes="muted" Text="{Binding Freshness, StringFormat='Connection · {0}'}" />
+          </StackPanel>
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <vm:RemoteHeading Classes="heading" Text="Complete approval material" AutomationProperties.HeadingLevel="2" />
+              <SelectableTextBlock x:Name="CutReviewMaterial" Classes="mono" Text="{Binding CutReviewText}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="Remote.CutReview.Material" />
+            </StackPanel>
+          </Border>
+          <vm:RemoteActionButton x:Name="ConfirmCutReviewAction" Classes="primary" HorizontalAlignment="Stretch"
+                                 AutomationProperties.AutomationId="Remote.CutReview.Confirm" AutomationProperties.Name="Confirm and sign"
+                                 AutomationProperties.HelpText="Asks for your presence to sign this exact approval."
+                                 Command="{Binding ConfirmCutReviewCommand}">
+            <TextBlock Text="Confirm and sign" />
+          </vm:RemoteActionButton>
+          <vm:RemoteActionButton x:Name="CancelCutReviewAction" Content="Cancel" HorizontalAlignment="Stretch"
+                                 AutomationProperties.AutomationId="Remote.CutReview.Cancel" AutomationProperties.HelpText="Leave this approval unsigned."
+                                 Command="{Binding CancelCutReviewCommand}" />
+        </StackPanel>
+      </ScrollViewer>
+
       <ScrollViewer Grid.Row="1" x:Name="InterventionScroll" HorizontalScrollBarVisibility="Disabled">
         <ScrollViewer.IsVisible>
           <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
@@ -475,6 +529,7 @@
             <Binding Path="!HasHandoffForm" />
             <Binding Path="!HasDecisionReview" />
             <Binding Path="!HasPolicyDetail" />
+            <Binding Path="!HasCutReview" />
           </MultiBinding>
         </ScrollViewer.IsVisible>
         <StackPanel Margin="18,20" Spacing="14">
@@ -536,7 +591,13 @@
         </StackPanel>
       </ScrollViewer>
 
-      <ScrollViewer Grid.Row="1" x:Name="HandoffFormScroll" IsVisible="{Binding HasHandoffForm}" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer Grid.Row="1" x:Name="HandoffFormScroll" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.IsVisible>
+          <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+            <Binding Path="HasHandoffForm" />
+            <Binding Path="!HasCutReview" />
+          </MultiBinding>
+        </ScrollViewer.IsVisible>
         <StackPanel Margin="18,20" Spacing="14">
           <vm:RemoteHeading Classes="title screen-heading" Text="Prepare a desktop task" AutomationProperties.HeadingLevel="1" Focusable="True" IsTabStop="False" />
           <Border Classes="card">
@@ -567,7 +628,13 @@
         </StackPanel>
       </ScrollViewer>
 
-      <Grid Grid.Row="1" x:Name="Home" IsVisible="{Binding ShowAreas}" ClipToBounds="True">
+      <Grid Grid.Row="1" x:Name="Home" ClipToBounds="True">
+        <Grid.IsVisible>
+          <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
+            <Binding Path="ShowAreas" />
+            <Binding Path="!HasCutReview" />
+          </MultiBinding>
+        </Grid.IsVisible>
         <ScrollViewer x:Name="HomeScroll" IsVisible="{Binding IsHomeArea}">
           <StackPanel>
             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ConnectionDetails}" />
@@ -809,9 +876,11 @@
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
                   <vm:RemoteCheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="I reviewed each ask and recommendation shown" AutomationProperties.HelpText="Confirm you reviewed each ask and recommendation shown" />
                   <TextBlock Text="{Binding AnswerReviewReset}" IsVisible="{Binding AnswerReviewReset, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
-                  <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
-                  <TextBlock IsVisible="{Binding AnswerSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
-                  <TextBlock Text="{Binding AnswerMessage}" IsVisible="{Binding AnswerMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
+                  <vm:RemoteFocusGroup Spacing="6" Focusable="True" IsTabStop="False" AutomationProperties.Name="Sign the selected answers">
+                    <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignAnswersCommand}" IsVisible="{Binding HasAnswerChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Answer the selected asks with their recommendations, each signed by this phone's presence key" />
+                    <TextBlock IsVisible="{Binding AnswerSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock Text="{Binding AnswerMessage}" IsVisible="{Binding AnswerMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
+                  </vm:RemoteFocusGroup>
                   <ItemsControl ItemsSource="{Binding AnswerReceipts}" AutomationProperties.Name="Decisions the act wrote" />
                 </StackPanel>
               </vm:RemoteExpander>
@@ -843,9 +912,11 @@
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
                   <vm:RemoteCheckBox IsChecked="{Binding ActReviewed}" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="I reviewed each item and what its signature records" AutomationProperties.HelpText="Confirm the reviewed act" />
                   <TextBlock Text="{Binding ActReviewReset}" IsVisible="{Binding ActReviewReset, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
-                  <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Sign the chosen items, each with this phone's presence key" />
-                  <TextBlock IsVisible="{Binding ActSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
-                  <TextBlock Text="{Binding ActMessage}" IsVisible="{Binding ActMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
+                  <vm:RemoteFocusGroup Spacing="6" Focusable="True" IsTabStop="False" AutomationProperties.Name="Sign the selected ready items">
+                    <vm:RemoteActionButton Content="Sign the act" Command="{Binding SignActCommand}" IsVisible="{Binding HasActChoices}" AutomationProperties.Name="Sign the act" AutomationProperties.HelpText="Sign the chosen items, each with this phone's presence key" />
+                    <TextBlock IsVisible="{Binding ActSigningInProgress}" Text="{Binding SigningStatus}" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock Text="{Binding ActMessage}" IsVisible="{Binding ActMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
+                  </vm:RemoteFocusGroup>
                   <ItemsControl ItemsSource="{Binding ActReceipts}" AutomationProperties.Name="Records the act wrote" />
                 </StackPanel>
               </vm:RemoteExpander>
@@ -1339,17 +1410,29 @@
                 <Path Classes="tabler" Data="{x:Static vm:RemoteIcons.Close}" />
               </vm:RemoteActionButton>
             </Grid>
-            <vm:RemoteActionButton Classes="nav-row drawer-home" AutomationProperties.AutomationId="Remote.Menu.Home" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="OpenHome" IsEnabled="{Binding !Busy}"
+            <vm:RemoteActionButton Classes="nav-row drawer-home" AutomationProperties.AutomationId="Remote.Menu.Home" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="OpenHome"
                     AutomationProperties.Name="{Binding Selected.Name, StringFormat='Home, {0}'}">
+              <vm:RemoteActionButton.IsEnabled>
+                <MultiBinding Converter="{x:Static converters:BoolConverters.Or}">
+                  <Binding Path="!Busy" />
+                  <Binding Path="HasCutReview" />
+                </MultiBinding>
+              </vm:RemoteActionButton.IsEnabled>
               <StackPanel Spacing="2">
                 <TextBlock FontWeight="SemiBold" Text="{Binding Selected.Name, FallbackValue=''}" />
                 <TextBlock Classes="muted" Text="{Binding Node.ActingAs, FallbackValue=''}" />
               </StackPanel>
             </vm:RemoteActionButton>
             <vm:RemoteDrawerList x:Name="DrawerAreas" Classes="in-page" ItemTemplate="{StaticResource AreaRow}"
-                     ItemsSource="{x:Static vm:RemoteIcons.Sections}" IsEnabled="{Binding !Busy}" SelectionChanged="DrawerSelected" Tapped="DrawerTapped"
+                     ItemsSource="{x:Static vm:RemoteIcons.Sections}" SelectionChanged="DrawerSelected" Tapped="DrawerTapped"
                      CurrentDestinationInvoked="DrawerCurrentDestinationInvoked"
                      AutomationProperties.Name="Remote sections">
+              <vm:RemoteDrawerList.IsEnabled>
+                <MultiBinding Converter="{x:Static converters:BoolConverters.Or}">
+                  <Binding Path="!Busy" />
+                  <Binding Path="HasCutReview" />
+                </MultiBinding>
+              </vm:RemoteDrawerList.IsEnabled>
               <vm:RemoteDrawerList.Styles>
                 <Style Selector="ListBoxItem" x:DataType="vm:RemoteSection">
                   <Setter Property="AutomationProperties.AutomationId" Value="{Binding AutomationId}" />

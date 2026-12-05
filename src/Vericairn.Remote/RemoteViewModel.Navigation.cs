@@ -19,6 +19,11 @@ public sealed partial class RemoteViewModel
 
     internal bool NavigateBack()
     {
+        if (HasCutReview)
+        {
+            CancelCutReview();
+            return true;
+        }
         if (Busy) return true;
 
         if (Pairing)
@@ -61,6 +66,13 @@ public sealed partial class RemoteViewModel
         if (SelectedArea == HomeArea) return false;
         SelectedArea = HomeArea;
         return true;
+    }
+
+    internal void LeaveCutReviewForArea(int area)
+    {
+        SelectedArea = area;
+        if (HasDecisionReview) SetDecision(null);
+        CancelCutReview();
     }
 
     private void ShowWorkDetailArea()

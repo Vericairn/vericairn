@@ -37,6 +37,34 @@ public class CanonicalJsonTests
     }
 
     [Theory]
+    [InlineData("\u034F", @"\u034f")]
+    [InlineData("\u115F", @"\u115f")]
+    [InlineData("\u1160", @"\u1160")]
+    [InlineData("\u17B4", @"\u17b4")]
+    [InlineData("\u17B5", @"\u17b5")]
+    [InlineData("\u180B", @"\u180b")]
+    [InlineData("\u180D", @"\u180d")]
+    [InlineData("\u180F", @"\u180f")]
+    [InlineData("\u2800", @"\u2800")]
+    [InlineData("\u3164", @"\u3164")]
+    [InlineData("\uFE00", @"\ufe00")]
+    [InlineData("\uFE0F", @"\ufe0f")]
+    [InlineData("\uFFA0", @"\uffa0")]
+    [InlineData("\U000E0100", @"\udb40\udd00")]
+    [InlineData("\U000E01EF", @"\udb40\uddef")]
+    public void CutBytesEscapeInvisibleCharactersInKeysAndValues(string character, string escape)
+    {
+        string key = $"tag{character}";
+        string value = $"한{character}字";
+        JsonElement document = JsonSerializer.SerializeToElement(new Dictionary<string, string> { [key] = value });
+
+        byte[] bytes = CutRenderingJson.SerializeUtf8(document);
+        Assert.Equal(Encoding.UTF8.GetBytes($$"""{"tag{{escape}}":"한{{escape}}字"}"""), bytes);
+        using JsonDocument decoded = CanonicalJson.Parse(bytes);
+        Assert.Equal(value, decoded.RootElement.GetProperty(key).GetString());
+    }
+
+    [Theory]
     [InlineData("1.0")]
     [InlineData("1e2")]
     [InlineData("1E2")]

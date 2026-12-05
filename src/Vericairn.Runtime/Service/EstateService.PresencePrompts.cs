@@ -323,7 +323,7 @@ public sealed partial class EstateService
                 if (OperatingSystem.IsMacOS() && inner is StoreSigner { Store: SecureEnclaveKeyStore enclave }) enclave.RequireHelper();
                 if (inner is StoreSigner held && owner.NeedsPresence(held, draft, model))
                 {
-                    if (content is not null && owner.SessionSignature(held, draft, model, content) is RecordSignature underSession) return underSession;
+                    if (content is not null && RecordedCutHash(draft) is null && owner.SessionSignature(held, draft, model, content) is RecordSignature underSession) return underSession;
                     // From 0.9.4 (CODE-80) the prompt's notice names the record's short hash, as the helper's own label does.
                     string reason = owner.presence.Prompt(DescribeRecord(draft, model), content is null ? null : PresenceText.Hash(content)[7..19], out own);
                     counted = true;

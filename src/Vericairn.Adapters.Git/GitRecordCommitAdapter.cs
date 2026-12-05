@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Types;
@@ -13,6 +14,8 @@ namespace Vericairn.Adapters.Git;
 /// <summary>Creates a local branch and commits one verified record with its generated members. No remote, credential, hook or signing command is invoked.</summary>
 public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
 {
+    private const string RuntimeName = "Vericairn Runtime";
+    private const string RuntimeAddress = "runtime@vericairn.invalid";
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
     /// <summary>Each local git process has bounded output and a thirty-second deadline.</summary>
@@ -95,10 +98,8 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
         string[] paths = all.Keys.Order(StringComparer.Ordinal).ToArray();
         // --only names precisely the prepared record and members, and any carried trail records. Each record already carries its device signature.
         WithoutHooks(directory, ["add", "--intent-to-add", "--", .. paths]);
-        string message = "Record operator action " + Path.GetFileNameWithoutExtension(record)
-            + (carried.Count == 0 ? string.Empty : $" and carry {carried.Count} trail {(carried.Count == 1 ? "record" : "records")} of earlier actions")
-            + (trailers.Count == 0 ? string.Empty : "\n\n" + string.Join('\n', trailers));
-        WithoutHooks(directory, ["commit", "--only", "--no-gpg-sign", "-m", message, "--", .. paths]);
+        string message = CommitMessage(record, carried.Count, trailers);
+        WithoutHooks(directory, ["commit", "--only", "--no-gpg-sign", "--cleanup=verbatim", "-m", message, "--", .. paths]);
         head = Head(directory);
         Verify(directory, head, basis, files, carried);
         Check(directory, branch, head, receipts);
@@ -171,17 +172,67 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
     {
         ValidateFiles(files);
         Dictionary<string, string> all = WithCarried(files, carried);
-        if (!Patterns.Commit.IsMatch(head) || !Patterns.Commit.IsMatch(basis)
-            || Read(directory, "rev-list", "--parents", "-n", "1", head).Trim() != head + " " + basis
-            || !Read(directory, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", basis, head).Split('\0', StringSplitOptions.RemoveEmptyEntries)
-                .Order(StringComparer.Ordinal).SequenceEqual(all.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal)
-            || all.Any(file => Read(directory, "ls-tree", head, "--", file.Key).Split(' ')[0] != "100644"
-                || ContentHash.Sha256(Encoding.UTF8.GetBytes(Read(directory, "show", head + ":" + file.Key))) != file.Value))
+        using GitHardening? view = GitFileSource.OpenView(directory, out _);
+        if (view is null || !Patterns.Commit.IsMatch(head) || !Patterns.Commit.IsMatch(basis)
+            || GitFileSource.RunIsolated(view, directory, out byte[] parents, "rev-list", "--parents", "-n", "1", head) != 0
+            || Encoding.UTF8.GetString(parents).TrimEnd('\n') != head + " " + basis
+            || GitFileSource.RunIsolated(view, directory, out byte[] paths, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "--ignore-submodules=none", "-r", "-z", basis, head) != 0
+            || !MatchesPaths(paths, all.Keys)
+            || all.Any(file => GitFileSource.RunIsolated(view, directory, out byte[] entry, "ls-tree", head, "--", file.Key) != 0
+                || !entry.AsSpan().StartsWith("100644 blob "u8)
+                || GitFileSource.RunIsolated(view, directory, out byte[] blob, "cat-file", "blob", head + ":" + file.Key) != 0
+                || ContentHash.Sha256(blob) != file.Value))
             throw new ProviderRefusedException("The branch does not contain exactly the original signed record, its generated members and any carried trail records on its pinned base; inspect it before resuming.");
     }
 
+    private static bool MatchesPaths(byte[] paths, IEnumerable<string> expected)
+    {
+        var names = new HashSet<string>(expected, StringComparer.Ordinal);
+        try
+        {
+            return new UTF8Encoding(false, true).GetString(paths).Split('\0', StringSplitOptions.RemoveEmptyEntries).All(names.Remove)
+                && names.Count == 0;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool HasRuntimeCommitMetadata(string directory, string head, string recordPath, int carriedCount, IReadOnlyList<string> trailers)
+    {
+        if (!Patterns.Commit.IsMatch(head) || GitFileSource.RunIsolated(directory, out byte[] bytes, "cat-file", "-p", head) != 0)
+            return false;
+        try
+        {
+            string commit = new UTF8Encoding(false, true).GetString(bytes);
+            int separator = commit.IndexOf("\n\n", StringComparison.Ordinal);
+            if (separator < 0) return false;
+            string[] headers = commit[..separator].Split('\n');
+            string identity = RuntimeName + " <" + RuntimeAddress + ">";
+            return headers.Length == 4 && headers[0].StartsWith("tree ", StringComparison.Ordinal)
+                && headers[1].StartsWith("parent ", StringComparison.Ordinal)
+                && IdentityMatches(headers[2], "author " + identity) && IdentityMatches(headers[3], "committer " + identity)
+                && commit[(separator + 2)..] == CommitMessage(recordPath, carriedCount, trailers) + "\n";
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+
+        static bool IdentityMatches(string header, string expected) => header.StartsWith(expected, StringComparison.Ordinal)
+            && Regex.IsMatch(header[expected.Length..], @"^ [0-9]+ [+-][0-9]{4}$");
+    }
+
+    private static string CommitMessage(string record, int carriedCount, IReadOnlyList<string> trailers) =>
+        "Record operator action " + Path.GetFileNameWithoutExtension(record)
+        + (carriedCount == 0 ? string.Empty : $" and carry {carriedCount} trail {(carriedCount == 1 ? "record" : "records")} of earlier actions")
+        + (trailers.Count == 0 ? string.Empty : "\n\n" + string.Join('\n', trailers));
+
     // No replacement objects, and reading the index never starts an fsmonitor hook program.
-    private static readonly string[] Isolation = ["--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
+    private static readonly string[] Isolation = ["--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+        "-c", "i18n.commitEncoding=UTF-8"];
 
     private static readonly IReadOnlyDictionary<string, string> NoneCarried = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -232,16 +283,25 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
         // An empty temporary hooks directory also prevents checkout and index-change hooks, including on Windows.
         string hooks = Path.Combine(Path.GetTempPath(), "vericairn-record-hooks-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(hooks);
-        try { Read(directory, ["-c", "core.hooksPath=" + hooks, .. arguments]); }
+        try { Read(directory, arguments[0] == "commit", ["-c", "core.hooksPath=" + hooks, .. arguments]); }
         finally { Directory.Delete(hooks); }
     }
 
-    private string Read(string directory, params string[] arguments)
+    private string Read(string directory, params string[] arguments) => Read(directory, false, arguments);
+
+    private string Read(string directory, bool authorRecord, string[] arguments)
     {
         var info = new ProcessStartInfo("git") { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string argument in Isolation.Concat(arguments)) info.ArgumentList.Add(argument);
         info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        if (authorRecord)
+        {
+            info.Environment["GIT_AUTHOR_NAME"] = RuntimeName;
+            info.Environment["GIT_AUTHOR_EMAIL"] = RuntimeAddress;
+            info.Environment["GIT_COMMITTER_NAME"] = RuntimeName;
+            info.Environment["GIT_COMMITTER_EMAIL"] = RuntimeAddress;
+        }
         // The clone's info/grafts would rewrite the parents the recovered-commit check reads, as replace objects would; grafts are read
         // from a file that never exists instead, as the checked push's reads do (FIX-137).
         info.Environment["GIT_GRAFT_FILE"] = NoGrafts;

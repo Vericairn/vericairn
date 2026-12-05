@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
@@ -69,7 +71,8 @@ public sealed class WorkspaceCommitCoverageTests
     [Fact]
     public void RangesCoverOnlyReviewedCommitEdgesAndOneBaselineClearsAncestors()
     {
-        using var run = new RunEstate(recordFormat: 3);
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var reviewer = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
         string root = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
         var source = new GitCommandAdapter();
         string estate = run.Service.Session.Manifest.Estate;
@@ -87,41 +90,45 @@ public sealed class WorkspaceCommitCoverageTests
 
         RecordEnvelope resource = run.Estate.Load().ById[run.Resource];
         var range = new RepositoryReviewRange(root, head, null, null);
-        string rendered = RepositoryCommitCoverage.RenderedHash(resource, range, history)!;
         Assert.Contains("outside text that disappears at the head", history.RenderRange!(root, head), StringComparison.Ordinal);
         var baseline = new RepositoryReviewRange(null, root, null, root);
         var lateBaseline = baseline with { Head = head };
         Assert.True(RepositoryBaselines.Remember(estate, source.Inspect(run.Clone)));
-        Assert.Contains(Review(lateBaseline, RepositoryCommitCoverage.RenderedHash(resource, lateBaseline, history)!).Problem!.Findings,
+        Assert.Contains(Review(lateBaseline).Problem!.Findings,
             finding => finding.Code == "review.range-baseline");
         Assert.Equal(new[] { head, added, root }, Check().Uncovered);
-        RunEstate.Ok(Review(range, "sha256:" + new string('0', 64)));
+        Assert.False(Review(range, "sha256:" + new string('0', 64)).Ok);
         Assert.Equal(new[] { head, added, root }, Check().Uncovered);
-        string rangeId = RunEstate.Ok(Review(range, rendered)).Id;
+        string rangeId = RunEstate.Ok(Review(range)).Id;
         Assert.Equal(new[] { head, added, root }, RepositoryCommitCoverage.Check(run.Estate.Load(), resource, history, _ => false).Uncovered);
         Assert.Equal(new[] { root }, Check().Uncovered);
         Assert.Equal(rangeId, Assert.Single(Check().Reviews).Id);
 
-        string baselineHash = RepositoryCommitCoverage.RenderedHash(resource, baseline, history)!;
-        RunEstate.Ok(Review(baseline, baselineHash));
+        RunEstate.Ok(Review(baseline));
         Assert.Empty(Check().Uncovered);
         Assert.Equal(2, Check().Reviews.Count);
-        Assert.Equal("review.range-baseline", Assert.Single(Review(baseline, baselineHash).Problem!.Findings, f => f.Code == "review.range-baseline").Code);
+        Assert.Contains(Review(baseline).Problem!.Findings, f => f.Code == "review.range-baseline");
 
-        RepositoryCommitCoverage.Coverage Check() => RepositoryCommitCoverage.Check(run.Estate.Load(), resource, history, _ => true);
+        RepositoryCommitCoverage.Coverage Check()
+        {
+            EstateModel model = run.Estate.Load();
+            ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
+            return RepositoryCommitCoverage.Check(model, resource, history, review => origins.CanCut(review, history));
+        }
 
-        WriteOutcome Review(RepositoryReviewRange value, string hash)
+        WriteOutcome Review(RepositoryReviewRange value, string? hash = null)
         {
             var body = new Dictionary<string, object>
             {
                 ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "The review fixture checked the commits.",
-                ["findings"] = Array.Empty<string>(), ["renderedHash"] = hash,
+                ["findings"] = Array.Empty<string>(),
             };
+            if (hash is not null) body["renderedHash"] = hash;
             var rangeFields = new Dictionary<string, string> { ["head"] = value.Head };
             if (value.Base is string @base) rangeFields["base"] = @base;
             if (value.Root is string namedRoot) rangeFields["root"] = namedRoot;
             body["range"] = rangeFields;
-            return run.Service.NewRecord(new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body),
+            return reviewer.Submit(run, new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body),
                 $"resource:{resource.Id}:{resource.ComputedHash}"));
         }
     }
@@ -157,8 +164,6 @@ public sealed class WorkspaceCommitCoverageTests
         string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", text);
         var git = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
         WorkspaceHistory history = git.CheckCommitHistory(run.Clone, commit);
-        var range = new RepositoryReviewRange(root, commit, null, null);
-        string renderedHash = Assert.IsType<string>(RepositoryCommitCoverage.RenderedHash(repository, range, history));
         string person = run.Estate.Add("principal", run.Estate.OperatorId,
             """{"kind":"human","name":"Reviewing contributor","roles":["contributor"]}""").Id;
         using var device = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave", person);
@@ -169,7 +174,6 @@ public sealed class WorkspaceCommitCoverageTests
             summary = "Reviewed the repository files and commits.",
             findings = Array.Empty<string>(),
             range = new { @base = root, head = commit },
-            renderedHash,
             files = new[] { new { path = "AGENTS.md", hash = RepositoryInstructionAdmissionTests.Hash(text), commit } },
         });
 
@@ -184,17 +188,25 @@ public sealed class WorkspaceCommitCoverageTests
             return;
         }
 
-        string allowed = RunEstate.Ok(run.Service.NewRecord(request with
+        using var reviewer = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        string allowed = reviewer.Write(run, request with
         {
             By = run.Estate.OperatorId,
             Body = RunEstate.Json(body.GetRawText().Replace("independent-person", "self", StringComparison.Ordinal)),
-        })).Id;
-        RepositoryCommitCoverage.Coverage covered = RepositoryCommitCoverage.Check(run.Estate.Load(), repository, history, _ => true);
+        });
+        EstateModel afterReview = run.Estate.Load();
+        ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(afterReview);
+        RepositoryCommitCoverage.Coverage covered = RepositoryCommitCoverage.Check(afterReview, repository, history,
+            review => origins.CanCut(review, history));
         Assert.Equal([root], covered.Uncovered);
         Assert.Equal(allowed, Assert.Single(covered.Reviews).Id);
 
         // Isolate the reader from authoring checks using a signed combination from an older runtime.
-        RecordEnvelope saved = run.Estate.Add("review", person, body.GetRawText(), repository.Reference, signer: device);
+        var draft = new RecordDraft("review", person, body, repository.Reference, Format: 3);
+        CutRendering rendered = Assert.IsType<CutRendering>(CutRendering.Render(afterReview, draft, git, _ => null, _ => [], history));
+        JsonObject independent = JsonNode.Parse(body.GetRawText())!.AsObject();
+        independent[CutRendering.Field] = rendered.Hash;
+        RecordEnvelope saved = run.Estate.Add("review", person, independent.ToJsonString(), repository.Reference, signer: device);
         EstateModel model = run.Estate.Load();
         Assert.True(SignatureChecks.IsAuthentic(model, model.ById[saved.Id]));
         Assert.Contains(saved.Id, model.Current("review").Select(record => record.Id));

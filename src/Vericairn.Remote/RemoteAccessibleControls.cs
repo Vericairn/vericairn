@@ -35,6 +35,18 @@ public sealed class RemoteHeading : TextBlock
     }
 }
 
+/// <summary>An action row that can receive return focus while its action is disabled.</summary>
+public sealed class RemoteFocusGroup : StackPanel
+{
+    /// <inheritdoc />
+    protected override AutomationPeer OnCreateAutomationPeer() => new FocusGroupPeer(this);
+
+    private sealed class FocusGroupPeer(RemoteFocusGroup owner) : ControlAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+    }
+}
+
 /// <summary>A checkbox that also speaks its role and state on VoiceOver.</summary>
 public sealed class RemoteCheckBox : CheckBox
 {

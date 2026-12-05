@@ -70,6 +70,12 @@ public interface IRecordCommitAdapter
         Verify(directory, head, basis, files);
     }
 
+    /// <summary>
+    /// Verify a commit already checked by <see cref="Commit(string, string, string, IReadOnlyDictionary{string, string}, IReadOnlySet{string}, IReadOnlyDictionary{string, string}, IReadOnlyList{string})"/>
+    /// uses only the runtime's generated message and its own fixed Git identities. Older commits and implementations without this proof use normal range coverage.
+    /// </summary>
+    bool HasRuntimeCommitMetadata(string directory, string head, string recordPath, int carriedCount, IReadOnlyList<string> trailers) => false;
+
     /// <summary>Require the exact branch and head with no changes except untracked, recorded receipts belonging to this action.</summary>
     void Check(string directory, string branch, string head, IReadOnlySet<string> receipts);
 

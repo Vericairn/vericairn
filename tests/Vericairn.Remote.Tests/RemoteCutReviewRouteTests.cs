@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.VisualTree;
+using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Remote;
+using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
+
+namespace Vericairn.Remote.Tests;
+
+public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
+{
+    private const string Statement = "Keep the existing limit after reviewing the exact material.";
+
+    [Theory]
+    [InlineData("phone Back")]
+    [InlineData("header Back")]
+    [InlineData("Cancel")]
+    [InlineData("drawer")]
+    [InlineData("DataContext")]
+    [InlineData("detach")]
+    public async Task LeavingTheExactReviewCancelsPreparationAndResetsItsScroll(string exit)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, RenderPreparedCut = RemoteCutReviewSeed.Render };
+        int presenceRequests = 0;
+        connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            RemoteDecisionSeed.Ready(model, Statement);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
+            try
+            {
+                window.Width = 393;
+                window.Height = 480;
+                Settle(window);
+                var decision = view.GetControl<ScrollViewer>("DecisionScroll");
+                var choice = Assert.Single(decision.GetVisualDescendants().OfType<ComboBox>());
+                var sign = view.GetControl<Button>("SignDecision");
+                Assert.True(choice.Focus());
+                sign.BringIntoView();
+                Settle(window);
+                double decisionOffset = decision.Offset.Y;
+                Assert.True(decisionOffset > 0);
+                Assert.Same(choice, window.FocusManager!.GetFocusedElement());
+
+                Task finished = WaitForModelChange(model, nameof(model.Busy), () => !model.Busy);
+                await OpenThroughSignActionAsync(model, window, sign);
+                var cut = view.GetControl<ScrollViewer>("CutReviewScroll");
+                Assert.True(cut.IsEffectivelyVisible);
+                Assert.False(decision.IsEffectivelyVisible);
+                var heading = view.GetControl<TextBlock>("CutReviewHeading");
+                Assert.Same(heading, accessibilityFocus);
+                Assert.Same(heading, window.FocusManager.GetFocusedElement());
+                Assert.Equal(0, cut.Offset.Y);
+                cut.Offset = new Vector(0, cut.ScrollBarMaximum.Y);
+                Settle(window);
+                Assert.True(cut.Offset.Y > 0);
+
+                switch (exit)
+                {
+                    case "phone Back":
+                        var back = new RoutedEventArgs(TopLevel.BackRequestedEvent);
+                        window.RaiseEvent(back);
+                        Assert.True(back.Handled);
+                        break;
+                    case "header Back":
+                        await RemoteDrawerTests.Tap(window, view.GetControl<Button>("BackButton"));
+                        break;
+                    case "Cancel":
+                        await RemoteDrawerTests.Tap(window, view.GetControl<Button>("CancelCutReviewAction"));
+                        break;
+                    case "drawer":
+                        await RemoteDrawerTests.Tap(window, view.GetControl<Button>("CutReviewMenuButton"));
+                        var drawer = view.GetControl<ListBox>("DrawerAreas");
+                        var work = Assert.Single(drawer.GetVisualDescendants().OfType<ListBoxItem>(),
+                            row => Peer(row).GetName() == "Work");
+                        Assert.True(model.HasCutReview);
+                        Assert.True(work.IsEffectivelyEnabled);
+                        await RemoteDrawerTests.Tap(window, work);
+                        break;
+                    case "DataContext":
+                        var replacement = new RemoteViewModel(connections, new InspectionClock());
+                        view.DataContext = replacement;
+                        Assert.Same(replacement, view.DataContext);
+                        break;
+                    case "detach":
+                        window.Content = null;
+                        break;
+                }
+
+                Assert.False(model.HasCutReview);
+                await finished.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Settle(window);
+                Assert.Empty(model.CutReviewText);
+                Assert.False(cut.IsEffectivelyVisible && TopLevel.GetTopLevel(cut) is not null);
+                Assert.Equal(default, cut.Offset);
+                Assert.False(model.ConfirmCutReviewCommand.CanExecute(null));
+                Assert.Equal(0, Volatile.Read(ref presenceRequests));
+                Assert.Equal(0, connections.SignedWrites);
+
+                if (exit is "phone Back" or "header Back" or "Cancel")
+                {
+                    Assert.True(decision.IsEffectivelyVisible);
+                    Assert.Equal(ask.Id, model.Decision!.Review.Subject.Id);
+                    Assert.Equal(Statement, model.DecisionStatement);
+                    Assert.Equal("draft", model.Decision.State);
+                    Assert.False(model.MaterialReviewed);
+                    Assert.NotEmpty(model.DecisionReviewReset);
+                    var signingRow = view.GetControl<Control>("DecisionSigningRow");
+                    Assert.Same(sign, accessibilityFocus);
+                    Assert.Same(signingRow, window.FocusManager.GetFocusedElement());
+                    Assert.InRange(decision.Offset.Y, decisionOffset - 1, decisionOffset + 1);
+                    var outcome = view.GetControl<TextBlock>("DecisionOutcome");
+                    Assert.True(outcome.IsEffectivelyVisible);
+                    Assert.StartsWith("Nothing was signed or sent:", outcome.Text, StringComparison.Ordinal);
+                    Assert.Contains(outcome.GetVisualAncestors(), ancestor => ReferenceEquals(ancestor, signingRow));
+                }
+                else if (exit == "drawer")
+                {
+                    Assert.True(view.GetControl<ScrollViewer>("WorkScroll").IsEffectivelyVisible);
+                    Assert.False(decision.IsEffectivelyVisible);
+                }
+
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                model.CancelCutReview();
+                window.Close();
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(393, 852, true)]
+    [InlineData(412, 915, false)]
+    public async Task OnlyTheExactReviewActionStartsPresenceAfterTheCompleteView(int width, int height, bool dark)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        JsonElement rendering = default;
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft),
+        };
+        int presenceRequests = 0;
+        connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, ask);
+            RemoteDecisionSeed.Ready(model, Statement);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 2);
+                window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+                window.Width = width;
+                window.Height = height;
+                Settle(window);
+                var sign = view.GetControl<Button>("SignDecision");
+                sign.BringIntoView();
+                Settle(window);
+                int signatures = connections.PresenceKeys.Signatures;
+                Assert.False(model.ConfirmCutReviewCommand.CanExecute(null));
+                Task finished = WaitForModelChange(model, nameof(model.Busy), () => !model.Busy);
+                await OpenThroughSignActionAsync(model, window, sign);
+
+                var review = view.GetControl<ScrollViewer>("CutReviewScroll");
+                var heading = view.GetControl<TextBlock>("CutReviewHeading");
+                var material = view.GetControl<SelectableTextBlock>("CutReviewMaterial");
+                var confirm = view.GetControl<Button>("ConfirmCutReviewAction");
+                var cancel = view.GetControl<Button>("CancelCutReviewAction");
+                Assert.False(sign.IsEffectivelyVisible);
+                Assert.True(review.IsEffectivelyVisible);
+                Assert.Equal(1, Peer(heading).GetHeadingLevel());
+                Assert.True(material.IsEffectivelyVisible);
+                Assert.Equal(CanonicalJson.SerializePretty(rendering), material.Text);
+                Assert.True(material.TextLayout.TextLines.Sum(line => line.Length) >= material.Text!.Length);
+                Assert.All(material.TextLayout.TextLines, line => Assert.True(line.Width <= material.Bounds.Width + 1));
+                var materialCard = material.GetVisualAncestors().OfType<Border>().First(border => border.Background is ISolidColorBrush);
+                Color foreground = Assert.IsAssignableFrom<ISolidColorBrush>(material.Foreground).Color;
+                Color background = Assert.IsAssignableFrom<ISolidColorBrush>(materialCard.Background).Color;
+                Assert.True(Contrast(foreground, background) >= 4.5);
+                Assert.InRange(review.Bounds.Height, height / 2, height);
+                Assert.Equal(0, review.ScrollBarMaximum.X);
+                Assert.Same(review, Assert.Single(view.GetVisualDescendants().OfType<ScrollViewer>(),
+                    scroll => scroll.IsEffectivelyVisible));
+                AssertTouchTargets(review);
+                Assert.Equal(AutomationControlType.Button, Peer(confirm).GetAutomationControlType());
+                Assert.Equal(AutomationControlType.Button, Peer(cancel).GetAutomationControlType());
+                Assert.StartsWith("Confirm and sign", Peer(confirm).GetName(), StringComparison.OrdinalIgnoreCase);
+                Assert.StartsWith("Cancel", Peer(cancel).GetName(), StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(0, Volatile.Read(ref presenceRequests));
+                Assert.Equal(signatures, connections.PresenceKeys.Signatures);
+                Assert.Equal(0, connections.SignedWrites);
+                Assert.True(model.ConfirmCutReviewCommand.CanExecute(null));
+
+                confirm.BringIntoView();
+                Settle(window);
+                AssertInViewport(confirm, review);
+                await RemoteDrawerTests.Tap(window, confirm);
+                await finished.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+
+                Assert.Equal(1, Volatile.Read(ref presenceRequests));
+                Assert.Equal(signatures + 1, connections.PresenceKeys.Signatures);
+                Assert.Equal(1, connections.SignedWrites);
+                Assert.False(model.HasCutReview);
+                Assert.Equal("completed", model.Decision!.State);
+                return true;
+            }
+            finally
+            {
+                model.CancelCutReview();
+                window.Close();
+                RemoteApp.ApplyTextScale(Application.Current!.Resources, 1);
+            }
+        });
+    }
+
+    private static async Task OpenThroughSignActionAsync(RemoteViewModel model, Window window, Button sign)
+    {
+        Task entered = WaitForModelChange(model, nameof(model.HasCutReview), () => model.HasCutReview);
+        Assert.True(sign.IsEffectivelyEnabled);
+        Assert.IsAssignableFrom<IInvokeProvider>(Peer(sign)).Invoke();
+        await entered.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        Assert.True(model.HasCutReview, model.DecisionMessage);
+        Settle(window);
+    }
+
+    private static Task WaitForModelChange(RemoteViewModel model, string property, Func<bool> condition)
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        model.PropertyChanged += Changed;
+        return reached.Task;
+
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName != property || !condition()) return;
+            model.PropertyChanged -= Changed;
+            reached.TrySetResult();
+        }
+    }
+}
+
+internal static class RemoteCutReviewSeed
+{
+    private const string Material = """
+        Scope: Compare two clean scratch builds with the same source and inputs. Verify the cache only inside the scratch estate.
+        Observation: Both builds passed. The cache path reused the independent outputs. Shared and production builds were outside this check.
+        Limits: The build comparison provides no release evidence. Retain the original receipt with the reviewed record.
+        Recovery: Turn the cache off and rebuild cleanly from the same inputs before comparing the results again.
+        """;
+
+    internal static JsonElement Render(RecordDraft draft) => JsonSerializer.SerializeToElement(new
+    {
+        format = "vericairn.cut-rendering/1",
+        cut = new { draft.Type, draft.By, draft.Subject, draft.Supersedes, draft.Body },
+        files = new[] { new { name = "approval.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Material)), text = Material } },
+        records = Array.Empty<object>(),
+    }, ProtocolJson.Options);
+}

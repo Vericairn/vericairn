@@ -384,6 +384,10 @@ public sealed partial class VericairnClient
     public Task<WriteOutcome> GoalProposeAsync(GoalProposeRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<WriteOutcome>(nameof(GoalPropose), async token => (await PostAsync<GoalProposeRequest, WriteOutcome>("/v1/goals", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(GoalPropose)), cancellationToken);
 
+    /// <inheritdoc />
+    public Task<GoalProposeCheckResponse> GoalProposeCheckAsync(GoalProposeCheckRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<GoalProposeCheckResponse>(nameof(GoalProposeCheck), async token => (await PostAsync<GoalProposeCheckRequest, GoalProposeCheckResponse>("/v1/goals/check", request, cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(GoalProposeCheck)), cancellationToken);
+
     /// <summary>The cancellable GoalActivate operation, with a deadline covering the complete response.</summary>
     public Task<WriteOutcome> GoalActivateAsync(string goal, GoalActionRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<WriteOutcome>(nameof(GoalActivate), async token => (await PostAsync<GoalActionRequest, WriteOutcome>(GoalPath(goal, "activate"), request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(GoalActivate)), cancellationToken);

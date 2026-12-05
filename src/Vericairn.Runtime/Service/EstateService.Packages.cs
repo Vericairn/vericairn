@@ -11,6 +11,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
@@ -57,6 +58,7 @@ public sealed partial class EstateService
                 JsonObject target = PackagePins(selection, package.ToLowerInvariant());
                 if (deprecation is not null) AddDeprecation(target, deprecation, intent: true);
                 string identity = "nuget-org:" + action + ":" + ContentHash.Sha256(Encoding.UTF8.GetBytes(package.ToLowerInvariant() + ":" + version.ToLowerInvariant()));
+                const string destination = "nuget.org";
                 EstateModel model = session.Load();
                 RecordEnvelope? prior = model.Current("operation").SingleOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
                 if (prior is not null)
@@ -69,7 +71,22 @@ public sealed partial class EstateService
                         || PackageRecordRules.DeprecationFields.Any(k => PackageRecordRules.Text(pinned, k) != target[k]?.GetValue<string>()))
                         return PackageProblem("This package action already has a different intent; observe its original operation without replacing its identity.")
                             with { Intent = Written(original), Operation = Written(prior) };
-                    return PackageIntentAnswer(original, prior);
+                    if (OutwardExposure.IsStop(original))
+                        return PackageStop(original, prior, EnsureOutwardExposureRequest(original, destination));
+                    if (EstateModel.BodyString(prior, "status") == "observed-success")
+                        return PackageIntentAnswer(original, prior);
+
+                    string stoppedIdentity = identity + ":exposure:" + original.Id;
+                    if (model.OfType("operation").FirstOrDefault(operation => OutwardExposure.IsStop(operation)
+                        && EstateModel.BodyString(operation, "identity") == stoppedIdentity) is { } stopped)
+                        return PackageStop(stopped, model.Latest(stopped), EnsureOutwardExposureRequest(stopped, destination));
+
+                    JsonObject repeat = JsonNode.Parse(original.Body.GetRawText())!.AsObject();
+                    repeat["identity"] = stoppedIdentity;
+                    Problem? blocked = SetOutwardExposure(model, by, repeat, original.Subject!, inputs: PackageEffectInputs(pinned));
+                    if (blocked is null) return PackageIntentAnswer(original, prior);
+                    if (repeat["exposure"]?["verdict"]?.GetValue<string>() != "stop") return PackageProblem(blocked.Message, blocked);
+                    return WriteIntent(repeat, original.Subject!, blocked);
                 }
                 JsonObject body = new()
                 {
@@ -78,11 +95,19 @@ public sealed partial class EstateService
                         : "The account holder intends to deprecate this package version on nuget.org with the recorded metadata.",
                     ["target"] = target, ["status"] = "not-started", ["evidence"] = new JsonArray(),
                 };
-                WriteOutcome write = NewRecord(new("operation", by, Element(body),
-                    $"{selection.Subject.Type}:{selection.Subject.Id}:{selection.Subject.ComputedHash}"));
-                if (!write.Ok) return PackageProblem("The package intent was refused; nothing was recorded.", write.Problem);
-                RecordEnvelope intent = session.Load().ById[write.Written!.Id];
-                return PackageIntentAnswer(intent, intent);
+                Problem? exposure = SetOutwardExposure(model, by, body, selection.Subject.Reference, inputs: PackageEffectInputs(Element(target)));
+                if (exposure is not null && body["exposure"] is null)
+                    return PackageProblem(exposure.Message, exposure);
+                return WriteIntent(body, selection.Subject.Reference, exposure);
+
+                PackagesResponse WriteIntent(JsonObject intentBody, RecordReference subject, Problem? stop)
+                {
+                    WriteOutcome write = WriteLocked(new("operation", by, Element(intentBody), subject), model);
+                    if (!write.Ok) return PackageProblem("The package intent was refused; nothing was recorded.", write.Problem);
+                    RecordEnvelope intent = session.Load().ById[write.Written!.Id];
+                    return stop is null ? PackageIntentAnswer(intent, intent)
+                        : PackageStop(intent, intent, EnsureOutwardExposureRequest(intent, destination));
+                }
             }
         }
         catch (ProviderRefusedException exception) { return PackageProblem(exception.Message); }
@@ -233,6 +258,15 @@ public sealed partial class EstateService
         return pins;
     }
 
+    private static OutwardEffectInputs PackageEffectInputs(JsonElement target)
+    {
+        var pins = new List<RecordReference>();
+        foreach (string kind in new[] { "product", "release" })
+            if (PackageRecordRules.Text(target, kind) is { } id && PackageRecordRules.Text(target, kind + "Hash") is { } hash)
+                pins.Add(new(kind, id, hash));
+        return new() { Records = pins };
+    }
+
     private static void AddDeprecation(JsonObject facts, PackageDeprecation details, bool intent)
     {
         facts["reasons"] = intent ? JsonValue.Create(string.Join(',', details.Reasons)) : JsonSerializer.SerializeToNode(details.Reasons);
@@ -257,5 +291,8 @@ public sealed partial class EstateService
     }
 
     private static RecordWritten Written(RecordEnvelope record) => new(record.ExpectedPath, record.Id, record.ComputedHash);
+    private static PackagesResponse PackageStop(RecordEnvelope intent, RecordEnvelope current, Problem problem) =>
+        new(false, "stopped", problem.Message, [], Written(intent), Written(current), Problem: problem);
+
     private static PackagesResponse PackageProblem(string message, Problem? problem = null) => new(false, "refused", message, [], Problem: problem ?? new("refused", message, []));
 }

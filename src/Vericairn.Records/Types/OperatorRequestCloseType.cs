@@ -27,6 +27,7 @@ public sealed class OperatorRequestCloseType : IRecordType
         new("link", "string", false, "Optional evidence or observed destination; required for a completed publication.", 3),
         new("evidence", "object[]", false, "Evidence with summary and optional hash and location.", 3),
         new("operatorWords", "object", false, "Required for an agent: by (the operator), statement (verbatim), source (citation) and at (when said). The agent remains the record's author. From 0.9.4 a standing agent's publication request is closed by an operator who is a person directly, never by an agent citing words.", 3),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of the exact request, its material and its disposition.", 3),
     ];
 
     /// <inheritdoc />
@@ -61,6 +62,7 @@ public sealed class OperatorRequestCloseType : IRecordType
                 context.Error("operator-request.words", "The operator's words follow the exact request and precede their recording.");
             words.NoOtherKeys();
         }
+        context.Body.Hash("renderedHash", false);
         context.Body.NoOtherKeys();
         if (!direct && (context.Principal(context.Record.By) is not { } agent || EstateModel.BodyString(agent, "kind") != "agent"))
             context.Error("operator-request.author", "Only the addressed operator or an agent citing that operator's words records a close.");

@@ -28,10 +28,13 @@ worker observations and prepare desktop tasks for Workbench.
     request by exact reference, its reason and any available exposure facts. Remote explains when it cannot
     render a stop. If either record line is unreadable, reconcile the line before reviewing a close or
     terminal operation revision. Clearing a readable stop requires the addressed operator's authentic
-    signature with verified presence and a clean origin observed by the runtime. Generalized stop approval
-    is **planned in GOAL-15**. The runtime accepts verified Android presence signatures on instruction-file
-    reviews and run reconciliations through the SDK. Remote in 0.9.5 offers neither action. Phone support
-    for both is **planned in REMOTE-13**. [Exposure views](holds-reads-sends.md)
+    signature with verified presence and a clean origin observed by the runtime. From 0.9.5 (GOAL-15),
+    Remote displays checked-change stops. Use the references on the Remote stop card to locate the operation
+    and request. In the desktop CLI on the dispatching runtime, review and close the exact request for the
+    stopped push, pull request opening or merge, then resume the pinned operation. Remote shows eligible
+    rendered decisions in full before requesting phone presence to sign. The runtime accepts verified Android presence signatures on
+    instruction-file reviews and run reconciliations through the SDK. The phone workflows for those two
+    actions are **planned in REMOTE-13**. [Exposure views](holds-reads-sends.md)
     From 0.9.4 (OPS-22), below them, the possible todos: the optional operator requests status shows in their own section, each
     with its recommendation, destination, guide and the commands that fetch its kit and close it on a machine with the estate; they
     hold nothing, and Remote closes none of them in this build.
@@ -262,6 +265,12 @@ fingerprint or the device passcode at that signature; the phone reads the materi
 record's identity, and only then sends the signature. A change at either check leaves your words and original material as a
 draft beside the new revision. The proposed record uses the new revision for you to review and confirm. A declined or failed
 presence prompt signs and sends nothing, and your words stay a draft for another review.
+
+When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
+screen. Read the complete rendering and choose **Confirm and sign** to return to the decision and start the presence check.
+**Back** or **Cancel** discards the preparation and restores the decision's signing row and scroll position.
+Choosing a drawer destination also discards the preparation. The next approval review starts at the top.
+Signing progress and the outcome appear beside **Sign and submit** on the decision.
 
 Remote prepares these records with the phone's request key and submits them with its separate presence key. From 0.9.5,
 the runtime accepts that second signature only from a device whose presence requirement it recognizes as `required`.

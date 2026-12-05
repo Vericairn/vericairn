@@ -185,6 +185,7 @@ public class StandingDutyJourneyTests
     internal static RecordEnvelope DeclareDuty(RunEstate run)
     {
         string op = run.Estate.OperatorId;
+        using var desktop = PolicyCutFixture.Desktop(run.Estate, run.Service);
         DateTimeOffset declared = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         string first = RecordParser.FormatTimestamp(declared);
         var definition = new JsonObject
@@ -215,7 +216,7 @@ public class StandingDutyJourneyTests
             ["key"] = "definition", ["action"] = "declare", ["policy"] = "maintenance", ["change"] = "Approve the exact policy.",
             ["definitionHash"] = PolicyRequirements.DefinitionHash(PolicyFixture.Element(definition)),
         });
-        RecordWritten approved = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("decision", op, PolicyFixture.Element(decision), At: first)));
+        RecordWritten approved = PolicyCutFixture.Approve(run.Estate, run.Service, definition, decision, first, desktop);
         definition["basis"] = new JsonArray(new JsonObject
         {
             ["decision"] = new JsonObject { ["type"] = "decision", ["id"] = approved.Id, ["hash"] = approved.Hash }, ["requirement"] = "definition",

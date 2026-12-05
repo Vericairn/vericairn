@@ -34,7 +34,7 @@ public sealed class ReviewType : IRecordType
         new("read", "reference[]", false, "Unique exact evidence references for a result review. Optional, and never what makes a review duty evidence: a review of a result with duties is duty evidence with or without read, authored with the expected current result hash and an admitted-device signature; a review of a result without duties needs neither.", 3),
         new("range", "object", false, "For a person's review of a repository resource: base and head commits. The repository's one baseline omits base and supplies its root and remote (remote absent for a local repository).", 3),
         new("files", "object[]", false, "A person's review of a repository resource's instruction files, each with path, hash of its exact bytes and commit. An instruction-file review needs a presence-backed signature and a clean origin to count. Only reviews without a commit range may use independent-person.", 3),
-        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what the presence-backed repository range review judges.", 3),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of the exact review and material it judges.", 3),
     ];
 
     /// <inheritdoc />
@@ -58,12 +58,7 @@ public sealed class ReviewType : IRecordType
         RecordEnvelope? subject = context.Record.Subject is null ? null : context.Find(context.Record.Subject.Id);
         RepositoryReviewRange.Validate(context, subject);
         bool instructions = RepositoryInstructionReview.Validate(context, subject, independence);
-        if (body.Since(3, "renderedHash"))
-        {
-            string? rendered = body.Hash("renderedHash", false);
-            if (rendered is not null && RepositoryReviewRange.Of(context.Record) is null)
-                context.Error("review.range", "This version records a rendered hash only on a repository range review.");
-        }
+        if (body.Since(3, "renderedHash")) body.Hash("renderedHash", false);
 
         BodyReader? configuration = body.Since(3, "repositoryConfiguration") ? body.Nested("repositoryConfiguration", false) : null;
         configuration?.Hash("config", true);

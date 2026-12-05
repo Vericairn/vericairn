@@ -1,18 +1,140 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
 public sealed class ReleaseDispatchTests
 {
+    [Theory]
+    [InlineData("none")]
+    [InlineData("before-intent")]
+    [InlineData("before-dispatch")]
+    [InlineData("private-commit")]
+    [InlineData("carried-notes")]
+    [InlineData("changed-notes")]
+    public void ReleaseDispatchRecordsExposureBeforeAnyProviderEffect(string exposureAt)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        var provider = new TestProvider();
+        run.Service.Providers.Register(provider);
+        const string repository = "Example/widget";
+        string commit = new('a', 40);
+        RecordWritten? releaseRepository = null;
+        RecordEnvelope? noteSource = null;
+        byte[]? dispatchedNotes = null;
+        if (exposureAt == "private-commit")
+        {
+            RunEstate.Git(run.Clone, "remote", "add", "origin", "https://github.com/Example/widget.git");
+            File.WriteAllText(Path.Combine(run.Clone, "release-notes.md"), "A draft note from the work branch.\n");
+            RunEstate.Git(run.Clone, "add", "release-notes.md");
+            RunEstate.Git(run.Clone, "commit", "-q", "-m", "Compose the notes for the build");
+            commit = RunEstate.Git(run.Clone, "rev-parse", "HEAD");
+            releaseRepository = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", run.Estate.OperatorId, RunEstate.Json($$"""
+                {"kind":"repository","name":"Release source","role":"Holds the draft notes.","location":{"github":"{{repository}}"},"visibility":"private"}
+                """))));
+        }
+        if (exposureAt is "carried-notes" or "changed-notes")
+        {
+            const string question = "Should the widget keep the old input?";
+            string by = run.Estate.OperatorId;
+            RecordWritten written = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("ask", run.Estate.BuilderId, RunEstate.Json($$"""
+                {"to":"{{by}}","question":"{{question}}","recommendation":"Review the input.","consequence":"The input remains held.","state":"open"}
+                """))));
+            noteSource = run.Estate.Load().ById[written.Id];
+            byte[] notes = Encoding.UTF8.GetBytes(question + "\n");
+            ReleaseNoteExposure.Remember(run.Service.Session.Home, run.Service.Session.Manifest.Estate, notes, [noteSource.Reference]);
+            dispatchedNotes = exposureAt == "carried-notes" ? notes : Encoding.UTF8.GetBytes(question + "\nAdded wording.\n");
+        }
+        ReleaseGateSource.Prepare(run.Service, repository, commit, path => path == "docs/releases/1.0.0/release-notes.md" ? dispatchedNotes : null);
+        if (releaseRepository is not null)
+            RepositoryClones.Register(run.Service.Session.Manifest.Estate, releaseRepository.Id, run.Clone);
+        RecordWritten product = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("product", run.Estate.OperatorId, RunEstate.Json("""
+            {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}],
+             "release":{"destination":{"provider":"github-releases","settings":{"repository":"Example/widget"}}}}
+            """))));
+        bool reading = exposureAt != "none";
+        if (exposureAt == "before-intent") OpenReadingRun();
+        else if (exposureAt == "before-dispatch")
+            run.Service.ReleaseBoundary = stage => { if (stage == "before-dispatch") OpenReadingRun(); };
+
+        void OpenReadingRun()
+        {
+            RecordEnvelope assignment = run.Estate.Load().ById[run.Assignment];
+            RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", run.Estate.OperatorId, RunEstate.Json($$"""
+                {"action":"agent-run","provider":"fixture","identity":"agent-run:legacy","intent":"A run from before exposure was recorded.",
+                 "status":"not-started","evidence":[],"cap":{"wallMinutes":1},
+                 "target":{"assignment":"{{run.Assignment}}","principal":"{{run.Estate.BuilderId}}","workspace":"Fixture workspace"}
+                }
+                """), $"assignment:{assignment.Id}:{assignment.ComputedHash}")));
+        }
+
+        var request = new ReleaseSubmitRequest(product.Id, "1.0.0", repository, run.Estate.OperatorId, Commit: commit, Expected: product.Hash)
+            { ClientBuild = EstateService.Version };
+        provider.OnDispatch = _ =>
+        {
+            Assert.False(reading, "A reading run must hold the release workflow before the provider is called.");
+            RecordEnvelope intent = Assert.Single(run.Estate.Load().OfType("operation"), IsReleaseDispatch);
+            Assert.Equal("pass", intent.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        };
+
+        ReleaseResponse response = run.Service.ReleaseSubmit(request);
+
+        Assert.Equal(!reading, response.Ok);
+        Assert.Equal(reading ? 0 : 1, provider.Calls);
+        EstateModel model = run.Estate.Load();
+        RecordEnvelope original = Assert.Single(model.OfType("operation"), operation => operation.Supersedes is null && IsReleaseDispatch(operation)
+            && operation.Body.TryGetProperty("exposure", out JsonElement facts) && facts.GetProperty("verdict").ValueEquals(reading ? "stop" : "pass"));
+        JsonElement exposure = original.Body.GetProperty("exposure");
+        Assert.Equal(reading ? "stop" : "pass", exposure.GetProperty("verdict").GetString());
+        Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("kind").ValueEquals("sends"));
+        if (releaseRepository is not null)
+            Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("name").ValueEquals("uncovered carried commits")
+                && fact.GetProperty("source").GetString()!.Contains(commit, StringComparison.Ordinal));
+        if (dispatchedNotes is not null)
+        {
+            string digest = ContentHash.Sha256(dispatchedNotes);
+            Assert.Contains(exposure.GetProperty("facts").EnumerateArray(), fact => fact.GetProperty("source").GetString()!.Contains(digest, StringComparison.Ordinal));
+            Assert.Equal(exposureAt == "carried-notes", exposure.GetProperty("facts").EnumerateArray().Any(fact =>
+                fact.GetProperty("kind").ValueEquals("reads") && fact.GetProperty("source").GetString()!.Contains(noteSource!.Reference.ToString(), StringComparison.Ordinal)));
+        }
+        if (reading)
+        {
+            RecordEnvelope stop = Assert.Single(model.Current("operator-request"), record => record.Subject == original.Reference);
+            Assert.Equal(original.Reference, stop.Subject);
+            Assert.Equal(original.Id, response.Operation?.Id);
+            Assert.False(run.Service.ReleaseSubmit(request).Ok);
+            Assert.Equal(0, provider.Calls);
+            Assert.Single(run.Estate.Load().Current("operator-request"), record => record.Subject == original.Reference);
+            if (exposureAt == "before-dispatch")
+            {
+                RecordEnvelope canceled = Assert.Single(model.Current("operation"), operation => IsReleaseDispatch(operation) && operation.Id != original.Id);
+                Assert.Equal("canceled", EstateModel.BodyString(canceled, "status"));
+                Assert.Equal("pass", canceled.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+            }
+        }
+        else
+        {
+            RecordEnvelope receipt = Assert.Single(model.Current("operation"), IsReleaseDispatch);
+            Assert.True(JsonElement.DeepEquals(exposure, receipt.Body.GetProperty("exposure")));
+        }
+        Assert.Equal(0, run.Service.Validate().Errors);
+    }
+
+    private static bool IsReleaseDispatch(RecordEnvelope operation) => EstateModel.BodyString(operation, "action") == ReleaseFlow.DispatchAction;
+
     [Theory]
     [InlineData(null)]
     [InlineData("known-failure")]

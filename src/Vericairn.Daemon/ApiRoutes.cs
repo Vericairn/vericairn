@@ -163,6 +163,7 @@ public static class ApiRoutes
         app.MapPost($"{v}/operator/close", async (OperatorCloseRequest request, HttpContext context) => Results.Json(await service.OperatorCloseAsync(request, context.RequestAborted).ConfigureAwait(false), ProtocolJson.Options));
         app.MapGet($"{v}/goals", () => Results.Json(service.Goals(), ProtocolJson.Options));
         app.MapPost($"{v}/goals", (GoalProposeRequest request) => Outcome(service.GoalPropose(request)));
+        app.MapPost($"{v}/goals/check", (GoalProposeCheckRequest request) => Results.Json(service.GoalProposeCheck(request), ProtocolJson.Options));
         app.MapGet($"{v}/goals/{{id}}", (string id) => service.Goal(id) is GoalResponse goal ? Results.Json(goal, ProtocolJson.Options) : Results.NotFound());
         app.MapGet($"{v}/goals/{{id}}/next", (string id, string? exposureStep, int? exposureOffset) =>
         {

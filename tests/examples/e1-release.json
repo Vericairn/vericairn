@@ -1,0 +1,3372 @@
+{
+  "format": "vericairn.example-journey/1",
+  "startsAt": "2026-11-26T12:00:00Z",
+  "steps": [
+    {
+      "id": "archive-release-inputs",
+      "role": "operator",
+      "arguments": [
+        "release-inputs"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "candidateVersion": "/candidateVersion",
+        "candidateInputs": "/candidateInputs",
+        "previousVersion": "/previousVersion"
+      },
+      "setup": true,
+      "variant": "people",
+      "driver": "process",
+      "surface": "tally-release-upgrade"
+    },
+    {
+      "id": "init",
+      "role": "operator",
+      "arguments": [
+        "estate",
+        "init",
+        "--name",
+        "Example Ventures",
+        "--slug",
+        "example-ventures",
+        "--purpose",
+        "Walk through the tally release flow.",
+        "--operator-name",
+        "Operator",
+        "--organization",
+        "Example Ventures",
+        "--commit",
+        "0123456789abcdef0123456789abcdef01234567"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/manifest": "estate/manifest.json"
+        }
+      },
+      "capture": {
+        "operator": "/operator"
+      },
+      "setup": true,
+      "surface": "tally-release-upgrade"
+    },
+    {
+      "id": "inspect-release-flow",
+      "role": "operator",
+      "arguments": [
+        "templates", "show", "vericairn.software/release", "--version", "1.0.0"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/templates/0/pin/id": "vericairn.software/release",
+          "/templates/0/pin/version": "1.0.0",
+          "/templates/0/definition/steps/1/traps/0/name": "prior-version-tokens",
+          "/templates/0/definition/steps/6/traps/0/name": "uncertain-submission",
+          "/templates/0/definition/branches/0/returnTo": "docs-set"
+        }
+      },
+      "capture": {
+        "flowHash": "/templates/0/pin/hash"
+      }
+    },
+    {
+      "id": "create-operator-device",
+      "role": "operator",
+      "arguments": [
+        "devices", "create", "--principal", "${operator}", "--name", "Operator fixture signer", "--custody",
+        "file"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "operatorDevice": "/id"
+      },
+      "setup": true
+    },
+    {
+      "id": "admit-operator-device",
+      "role": "operator",
+      "arguments": [
+        "devices", "admit", "${operatorDevice}", "--by", "${operator}", "--note", "Admit the fixture signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true
+    },
+    {
+      "id": "create-builder",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "principal",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/create-builder.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "builder": "/id"
+      },
+      "setup": true,
+      "files": {
+        "create-builder.json": {
+          "kind": "agent",
+          "name": "Builder",
+          "roles": [
+            "builder"
+          ],
+          "agent": {
+            "vendor": "Example",
+            "product": "codex"
+          }
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "create-reviewer",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "principal",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/create-reviewer.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "reviewer": "/id"
+      },
+      "setup": true,
+      "files": {
+        "create-reviewer.json": {
+          "kind": "human",
+          "name": "Reviewer",
+          "roles": [
+            "operator",
+            "reviewer"
+          ]
+        }
+      }
+    },
+    {
+      "id": "create-reviewer-device",
+      "role": "operator",
+      "arguments": [
+        "devices", "create", "--principal", "${reviewer}", "--name", "Reviewer fixture signer", "--custody",
+        "file"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "reviewerDevice": "/id"
+      },
+      "setup": true
+    },
+    {
+      "id": "admit-reviewer-device",
+      "role": "operator",
+      "arguments": [
+        "devices", "admit", "${reviewerDevice}", "--by", "${operator}", "--note", "Admit the fixture signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true
+    },
+    {
+      "id": "create-product",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "product", "--by", "${operator}", "--body", "${scratch}/create-product.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "product": "/id",
+        "productHash": "/hash"
+      },
+      "setup": true,
+      "files": {
+        "create-product.json": {
+          "name": "tally",
+          "slug": "tally",
+          "summary": "A tiny command-line tally.",
+          "editions": [
+            {
+              "name": "Community",
+              "slug": "community",
+              "summary": "Free."
+            }
+          ],
+          "surfaces": [
+            {
+              "name": "CLI",
+              "slug": "cli",
+              "summary": "Command line."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "start-repository",
+      "role": "operator",
+      "arguments": [
+        "repository", "start"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "previousCommit": "/commit"
+      },
+      "setup": true,
+      "surface": "tally-release"
+    },
+    {
+      "id": "create-repository-resource",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "resource", "--by", "${operator}", "--body",
+        "${scratch}/create-repository-resource.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "resource": "/id"
+      },
+      "setup": true,
+      "files": {
+        "create-repository-resource.json": {
+          "kind": "repository",
+          "name": "tally",
+          "role": "The tally product source.",
+          "location": {
+            "github": "Example/tally"
+          },
+          "visibility": "public"
+        }
+      }
+    },
+    {
+      "id": "register-clone",
+      "role": "operator",
+      "arguments": [
+        "sources", "clone", "${scratch}/tally", "--resource", "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true
+    },
+    {
+      "id": "create-review-device",
+      "role": "operator",
+      "arguments": [
+        "devices",
+        "create",
+        "--principal",
+        "${operator}",
+        "--name",
+        "Tally review signer",
+        "--custody",
+        "secure-enclave",
+        "--presence"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "surface": "tally-release",
+      "driver": "in-process",
+      "capture": {
+        "reviewDevice": "/id"
+      },
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "admit-review-device",
+      "role": "operator",
+      "arguments": [
+        "devices",
+        "admit",
+        "${reviewDevice}",
+        "--by",
+        "${operator}",
+        "--note",
+        "Admit the presence fixture signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "render-baseline",
+      "role": "operator",
+      "arguments": [
+        "sources",
+        "render-review",
+        "${resource}",
+        "--head",
+        "${previousCommit}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/range/head": "${previousCommit}"
+        }
+      },
+      "capture": {
+        "baselineSubject": "/subject",
+        "baselineRenderedHash": "/renderedHash",
+        "baselineRoot": "/range/root",
+        "baselineRemote": "/range/remote"
+      },
+      "driver": "in-process",
+      "variant": "agents",
+      "guide": "json"
+    },
+    {
+      "id": "review-baseline",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "review",
+        "--by",
+        "${operator}",
+        "--subject",
+        "${baselineSubject}",
+        "--body",
+        "${scratch}/baseline-review.json",
+        "--embedded"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "surface": "tally-release",
+      "driver": "in-process",
+      "capture": {
+        "baselineReview": "/id"
+      },
+      "files": {
+        "baseline-review.json": {
+          "independence": "self",
+          "outcome": "pass",
+          "summary": "Accept the rendered tally repository history.",
+          "findings": [],
+          "range": {
+            "head": "${previousCommit}",
+            "root": "${baselineRoot}",
+            "remote": "${baselineRemote}"
+          },
+          "renderedHash": "${baselineRenderedHash}"
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "previous-candidate",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "release", "--by", "${operator}", "--body", "${scratch}/previous-candidate.json",
+        "--subject", "product:${product}:${productHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "previousCandidate": "/id",
+        "previousHash": "/hash"
+      },
+      "setup": true,
+      "files": {
+        "previous-candidate.json": {
+          "version": "0.1.0",
+          "status": "candidate",
+          "commit": "${previousCommit}",
+          "repository": "Example/tally",
+          "artifacts": [
+            {
+              "name": "tally-linux-x64.tar.gz",
+              "platform": "linux-x64",
+              "hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "bytes": 100
+            }
+          ],
+          "recordFormat": {
+            "reads": [
+              1,
+              2,
+              3
+            ],
+            "writes": 3
+          },
+          "qualified": [
+            "linux-x64"
+          ],
+          "signing": "Unsigned fixture.",
+          "limitations": [
+            "The first example release."
+          ],
+          "evidence": []
+        }
+      }
+    },
+    {
+      "id": "read-previous-release",
+      "role": "operator",
+      "arguments": [
+        "records", "show", "${previousCandidate}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "previousAt": "/at"
+      },
+      "setup": true
+    },
+    {
+      "id": "accept-previous-candidate",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "acceptance", "--by", "${operator}", "--body",
+        "${scratch}/accept-previous-candidate.json", "--subject", "release:${previousCandidate}:${previousHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true,
+      "files": {
+        "accept-previous-candidate.json": {
+          "statement": "Accept the fixture release.",
+          "basis": [],
+          "self": true
+        }
+      }
+    },
+    {
+      "id": "previous-release",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "release", "--by", "${operator}", "--body", "${scratch}/previous-release.json",
+        "--subject", "product:${product}:${productHash}", "--supersedes", "${previousCandidate}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true,
+      "files": {
+        "previous-release.json": {
+          "version": "0.1.0",
+          "status": "published",
+          "commit": "${previousCommit}",
+          "repository": "Example/tally",
+          "artifacts": [
+            {
+              "name": "tally-linux-x64.tar.gz",
+              "platform": "linux-x64",
+              "hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "bytes": 100
+            }
+          ],
+          "recordFormat": {
+            "reads": [
+              1,
+              2,
+              3
+            ],
+            "writes": 3
+          },
+          "qualified": [
+            "linux-x64"
+          ],
+          "signing": "Unsigned fixture.",
+          "limitations": [
+            "The first example release."
+          ],
+          "evidence": [],
+          "publishedAt": "${previousAt}",
+          "url": "https://example.invalid/tally/releases/0.1.0"
+        }
+      }
+    },
+    {
+      "id": "prepare-carrier",
+      "role": "operator",
+      "arguments": [
+        "body-hash", "${scratch}/release-carrier.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "carrierBodyHash": "/hash"
+      },
+      "setup": true,
+      "surface": "tally-release",
+      "files": {
+        "release-carrier.json": {
+          "key": "REL-TALLY",
+          "kind": "ordinary",
+          "title": "Release tally 0.2.0",
+          "intent": "Release a reviewed tally candidate.",
+          "scope": [
+            "Release tally 0.2.0 with its accepted work and reviewed guides."
+          ],
+          "exitQuestion": "Has tally 0.2.0 been reviewed and accepted?",
+          "inputs": [],
+          "deliverables": [
+            "The reviewed tally release."
+          ],
+          "releasePlan": {
+            "product": "${product}",
+            "version": "0.2.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "release-carrier",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "work-order", "--by", "${operator}", "--body", "${scratch}/release-carrier.json",
+        "--expected", "${carrierBodyHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "carrier": "/id",
+        "carrierHash": "/hash"
+      }
+    },
+    {
+      "id": "read-carrier",
+      "role": "operator",
+      "arguments": [
+        "records", "show", "${carrier}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/key": "REL-TALLY",
+          "/body/scope": [
+            "Release tally 0.2.0 with its accepted work and reviewed guides."
+          ]
+        }
+      }
+    },
+    {
+      "id": "prepare-placed-work",
+      "role": "operator",
+      "arguments": [
+        "body-hash", "${scratch}/placed-work.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedHash": "/hash"
+      },
+      "setup": true,
+      "surface": "tally-release",
+      "files": {
+        "placed-work.json": {
+          "key": "TALLY-1",
+          "kind": "ordinary",
+          "title": "Summarize the tally formula",
+          "intent": "Explain how tally adds inputs.",
+          "scope": [
+            "Explain the tally formula in the product guide."
+          ],
+          "exitQuestion": "Is the tally formula explained?",
+          "inputs": [],
+          "deliverables": [
+            "A revised guide."
+          ],
+          "placement": {
+            "kind": "release",
+            "carrier": "${carrier}",
+            "product": "${product}",
+            "version": "0.2.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "placed-work",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "work-order",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/placed-work.json",
+        "--expected",
+        "${placedHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "work": "/id"
+      }
+    },
+    {
+      "id": "create-maintainer",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "principal",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/create-maintainer.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "maintainer": "/id"
+      },
+      "files": {
+        "create-maintainer.json": {
+          "kind": "human",
+          "name": "Tally maintainer",
+          "roles": [
+            "builder"
+          ]
+        }
+      },
+      "setup": true
+    },
+    {
+      "id": "create-maintainer-device",
+      "role": "maintainer",
+      "arguments": [
+        "devices",
+        "create",
+        "--principal",
+        "${maintainer}",
+        "--name",
+        "Tally maintainer fixture signer",
+        "--custody",
+        "file"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "maintainerDevice": "/id"
+      },
+      "setup": true
+    },
+    {
+      "id": "admit-maintainer-device",
+      "role": "operator",
+      "arguments": [
+        "devices",
+        "admit",
+        "${maintainerDevice}",
+        "--by",
+        "${operator}",
+        "--note",
+        "Admit the maintainer fixture signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true
+    },
+    {
+      "id": "assign-placed-work",
+      "role": "operator",
+      "surface": "tally-release-upgrade",
+      "arguments": [
+        "work",
+        "assign",
+        "${work}",
+        "--contributor",
+        "${maintainer}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--brief",
+        "${scratch}/placed-brief.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedAssignment": "/id"
+      },
+      "files": {
+        "placed-brief.json": {
+          "outcome": "The installation guide explains the tally formula.",
+          "sources": [],
+          "permittedChanges": [
+            "path:docs/install.md"
+          ],
+          "prohibitedEffects": [
+            "No publication."
+          ],
+          "workspace": [
+            "The tally product repository"
+          ],
+          "limits": [],
+          "expectedOutputs": [
+            "The revised installation guide."
+          ],
+          "reviewCriteria": [
+            "The guide explains the tally formula."
+          ],
+          "recovery": "Review the guide and accept its result."
+        }
+      }
+    },
+    {
+      "id": "attempt-placed-work",
+      "role": "maintainer",
+      "arguments": [
+        "work",
+        "attempt",
+        "${placedAssignment}",
+        "--by",
+        "${maintainer}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Explain the tally formula in the guide."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedAttempt": "/id"
+      }
+    },
+    {
+      "id": "build-placed-work",
+      "role": "maintainer",
+      "arguments": [
+        "git",
+        "-C",
+        "${scratch}/tally",
+        "commit",
+        "-am",
+        "Document the tally formula"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedGuideHash": "/guideHash"
+      },
+      "surface": "tally-release",
+      "guide": "shell"
+    },
+    {
+      "id": "result-placed-work",
+      "role": "maintainer",
+      "arguments": [
+        "work",
+        "result",
+        "${placedAttempt}",
+        "--by",
+        "${maintainer}",
+        "--body",
+        "${scratch}/placed-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedResult": "/id",
+        "placedResultHash": "/hash"
+      },
+      "files": {
+        "placed-result.json": {
+          "outcome": "completed",
+          "summary": "Explained the tally formula and added an example.",
+          "outputs": [
+            {
+              "name": "installation-guide",
+              "hash": "${placedGuideHash}",
+              "mediaType": "text/markdown"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Review the example and accept the exact result."
+        }
+      }
+    },
+    {
+      "id": "review-placed-work",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "review",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/review-placed-work.json",
+        "--subject",
+        "result:${placedResult}:${placedResultHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedReview": "/id"
+      },
+      "files": {
+        "review-placed-work.json": {
+          "independence": "operator",
+          "outcome": "pass",
+          "summary": "The installation guide explains the tally formula.",
+          "findings": []
+        }
+      }
+    },
+    {
+      "id": "accept-placed-work",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "acceptance",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/accept-placed-work.json",
+        "--subject",
+        "result:${placedResult}:${placedResultHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "placedAcceptance": "/id"
+      },
+      "files": {
+        "accept-placed-work.json": {
+          "statement": "The tally guide explains the formula.",
+          "basis": [
+            "${placedReview}"
+          ],
+          "self": false
+        }
+      }
+    },
+    {
+      "id": "inspect-placed-acceptance",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${placedAcceptance}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/by": "${operator}",
+          "/body/self": false,
+          "/body/basis": [
+            "${placedReview}"
+          ],
+          "/subject/id": "${placedResult}",
+          "/subject/hash": "${placedResultHash}"
+        }
+      }
+    },
+    {
+      "id": "agent-roster",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "roster",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/agent-roster.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "files": {
+        "agent-roster.json": {
+          "roles": [
+            {
+              "role": "release-manager",
+              "principals": [
+                "${builder}"
+              ]
+            },
+            {
+              "role": "reviewer",
+              "principals": [
+                "${reviewer}"
+              ]
+            },
+            {
+              "role": "submitter",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "decider",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "publisher",
+              "principals": [
+                "${operator}"
+              ]
+            }
+          ]
+        }
+      },
+      "variant": "agents",
+      "capture": {
+        "agentRoster": "/id"
+      }
+    },
+    {
+      "id": "legacy-carrier",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "work-order",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/legacy-carrier.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "legacyCarrier": "/id"
+      },
+      "variant": "agents",
+      "files": {
+        "legacy-carrier.json": {
+          "key": "REL-LEGACY",
+          "kind": "ordinary",
+          "title": "An old prose-only release carrier",
+          "intent": "Demonstrate the refusal for a carrier without typed paths.",
+          "scope": [
+            "Release reviewed changes and their guides."
+          ],
+          "exitQuestion": "Was the release reviewed?",
+          "inputs": [],
+          "deliverables": [
+            "A reviewed release."
+          ]
+        }
+      }
+    },
+    {
+      "id": "untyped-goal",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "goal",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/untyped-goal.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "untypedGoal": "/id"
+      },
+      "files": {
+        "untyped-goal.json": {
+          "title": "Release tally without typed paths",
+          "objective": "Take the first release work step.",
+          "completion": [
+            {
+              "record": {
+                "type": "acceptance",
+                "subject": "${legacyCarrier}"
+              }
+            }
+          ],
+          "constraints": [],
+          "kind": "finite",
+          "sponsor": "${operator}",
+          "budget": {
+            "wallMinutes": 60,
+            "attemptsPerStep": 2
+          },
+          "inputs": [],
+          "plan": {
+            "policy": "given",
+            "approval": "sponsor-approves",
+            "workOrders": [
+              "${legacyCarrier}"
+            ],
+            "flow": {
+              "pin": {
+                "id": "vericairn.software/release",
+                "version": "1.0.0",
+                "hash": "${flowHash}"
+              },
+              "subject": {
+                "carrier": {
+                  "type": "work-order",
+                  "id": "${legacyCarrier}"
+                },
+                "product": {
+                  "type": "product",
+                  "id": "${product}"
+                },
+                "version": "0.2.0",
+                "repository": "Example/tally"
+              }
+            }
+          }
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "refuse-activation",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "activate",
+        "${untypedGoal}",
+        "--by",
+        "${operator}"
+      ],
+      "expect": {
+        "exitCode": 2,
+        "refusal": "flow.permitted-paths"
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "inspect-refused-activation",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${untypedGoal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "proposed",
+          "/flow/pathRefusals/0/step": "docs-set",
+          "/flow/pathRefusals/0/code": "flow.permitted-paths"
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "create-builder-device",
+      "role": "operator",
+      "arguments": [
+        "devices",
+        "create",
+        "--principal",
+        "${builder}",
+        "--name",
+        "Builder fixture signer",
+        "--custody",
+        "file", "--purpose", "run"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "builderDevice": "/id"
+      },
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "admit-builder-device",
+      "role": "operator",
+      "arguments": [
+        "devices",
+        "admit",
+        "${builderDevice}",
+        "--by",
+        "${operator}",
+        "--note",
+        "Admit the fixture signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "people-roster",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "roster",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/people-roster.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people",
+      "files": {
+        "people-roster.json": {
+          "roles": [
+            {
+              "role": "release-manager",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "reviewer",
+              "principals": [
+                "${reviewer}"
+              ]
+            },
+            {
+              "role": "submitter",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "decider",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "publisher",
+              "principals": [
+                "${operator}"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "create-sponsor",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "principal", "--by", "${operator}", "--body", "${scratch}/sponsor.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "sponsor": "/id"
+      },
+      "setup": true,
+      "files": {
+        "sponsor.json": {
+          "kind": "human",
+          "name": "Tally sponsor",
+          "roles": [
+            "operator"
+          ]
+        }
+      }
+    },
+    {
+      "id": "create-sponsor-device",
+      "role": "sponsor",
+      "arguments": [
+        "devices", "create", "--principal", "${sponsor}", "--name", "Tally sponsor fixture signer", "--custody",
+        "file"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "sponsorDevice": "/id"
+      },
+      "setup": true
+    },
+    {
+      "id": "admit-sponsor-device",
+      "role": "operator",
+      "arguments": [
+        "devices", "admit", "${sponsorDevice}", "--by", "${operator}", "--note",
+        "Admit the fixture sponsor signer."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true
+    },
+    {
+      "id": "propose-release",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "propose",
+        "--by",
+        "${operator}",
+        "--title",
+        "Release tally 0.2.0",
+        "--objective",
+        "Release tally from reviewed work and guides.",
+        "--done",
+        "{\"type\":\"acceptance\",\"subject\":\"${carrier}\"}",
+        "--done",
+        "{\"type\":\"release\",\"subject\":\"${product}\",\"fields\":{\"version\":\"0.2.0\",\"status\":\"published\"}}",
+        "--done",
+        "{\"evidence\":\"The notes describe what changed in tally.\",\"check\":\"Read the notes against TALLY-1.\"}",
+        "--work-order",
+        "${carrier}",
+        "--budget",
+        "wallMinutes=60",
+        "--budget",
+        "attemptsPerStep=3",
+        "--flow",
+        "vericairn.software/release@1.0.0",
+        "--subject",
+        "carrier=${carrier}",
+        "--subject",
+        "product=${product}",
+        "--subject",
+        "version=0.2.0",
+        "--subject",
+        "repository=Example/tally",
+        "--flow-path",
+        "docs/**",
+        "--sponsor",
+        "${sponsor}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "goal": "/id"
+      },
+      "surface": "tally-release-upgrade"
+    },
+    {
+      "id": "activate-release",
+      "role": "sponsor",
+      "arguments": [
+        "goal", "activate", "${goal}", "--by", "${sponsor}"
+      ],
+      "expect": {
+        "exitCode": 0
+      }
+    },
+    {
+      "id": "preview-archive-upgrade",
+      "role": "operator",
+      "arguments": [
+        "estate",
+        "upgrade",
+        "--to",
+        "${candidateVersion}",
+        "--from",
+        "${candidateInputs}",
+        "--check",
+        "--by",
+        "${operator}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/applied": false,
+          "/fromPin": "release ${previousVersion}",
+          "/toPin": "release ${candidateVersion}"
+        }
+      },
+      "variant": "people",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "apply-archive-upgrade",
+      "role": "operator",
+      "arguments": [
+        "estate",
+        "upgrade",
+        "--to",
+        "${candidateVersion}",
+        "--from",
+        "${candidateInputs}",
+        "--one-way",
+        "--by",
+        "${operator}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/applied": true,
+          "/fromPin": "release ${previousVersion}",
+          "/toPin": "release ${candidateVersion}"
+        }
+      },
+      "variant": "people",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "release-starts",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/0/state": "done",
+          "/flow/steps/2/state": "blocked"
+        }
+      }
+    },
+    {
+      "id": "check-old-guide",
+      "role": "operator",
+      "arguments": [
+        "docs", "pass", "0.2.0", "--before", "--documents", "${scratch}/tally/docs/releases/documents.json",
+        "--product", "tally", "--record", "--by", "${operator}"
+      ],
+      "expect": {
+        "exitCode": 1,
+        "outputContains": "0.1.0"
+      }
+    },
+    {
+      "id": "documentation-holds-freeze",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/1/state": "blocked",
+          "/flow/steps/2/state": "blocked",
+          "/flow/steps/1/traps/0/name": "prior-version-tokens"
+        }
+      }
+    },
+    {
+      "id": "correct-guide",
+      "role": "operator",
+      "arguments": [
+        "git",
+        "-C",
+        "${scratch}/tally",
+        "commit",
+        "-am",
+        "Correct the tally guides for 0.2.0"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "commit": "/commit",
+        "manifestHash": "/manifestHash",
+        "notesHash": "/notesHash",
+        "indexHash": "/indexHash"
+      },
+      "surface": "tally-release",
+      "guide": "shell"
+    },
+    {
+      "id": "check-corrected-guide",
+      "role": "operator",
+      "arguments": [
+        "docs",
+        "pass",
+        "0.2.0",
+        "--before",
+        "--documents",
+        "${scratch}/tally/docs/releases/documents.json",
+        "--product",
+        "tally",
+        "--record",
+        "--by",
+        "${operator}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/checks/0/outcome": "passed",
+          "/checks/1/outcome": "passed"
+        }
+      }
+    },
+    {
+      "id": "documentation-clears-freeze",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/1/state": "done"
+        }
+      }
+    },
+    {
+      "id": "render-range",
+      "role": "operator",
+      "arguments": [
+        "sources",
+        "render-review",
+        "${resource}",
+        "--head",
+        "${commit}",
+        "--base",
+        "${previousCommit}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/range/head": "${commit}",
+          "/range/base": "${previousCommit}"
+        }
+      },
+      "capture": {
+        "rangeSubject": "/subject",
+        "rangeRenderedHash": "/renderedHash"
+      },
+      "driver": "in-process",
+      "variant": "agents",
+      "guide": "json"
+    },
+    {
+      "id": "review-range",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "review",
+        "--by",
+        "${operator}",
+        "--subject",
+        "${rangeSubject}",
+        "--body",
+        "${scratch}/range-review.json",
+        "--embedded"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "surface": "tally-release",
+      "driver": "in-process",
+      "capture": {
+        "rangeReview": "/id"
+      },
+      "files": {
+        "range-review.json": {
+          "independence": "self",
+          "outcome": "pass",
+          "summary": "Accept the rendered tally repository history.",
+          "findings": [],
+          "range": {
+            "head": "${commit}",
+            "base": "${previousCommit}"
+          },
+          "renderedHash": "${rangeRenderedHash}"
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "preview-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "docs-set",
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/step/route": "person"
+        }
+      },
+      "variant": "people",
+      "driver": "in-process"
+    },
+    {
+      "id": "upgraded-preview-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "docs-set",
+          "/step/permittedChanges": ["Release tally 0.2.0 with its accepted work and reviewed guides."],
+          "/step/route": "person"
+        }
+      },
+      "variant": "people",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "prepare-builder-launcher",
+      "role": "operator",
+      "arguments": [
+        "launcher"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "builderCommand": "/command"
+      },
+      "variant": "agents",
+      "surface": "tally-release",
+      "setup": true
+    },
+    {
+      "id": "refuse-unreviewed-instructions",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 2,
+        "fields": {
+          "/step/step": "docs-set",
+          "/step/route": "agent",
+          "/step/assignment": null,
+          "/step/run": null,
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ]
+        },
+        "verdict": "operation.exposure",
+        "outputContains": "passing review of every repository instruction file"
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "variant": "agents"
+    },
+    {
+      "id": "render-instructions",
+      "role": "operator",
+      "arguments": [
+        "sources",
+        "render-review",
+        "${resource}",
+        "--head",
+        "${commit}",
+        "--instructions"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/files/0/path": "AGENTS.md",
+          "/files/0/commit": "${commit}"
+        }
+      },
+      "capture": {
+        "instructionsSubject": "/subject",
+        "instructionsHash": "/files/0/hash"
+      },
+      "driver": "in-process",
+      "variant": "agents",
+      "guide": "json"
+    },
+    {
+      "id": "review-instructions",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "review",
+        "--by",
+        "${operator}",
+        "--subject",
+        "${instructionsSubject}",
+        "--body",
+        "${scratch}/instructions-review.json",
+        "--embedded"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "instructionReview": "/id"
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "files": {
+        "instructions-review.json": {
+          "independence": "self",
+          "outcome": "pass",
+          "summary": "Review the exact tally instruction bytes.",
+          "findings": [],
+          "files": [
+            {
+              "path": "AGENTS.md",
+              "hash": "${instructionsHash}",
+              "commit": "${commit}"
+            }
+          ]
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "refuse-file-custody",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 2,
+        "refusal": "refused",
+        "outputContains": "file-owner-only"
+      },
+      "variant": "agents",
+      "surface": "tally-release",
+      "driver": "in-process"
+    },
+    {
+      "id": "isolate-operator-key",
+      "role": "operator",
+      "arguments": [
+        "isolate-file-key",
+        "${operatorDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "isolate-reviewer-key",
+      "role": "operator",
+      "arguments": [
+        "isolate-file-key",
+        "${reviewerDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "isolate-maintainer-key",
+      "role": "operator",
+      "arguments": [
+        "isolate-file-key",
+        "${maintainerDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "isolate-sponsor-key",
+      "role": "operator",
+      "arguments": [
+        "isolate-file-key",
+        "${sponsorDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "preview-agent-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "docs-set",
+          "/step/route": "agent",
+          "/step/assignment": null,
+          "/step/run": null,
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/step/basis/targetHead": "${commit}",
+          "/step/exposure/handoffs/0/id": "${baselineReview}",
+          "/step/exposure/handoffs/1/id": "${rangeReview}",
+          "/step/exposure/handoffs/2/id": "${instructionReview}"
+        },
+        "verdict": "pass"
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "variant": "agents",
+      "guide": "json",
+      "saveOutput": "docs-set-preview.json"
+    },
+    {
+      "id": "run-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--basis",
+        "${scratch}/docs-set-preview.json"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/outcome": "run",
+          "/step/step": "docs-set",
+          "/step/principal": "${builder}",
+          "/settled/status": "observed-success"
+        }
+      },
+      "capture": {
+        "docsAgentAssignment": "/step/assignment/id"
+      },
+      "variant": "agents",
+      "surface": "tally-release",
+      "driver": "in-process"
+    },
+    {
+      "id": "inspect-docs-set-agent-assignment",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${docsAgentAssignment}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/step/key": "docs-set",
+          "/body/contributor": "${builder}",
+          "/body/brief/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/body/routedWith": "run"
+        }
+      },
+      "variant": "agents",
+      "driver": "in-process"
+    },
+    {
+      "id": "route-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "docs-set"
+        }
+      },
+      "capture": {
+        "docsAssignment": "/step/assignment/id"
+      },
+      "variant": "people"
+    },
+    {
+      "id": "read-routed-assignment",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${docsAssignment}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/step/key": "docs-set",
+          "/body/brief/permittedChanges": [
+            "path:docs/**"
+          ]
+        }
+      },
+      "variant": "people",
+      "driver": "in-process"
+    },
+    {
+      "id": "upgraded-read-routed-assignment",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${docsAssignment}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/step/key": "docs-set",
+          "/body/brief/permittedChanges": ["Release tally 0.2.0 with its accepted work and reviewed guides."]
+        }
+      },
+      "variant": "people",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "attempt-docs-set-as-person",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "attempt",
+        "${docsAssignment}",
+        "--by",
+        "${operator}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Prepare the tally documentation outputs."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "docssetPersonAttempt": "/id"
+      },
+      "variant": "people"
+    },
+    {
+      "id": "complete-docs-set-as-person",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "result",
+        "${docssetPersonAttempt}",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/docs-set-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people",
+      "files": {
+        "docs-set-result.json": {
+          "outcome": "completed",
+          "summary": "Prepared the exact tally documentation set.",
+          "outputs": [
+            {
+              "name": "manifest",
+              "hash": "${manifestHash}",
+              "mediaType": "application/json"
+            },
+            {
+              "name": "notes",
+              "hash": "${notesHash}",
+              "mediaType": "text/markdown"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Hand on the exact documentation outputs."
+        }
+      }
+    },
+    {
+      "id": "preview-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "release-commit",
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/step/route": "person"
+        }
+      },
+      "variant": "people",
+      "driver": "in-process"
+    },
+    {
+      "id": "upgraded-preview-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "release-commit",
+          "/step/permittedChanges": ["Release tally 0.2.0 with its accepted work and reviewed guides."],
+          "/step/route": "person"
+        }
+      },
+      "variant": "people",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "preview-agent-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "release-commit",
+          "/step/route": "agent",
+          "/step/assignment": null,
+          "/step/run": null,
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/step/basis/targetHead": "${commit}",
+          "/step/exposure/handoffs/0/id": "${baselineReview}",
+          "/step/exposure/handoffs/1/id": "${rangeReview}",
+          "/step/exposure/handoffs/2/id": "${instructionReview}"
+        },
+        "verdict": "pass"
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "variant": "agents",
+      "guide": "json",
+      "saveOutput": "release-commit-preview.json"
+    },
+    {
+      "id": "run-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--basis",
+        "${scratch}/release-commit-preview.json"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/outcome": "run",
+          "/step/step": "release-commit",
+          "/step/principal": "${builder}",
+          "/settled/status": "observed-success"
+        }
+      },
+      "capture": {
+        "commitAgentAssignment": "/step/assignment/id"
+      },
+      "variant": "agents",
+      "surface": "tally-release",
+      "driver": "in-process"
+    },
+    {
+      "id": "inspect-release-commit-agent-assignment",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${commitAgentAssignment}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/step/key": "release-commit",
+          "/body/contributor": "${builder}",
+          "/body/brief/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/body/routedWith": "run"
+        }
+      },
+      "variant": "agents",
+      "driver": "in-process"
+    },
+    {
+      "id": "return-operator-key",
+      "role": "operator",
+      "arguments": [
+        "return-file-key",
+        "${operatorDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "return-reviewer-key",
+      "role": "operator",
+      "arguments": [
+        "return-file-key",
+        "${reviewerDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "return-maintainer-key",
+      "role": "operator",
+      "arguments": [
+        "return-file-key",
+        "${maintainerDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "return-sponsor-key",
+      "role": "operator",
+      "arguments": [
+        "return-file-key",
+        "${sponsorDevice}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "in-process",
+      "surface": "tally-release",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "route-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "release-commit"
+        }
+      },
+      "capture": {
+        "commitAssignment": "/step/assignment/id"
+      },
+      "variant": "people"
+    },
+    {
+      "id": "read-release-commit-assignment",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${commitAssignment}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/step/key": "release-commit",
+          "/body/brief/permittedChanges": [
+            "path:docs/**"
+          ]
+        }
+      },
+      "variant": "people",
+      "driver": "in-process"
+    },
+    {
+      "id": "upgraded-read-release-commit-assignment",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${commitAssignment}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/body/step/key": "release-commit",
+          "/body/brief/permittedChanges": ["Release tally 0.2.0 with its accepted work and reviewed guides."]
+        }
+      },
+      "variant": "people",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "attempt-release-commit-as-person",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "attempt",
+        "${commitAssignment}",
+        "--by",
+        "${operator}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Prepare the tally documentation outputs."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "releasecommitPersonAttempt": "/id"
+      },
+      "variant": "people"
+    },
+    {
+      "id": "complete-release-commit-as-person",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "result",
+        "${releasecommitPersonAttempt}",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/release-commit-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people",
+      "files": {
+        "release-commit-result.json": {
+          "outcome": "completed",
+          "summary": "Prepared the frozen index at commit ${commit}.",
+          "outputs": [
+            {
+              "name": "frozen-index",
+              "hash": "${indexHash}",
+              "mediaType": "application/json"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Hand on the exact documentation outputs."
+        }
+      }
+    },
+    {
+      "id": "configure-archive-launcher",
+      "role": "operator",
+      "arguments": [
+        "worker",
+        "configure",
+        "--launcher",
+        "codex",
+        "--model",
+        "model-a",
+        "--effort",
+        "high"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "preview-archive-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 2,
+        "fields": {
+          "/step/step": "docs-set",
+          "/step/route": "agent",
+          "/step/assignment": null,
+          "/step/run": null,
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/step/basis/targetHead": "${commit}"
+        },
+        "verdict": "operation.exposure",
+        "outputContains": "uncovered workspace commits"
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-route-docs-to-person",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "roster",
+        "--by",
+        "${operator}",
+        "--supersedes",
+        "${agentRoster}",
+        "--body",
+        "${scratch}/archive-people-roster.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "process",
+      "setup": true,
+      "capture": {
+        "archivePeopleRoster": "/id"
+      },
+      "files": {
+        "archive-people-roster.json": {
+          "roles": [
+            {
+              "role": "release-manager",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "reviewer",
+              "principals": [
+                "${reviewer}"
+              ]
+            },
+            {
+              "role": "submitter",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "decider",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "publisher",
+              "principals": [
+                "${operator}"
+              ]
+            }
+          ]
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "archive-route-docs",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "docs-set"
+        }
+      },
+      "capture": {
+        "archiveDocsAssignment": "/step/assignment/id"
+      },
+      "variant": "agents",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "archive-attempt-docs",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "attempt",
+        "${archiveDocsAssignment}",
+        "--by",
+        "${operator}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Prepare the tally documentation outputs."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "archiveDocsAttempt": "/id"
+      },
+      "variant": "agents",
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "archive-finish-docs",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "result",
+        "${archiveDocsAttempt}",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/docs-set-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "agents",
+      "files": {
+        "docs-set-result.json": {
+          "outcome": "completed",
+          "summary": "Prepared the exact tally documentation set.",
+          "outputs": [
+            {
+              "name": "manifest",
+              "hash": "${manifestHash}",
+              "mediaType": "application/json"
+            },
+            {
+              "name": "notes",
+              "hash": "${notesHash}",
+              "mediaType": "text/markdown"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Hand on the exact documentation outputs."
+        }
+      },
+      "driver": "process",
+      "setup": true
+    },
+    {
+      "id": "archive-preview-commit-as-agent",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "roster",
+        "--by",
+        "${operator}",
+        "--supersedes",
+        "${archivePeopleRoster}",
+        "--body",
+        "${scratch}/archive-agent-roster.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "process",
+      "setup": true,
+      "capture": {
+        "archiveAgentRoster": "/id"
+      },
+      "files": {
+        "archive-agent-roster.json": {
+          "roles": [
+            {
+              "role": "release-manager",
+              "principals": [
+                "${builder}"
+              ]
+            },
+            {
+              "role": "reviewer",
+              "principals": [
+                "${reviewer}"
+              ]
+            },
+            {
+              "role": "submitter",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "decider",
+              "principals": [
+                "${operator}"
+              ]
+            },
+            {
+              "role": "publisher",
+              "principals": [
+                "${operator}"
+              ]
+            }
+          ]
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "preview-archive-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}",
+        "--setting",
+        "command=${builderCommand}",
+        "--check"
+      ],
+      "expect": {
+        "exitCode": 2,
+        "fields": {
+          "/step/step": "release-commit",
+          "/step/route": "agent",
+          "/step/assignment": null,
+          "/step/run": null,
+          "/step/permittedChanges": [
+            "path:docs/**"
+          ],
+          "/step/basis/targetHead": "${commit}"
+        },
+        "verdict": "operation.exposure",
+        "outputContains": "uncovered workspace commits"
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-route-commit-to-person",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "roster",
+        "--by",
+        "${operator}",
+        "--supersedes",
+        "${archiveAgentRoster}",
+        "--body",
+        "${scratch}/archive-people-roster.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-route-release-commit",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "release-commit"
+        }
+      },
+      "capture": {
+        "archiveCommitAssignment": "/step/assignment/id"
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-attempt-release-commit",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "attempt",
+        "${archiveCommitAssignment}",
+        "--by",
+        "${operator}",
+        "--workspace",
+        "The tally product repository",
+        "--note",
+        "Prepare the tally documentation outputs."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "archiveCommitAttempt": "/id"
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "archive-finish-release-commit",
+      "role": "operator",
+      "arguments": [
+        "work",
+        "result",
+        "${archiveCommitAttempt}",
+        "--by",
+        "${operator}",
+        "--body",
+        "${scratch}/release-commit-result.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "files": {
+        "release-commit-result.json": {
+          "outcome": "completed",
+          "summary": "Prepared the frozen index at commit ${commit}.",
+          "outputs": [
+            {
+              "name": "frozen-index",
+              "hash": "${indexHash}",
+              "mediaType": "application/json"
+            }
+          ],
+          "evidence": [],
+          "checks": [],
+          "limitations": [],
+          "unresolvedEffects": [],
+          "nextStep": "Hand on the exact documentation outputs."
+        }
+      },
+      "driver": "process",
+      "setup": true,
+      "variant": "agents"
+    },
+    {
+      "id": "release-commit-clears",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/2/state": "done",
+          "/flow/steps/3/state": "done",
+          "/flow/steps/5/state": "blocked",
+          "/flow/steps/6/state": "blocked"
+        }
+      }
+    },
+    {
+      "id": "check-submission",
+      "role": "operator",
+      "arguments": [
+        "release", "submit", "--provider", "github-releases", "--product", "${product}", "--version", "0.2.0",
+        "--repository", "Example/tally", "--by", "${operator}", "--commit", "${commit}", "--expected",
+        "${productHash}", "--check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "checked",
+          "/check/commit": "${commit}"
+        }
+      }
+    },
+    {
+      "id": "next-dispatch-uncertain",
+      "role": "operator",
+      "arguments": [
+        "provider", "uncertain"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true,
+      "surface": "tally-release"
+    },
+    {
+      "id": "submit-release",
+      "role": "operator",
+      "arguments": [
+        "release", "submit", "--provider", "github-releases", "--product", "${product}", "--version", "0.2.0",
+        "--repository", "Example/tally", "--by", "${operator}", "--commit", "${commit}", "--expected",
+        "${productHash}"
+      ],
+      "expect": {
+        "exitCode": 1,
+        "fields": {
+          "/status": "uncertain",
+          "/checkpoint/trigger": "release"
+        }
+      },
+      "provider": true
+    },
+    {
+      "id": "uncertain-submission-holds-release",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/5/state": "done",
+          "/flow/steps/6/state": "stopped",
+          "/flow/steps/7/state": "blocked",
+          "/flow/steps/6/traps/0/name": "uncertain-submission",
+          "/flow/steps/4/state": "done"
+        }
+      }
+    },
+    {
+      "id": "finish-workflow",
+      "role": "operator",
+      "arguments": [
+        "provider", "complete", "Example/tally", "0.2.0", "${commit}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true,
+      "surface": "tally-release"
+    },
+    {
+      "id": "observe-candidate",
+      "role": "operator",
+      "arguments": [
+        "release", "observe", "--version", "0.2.0", "--repository", "Example/tally", "--by", "${operator}",
+        "--qualified", "linux-x64", "--limitation", "The workflow and draft use a test provider."
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "observed-success"
+        }
+      },
+      "capture": {
+        "candidate": "/candidate/id",
+        "candidateHash": "/candidate/hash"
+      },
+      "provider": true
+    },
+    {
+      "id": "publication-waits-for-review",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/7/state": "done",
+          "/flow/steps/8/state": "stopped",
+          "/flow/steps/9/state": "blocked",
+          "/flow/steps/10/state": "blocked",
+          "/flow/steps/10/command": null
+        }
+      }
+    },
+    {
+      "id": "reviewer-reads-candidate",
+      "role": "reviewer",
+      "arguments": [
+        "record_get",
+        "${reviewer}",
+        "{\"id\":\"${candidate}\"}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/id": "${candidate}",
+          "/hash": "${candidateHash}",
+          "/type": "release"
+        }
+      },
+      "surface": "tally-release",
+      "guide": "mcp"
+    },
+    {
+      "id": "review-candidate",
+      "role": "reviewer",
+      "arguments": [
+        "records",
+        "new",
+        "review",
+        "--by",
+        "${reviewer}",
+        "--body",
+        "${scratch}/review-candidate.json",
+        "--subject",
+        "release:${candidate}:${candidateHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "review": "/id"
+      },
+      "files": {
+        "review-candidate.json": {
+          "independence": "operator",
+          "outcome": "pass",
+          "summary": "Reviewed the exact tally candidate.",
+          "findings": []
+        }
+      }
+    },
+    {
+      "id": "ask-for-acceptance",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "step",
+        "${goal}",
+        "--by",
+        "${operator}",
+        "--repository",
+        "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "accept",
+          "/step/outcome": "request"
+        }
+      }
+    },
+    {
+      "id": "publication-waits-for-acceptance",
+      "role": "operator",
+      "arguments": [
+        "goal",
+        "show",
+        "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/8/state": "done",
+          "/flow/steps/10/state": "blocked",
+          "/flow/steps/10/command": null
+        }
+      }
+    },
+    {
+      "id": "accept-candidate",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "acceptance", "--by", "${operator}", "--body", "${scratch}/accept-candidate.json",
+        "--subject", "release:${candidate}:${candidateHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "files": {
+        "accept-candidate.json": {
+          "statement": "Accept the exact tally draft that passed review.",
+          "basis": [
+            "${review}"
+          ],
+          "self": true
+        }
+      }
+    },
+    {
+      "id": "show-publication-when-next",
+      "role": "operator",
+      "arguments": [
+        "goal", "show", "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/9/state": "done",
+          "/flow/steps/10/command": "gh release edit v0.2.0 -R Example/tally --draft=false --latest && vericairn release observe 0.2.0 --by <operator-id>"
+        }
+      }
+    },
+    {
+      "id": "withdraw-candidate",
+      "role": "operator",
+      "arguments": [
+        "release", "withdraw", "${candidate}", "--by", "${operator}", "--expected", "${candidateHash}",
+        "--provider", "github-releases", "--reason", "Prepare a corrected tally candidate."
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "withdrawn"
+        }
+      },
+      "capture": {
+        "withdrawal": "/operation/id",
+        "withdrawn": "/release/id",
+        "withdrawnHash": "/release/hash"
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "ask-for-draft-deletion",
+      "role": "operator",
+      "arguments": [
+        "goal", "step", "${goal}", "--by", "${operator}", "--repository", "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "delete-draft",
+          "/step/outcome": "request"
+        }
+      },
+      "capture": {
+        "deleteRequest": "/step/request/id"
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "delete-fixture-draft",
+      "role": "operator",
+      "arguments": [
+        "provider", "delete", "Example/tally", "v0.2.0"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "setup": true,
+      "surface": "tally-release",
+      "variant": "agents"
+    },
+    {
+      "id": "close-draft-deletion",
+      "role": "operator",
+      "arguments": [
+        "operator", "done", "${deleteRequest}", "--by", "${operator}", "--link",
+        "https://example.invalid/tally/releases"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "deleteClosure": "/id"
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "check-deletion-closure",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${deleteClosure}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/type": "operator-request-close",
+          "/body/outcome": "done",
+          "/subject/id": "${deleteRequest}"
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "prepare-draft-dispatch",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "show",
+        "${withdrawal}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "withdrawalHash": "/hash"
+      },
+      "surface": "tally-release",
+      "variant": "agents"
+    },
+    {
+      "id": "record-draft-dispatch",
+      "role": "operator",
+      "arguments": [
+        "records",
+        "new",
+        "operation",
+        "--by",
+        "${operator}",
+        "--subject",
+        "release:${withdrawn}:${withdrawnHash}",
+        "--supersedes",
+        "${withdrawal}",
+        "--body",
+        "${scratch}/deletion-dispatch.json",
+        "--expected",
+        "${withdrawalHash}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "verify-withdrawal",
+      "role": "operator",
+      "arguments": [
+        "release", "observe", "--version", "0.2.0", "--repository", "Example/tally", "--by", "${operator}",
+        "--qualified", "linux-x64", "--limitation", "The workflow and draft use a test provider.",
+        "--withdrawal", "${withdrawal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "observed-success"
+        }
+      },
+      "provider": true,
+      "variant": "agents"
+    },
+    {
+      "id": "withdrawal-observed",
+      "role": "operator",
+      "arguments": [
+        "goal", "show", "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/15/key": "withdraw",
+          "/flow/steps/15/state": "done",
+          "/flow/steps/16/key": "delete-draft",
+          "/flow/steps/17/key": "observe-withdrawal",
+          "/flow/steps/17/state": "done"
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "propose-corrective-release",
+      "role": "sponsor",
+      "arguments": [
+        "goal", "propose", "--by", "${sponsor}", "--title", "Release tally 0.2.1", "--objective",
+        "Release tally from reviewed work and guides.", "--done",
+        "{\"type\":\"acceptance\",\"subject\":\"${carrier}\"}", "--done",
+        "{\"type\":\"release\",\"subject\":\"${product}\",\"fields\":{\"version\":\"0.2.1\",\"status\":\"published\"}}",
+        "--done",
+        "{\"evidence\":\"The notes describe what changed in tally.\",\"check\":\"Read the notes against TALLY-1.\"}",
+        "--work-order", "${carrier}", "--budget", "wallMinutes=60", "--budget", "attemptsPerStep=3", "--flow",
+        "vericairn.software/release@1.0.0", "--subject", "carrier=${carrier}", "--subject", "product=${product}",
+        "--subject", "version=0.2.1", "--subject", "repository=Example/tally", "--flow-path", "docs/**",
+        "--supersedes", "${goal}", "--sponsor", "${sponsor}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "capture": {
+        "correction": "/id"
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "activate-corrective-release",
+      "role": "sponsor",
+      "arguments": [
+        "goal", "activate", "${correction}", "--by", "${sponsor}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "corrective-guide-commit",
+      "role": "operator",
+      "arguments": [
+        "git",
+        "-C",
+        "${scratch}/tally",
+        "commit",
+        "-am",
+        "Prepare tally guides for 0.2.1"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "surface": "tally-release",
+      "variant": "agents",
+      "guide": "shell"
+    },
+    {
+      "id": "check-corrective-guide",
+      "role": "operator",
+      "arguments": [
+        "docs", "pass", "0.2.1", "--before", "--documents", "${scratch}/tally/docs/releases/documents.json",
+        "--product", "tally", "--record", "--by", "${operator}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/checks/0/outcome": "passed",
+          "/checks/1/outcome": "passed"
+        }
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "return-to-docs-set",
+      "role": "operator",
+      "arguments": [
+        "goal", "show", "${correction}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/flow/steps/2/key": "docs-set",
+          "/flow/steps/2/state": "stale"
+        },
+        "outputContains": "its input guides changed after use"
+      },
+      "variant": "agents"
+    },
+    {
+      "id": "ask-for-publication",
+      "role": "operator",
+      "arguments": [
+        "goal", "step", "${goal}", "--by", "${operator}", "--repository", "${resource}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/step/step": "publish",
+          "/step/outcome": "request"
+        }
+      },
+      "variant": "people"
+    },
+    {
+      "id": "publish-fixture-draft",
+      "role": "operator",
+      "arguments": [
+        "provider", "publish", "Example/tally", "v0.2.0"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people",
+      "setup": true,
+      "surface": "tally-release"
+    },
+    {
+      "id": "observe-publication",
+      "role": "operator",
+      "arguments": [
+        "release", "observe", "--version", "0.2.0", "--repository", "Example/tally", "--by", "${operator}",
+        "--qualified", "linux-x64", "--limitation", "The workflow and draft use a test provider."
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "published"
+        }
+      },
+      "variant": "people",
+      "provider": true,
+      "capture": {
+        "published": "/release/id"
+      }
+    },
+    {
+      "id": "documentation-after-publication",
+      "role": "operator",
+      "arguments": [
+        "docs", "pass", "0.2.0", "--product", "tally"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people"
+    },
+    {
+      "id": "close-release-carrier",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "acceptance", "--by", "${operator}", "--subject",
+        "work-order:${carrier}:${carrierHash}", "--body", "${scratch}/close-release.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people",
+      "files": {
+        "close-release.json": {
+          "statement": "Tally 0.2.0 is published and its documentation pass is complete.",
+          "basis": [],
+          "self": true
+        }
+      }
+    },
+    {
+      "id": "create-evaluator",
+      "role": "operator",
+      "arguments": [
+        "records", "new", "principal", "--by", "${operator}", "--body", "${scratch}/evaluator.json"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people",
+      "capture": {
+        "evaluator": "/id"
+      },
+      "files": {
+        "evaluator.json": {
+          "kind": "human",
+          "name": "Tally evaluator",
+          "roles": [
+            "operator"
+          ]
+        }
+      },
+      "setup": true
+    },
+    {
+      "id": "evaluate-release-goal",
+      "role": "evaluator",
+      "arguments": [
+        "goal", "evaluate", "${goal}", "--by", "${evaluator}", "--summary",
+        "Read the release, its notes and the placed work.", "--verdict",
+        "3:met:The notes describe the change in TALLY-1.", "--read", "3:${published}"
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people"
+    },
+    {
+      "id": "accept-release-goal",
+      "role": "sponsor",
+      "arguments": [
+        "goal", "accept", "${goal}", "--by", "${sponsor}", "--statement",
+        "Tally 0.2.0 is published and its release carrier is closed."
+      ],
+      "expect": {
+        "exitCode": 0
+      },
+      "variant": "people"
+    },
+    {
+      "id": "show-achieved-release",
+      "role": "operator",
+      "arguments": [
+        "goal", "show", "${goal}"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/status": "achieved"
+        }
+      },
+      "variant": "people"
+    },
+    {
+      "id": "check-estate",
+      "role": "operator",
+      "arguments": [
+        "estate", "check"
+      ],
+      "expect": {
+        "exitCode": 0,
+        "fields": {
+          "/errors": 0
+        }
+      }
+    }
+  ]
+}

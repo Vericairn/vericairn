@@ -294,18 +294,19 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void AWorkOrderReviewCannotCarryARenderedHashYet()
+    public void AWorkOrderReviewBindsTheRenderingRatherThanTheSubjectHash()
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        using var reviewer = new PresenceDevice(run, "macos", "macos-secure-enclave");
+        RecordEnvelope order = WorkView.FindOrder(run.Service.Session.Load(), "W-1")!;
+        string id = reviewer.Write(run, new("review", run.Estate.OperatorId, RunEstate.Json("""
+            {"independence":"self","outcome":"pass","summary":"A person read this exact work order.","findings":[]}
+            """), $"work-order:{order.Id}:{order.ComputedHash}"));
+
         EstateModel model = run.Service.Session.Load();
-        RecordEnvelope order = WorkView.FindOrder(model, "W-1")!;
-        WriteOutcome review = run.Service.NewRecord(new("review", run.Estate.OperatorId, JsonSerializer.SerializeToElement(new Dictionary<string, object>
-        {
-            ["independence"] = "self", ["outcome"] = "pass", ["summary"] = "A person read this exact work order.",
-            ["findings"] = Array.Empty<string>(), ["renderedHash"] = order.ComputedHash,
-        }), $"work-order:{order.Id}:{order.ComputedHash}"));
-        output.WriteLine($"review ok={review.Ok} {string.Join(" | ", review.Problem?.Findings.Select(f => f.Code + " " + f.Message) ?? [])}");
-        Assert.False(review.Ok);
-        Assert.Contains(review.Problem!.Findings, f => f.Code == "review.range");
+        RecordEnvelope review = model.ById[id];
+        string hash = Assert.IsType<string>(EstateModel.BodyString(review, "renderedHash"));
+        Assert.NotEqual(order.ComputedHash, hash);
+        Assert.True(Admission(run).Origins(model).CanCut(review));
     }
 }

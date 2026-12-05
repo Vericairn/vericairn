@@ -219,7 +219,7 @@ public sealed partial class EstateService
             adopting["disposition"] = "adopted";
             adopting["reason"] = $"Adopted as work order {EstateModel.BodyString(order.Envelope, "key") ?? order.Envelope.Id} by work new --from-possibility.";
             adopting["adoptedAs"] = new JsonObject { ["type"] = "work-order", ["id"] = order.Envelope.Id, ["hash"] = order.Envelope.ComputedHash };
-            (AuthoredRecord? adopted, refusal) = AuthorLocked(new RecordDraft("possibility", request.By, Element(adopting), Supersedes: possibility.Id), model);
+            (AuthoredRecord? adopted, refusal) = AuthorLocked(new RecordDraft("possibility", request.By, Element(adopting), Supersedes: possibility.Id), ProjectRevision(model, order.Envelope));
             if (adopted is null)
             {
                 return WriteOutcome.Fail(refusal!);

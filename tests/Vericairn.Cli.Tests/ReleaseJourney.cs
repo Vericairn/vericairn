@@ -49,16 +49,27 @@ internal static class ReleaseJourney
         using var api = EstateService.Open(Value("--estate"));
         string op = EstateModel.BodyString(api.Session.Load().CurrentEstate!, "operator")!;
         foreach (string principal in new[] { op, Value("--by") }.Distinct(StringComparer.Ordinal))
-        {
-            if (api.Session.Load().Current("device").Any(d => EstateModel.BodyString(d, "principal") == principal && EstateModel.BodyString(d, "name") == "Fixture release signer")) continue;
-            WriteOutcome device = api.DeviceCreate(new(principal, "Fixture release signer", "file"));
-            Assert.True(device.Ok, device.Problem?.Message);
-            WriteOutcome admitted = api.DeviceAdmit(new(device.Written!.Id, op, "Admit the fixture signer."));
-            Assert.True(admitted.Ok, admitted.Problem?.Message);
-        }
+            AdmitSigner(api, op, principal);
         string? repository = Array.IndexOf(arguments, "--repository") >= 0 ? Value("--repository")
             : ReleaseProfile.FromProductBody(api.Session.Load().ById[Value("--product")].Body).Destination?.Settings.GetValueOrDefault("repository");
         if (repository is not null) ReleaseGateSource.Prepare(api, repository, commit);
         return [.. arguments, "--commit", commit, "--expected", api.Record(Value("--product"))!.Hash];
+    }
+
+    internal static void AdmitSigner(string root, string op, string principal)
+    {
+        using var api = EstateService.Open(root);
+        AdmitSigner(api, op, principal);
+    }
+
+    private static void AdmitSigner(EstateService api, string op, string principal)
+    {
+        const string name = "Fixture release signer";
+        if (api.Session.Load().Current("device").Any(d => EstateModel.BodyString(d, "principal") == principal
+            && EstateModel.BodyString(d, "name") == name)) return;
+        WriteOutcome device = api.DeviceCreate(new(principal, name, "file"));
+        Assert.True(device.Ok, device.Problem?.Message);
+        WriteOutcome admitted = api.DeviceAdmit(new(device.Written!.Id, op, "Admit the fixture signer."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
     }
 }

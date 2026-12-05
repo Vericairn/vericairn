@@ -16,6 +16,18 @@ public sealed class ExposureStopRecordTests
         Assert.Equal(operation.Reference, request.Subject);
     }
 
+    [Fact]
+    public void ASecondRequestForTheSameStopHasAnErrorAtTheSecondRecord()
+    {
+        using var fixture = new PolicyFixture();
+        (RecordEnvelope operation, RecordEnvelope request) = ExposureStopFixture.Record(fixture);
+        RecordEnvelope duplicate = fixture.Add("operator-request", PolicyFixture.Body(request), subject: operation.Reference);
+
+        Finding finding = Assert.Single(fixture.Estate.Load().Findings, item => item.Code == "operator-request.duplicate-stop");
+        Assert.Equal(Severity.Error, finding.Severity);
+        Assert.Equal(duplicate.ExpectedPath, finding.Location);
+    }
+
     [Theory]
     [InlineData("pass", true, "operator-request.subject")]
     [InlineData("stop", false, "record.subject")]
@@ -29,14 +41,17 @@ public sealed class ExposureStopRecordTests
             && finding.Location.StartsWith(request.ExpectedPath, StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void AnOperationRecordsExposureInItsIntent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOperationKeepsTheExposureRecordedInItsIntent(bool omit)
     {
         using var fixture = new PolicyFixture();
         JsonObject body = ExposureStopFixture.Operation();
         RecordEnvelope operation = fixture.Add("operation", body);
         body["status"] = "canceled";
-        body["exposure"]!["verdict"] = "pass";
+        if (omit) body.Remove("exposure");
+        else body["exposure"]!["verdict"] = "pass";
         RecordEnvelope changed = fixture.Add("operation", body, supersedes: operation.Id);
         Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Code == "operation.exposure"
             && finding.Location.StartsWith(changed.ExpectedPath, StringComparison.Ordinal));

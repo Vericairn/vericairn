@@ -61,7 +61,8 @@ review can cut when the runtime observes a person's verified-presence signature 
 unconfined reading intervals that would list it. Use a Mac with the Secure Enclave helper after clearing open
 reading runs. The runtime accepts verified Android presence signatures on instruction-file reviews and run
 reconciliations through the SDK. Remote in 0.9.5 offers neither. Phone support for both is **planned in
-REMOTE-13**. General cuts for individual records and outward effects are **planned in GOAL-15**.
+REMOTE-13**. In 0.9.5 the runtime also verifies rendered cuts of individual records and exact stop approvals.
+Remote shows eligible cuts whose material it can render in full.
 [Review procedure](holds-reads-sends.md)
 
 From 0.9.5, an MCP session the runtime did not launch has unknown exposure and cannot read outside text. The serving

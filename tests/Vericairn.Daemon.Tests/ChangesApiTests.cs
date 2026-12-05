@@ -47,6 +47,7 @@ public sealed class ChangesApiTests
         ChangeResponse opened = api.ChangesOpen(new(product, "work/change", Head, "Change", "Review it.", estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
+        provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = Head });
         ChangeResponse merged = api.ChangesMerge(new(product, opened.PullRequest!, Head, estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");
         Assert.Equal("observed-success", merged.Status);

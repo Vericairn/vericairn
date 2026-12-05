@@ -35,7 +35,7 @@ public static partial class NextEligible
     internal sealed record StandingRoutes(StandingAgents.Agent Agent, AgentRuns.Ledger Ledger, IReadOnlyList<OccurrenceRoute> Occurrences, AttentionRoute? Failure);
 
     /// <summary>A standing agent's due occurrences routed from this machine, and its failure pause; nothing is recorded or started.</summary>
-    internal static StandingRoutes Standing(EstateModel model, StandingAgents.Agent agent, Routing.Machine machine)
+    internal static StandingRoutes Standing(EstateModel model, StandingAgents.Agent agent, Routing.Machine machine, bool proposal = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(agent);
@@ -61,7 +61,9 @@ public static partial class NextEligible
         IReadOnlyList<string> goals = model.Chain(current);
         IReadOnlyList<string> orders = model.Chain(model.Latest(order));
         bool person = flow.Role(step.Role)?.Holder == "person";
-        foreach (StandingAgents.OccurrenceState occurrence in agent.Due)
+        IEnumerable<StandingAgents.OccurrenceState> due = proposal
+            ? agent.Occurrences.Where(occurrence => occurrence.State is "due" or "deferred") : agent.Due;
+        foreach (StandingAgents.OccurrenceState occurrence in due)
         {
             // From 0.9.4 (ID-11) the occurrence's holder is the holder rule's; its history, every assignment of its key, names the asks.
             IReadOnlyList<RecordEnvelope> history = Routing.Assignments(model, order).Where(a => StandingAgents.KeyOf(a) == occurrence.Occurrence.Key).ToList();

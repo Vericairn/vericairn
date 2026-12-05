@@ -5,18 +5,24 @@
 
 import argparse
 import hashlib
+import math
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import tarfile
+import time
 import zipfile
 
 from smoke import ROOT
 
 
+NIGHTLY_STEP_SECONDS = 600
+
+
 def main():
+    started = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rid", required=True, choices=("linux-x64", "osx-arm64", "win-x64"))
     parser.add_argument("--commit", required=True)
@@ -50,8 +56,11 @@ def main():
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         (scratch / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+        # Packaging and smoke share one workflow step. Give smoke only the time still available.
+        remaining = NIGHTLY_STEP_SECONDS - math.ceil(time.monotonic() - started)
         return subprocess.run([sys.executable, "-B", "tools/examples/smoke.py", "--dist", str(scratch), "--version", version,
-                               "--rid", args.rid, "--commit", args.commit, "--report", str(args.report)], cwd=ROOT, check=False).returncode
+                               "--rid", args.rid, "--commit", args.commit, "--report", str(args.report),
+                               "--step-seconds", str(remaining)], cwd=ROOT, check=False).returncode
 
 
 if __name__ == "__main__":

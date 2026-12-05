@@ -50,6 +50,7 @@ public sealed class PossibilityType : IRecordType
         new("disclosure", "held", false, "From 0.9.4, a held finding: no agent disposes of it, a person does; only an operator who is a person adopts it or ends its hold, by a revision without it; adopted by work new --from-possibility, its work order is held from disclosure too.", 3),
         new("extras", "string[]", false, "From 0.9.4, a standing occurrence's summary possibility: the further ideas past its cap, one line each; one per occurrence.", 3),
         new("raisesAgain", "ulid", false, "From 0.9.4, the declined possibility of the same standing agent and fingerprint that this one raises again, with new evidence.", 3),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of what a person approves in the adopting revision; only an adopted revision carries it.", 3),
     ];
 
     /// <inheritdoc />
@@ -80,6 +81,9 @@ public sealed class PossibilityType : IRecordType
         if (body.Since(3, "disclosure")) body.Enum("disclosure", false, "held");
         if (body.Since(3, "extras")) StandingOutputs.Extras(body);
         if (body.Since(3, "raisesAgain")) body.Ulid("raisesAgain", false);
+        if (body.Since(3, "renderedHash") && body.Hash("renderedHash", false) is not null
+            && (disposition != "adopted" || context.Record.Supersedes is null))
+            body.Error("possibility.rendered-hash", "renderedHash", "Only an adopting possibility revision carries a rendered hash.");
         body.NoOtherKeys();
         if (context.Format >= 3 || later)
         {

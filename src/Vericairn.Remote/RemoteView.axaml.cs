@@ -34,12 +34,17 @@ public partial class RemoteView : UserControl
             {
                 model.PropertyChanged -= DetailChanged;
                 model.NotificationFeedFailed -= NotifyFeedFailure;
+                model.CancelCutReview();
             }
             model = DataContext as RemoteViewModel;
             routes.Clear();
             suspendedViewports.Clear();
             announced.Clear();
+            viewportOrigin = null;
+            routeChange++;
             page = Page.None;
+            SetDrawerOpen(false, returnFocus: false);
+            ResetCutReviewViewport();
             if (model is not null)
             {
                 model.PropertyChanged += DetailChanged;
@@ -47,6 +52,7 @@ public partial class RemoteView : UserControl
             }
             ResetInterventionEvidence();
             UpdatePage();
+            if (model is null) UpdateBar();
         };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => (DataContext as RemoteViewModel)?.RefreshFreshness();
@@ -56,7 +62,7 @@ public partial class RemoteView : UserControl
                 await selected.RefreshCommand.ExecuteAsync().ConfigureAwait(true);
         };
         AttachedToVisualTree += (_, _) => { timer.Start(); TicketTimer.Start(); };
-        DetachedFromVisualTree += (_, _) => { timer.Stop(); TicketTimer.Stop(); };
+        DetachedFromVisualTree += (_, _) => { timer.Stop(); TicketTimer.Stop(); model?.CancelCutReview(); };
     }
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)

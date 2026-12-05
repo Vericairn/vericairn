@@ -104,6 +104,7 @@ public sealed partial class RemoteViewModel : Observable
         RefreshCommand = Command(RefreshAsync, () => !Busy && Selected is not null);
         AddEstateCommand = Command(() => { SetCompanionsOpen(false); Pairing = true; return Task.CompletedTask; }, () => !Busy);
         CancelPairingCommand = Command(() => { Pairing = false; return Task.CompletedTask; }, () => !Busy && Estates.Count > 0);
+        InitializeCutReviewCommands();
         InitializeDecisionCommands();
         InitializeAnswerCommands();
         InitializeActCommands();
@@ -151,6 +152,7 @@ public sealed partial class RemoteViewModel : Observable
         set
         {
             if (!Set(ref selected, value)) return;
+            CancelCutReview();
             ObserveClient(value?.Client);
             if (value is not null) value.Current = false;
             ChangeNotificationAccount();

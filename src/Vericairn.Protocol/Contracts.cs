@@ -634,6 +634,14 @@ public sealed record GoalProposeRequest(string By, JsonElement Body, string? Sup
     public bool FromRun { get; init; }
 }
 
+/// <summary>An unsigned proposal and the optional workspace choices for its exposure check.</summary>
+public sealed record GoalProposeCheckRequest(string By, JsonElement Body, string? Supersedes = null, bool FromRun = false,
+    string? Repository = null, string? Branch = null, string? Base = null, string? Configuration = null);
+
+/// <summary>Exposure of the proposal's inputs and each currently reachable step. The steps have no dispatch basis.</summary>
+public sealed record GoalProposeCheckResponse(string Message, bool Ok, JsonElement? Exposure = null,
+    IReadOnlyList<GoalStepResponse>? Steps = null, Problem? Problem = null);
+
 /// <summary>Activate, pause, resume or stop a goal.</summary>
 /// <param name="By">The principal acting: the goal's sponsor, or an operator for a goal an agent sponsors.</param>
 /// <param name="Note">Why, and what remains; a sentence naming the action when omitted.</param>

@@ -141,7 +141,6 @@ public sealed partial class DeviceSigningTests
     [Fact]
     public void AVerifiedAndroidPresenceReviewSettlesAndClosesTheInstructionUpgrade()
     {
-        SyntheticAndroidAttestation.RequireNativeTrust();
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
         const string text = "Read the exact instructions.\n";
         string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", text);
@@ -157,7 +156,7 @@ public sealed partial class DeviceSigningTests
         RecordEnvelope request = Assert.Single(service.Session.Load().OfType("operator-request"));
 
         using var attestation = new SyntheticAndroidAttestation();
-        service.PairingAttestation = attestation.Verifier();
+        service.PairingAttestation = attestation.VerifierWithChainTrustStandIn();
         PairingAuthority authority = Authority(run.Estate, service);
         PairingPlan plan = service.PairingPlan(run.Estate.OperatorId, presence: true);
         using ECDsa requestKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -177,20 +176,32 @@ public sealed partial class DeviceSigningTests
             {"independence":"self","outcome":"pass","summary":"Read the exact instructions.","findings":[],
              "files":[{"path":"AGENTS.md","hash":"{{RepositoryInstructionAdmissionTests.Hash(text)}}","commit":"{{commit}}"}]}
             """), $"resource:{repository.Id}:{repository.ComputedHash}");
-        using (service.ForDeviceRequest(plan.Record, requester.PublicKey))
-        {
-            RecordPrepareResponse prepared = service.PrepareRecord(review);
-            Assert.True(prepared.Ok, prepared.Problem?.Message);
-            RecordPrepared record = Assert.IsType<RecordPrepared>(prepared.Prepared);
-            string signature = Base64Url.EncodeToString(presenceKey.SignHash(
-                RecordSigning.Digest(record.Hash), DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-            RunEstate.Ok(service.NewSignedRecord(new(record.Plan, signature) { Device = plan.PresenceRecord }));
-        }
+        using var scope = service.ForDeviceRequest(plan.Record, requester.PublicKey);
+        RecordPrepared reviewed = PrepareCut(review);
+        JsonElement renderedFile = Assert.Single(reviewed.CutRendering!.Value.GetProperty("files").EnumerateArray());
+        Assert.Equal("AGENTS.md", renderedFile.GetProperty("name").GetString());
+        Assert.Equal(text, renderedFile.GetProperty("text").GetString());
+        RunEstate.Ok(service.NewSignedRecord(RenderedSignature(presenceKey, reviewed, plan.PresenceRecord)));
 
         EstateModel model = service.Session.Load();
         Assert.True(InstructionReviewUpgrade.Settled(model, request));
-        RunEstate.Ok(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)));
-        Assert.Single(OperatorRequests.Closures(service.Session.Load(), request));
+        RecordPrepared closure = PrepareCut(new("operator-request-close", run.Estate.OperatorId,
+            RunEstate.Json("""{"outcome":"done"}"""), $"operator-request:{request.Id}:{request.ComputedHash}"));
+        RunEstate.Ok(service.NewSignedRecord(RenderedSignature(presenceKey, closure, plan.PresenceRecord)));
+        RecordEnvelope closed = Assert.Single(OperatorRequests.Closures(service.Session.Load(), request));
+        Assert.Equal(plan.PresenceRecord, Assert.Single(closed.Signatures).Device);
+        Assert.Equal(closure.Record.GetProperty("body").GetProperty("renderedHash").GetString(),
+            EstateModel.BodyString(closed, "renderedHash"));
+
+        RecordPrepared PrepareCut(NewRecordRequest draft)
+        {
+            RecordPrepareResponse prepared = service.PrepareRecord(draft with { SigningDevice = plan.PresenceRecord });
+            Assert.True(prepared.Ok, prepared.Problem?.Message);
+            RecordPrepared record = Assert.IsType<RecordPrepared>(prepared.Prepared);
+            Assert.Equal(plan.PresenceRecord, record.SigningDevice);
+            Assert.NotNull(record.CutRendering);
+            return record;
+        }
     }
 
     [Fact]

@@ -84,7 +84,9 @@ launch. Move the worker to an operating-system account without that key, or move
 custody that enforces presence. The worker rechecks custody at intent and before dispatch. A sponsor's custody
 exception leaves the launch guard in force.
 
-1. Run `vericairn goal step <goal> --by <principal> --check` with the repository, branch and launcher choices the
+1. Use `goal propose --check` with the proposal and intended repository to inspect the input verdict and
+   reachable steps before writing a goal. Run `vericairn goal step <goal> --by <principal> --check` with the
+   repository, branch and launcher choices the
    dispatch will use. It presents routing, the proposed brief, sourced exposure, reviewed hand-offs, labels,
    verdict and any unprobed evidence. It applies the same signed Git configuration review checks as launch.
    A refusal exits nonzero. The check signs, records and dispatches nothing.
@@ -108,7 +110,13 @@ exception leaves the launch guard in force.
    or a valid terminal operation revision with clean locally observed origin. Divergent or unreadable record
    lines leave the stop visible. Duplicate identifiers can leave the facts unavailable while the original
    request and operation references remain visible. Reconcile both lines before recording a close or terminal
-   revision. A rendered approval that releases an outward effect remains **planned in GOAL-15**.
+   revision. For a stopped checked push, pull request opening or merge, have the addressed operator review
+   the exact request and sign `vericairn operator done <request-revision> --by <operator-id>` with verified
+   presence on the runtime that will dispatch. Then use
+   `vericairn changes observe --operation <stopped-operation> --by <operator-id> --resume`.
+   The runtime rechecks the pinned intent and applies the usual scan and merge gates, including a current
+   range review when required. To abandon the intent, use
+   `vericairn changes observe --operation <stopped-operation> --by <operator-id> --cancel "<reason>"`.
 
 | Refusal | What to do |
 | --- | --- |
@@ -122,13 +130,16 @@ A workspace provider without the required Git history and instruction inspection
 `vericairn.workspace/2` with both instruction checks. Other admission gates, including custody, still apply.
 
 A public estate push checks the range it carries and refuses when it contains outside-derived or unverified
-records. Keep the refused records out of the published range. Cutting individual outside-derived records and
-the general human approval to release an outward stop are **planned**. Exposure charging
-and a rendered human stop are **planned in GOAL-15** for all outward effects, including checked open and merge,
-posts, labels, advisories, releases, packages, store actions, exchange exports, scheduled posts and progress
-updates. A report in `goal propose` is also **planned in GOAL-15**. Custody storage and neutral public titles for
-outside-derived text are **planned in CODE-25** with conversation intake. A direct Git or provider operation is
-outside these runtime checks.
+records. Keep the refused records out of the published range. In 0.9.5 the runtime records exposure at intent
+and stops checked pushes, pull request openings and merges, release dispatch, package intents, and progress
+refreshes and comments when they hold private material and read outside text. The exposure stop applies in
+every operating mode. 0.9.5 has no autonomy setting. A direct Git or provider operation is outside these
+runtime checks.
+
+Conversation provider writes are planned in OPS-10, advisory publication in CODE-67, CODE-68 and PROC-17,
+exchange exports in CODE-48 and PROC-13, flow effects in GOAL-10, live-store applies and restores in CODE-64,
+and scheduled-post arming in DIST-22 and PROC-15. Custody storage and neutral public titles for outside-derived
+text are planned in CODE-25 with conversation intake.
 
 ## Choose the run tools and record reach
 
@@ -228,8 +239,8 @@ unreconciled, any signing device can fall within its possible read interval, so 
 cannot count. Reconcile the ended run, then record a fresh review from a session with clean provenance.
 If the order of an earlier signed record relative to a legacy interval remains unknown, its provenance
 continues to count as outside-derived. Steps reading those records can go to a person or an admitted run
-with the right restrictions. Range reviews and a baseline cover repository commits. Individual record cuts
-are **planned in GOAL-15**.
+with the right restrictions. Range reviews and a baseline cover repository commits. In 0.9.5 a person can
+also cut an individual record by signing a rendered review of its exact revision with verified presence.
 
 Use `worker runs` to check for open reading intervals. If the harness is still active, use
 `worker stop <run> --by <principal>` and wait for settlement. `worker settle <run> --by <principal>` can recover
@@ -425,9 +436,13 @@ For an outside-derived goal proposal or revision, the runtime allocates ordinal 
 in list order, such as `item-1` and `item-2`. This includes MCP and run-originated goal writes, and people's
 writes from a device listed by an open reading run. New instance names are slugs of up to
 24 characters. Stored names of up to 100 characters remain readable, a revision can retain them, and existing
-assignment bindings survive. Rendered cuts of
-ordinary records, decisions, adoptions, acceptances and stop approvals are **planned in GOAL-15**. An ordinary
-review can still count for its own gate.
+assignment bindings survive.
+
+In 0.9.5 the runtime binds rendered reviews, decisions, adoptions, acceptances and stop approvals to
+`renderedHash`. It compares the rendering at use and checks its own journal for the review and signature.
+Remote displays cuts whose material it can render in full. Both desktop and Remote visibly escape invisible
+format characters in the rendering. Ordinary decisions still count as answers. An unrendered answer to an
+exposed ask carries the ask's outside exposure, including when the decision predates the upgrade.
 
 ## Operate before a launcher qualifies
 
@@ -438,14 +453,12 @@ the steps and the worker launches no agent. The same worker admission applies in
 modes.
 
 For repository history, plan on human baselines and exact range reviews. A work order or brief from an unlaunched
-agent session remains a read when a run pins it. A full stop for agent pushes and merges in every mode until
-confined reads qualify is **planned in GOAL-15 and related checked-change work**. Grant-based dispatch of
-qualified clean runs' observed commits will follow. The current public-estate push guard and run admission apply
-independently. Treating every unlaunched human session's non-MCP writes as outside-derived is **planned**.
-The supported repository review uses the presence and durable local write evidence described above.
+agent session remains a read when a run pins it. The checked-change exposure stop applies under grants in
+every mode. The public-estate push guard and run admission apply independently. Treating every unlaunched
+human session's non-MCP writes as outside-derived is planned. The supported repository review uses the presence
+and durable local write evidence described above.
 
 The first-party estate's move to launched runs for outward work, isolated read-only outside intake, and live
-launcher qualification is **planned in OPS-25**. Once general record cuts are built, a person can review the exact
-session-written work order or brief once for subsequent eligible work. Until those pieces land, use the existing
-people workflow and the shipped checks above. The [living-document
+launcher qualification is planned in OPS-25. A person can already cut the exact session-written work order
+or brief for subsequent eligible work. The [living-document
 pass](living-documents.md#holds-reads-and-sends-095) keeps these guide claims tied to the release's evidence.

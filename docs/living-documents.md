@@ -452,9 +452,10 @@ against the resolved build and the independently reviewed journeys.
   signatures through the SDK for both reconciliation and instruction-file reviews. Remote in 0.9.5
   offers neither. Phone support for both is **planned in REMOTE-13**. The shipped reconciliation
   procedure uses a locally enrolled presence device on the runtime's Mac with the Secure Enclave helper.
-- Label launcher confinement diagnostic in 0.9.5 and RUN-10's redesign planned. Label the generalized
-  outward-effect stop and rendered individual-record cuts planned under GOAL-15, and read-only triage
-  tokens planned in 0.9.6 under ID-18.
+- Check that checked changes, release dispatch, package intents, and progress updates reach the outward-effect
+  stop when they hold and read. Check that the runtime verifies the exact rendering and verified-presence
+  signature when it uses an individual-record cut. Keep RUN-10's launcher redesign and ID-18's read-only
+  triage tokens marked as planned.
 
 After publication, use `vericairn docs pass 0.9.5` to see the declared documents still due for that
 release. For each one, review the exact revised bytes and run its declared checks. Record the outcome

@@ -60,11 +60,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
             PreparePrompt, McpSessionWrites);
+        session.VerifyRecordedCut = RecordedCutCounts;
+        session.VerifyStoppedChangeCancellation = ObservedChangeCancellation;
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
-            SecurityReportObjections, () => ReleaseBasisBound);
+            SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
     }
 
     /// <summary>
@@ -1520,48 +1522,53 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     public WriteOutcome GoalPropose(GoalProposeRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!Ulid.IsValid(request.By))
-        {
-            return Refuse("The proposing principal must be a ULID.");
-        }
-
         lock (gate)
         {
             EstateModel model = session.Load();
-            RecordEnvelope? previous = request.Supersedes is null ? null : GoalView.Find(model, request.Supersedes);
-            if (request.Supersedes is not null && (previous is null || previous.Id != request.Supersedes))
-            {
-                return previous is null ? NotFound($"No goal has id {request.Supersedes}.") : Refuse($"Goal {request.Supersedes} was revised by {previous.Id}; a revision supersedes the current one.");
-            }
-
-            // Who decides for the goal revises it (decision 01M50A8KHJT1MSSS84KZKHKRHB), refused before anything is written as the record's rule would refuse it.
-            IReadOnlyList<(string Code, string Message)> refusals = previous is null ? [] : GoalRules.RevisionRefusals(model, previous, request.By);
-            if (refusals.Count > 0)
-            {
-                return Refuse(string.Join(" ", refusals.Select(r => r.Message)));
-            }
-
-            JsonElement body = request.Body;
-            JsonElement plan = TJson.Object(body, "plan");
-            if (TJson.Object(plan, "flow").ValueKind == JsonValueKind.Object || TJson.Object(plan, "standing").ValueKind == JsonValueKind.Object)
-            {
-                // Derive against the unsigned goal before asking for any signature.
-                string id = Ulid.NewUlid().Value;
-                string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
-                long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
-                RecordEnvelope Candidate(JsonElement value) =>
-                    new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
-
-                body = GoalInstanceNames(model, Candidate(body), request.FromRun);
-                if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
-                {
-                    return WriteOutcome.Fail(paths);
-                }
-            }
-
-            var draft = new RecordDraft("goal", request.By, body, null, request.Supersedes);
-            return WriteLocked(draft, model);
+            (RecordDraft? draft, Problem? problem) = GoalProposalDraft(model, request);
+            return draft is null ? WriteOutcome.Fail(problem!) : WriteLocked(draft, model);
         }
+    }
+
+    private (RecordDraft? Draft, Problem? Problem) GoalProposalDraft(EstateModel model, GoalProposeRequest request)
+    {
+        if (!Ulid.IsValid(request.By))
+        {
+            return (null, Refuse("The proposing principal must be a ULID.").Problem);
+        }
+
+        RecordEnvelope? previous = request.Supersedes is null ? null : GoalView.Find(model, request.Supersedes);
+        if (request.Supersedes is not null && (previous is null || previous.Id != request.Supersedes))
+        {
+            return (null, previous is null
+                ? NotFound($"No goal has id {request.Supersedes}.").Problem
+                : Refuse($"Goal {request.Supersedes} was revised by {previous.Id}; a revision supersedes the current one.").Problem);
+        }
+
+        IReadOnlyList<(string Code, string Message)> refusals = previous is null ? [] : GoalRules.RevisionRefusals(model, previous, request.By);
+        if (refusals.Count > 0)
+        {
+            return (null, Refuse(string.Join(" ", refusals.Select(r => r.Message))).Problem);
+        }
+
+        JsonElement body = request.Body;
+        JsonElement plan = TJson.Object(body, "plan");
+        if (TJson.Object(plan, "flow").ValueKind == JsonValueKind.Object || TJson.Object(plan, "standing").ValueKind == JsonValueKind.Object)
+        {
+            string id = Ulid.NewUlid().Value;
+            string at = RecordParser.FormatTimestamp(FlowClock.GetUtcNow());
+            long format = model.Manifest?.RecordFormat ?? RecordFormats.Current;
+            RecordEnvelope Candidate(JsonElement value) =>
+                new("goal", id, at, request.By, null, request.Supersedes, value, string.Empty, string.Empty, [], format);
+
+            body = GoalInstanceNames(model, Candidate(body), request.FromRun);
+            if (FlowPathRefusal(model, Candidate(body)) is Problem paths)
+            {
+                return (null, paths);
+            }
+        }
+
+        return (new RecordDraft("goal", request.By, body, null, request.Supersedes), null);
     }
 
     /// <inheritdoc />
@@ -3104,6 +3111,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
+        if (renderedCuts.TryGetValue(record.Envelope, out _)) current = session.Load();
         if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is Problem denied)
             return WriteOutcome.Fail(denied);
 
@@ -3150,6 +3158,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     new Problem("reconcile-required", $"Record {record.Envelope.Id} was stored. Companion publication stopped; its batch journal retains the pending outputs. Reopen the estate or run docs regenerate to recover before retrying the change.", []));
             outputJournal?.Close();
             if (exception is ExposureWriteReceipts.WriteFailure receipt) return Refuse(receipt.Message);
+            if (exception is CutWriteRefusal cutRefusal) return Refuse(cutRefusal.Message);
             return Refuse(outputJournal is null ? exception.Message : "The prepared record and companion batch could not be stored; no record was written.");
         }
 
@@ -3229,6 +3238,21 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (signers is null || signers.Any(signer => signer is not PresignedSigner))
             draft = WithPerRunReconciliationBasis(current, draft);
 
+        string? cutSigner = null;
+        if (RenderedCutReview is not null && CanCarryCut(current, draft) && requestDevice.Value is not { Closed: false }
+            && mcpRequest.Value is not { Closed: false } && runMcpTicket.Value is null)
+        {
+            IRecordSigner? held = signers is { Count: 1 } ? signers[0] : null;
+            if (signers is null) _ = ResolveSigner(current, draft, out held);
+            if (held is StoreSigner { Custody: SecureEnclaveCustody.Kind } && NeedsPresence(held, draft, current)
+                && CanRenderOn(current, held.DeviceId, draft.By, remote: false)) cutSigner = held.DeviceId;
+        }
+
+        (RecordDraft renderedDraft, CutRendering? cut, Problem? cutProblem) = RenderCutDraft(current, draft,
+            eligible: cutSigner is not null, remote: false);
+        if (cutProblem is not null) return (null, cutProblem);
+        draft = renderedDraft;
+
         AuthoredRecord unsigned;
         try
         {
@@ -3249,6 +3273,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, RefuseInstructionRequest(unsigned, problem));
             return (null, rejected);
         }
+
+        if (CutBasisProblem(current, unsigned.Envelope) is { } invalidCutBasis) return (null, invalidCutBasis);
 
         if (signers is null)
         {
@@ -3290,6 +3316,18 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
             return (null, listed);
         draft = draft with { At = unsigned.Envelope.AtTime, Id = unsigned.Envelope.Id };
+        RenderedCut? reviewed = null;
+        if (cut is not null && cutSigner is not null && signers.Count == 1 && signers[0].DeviceId == cutSigner)
+        {
+            if (RenderedCutReview?.Invoke(cutSigner, CutRenderingJson.Serialize(cut.Document)) != true)
+                return Refused("The signer did not approve the runtime's exact rendering.");
+            reviewed = new(cutSigner, cut.Hash);
+        }
+        else if (deviceRenderedCut.Value is { } prepared && signers.Count == 1
+            && signers[0] is PresignedSigner && signers[0].DeviceId == prepared.Device && RecordedCutHash(draft) == prepared.Hash)
+        {
+            reviewed = prepared;
+        }
 
         // A signing failure is described by its kind and type, never by its message, which may name a path on this machine and reaches
         // refusals and a checkpoint's skip reason. The record's own refusals name its fields and values, and keep their message, as does
@@ -3313,6 +3351,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 && !SignatureChecks.SignedWithHumanPresence(current, authored.Envelope, device => ReportedPresence(current, device)))
                 return (null, InstructionInventoryPresenceRefusal());
 
+            if (reviewed is not null) renderedCuts.Add(authored.Envelope, reviewed);
             return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
@@ -3433,6 +3472,18 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         // Recheck displayed evidence after signing, validation and generation, before even a batch journal is stored.
         if (precondition?.Invoke(session.Load()) is Problem changed) return ([], changed);
 
+        if (records.Any(record => renderedCuts.TryGetValue(record.Envelope, out _)))
+        {
+            EstateModel renderingModel = current;
+            foreach (AuthoredRecord record in records)
+            {
+                if (renderedCuts.TryGetValue(record.Envelope, out RenderedCut? rendered)
+                    && RenderCut(renderingModel, CutRendering.DraftOf(record.Envelope))?.Hash != rendered.Hash)
+                    return ([], CutChanged());
+                renderingModel = ProjectRevision(renderingModel, record.Envelope);
+            }
+        }
+
         BatchJournal journal;
         try
         {
@@ -3449,6 +3500,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             try
             {
+                if (written.Count > 0 && renderedCuts.TryGetValue(record.Envelope, out _)) current = session.Load();
                 BeforeStoringTogether?.Invoke(record);
                 StoreWithExposure(record, current);
             }
@@ -3460,8 +3512,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     journal.Close();
                 }
 
-                if (exception is ExposureWriteReceipts.WriteFailure receipt)
-                    return (written, new Problem("refused", receipt.Message, []));
+                if (exception is ExposureWriteReceipts.WriteFailure or CutWriteRefusal)
+                    return (written, new Problem("refused", exception.Message, []));
 
                 // Described by its kind and type, never by its message, which may name a path on this machine and reaches skip reasons.
                 return (written, new Problem("refused", $"Not written: {record.Envelope.Type} record {record.Envelope.Id} could not be stored ({FailureKind(exception)}).", []));
@@ -3692,6 +3744,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 foreach (AuthoredRecord record in records)
                 {
+                    if (CutBasisProblem(proposed, record.Envelope) is { } invalidCutBasis) return invalidCutBasis;
                     if (record.Envelope.Supersedes is null && InstructionReviewUpgrade.IsRequest(record.Envelope)
                         && InstructionReviewUpgrade.Content(record.Envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)
                         && !InstructionInventoryMatches(proposed, record.Envelope))
@@ -3908,9 +3961,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         List<string> held = [];
         bool unattended = requestDevice.Value is { RequireUnattendedSigner: true };
         bool? requiresVerifiedPresence = null;
+        bool preferCutSigner = RenderedCutReview is not null && bound is null && requestDevice.Value is not { Closed: false }
+            && mcpRequest.Value is not { Closed: false } && CanCarryCut(model, draft);
         List<RecordEnvelope> devices = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == draft.By
             && (bound is null ? EstateModel.BodyString(d, "purpose") != "run" : model.Chain(d)[0] == bound.Device))
-            .OrderBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
+            .OrderByDescending(d => preferCutSigner && CutDevice(d, remote: false))
+            .ThenBy(d => model.Chain(d)[0], StringComparer.Ordinal).ToList();
         // Keys are held under a device's identity, its first record, which signatures name across renames and rotations.
         foreach (string identity in devices.Where(d => !ProfilesOf(d).Contains("token", StringComparer.Ordinal) && SignatureChecks.IsAdmitted(model, d)).Select(d => model.Chain(d)[0]))
         {

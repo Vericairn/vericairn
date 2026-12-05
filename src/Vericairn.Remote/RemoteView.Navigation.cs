@@ -18,7 +18,7 @@ public partial class RemoteView
     private enum Page
     {
         None, Pairing, Home, Attention, Work, WorkDetail, Product, Companion, Nodes, Handoffs, Preferences,
-        Policy, Decision, Intervention, HandoffForm,
+        Policy, Decision, CutReview, Intervention, HandoffForm,
     }
 
     private sealed record FocusOrigin(Control Control, string? RowKey);
@@ -53,6 +53,7 @@ public partial class RemoteView
     {
         null => Page.None,
         { Pairing: true } => Page.Pairing,
+        { HasCutReview: true } => Page.CutReview,
         { HasHandoffForm: true } => Page.HandoffForm,
         { HasDecisionReview: true } => Page.Decision,
         { HasPolicyDetail: true } => Page.Policy,
@@ -72,12 +73,15 @@ public partial class RemoteView
         ? null
         : this.FindControl<ScrollViewer>(target + "Scroll");
 
+    private void ResetCutReviewViewport() => this.GetControl<ScrollViewer>("CutReviewScroll").Offset = default;
+
     private void UpdatePage()
     {
         Page next = CurrentPage(model);
         if (next == page) return;
 
-        if (ViewportFor(page) is { } previous)
+        bool leavingCutReview = page == Page.CutReview;
+        if (!leavingCutReview && ViewportFor(page) is { } previous)
             suspendedViewports[page] = new(previous.Offset, viewportOrigin);
 
         Viewport? returning = null;
@@ -96,6 +100,11 @@ public partial class RemoteView
 
         page = next;
         viewportOrigin = null;
+        if (leavingCutReview)
+        {
+            ResetCutReviewViewport();
+            if (model?.HasCutReview == true) model.CancelCutReview();
+        }
         SetDrawerOpen(false, returnFocus: false);
         UpdateBar();
 
@@ -105,7 +114,12 @@ public partial class RemoteView
             if (change != routeChange || ViewportFor(next) is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } scroll)
                 return;
 
-            Control? target = FindOrigin(scroll, returning?.Origin) ??
+            Control? origin = FindOrigin(scroll, returning?.Origin, allowDisabled: leavingCutReview);
+            // Keyboard focus needs an enabled control. Screen readers can focus the disabled action in the row.
+            Control? target = origin is { IsEffectivelyEnabled: false }
+                ? origin.FindAncestorOfType<RemoteFocusGroup>()
+                : origin;
+            target ??=
                 (next == Page.Decision && this.GetControl<TextBlock>("DecisionRecommendation") is { IsEffectivelyVisible: true } recommendation
                     ? recommendation : null) ??
                 scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(heading =>
@@ -118,12 +132,12 @@ public partial class RemoteView
             {
                 if (change != routeChange || !scroll.IsEffectivelyEnabled) return;
                 if (returning is not null) scroll.Offset = offset;
-                FocusForAccessibility(target);
+                FocusForAccessibility(origin ?? target, allowDisabled: leavingCutReview);
             }, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
     }
 
-    private static Control? FindOrigin(ScrollViewer scroll, FocusOrigin? origin)
+    private static Control? FindOrigin(ScrollViewer scroll, FocusOrigin? origin, bool allowDisabled)
     {
         if (origin is { Control: Button source, RowKey: { } key })
         {
@@ -133,8 +147,8 @@ public partial class RemoteView
                 Equals(button.Content, source.Content) && RowKey(button) == key);
         }
 
-        return origin?.Control is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } control &&
-            scroll.IsVisualAncestorOf(control) ? control : null;
+        return origin?.Control is { IsEffectivelyVisible: true } control && scroll.IsVisualAncestorOf(control) &&
+            (control.IsEffectivelyEnabled || allowDisabled && control is Button) ? control : null;
     }
 
     private static string? RowKey(Button button) => button.CommandParameter switch
@@ -145,9 +159,9 @@ public partial class RemoteView
         _ => null,
     };
 
-    private void FocusForAccessibility(Control? target)
+    private void FocusForAccessibility(Control? target, bool allowDisabled = false)
     {
-        if (target is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } ||
+        if (target is not { IsEffectivelyVisible: true } || !allowDisabled && !target.IsEffectivelyEnabled ||
             RemoteApp.FocusAccessibilityElement is not { } focus ||
             ControlAutomationPeer.CreatePeerForElement(target) is not { } peer)
             return;
@@ -159,8 +173,9 @@ public partial class RemoteView
     private void UpdateBar()
     {
         bool areaRoot = page is Page.Attention or Page.Work or Page.Product or Page.Nodes or Page.Handoffs;
-        bool backOnly = page is Page.WorkDetail or Page.Companion or Page.Policy or Page.Decision or Page.Intervention or Page.HandoffForm or Page.Preferences;
+        bool backOnly = page is Page.WorkDetail or Page.Companion or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm or Page.Preferences;
         this.GetControl<Button>("MenuButton").IsVisible = areaRoot || page == Page.Home;
+        this.GetControl<Button>("CutReviewMenuButton").IsVisible = page == Page.CutReview;
         this.GetControl<Button>("BackButton").IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
         this.GetControl<TextBlock>("PageTitle").Text = page switch
         {
@@ -168,6 +183,7 @@ public partial class RemoteView
             Page.Companion => "Products",
             Page.Policy => "Policy review",
             Page.Decision => "Decision review",
+            Page.CutReview => "Approval",
             Page.Intervention => "Work",
             Page.HandoffForm => "Desktop handoff",
             Page.Preferences => "Preferences",
@@ -230,7 +246,7 @@ public partial class RemoteView
             Dispatcher.UIThread.Post(() =>
             {
                 if (drawer.IsVisible != open) return;
-                Button target = this.GetControl<Button>(open ? "CloseMenuButton" : "MenuButton");
+                Button target = this.GetControl<Button>(open ? "CloseMenuButton" : page == Page.CutReview ? "CutReviewMenuButton" : "MenuButton");
                 target.Focus(NavigationMethod.Tab);
                 FocusForAccessibility(target);
             }, DispatcherPriority.Loaded);
@@ -243,12 +259,17 @@ public partial class RemoteView
             SelectArea(section.Area);
     }
 
-    private void DrawerCurrentDestinationInvoked(object? sender, EventArgs args) => SetDrawerOpen(false);
+    private void DrawerCurrentDestinationInvoked(object? sender, EventArgs args)
+    {
+        if (model is { HasCutReview: true, SelectedArea: var area }) SelectArea(area);
+        else SetDrawerOpen(false);
+    }
 
     private void DrawerTapped(object? sender, TappedEventArgs args)
     {
-        if (args.Source is Visual source && source.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not null)
-            SetDrawerOpen(false);
+        if (args.Source is not Visual source || source.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not { } row) return;
+        if (model?.HasCutReview == true && row.Content is RemoteSection section) SelectArea(section.Area);
+        else SetDrawerOpen(false);
     }
 
     private void OpenArea(object? sender, RoutedEventArgs args)
@@ -264,9 +285,10 @@ public partial class RemoteView
 
     private void SelectArea(int area)
     {
-        if (model is not { Busy: false } selected) return;
-        SetDrawerOpen(false, returnFocus: area == selected.SelectedArea);
-        selected.SelectedArea = area;
+        if (model is not { } selected || selected.Busy && !selected.HasCutReview) return;
+        SetDrawerOpen(false, returnFocus: !selected.HasCutReview && area == selected.SelectedArea);
+        if (selected.HasCutReview) selected.LeaveCutReviewForArea(area);
+        else selected.SelectedArea = area;
     }
 
     private void OpenAttentionRow(object? sender, RoutedEventArgs args)

@@ -8,9 +8,11 @@ using System.Threading.Channels;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Progress;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -44,6 +46,197 @@ public sealed class ProgressTargetTests : IDisposable
     }
 
     private ProgressTargetStore Store => new(directory);
+
+    private static EstateService.RequestDeviceScope AuthenticateDevice(RunEstate run, string device) =>
+        run.Service.ForDeviceRequest(device, EstateModel.BodyString(run.Estate.Load().ById[device], "publicKey")!);
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("replace")]
+    [InlineData("comment")]
+    public void AnEffectWithoutADispatcherNeverCallsTheProvider(string action)
+    {
+        Configure("private", refresh: ["none"], comment: ["record type=resource change=written"]);
+        if (action != "create")
+        {
+            Assert.Equal("created", Runner().Refresh("status").Action);
+            adapter.Calls.Clear();
+        }
+        if (action == "replace") adapter.OutsideEdit();
+        var noGate = new ProgressTargetRunner(estate.Load, registry, Store);
+
+        ProgressOutcome result = action == "comment"
+            ? Assert.Single(Take(noGate, Event("record", estate.Add("resource", estate.OperatorId, """
+                {"kind":"repository","name":"Sources","role":"The source repository.","location":{"github":"Example/widget"},"visibility":"private"}
+                """))))
+            : noGate.Refresh("status");
+
+        Assert.Equal("refused", result.Action);
+        Assert.Contains("outward-effect gate", result.Detail, StringComparison.Ordinal);
+        Assert.Equal(["locate"], adapter.Calls);
+        Assert.Empty(Store.State("status").Comments);
+    }
+
+    [Fact]
+    public void ProgressEffectsUseTheAuthenticatedDevicePrincipalAndRejectOtherLocalSigners()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = run.Estate.BuilderId;
+        string op = run.Estate.OperatorId;
+        RecordWritten decision = RunEstate.Ok(run.Service.NewRecord(new("decision", op, RunEstate.Json($$"""
+            {"title":"Local engineering","statement":"Grant local engineering.","summary":"Allow the builder to record its effects.",
+             "synthesis":"A bounded grant.","effects":["local-engineering"],"affects":[],"decidedBy":"{{op}}",
+             "decidedAt":"2026-10-15T12:00:00Z","stake":"low","notAuthorized":[]}
+            """))));
+        RunEstate.Ok(run.Service.NewRecord(new("authority", op, RunEstate.Json($$"""
+            {"grantee":"{{by}}","scope":["local-engineering"],"reserved":[],"conditions":[],"basis":"{{decision.Id}}"}
+            """))));
+        Configure("private");
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(by, effect, composed, send),
+        };
+        Assert.Throws<InvalidOperationException>(() => run.Service.ResolveProgressEffectCaller(null));
+        using var authenticated = AuthenticateDevice(run, run.BuilderDevice);
+        Assert.Equal(by, run.Service.ResolveProgressEffectCaller(null));
+        Assert.Throws<InvalidOperationException>(() => run.Service.ResolveProgressEffectCaller(op));
+        var mismatched = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(op, effect, composed, send),
+        };
+        ProgressOutcome refused = mismatched.Refresh("status");
+        Assert.Equal("refused", refused.Action);
+        Assert.Contains("does not match", refused.Detail, StringComparison.Ordinal);
+        Assert.Empty(run.Estate.Load().Current("operation"));
+        adapter.Calls.Clear();
+        ProgressOutcome effect = runner.Refresh("status");
+
+        Assert.True(effect.Action == "stopped", effect.Detail);
+        Assert.Equal(["locate"], adapter.Calls);
+        RecordEnvelope intent = Assert.Single(run.Estate.Load().Current("operation"));
+        Assert.Equal(by, intent.By);
+        Assert.Equal(run.BuilderDevice, Assert.Single(intent.Signatures).Device);
+        Assert.Contains(intent.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(), fact =>
+            fact.GetProperty("name").GetString() == "effect origin" && fact.GetProperty("kind").GetString() == "reads"
+            && fact.GetProperty("source").GetString()!.Contains(by, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ASelectedProgressCallerCannotBeReplacedByAnotherLocalSigner()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        var keys = new FileKeyStore(VericairnHome.Path());
+        keys.Remove(run.BuilderDevice);
+        string selected = run.Service.ResolveProgressEffectCaller(null);
+        Assert.Equal(run.Estate.OperatorId, selected);
+        Configure("private");
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(selected, effect, composed, send),
+        };
+        string newSigner = RunEstate.Ok(run.Service.DeviceCreate(new(run.Estate.BuilderId, "Replacement device", "file"))).Id;
+        RunEstate.Ok(run.Service.DeviceAdmit(new(newSigner, run.Estate.OperatorId, "The replacement is admitted.")));
+        keys.Remove(run.OperatorDevice);
+        Assert.Equal(run.Estate.BuilderId, run.Service.ResolveProgressEffectCaller(null));
+
+        Assert.Equal("refused", runner.Refresh("status").Action);
+        Assert.Equal(["locate"], adapter.Calls);
+        Assert.Empty(run.Estate.Load().Current("operation"));
+    }
+
+    [Theory]
+    [InlineData("create", false)]
+    [InlineData("create", true)]
+    [InlineData("replace", false)]
+    [InlineData("replace", true)]
+    [InlineData("comment", false)]
+    [InlineData("comment", true)]
+    public void ProgressEffectsRecordPassOrAnExactOperatorStop(string action, bool reading)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var authenticated = AuthenticateDevice(run, run.OperatorDevice);
+        Configure("private", refresh: ["none"], comment: ["record type=resource change=written"]);
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(run.Estate.OperatorId, effect, composed, send),
+        };
+        if (action != "create")
+        {
+            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store) { Dispatch = TestDispatch };
+            Assert.Equal("created", initial.Refresh("status").Action);
+            adapter.Calls.Clear();
+        }
+        if (action == "replace") adapter.OutsideEdit();
+        if (reading)
+        {
+            RecordEnvelope assignment = run.Estate.Load().ById[run.Assignment];
+            RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", run.Estate.OperatorId, RunEstate.Json($$"""
+                {"action":"agent-run","provider":"fixture","identity":"agent-run:legacy","intent":"A run from before exposure was recorded.",
+                 "status":"not-started","evidence":[],"cap":{"wallMinutes":1},
+                 "target":{"assignment":"{{run.Assignment}}","principal":"{{run.Estate.BuilderId}}","workspace":"Fixture workspace"}
+                }
+                """), $"assignment:{assignment.Id}:{assignment.ComputedHash}")));
+        }
+
+        ProgressOutcome outcome = action == "comment"
+            ? Assert.Single(Take(runner, Event("record", run.Estate.Load().ById[run.Resource])))
+            : runner.Refresh("status");
+
+        Assert.Equal(reading ? "stopped" : action switch { "create" => "created", "replace" => "replaced", _ => "commented" }, outcome.Action);
+        Assert.Equal(reading ? ["locate"] : new[] { "locate", action }, adapter.Calls);
+        EstateModel model = run.Estate.Load();
+        string operationAction = "progress-target-" + action;
+        RecordEnvelope intent = Assert.Single(model.OfType("operation"), record => record.Supersedes is null && EstateModel.BodyString(record, "action") == operationAction);
+        Assert.Equal(reading ? "stop" : "pass", intent.Body.GetProperty("exposure").GetProperty("verdict").GetString());
+        Assert.Equal(reading ? "not-started" : "observed-success", EstateModel.BodyString(model.Latest(intent), "status"));
+        if (reading)
+            Assert.Equal(intent.Reference, Assert.Single(model.Current("operator-request"), request => request.Subject == intent.Reference).Subject);
+        Assert.Equal(0, run.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("create", "private")]
+    [InlineData("replace", "private")]
+    [InlineData("comment", "private")]
+    [InlineData("create", "public")]
+    [InlineData("comment", "public")]
+    public void AProgressEffectChargesTheExactAskTextItCarries(string action, string form)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var authenticated = AuthenticateDevice(run, run.OperatorDevice);
+        Configure(form, refresh: ["none"], comment: ["ask to=operator when=waiting"]);
+        var runner = new ProgressTargetRunner(run.Service.Session.Load, registry, Store)
+        {
+            Dispatch = (effect, composed, send) => run.Service.DispatchProgressEffect(run.Estate.OperatorId, effect, composed, send),
+        };
+        if (action != "create")
+        {
+            var initial = new ProgressTargetRunner(run.Service.Session.Load, registry, Store) { Dispatch = TestDispatch };
+            Assert.Equal("created", Assert.Single(initial.Take(initial.Resolve("status").Target!, [], look: true)).Action);
+            adapter.Calls.Clear();
+        }
+
+        const string question = "Should the example use the earlier report?";
+        string by = run.Estate.OperatorId;
+        RecordWritten written = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("ask", run.Estate.BuilderId, RunEstate.Json($$"""
+            {"to":"{{by}}","question":"{{question}}","recommendation":"Review the report.","consequence":"The report waits.","state":"open"}
+            """))));
+        RecordEnvelope ask = run.Estate.Load().ById[written.Id];
+        ProgressOutcome outcome = action == "comment"
+            ? Assert.Single(Take(runner, Event("ask", ask, change: "raised", to: by)))
+            : runner.Refresh("status");
+
+        bool carriesText = form == "private";
+        Assert.Equal(carriesText ? "stopped" : action == "comment" ? "commented" : "created", outcome.Action);
+        Assert.Equal(carriesText ? ["locate"] : new[] { "locate", action }, adapter.Calls);
+        Assert.Equal(carriesText, outcome.Text!.Contains(question, StringComparison.Ordinal));
+        Assert.Equal(carriesText, outcome.Carried.Contains(ask.Reference));
+        RecordEnvelope intent = Assert.Single(run.Estate.Load().OfType("operation"), record =>
+            record.Supersedes is null && EstateModel.BodyString(record, "action") == "progress-target-" + action);
+        Assert.Equal(carriesText, intent.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray()
+            .Any(fact => fact.GetProperty("kind").ValueEquals("reads") &&
+                fact.GetProperty("source").GetString()!.Contains(ask.Reference.ToString(), StringComparison.Ordinal)));
+    }
 
     [Fact]
     public void ARefreshCreatesThePlaceOnceAndReplacesItsTextOnlyWhenItDiffers()
@@ -203,7 +396,9 @@ public sealed class ProgressTargetTests : IDisposable
         // A target's own triggers replace the defaults: here a decision's record refreshes and comments, filtered by its change.
         Configure("private", refresh: ["record type=observation change=written"], comment: ["record type=observation"]);
         Assert.Empty(Take(Runner(), Event("record", candidate)));
-        Assert.Equal(["commented"], Take(Runner(), Event("record", decision, change: "found")).Select(o => o.Action));
+        ProgressOutcome metadata = Assert.Single(Take(Runner(), Event("record", decision, change: "found")));
+        Assert.Equal("commented", metadata.Action);
+        Assert.Empty(metadata.Carried);
         IReadOnlyList<ProgressOutcome> named = Take(Runner(), Event("record", decision));
         Assert.Equal(["unchanged", "commented"], named.Select(o => o.Action));
         Assert.Equal($"record written: observation {decision.Id}.", named[1].Text);
@@ -558,7 +753,10 @@ public sealed class ProgressTargetTests : IDisposable
         Assert.False(Store.Remove("status"));
     }
 
-    private ProgressTargetRunner Runner(Func<ProgressEffect, string?>? stop = null) => new(() => estate.Load(), registry, Store) { Stop = stop };
+    internal static ProgressOutcome TestDispatch(ProgressEffect _, ProgressOutcome __, Func<ProgressOutcome> send) => send();
+
+    private ProgressTargetRunner Runner(Func<ProgressEffect, string?>? stop = null) =>
+        new(() => estate.Load(), registry, Store) { Stop = stop, Dispatch = TestDispatch };
 
     private ProgressTargetRunner.Target Target() => Runner().Resolve("status").Target!;
 
@@ -660,6 +858,8 @@ public sealed class ProgressTargetTests : IDisposable
         }
 
         public void Move(string number) => id = "D_" + number;
+
+        internal void OutsideEdit() => Body += "\nEdited at the destination.\n";
 
         private ProgressTargetPlace Place(string? body) => new(id!, $"https://example.invalid/discussions/{id![2..]}", body);
     }

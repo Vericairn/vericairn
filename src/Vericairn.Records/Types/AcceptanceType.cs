@@ -34,6 +34,7 @@ public sealed class AcceptanceType : IRecordType
         new("statement", "string", true, "What is accepted and on what basis."),
         new("basis", "ulid[]", true, "Review records of the same subject that the acceptance relies on; may be empty for operator acceptance. A goal's acceptance names the goal's current evaluation."),
         new("self", "boolean", true, "True when the accepting principal authored the subject; must match the facts."),
+        new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of the acceptance and its exact subject and basis.", 3),
     ];
 
     /// <summary>The subject types whose acceptance follows rules of their own: a work order, a result toward one, and a goal.</summary>
@@ -47,6 +48,7 @@ public sealed class AcceptanceType : IRecordType
         body.Text("statement", true, 8000);
         IReadOnlyList<string>? basis = body.StringArray("basis", true, allowEmpty: true, maxItemLength: Identity.Ulid.Length);
         bool? self = body.Flag("self", true);
+        if (body.Since(3, "renderedHash")) body.Hash("renderedHash", false);
         body.NoOtherKeys();
         if (context.Principal(context.Record.By) is null)
         {

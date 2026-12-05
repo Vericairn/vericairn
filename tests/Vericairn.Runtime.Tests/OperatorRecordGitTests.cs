@@ -7,9 +7,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -33,6 +35,7 @@ public sealed class OperatorRecordGitTests : IDisposable
     private static readonly IReadOnlyDictionary<string, string> RecordFiles = new Dictionary<string, string>(StringComparer.Ordinal) { [RecordPath] = ByteHash };
     private static readonly HashSet<string> NoReceipts = new(StringComparer.Ordinal);
     private static readonly string[] MilestoneKeys = ["M-1", "M-2"];
+    private static readonly string[] DecisionEffects = ["Record the terms."];
     private bool loseCommitReceipt;
     private bool refuseBranch;
     private int commits;
@@ -199,6 +202,18 @@ public sealed class OperatorRecordGitTests : IDisposable
     }
 
     [Fact]
+    public void ARecoveredCommitCannotCarryAnUnrelatedMessage()
+    {
+        adapter.Branch(root, basis, "operator/example", RecordFiles);
+        WriteRecord();
+        string head = adapter.Commit(root, "operator/example", basis.Head, RecordFiles, NoReceipts);
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, head, RecordPath, 0, []));
+        Git("commit", "--amend", "--no-gpg-sign", "-m", "An unrelated message");
+        string amended = adapter.Commit(root, "operator/example", basis.Head, RecordFiles, NoReceipts);
+        Assert.False(adapter.HasRuntimeCommitMetadata(root, amended, RecordPath, 0, []));
+    }
+
+    [Fact]
     public void ChangedRecordBytesCannotBeCommittedOrAcceptedAsARecoveredCommit()
     {
         adapter.Branch(root, basis, "operator/example", RecordFiles);
@@ -358,7 +373,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
         string before = Git("rev-parse", "HEAD");
-        var remote = new RecordedRemote(before);
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main"));
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
@@ -415,7 +430,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
         string prepared = Git("rev-parse", "HEAD");
-        var remote = new RecordedRemote(prepared) { ScanPasses = true };
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
@@ -459,7 +474,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(service.DeviceAdmit(new(device, estate.OperatorId, "Admit the operator.")).Ok);
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
-        var remote = new RecordedRemote(Git("rev-parse", "HEAD")) { ScanPasses = true, TargetPending = true };
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true, TargetPending = true };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         OperatorRecordRequest Accept(RecordEnvelope order) => new("acceptance", estate.OperatorId,
@@ -576,13 +591,18 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.False(findings.HasErrors, string.Join('\n', findings));
     }
 
-    [Fact]
-    public void AnInterruptedCommitResumesWithTheTrailItPinnedToCarry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInterruptedCommitResumesWithTheTrailItPinnedToCarry(bool targetHoldsPreviousHead)
     {
         using var estate = new TestEstate(3);
         (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
         using EstateService owned = service;
         Assert.True(service.OperatorRecord(Accept(estate, milestones[0]), TestContext.Current.CancellationToken).Ok);
+        // The memory provider accepted the first merge. Reflect its fast-forward in the target tip
+        // without changing the branch on which the next operator action prepares its commit.
+        if (targetHoldsPreviousHead) Git("branch", "-f", "main", "HEAD");
         string[] trail = Untracked();
         string before = Git("rev-parse", "HEAD");
         int committed = commits;
@@ -596,10 +616,162 @@ public sealed class OperatorRecordGitTests : IDisposable
         reopened.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         reopened.Providers.Register(remote.Memory);
         OperatorRecordResponse resumed = reopened.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
-        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
         Assert.Equal(committed + 1, commits);
+        if (!targetHoldsPreviousHead)
+        {
+            Assert.False(resumed.Ok);
+            Assert.Equal("operation.range-review", resumed.Change!.Problem!.Code);
+            Assert.Equal(3, remote.Memory.Effects);
+            return;
+        }
+        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
         Assert.Equal(new[] { resumed.Record!.Path }.Concat(trail).Order(StringComparer.Ordinal), Git("diff-tree", "--no-commit-id", "--name-only", "-r", before, resumed.Head!).Split('\n'));
         Assert.Equal(2, remote.Pushes);
+    }
+
+    [Fact]
+    public void OperatorRecordRefusesARecoveredCommitWithAnExtraPathBeforeDispatch()
+    {
+        using var estate = new TestEstate(3);
+        (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
+        using EstateService owned = service;
+        OperatorRecordRequest request = Accept(estate, milestones[0]);
+        loseCommitReceipt = true;
+        OperatorRecordResponse interrupted = service.OperatorRecord(request, TestContext.Current.CancellationToken);
+        Assert.False(interrupted.Ok);
+        RecordWritten record = Assert.IsType<RecordWritten>(interrupted.Record);
+        string original = Git("rev-parse", "HEAD");
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, original, record.Path, 0, []));
+
+        loseCommitReceipt = false;
+        const string extra = "unreviewed.txt";
+        Write(extra, "An extra path outside the signed operator action.\n");
+        Git("add", "--", extra);
+        Git("-c", "user.name=" + Git("show", "-s", "--format=%cn", original),
+            "-c", "user.email=" + Git("show", "-s", "--format=%ce", original),
+            "commit", "--amend", "--no-edit", "--no-gpg-sign", "--cleanup=verbatim");
+        string changed = Git("rev-parse", "HEAD");
+        Assert.NotEqual(original, changed);
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, changed, record.Path, 0, []));
+
+        OperatorRecordResponse resumed = service.OperatorRecord(request, TestContext.Current.CancellationToken);
+        Assert.False(resumed.Ok);
+        Assert.Equal("stopped", resumed.Status);
+        Assert.Equal(record, resumed.Record);
+        Assert.Contains("does not contain exactly the original signed record", resumed.Message, StringComparison.Ordinal);
+        Assert.Equal(changed, Git("rev-parse", "HEAD"));
+        Assert.Equal(0, remote.Pushes);
+        Assert.Equal(0, remote.Memory.Effects);
+    }
+
+    [Theory]
+    [InlineData("clean")]
+    [InlineData("signed record bytes")]
+    [InlineData("signed record provenance")]
+    [InlineData("register source")]
+    [InlineData("register declaration")]
+    [InlineData("trailer policy")]
+    public void OperatorRecordRequiresCleanExactContentAtMergeDispatch(string input)
+    {
+        const string trailer = "Signed-off-by: Estate Operator <operator@example.invalid>";
+        using var estate = new TestEstate(3);
+        RecordEnvelope repository = estate.Add("resource", estate.OperatorId, $$"""
+            {"kind":"repository","name":"Estate","role":"Estate","location":{"github":"Example/estate","rootCommit":"{{basis.Head}}"},"visibility":"public"}
+            """);
+        estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]} }
+            """);
+        using var policySigning = new CommitMessageTests.Signing(estate);
+        RecordEnvelope policy = CommitMessageTests.Declare(estate, policySigning, "commit-messages",
+            CommitMessageTests.Rule("trailer", CommitMessages.Kind, new JsonObject { ["trailer"] = trailer }));
+        StoreSigner signer = estate.AdmitFileSigner(issuer: Assert.IsType<StoreSigner>(policySigning.Signer));
+        foreach (string file in Directory.EnumerateFiles(estate.Root, "*", SearchOption.AllDirectories))
+            Write(Path.GetRelativePath(estate.Root, file), File.ReadAllText(file));
+        RepositoryClones.Register(estate.Estate.Id, repository.Id, root);
+        using EstateService service = EstateService.Open(root);
+        WriteOutcome declaration = service.NewRecord(new("living-document", estate.OperatorId, JsonSerializer.Deserialize<JsonElement>("""
+            {"pathPattern":"docs/registers/decisions/{month}/{date}-{slug}-{id}.md","title":"Recorded decisions","kind":"generated","source":"estate-file",
+             "generator":{"id":"vericairn.records/decisions","inputs":["format=1","audience=Internal","selection=all-revisions"]},
+             "triggers":[],"checks":["matches-generator","links-resolve"],"summary":"One file per exact revision."}
+            """)));
+        Assert.True(declaration.Ok, declaration.Problem?.Message);
+        WriteOutcome previous = service.NewRecord(new("decision", estate.OperatorId, Decision("Original terms")));
+        Assert.True(previous.Ok, previous.Problem?.Message);
+        Git("add", ".");
+        Git("commit", "-m", "Prepare the public estate and its decision register");
+        Git("remote", "add", "origin", "https://github.com/Example/estate");
+        string parent = Git("rev-parse", "HEAD");
+        var remote = new RecordedRemote(() => parent) { ScanPasses = true };
+        service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+        service.Providers.Register(new GitCommandAdapter(Run));
+        service.Providers.Register((IPullRequestProvider)remote);
+        int observations = 0;
+        remote.BeforeMergeObservation = () =>
+        {
+            if (++observations != 1 || input == "clean") return;
+            EstateModel model = service.Session.Load();
+            RecordEnvelope signed = Assert.Single(model.OfType("decision"), d => d.Supersedes == previous.Written!.Id);
+            Assert.Equal(signer.DeviceId, Assert.Single(signed.Signatures).Device);
+            string home = service.Session.Home;
+            string estateId = estate.Estate.Id;
+            if (input == "signed record bytes")
+            {
+                // The valid signature changes the raw bytes while leaving the exact record pin and its observed provenance intact.
+                AuthoredRecord replacement = RecordAuthor.Create(new(signed.Type, signed.By, signed.Body, signed.Subject, signed.Supersedes,
+                    signed.AtTime, signed.Id, signed.Format), signer);
+                Assert.Equal(signed.Reference, replacement.Envelope.Reference);
+                string path = Path.Combine(root, signed.ExpectedPath);
+                Assert.NotEqual(ContentHash.Sha256(File.ReadAllBytes(path)), ContentHash.Sha256(replacement.Bytes));
+                ExposureWriteReceipts.Receipt receipt = Assert.IsType<ExposureWriteReceipts.Receipt>(ExposureWriteReceipts.Read(home, estateId, signed));
+                ExposureWriteReceipts.Remember(home, estateId, replacement.Envelope, receipt);
+                File.WriteAllBytes(path, replacement.Bytes);
+                return;
+            }
+
+            RecordEnvelope source = input switch
+            {
+                "register source" => model.ById[previous.Written!.Id],
+                "register declaration" => model.ById[declaration.Written!.Id],
+                "trailer policy" => model.ById[policy.Id],
+                _ => signed,
+            };
+            // Model a read-only provenance receipt arriving before merge dispatch. On the public estate it adds no holds,
+            // so only the loss of the operator commit proof can require range review.
+            var evidence = new ExposureOrigins.Evidence("fixture reading origin", Holds: false, Reads: true, Unknown: false);
+            if (ExposureWriteReceipts.Read(home, estateId, source) is { } original)
+            {
+                string path = ExposureReceiptFiles.PathFor(home, estateId, source)!;
+                File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(original with { Evidence = [.. original.Evidence, evidence] }, ProtocolJson.Options));
+            }
+            else ExposureWriteReceipts.Remember(home, estateId, source, new(source.AtTime.UtcTicks, [], [evidence]));
+        };
+
+        OperatorRecordResponse response = service.OperatorRecord(new("decision", estate.OperatorId, Decision("Revised terms"),
+            Supersedes: previous.Written!.Id, WaitSeconds: 0), TestContext.Current.CancellationToken);
+        Assert.True(observations == 1, $"Expected one merge observation, got {observations}. {response.Status}: {response.Message}");
+        Assert.Equal(1, remote.Pushes);
+        Assert.Equal(parent, Git("rev-parse", response.Head! + "^"));
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, response.Head!, response.Record!.Path, 0, [trailer]));
+        if (input == "clean")
+        {
+            Assert.True(response.Ok, response.Message);
+            Assert.Equal(2, remote.Memory.Effects);
+        }
+        else
+        {
+            Assert.False(response.Ok);
+            Assert.Equal("operation.range-review", response.Change?.Problem?.Code);
+            Assert.Equal(1, remote.Memory.Effects);
+            Assert.Equal("open", remote.Memory.Observe("Example/estate", response.Change!.PullRequest!)?.State);
+        }
+
+        JsonElement Decision(string title) => JsonSerializer.SerializeToElement(new
+        {
+            title, statement = "Keep the recorded terms.", stake = "low", decidedBy = estate.OperatorId, decidedAt = "2026-10-20T12:00:00Z",
+            summary = "A test decision.", synthesis = "An exact revision.", effects = DecisionEffects, affects = Array.Empty<string>(),
+            notAuthorized = Array.Empty<string>(),
+        });
     }
 
     // An estate with two submitted milestones, committed in the repository, the operator's device admitted and a remote whose scans pass.
@@ -625,7 +797,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(service.DeviceAdmit(new(device, estate.OperatorId, "Admit the operator.")).Ok);
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
-        var remote = new RecordedRemote(Git("rev-parse", "HEAD")) { ScanPasses = true };
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         return (service, remote, milestones);
@@ -686,7 +858,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("commit", "-m", "Prepare declared registers");
         string before = Git("rev-parse", "HEAD");
         commits = 0;
-        var remote = new RecordedRemote(before);
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main"));
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         string body = type == "decision" ? $$"""
@@ -804,11 +976,13 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(string basis) : IPushAdapter, ISecretScanner
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, IPullRequestProvider
     {
         internal MemoryPullRequestProvider Memory { get; } = new();
+        private readonly GitPushAdapter git = new();
         internal bool ScanPasses { get; set; }
         internal bool TargetPending { get; set; }
+        internal Action? BeforeMergeObservation { get; set; }
         internal int Pushes { get; private set; }
         private string? pushed;
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
@@ -818,6 +992,8 @@ public sealed class OperatorRecordGitTests : IDisposable
             Memory.Checks = [new("tests", head, "completed", "success")];
             Memory.SetTarget("Example/estate", new("main", Memory.MergeCommit, [TargetPending
                 ? new("tests", Memory.MergeCommit, "in_progress", null) : new("tests", Memory.MergeCommit, "completed", "success")]));
+            string basis = targetTip();
+            Memory.TargetHead = basis;
             return new(branch, target, head, basis, null, basis);
         }
         public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, ScanPasses ? "passed" : "unavailable", ScanPasses ? 0 : null);
@@ -826,7 +1002,22 @@ public sealed class OperatorRecordGitTests : IDisposable
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
         public string? Observe(string directory, string remote, string branch) => pushed;
         // The commits' messages as git reads them from the clone, so the check reads what the record commit adapter wrote.
-        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => new GitPushAdapter().CommitMessages(directory, plan);
+        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => git.CommitMessages(directory, plan);
+        public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => git.ChangedPaths(directory, plan);
+        public string? ChangedFileText(string directory, PushPlan plan, string commit, string path) => git.ChangedFileText(directory, plan, commit, path);
+
+        public string Provider => Memory.Provider;
+        public ProviderDescriptor Descriptor => Memory.Descriptor;
+        public string PushRemote(string destination) => Memory.PushRemote(destination);
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => Memory.Open(destination, branch, target, head, title, body);
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => Memory.Observe(destination, numberOrBranch);
+        public ChangeReceipt Merge(string destination, string number, string head) => Memory.Merge(destination, number, head);
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => Memory.ObserveTarget(destination, branch, commit);
+        public MergeQueueObservation ObserveQueue(string destination, string number)
+        {
+            BeforeMergeObservation?.Invoke();
+            return Memory.ObserveQueue(destination, number);
+        }
     }
 
     private void WriteRecord() => Write(RecordPath, RecordText);
