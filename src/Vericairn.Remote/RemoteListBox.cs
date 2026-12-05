@@ -42,17 +42,25 @@ public class RemoteListBox : ListBox
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
-            if (ControlAutomationPeer.FromElement(this) is not { } peer) return;
+            var peer = ControlAutomationPeer.FromElement(this);
             if (change.Property == AutomationProperties.NameProperty)
             {
-                peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
-                if (OperatingSystem.IsIOS() && list.ExposeCardContents &&
-                    this.FindDescendantOfType<RemoteCardSummary>() is { } summary)
-                    ControlAutomationPeer.FromElement(summary)?.RaisePropertyChangedEvent(
-                        AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
+                peer?.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
+                RefreshVoiceOverSummary(change.GetOldValue<string?>(), IsSelected);
             }
-            else if (change.Property == IsSelectedProperty && !OperatingSystem.IsIOS())
-                RemoteAndroidAutomation.RefreshState(peer);
+            else if (change.Property == IsSelectedProperty)
+            {
+                if (OperatingSystem.IsIOS())
+                    RefreshVoiceOverSummary(AutomationProperties.GetName(this), change.GetOldValue<bool>());
+                else if (peer is not null)
+                    RemoteAndroidAutomation.RefreshState(peer);
+            }
+        }
+
+        private void RefreshVoiceOverSummary(string? oldRowName, bool wasSelected)
+        {
+            if (OperatingSystem.IsIOS() && list.ExposeCardContents)
+                this.FindDescendantOfType<RemoteCardSummary>()?.PublishRowNameChange(oldRowName, wasSelected);
         }
 
         private void InvokeSelected() => list.InvokeSelectedItem();
@@ -88,6 +96,12 @@ public sealed class RemoteCardSummary : StackPanel
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) => new SummaryPeer(this, voiceOver);
 
+    internal void PublishRowNameChange(string? oldRowName, bool wasSelected)
+    {
+        if (ControlAutomationPeer.FromElement(this) is SummaryPeer peer)
+            peer.PublishNameChange(oldRowName, wasSelected);
+    }
+
     private sealed class SummaryPeer(RemoteCardSummary owner, bool voiceOver) : ControlAutomationPeer(owner)
     {
         protected override AutomationControlType GetAutomationControlTypeCore()
@@ -97,8 +111,15 @@ public sealed class RemoteCardSummary : StackPanel
         }
 
         protected override string? GetNameCore() => voiceOver && owner.FindAncestorOfType<ListBoxItem>() is { } row
-            ? AutomationProperties.GetName(row)
+            ? CardName(AutomationProperties.GetName(row), row.IsSelected)
             : base.GetNameCore();
+
+        internal void PublishNameChange(string? oldRowName, bool wasSelected) =>
+            RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, CardName(oldRowName, wasSelected), GetName());
+
+        // Keep the summary a speech-only leaf so selecting a row never hides its actions.
+        private static string? CardName(string? name, bool selected) =>
+            selected && name is { Length: > 0 } ? $"{name}, selected" : name;
 
         protected override bool IsControlElementCore() => voiceOver;
         protected override IReadOnlyList<AutomationPeer>? GetChildrenCore() => voiceOver ? null : base.GetChildrenCore();

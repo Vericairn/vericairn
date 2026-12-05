@@ -46,6 +46,47 @@ public sealed class RemoteVoiceOverCardTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData("AttentionList")]
+    [InlineData("WorkList")]
+    [InlineData("AssignmentList")]
+    public async Task BothBridgesExposeChangesToCardSelection(string listName)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        var ask = RemoteDecisionSeed.Ask(estate);
+        RemoteInspectionSeed.Assign(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = listName == "AttentionList" ? 0 : 1;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Settle(window);
+                var list = view.GetControl<ListBox>(listName);
+                var row = Assert.Single(list.GetVisualDescendants().OfType<ListBoxItem>(),
+                    row => row.DataContext is not AttentionItem notice || notice.SubjectId == ask.Id);
+                var summary = Assert.Single(row.GetVisualDescendants().OfType<RemoteCardSummary>()).CreateBridgePeer(voiceOver: true);
+                var talkBack = Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(row).GetProvider<ISelectionItemProvider>());
+
+                Assert.False(talkBack.IsSelected);
+                string? unselectedName = summary.GetName();
+                Assert.False(string.IsNullOrWhiteSpace(unselectedName));
+                talkBack.Select();
+                Assert.Same(row.DataContext, list.SelectedItem);
+                Assert.True(talkBack.IsSelected);
+                Assert.Equal($"{unselectedName}, selected", summary.GetName());
+
+                list.SelectedItem = null;
+                Assert.False(talkBack.IsSelected);
+                Assert.Equal(unselectedName, summary.GetName());
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
     internal static IReadOnlyList<AutomationPeer> AssertInformationCard(Window window, ListBox list, string heading, string detail)
     {
         Settle(window);
