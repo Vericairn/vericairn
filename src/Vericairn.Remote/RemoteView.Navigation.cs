@@ -318,7 +318,7 @@ public partial class RemoteView
     private void BackRequested(object? sender, RoutedEventArgs args)
     {
         if (args.Handled) return;
-        if (DismissKeyboard())
+        if (DismissKeyboard() || DismissPicker())
         {
             args.Handled = true;
             return;
@@ -338,7 +338,16 @@ public partial class RemoteView
 
     private void EscapeDrawer(object? sender, KeyEventArgs args)
     {
-        if (args.Key == Key.Escape && SetDrawerOpen(false)) args.Handled = true;
+        if (args.Key == Key.Escape && (SetDrawerOpen(false) || DismissPicker())) args.Handled = true;
+    }
+
+    private bool DismissPicker()
+    {
+        RemoteComboBox? picker = ViewportFor(page)?.GetVisualDescendants().OfType<RemoteComboBox>()
+            .FirstOrDefault(control => control.IsEffectivelyVisible && control.IsDropDownOpen);
+        if (picker is null) return false;
+        picker.SetCurrentValue(ComboBox.IsDropDownOpenProperty, false);
+        return true;
     }
 
     private bool SetDrawerOpen(bool open, bool returnFocus = true)

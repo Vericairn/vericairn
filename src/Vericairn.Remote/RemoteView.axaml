@@ -410,7 +410,8 @@
           <StackPanel IsVisible="{Binding IsAsk}" Spacing="6">
             <TextBlock x:Name="DecisionStakeLabel" Text="How much rides on this decision" />
             <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding DecisionStake}"
-                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.LabeledBy="{Binding #DecisionStakeLabel}" />
+                      IsEnabled="{Binding CanEditDecision}" HorizontalAlignment="Stretch" AutomationProperties.LabeledBy="{Binding #DecisionStakeLabel}"
+                      AutomationProperties.AutomationId="Remote.Decision.Stake" />
             <TextBlock Classes="muted" Text="Changing the stake updates the proposed record and clears your review confirmation." />
           </StackPanel>
           <Border Classes="card" IsVisible="{Binding IsAsk}">
@@ -924,7 +925,7 @@
                   <StackPanel IsVisible="{Binding HasAnswerChoices}" Spacing="4">
                     <TextBlock x:Name="AnswerStakeLabel" Text="Each decision's stake" />
                     <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}"
-                              AutomationProperties.LabeledBy="{Binding #AnswerStakeLabel}" />
+                              AutomationProperties.LabeledBy="{Binding #AnswerStakeLabel}" AutomationProperties.AutomationId="Remote.Attention.AnswerStake" />
                   </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
                   <vm:RemoteCheckBox IsChecked="{Binding AnswersReviewed}" IsVisible="{Binding HasAnswerChoices}" Content="I reviewed each ask and recommendation shown" AutomationProperties.Name="I reviewed each ask and recommendation shown" AutomationProperties.HelpText="Confirm you reviewed each ask and recommendation shown" />
@@ -968,7 +969,7 @@
                   <StackPanel IsVisible="{Binding HasActChoices}" Spacing="4">
                     <TextBlock x:Name="ActStakeLabel" Text="Each answer's decision stake" />
                     <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}"
-                              AutomationProperties.LabeledBy="{Binding #ActStakeLabel}" />
+                              AutomationProperties.LabeledBy="{Binding #ActStakeLabel}" AutomationProperties.AutomationId="Remote.Attention.ReadyStake" />
                   </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" AutomationProperties.AutomationId="Remote.Attention.ReadyPreview" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
                   <vm:RemoteCheckBox IsChecked="{Binding ActReviewed}" AutomationProperties.AutomationId="Remote.Attention.ReadyReview" IsVisible="{Binding HasActChoices}" Content="I reviewed each item and what its signature records" AutomationProperties.Name="I reviewed each item and what its signature records" AutomationProperties.HelpText="Confirm the reviewed act" />
@@ -1350,7 +1351,7 @@
                   <TextBlock x:Name="NotificationPrivacyLabel" Text="Notification privacy" />
                   <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.NotificationPrivacyOptions}"
                             SelectedItem="{Binding NotificationPrivacy, Mode=TwoWay}" HorizontalAlignment="Stretch"
-                            AutomationProperties.LabeledBy="{Binding #NotificationPrivacyLabel}" />
+                            AutomationProperties.LabeledBy="{Binding #NotificationPrivacyLabel}" AutomationProperties.AutomationId="Remote.Preferences.NotificationPrivacy" />
                   <TextBlock Classes="muted" Text="Private uses generic text. Show category adds the category in Remote. Open Remote to check the event under current access." />
                   <TextBlock FontWeight="SemiBold" Text="Categories" />
                   <ItemsControl ItemsSource="{Binding NotificationCategories}">

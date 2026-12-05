@@ -104,7 +104,9 @@ TalkBack reads the label of the most recent intervention observation followed by
 VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
 iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
 
-Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Estate choices include the
+Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Dismissing a picker
+returns focus to the control that opened it. A checked system alert closes the picker and focuses Attention.
+Estate choices include the
 acting account and runtime address. TalkBack receives native picker roles and reads the field labels with the selected
 values. The Android bridge advertises both expand and collapse actions regardless of the current state. Remote uses
 standard activation for pickers and disclosures, and speaks the current expanded or collapsed state with the label.

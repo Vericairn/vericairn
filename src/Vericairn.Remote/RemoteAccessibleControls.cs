@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Automation.Peers;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Selection;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace Vericairn.Remote;
@@ -243,12 +244,67 @@ public sealed class RemoteExpander : Expander
 /// <summary>A picker that can be opened by screen readers that activate through the invoke pattern.</summary>
 public sealed class RemoteComboBox : ComboBox
 {
+    private ScrollViewer? originatingViewport;
+    private Vector originatingOffset;
+    private bool nativePickerOpen;
+    private bool restorePickerOrigin;
+
     /// <inheritdoc />
     protected override Type StyleKeyOverride => typeof(ComboBox);
     /// <inheritdoc />
     protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
     /// <inheritdoc />
     protected override Control CreateContainerForItemOverride(object? item, int index, object? recycleKey) => new PickerItem();
+
+    /// <inheritdoc />
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        if (change.Property == IsDropDownOpenProperty && change.GetNewValue<bool>())
+        {
+            originatingViewport = this.FindAncestorOfType<ScrollViewer>();
+            originatingOffset = originatingViewport?.Offset ?? default;
+            restorePickerOrigin = true;
+        }
+
+        base.OnPropertyChanged(change);
+        if (change.Property == IsDropDownOpenProperty && !change.GetNewValue<bool>() && !nativePickerOpen)
+            RestorePickerOrigin();
+    }
+
+    internal void OpenNativePicker()
+    {
+        nativePickerOpen = true;
+        SetCurrentValue(IsDropDownOpenProperty, false);
+    }
+
+    internal void CloseNativePicker(bool restoreOrigin)
+    {
+        nativePickerOpen = false;
+        restorePickerOrigin = restoreOrigin;
+        if (restoreOrigin) RestorePickerOrigin();
+    }
+
+    internal void DismissPickerForNavigation()
+    {
+        restorePickerOrigin = false;
+        SetCurrentValue(IsDropDownOpenProperty, false);
+    }
+
+    private void RestorePickerOrigin()
+    {
+        ScrollViewer? viewport = originatingViewport;
+        Vector offset = originatingOffset;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!restorePickerOrigin || IsDropDownOpen || nativePickerOpen || !IsEffectivelyVisible || !IsEffectivelyEnabled ||
+                TopLevel.GetTopLevel(this) is null)
+                return;
+
+            Focus();
+            if (viewport is not null) viewport.Offset = offset;
+            RemoteApp.FocusAccessibilityElement?.Invoke(this);
+        }, DispatcherPriority.Loaded);
+    }
 
     internal AutomationPeer CreateBridgePeer(bool voiceOver) =>
         voiceOver ? new PickerPeer(this) : new AndroidPickerPeer(this);

@@ -13,6 +13,20 @@ public sealed record RemotePickerChoice(object Item, string Name, string Automat
 /// <summary>Supplies the phone head with the same choices, selection and identifiers as the Remote picker.</summary>
 public sealed record RemotePickerPresentation(string Name, IReadOnlyList<RemotePickerChoice> Choices)
 {
+    /// <summary>Hand off an open supported picker to the platform's native presentation.</summary>
+    public static RemotePickerPresentation? OpenNative(RemoteComboBox picker)
+    {
+        if (!picker.IsDropDownOpen || !picker.IsEffectivelyEnabled || !picker.IsEffectivelyVisible ||
+            Capture(picker) is not { } options)
+            return null;
+
+        picker.OpenNativePicker();
+        return options;
+    }
+
+    /// <summary>Restore the originating control after the platform dismisses the native presentation.</summary>
+    public static void CloseNative(RemoteComboBox picker, bool restoreOrigin = true) => picker.CloseNativePicker(restoreOrigin);
+
     /// <summary>Captures the options in the estate, intervention and ready-item pickers.</summary>
     public static RemotePickerPresentation? Capture(RemoteComboBox picker)
     {

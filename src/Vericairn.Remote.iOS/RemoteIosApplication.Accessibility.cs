@@ -22,26 +22,29 @@ public partial class RemoteIosApplication
 
     private static void PresentPicker(RemoteComboBox picker)
     {
-        if (!picker.IsDropDownOpen || !picker.IsEffectivelyEnabled ||
-            TopLevel.GetTopLevel(picker)?.TryGetPlatformHandle() is not UIViewControlHandle { View: AvaloniaView view } ||
+        if (TopLevel.GetTopLevel(picker)?.TryGetPlatformHandle() is not UIViewControlHandle { View: AvaloniaView view } ||
             view.Window?.RootViewController is not { PresentedViewController: null } presenter ||
-            RemotePickerPresentation.Capture(picker) is not { } presentation)
+            RemotePickerPresentation.OpenNative(picker) is not { } presentation)
             return;
 
         // Avalonia exposes elements for the overlay popup but UIKit does not reliably hit or focus them.
         // Present real table rows for touch, VoiceOver and XCTest, using the existing selection binding.
-        picker.SetCurrentValue(ComboBox.IsDropDownOpenProperty, false);
-        var choices = new PickerController(presentation, choice => RemotePickerPresentation.Select(picker, choice),
-            () => FocusAccessibilityElement(picker));
+        var choices = new PickerController(presentation, choice => RemotePickerPresentation.Select(picker, choice), restoreOrigin =>
+        {
+            RemoteApp.DismissNativePicker = null;
+            RemotePickerPresentation.CloseNative(picker, restoreOrigin);
+        });
         var navigation = new UINavigationController(choices) { ModalPresentationStyle = UIModalPresentationStyle.FullScreen };
+        RemoteApp.DismissNativePicker = choices.DismissForNavigation;
         presenter.PresentViewController(navigation, true, null);
     }
 
     private sealed class PickerController(
-        RemotePickerPresentation presentation, Action<RemotePickerChoice> choose, Action onDismissed)
+        RemotePickerPresentation presentation, Action<RemotePickerChoice> choose, Action<bool> onDismissed)
         : UITableViewController(UITableViewStyle.InsetGrouped)
     {
         private bool dismissing;
+        private bool restoreOrigin = true;
 
         public override void ViewDidLoad()
         {
@@ -81,12 +84,18 @@ public partial class RemoteIosApplication
             return true;
         }
 
-        private void Close(RemotePickerChoice? choice = null)
+        internal void DismissForNavigation()
+        {
+            restoreOrigin = false;
+            Close(animated: false);
+        }
+
+        private void Close(RemotePickerChoice? choice = null, bool animated = true)
         {
             if (dismissing) return;
             dismissing = true;
             if (choice is not null) choose(choice);
-            DismissViewController(true, onDismissed);
+            DismissViewController(animated, () => onDismissed(restoreOrigin));
         }
     }
 

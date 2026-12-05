@@ -76,6 +76,9 @@ public partial class RemoteApp : Application
     /// <summary>Moves native screen-reader focus to a screen heading or to the returning navigation control.</summary>
     public static Action<Control>? FocusAccessibilityElement { get; set; }
 
+    /// <summary>Closes any native choice sheet before checked navigation replaces its origin.</summary>
+    public static Action? DismissNativePicker { get; set; }
+
     /// <summary>Scales Remote's text sizes, kept within what its layouts were checked at (0.8 to 3 times the default).</summary>
     public static void ApplyTextScale(IResourceDictionary resources, double scale)
     {

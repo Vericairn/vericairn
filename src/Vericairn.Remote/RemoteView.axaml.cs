@@ -67,6 +67,9 @@ public partial class RemoteView : UserControl
 
     private void FocusPhoneNoticeAttention(object? sender, EventArgs args)
     {
+        RemoteApp.DismissNativePicker?.Invoke();
+        foreach (RemoteComboBox picker in this.GetVisualDescendants().OfType<RemoteComboBox>().Where(picker => picker.IsDropDownOpen))
+            picker.DismissPickerForNavigation();
         ForgetViewports();
         page = Page.None;
         UpdatePage();
