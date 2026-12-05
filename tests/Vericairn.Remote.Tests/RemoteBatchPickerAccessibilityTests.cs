@@ -78,7 +78,12 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
                 model.InterventionTarget = run;
                 RemoteComboBox runPicker = ExpandPicker("Intervene on a run");
                 CheckLabel(runPicker, "Run to review", run.Label);
+                Assert.StartsWith($"Run to review. {run.Label}. Select the exact run to review",
+                    Peer(runPicker).GetHelpText(), StringComparison.Ordinal);
                 Assert.StartsWith("Select the exact run to review", runPicker.CreateBridgePeer(voiceOver: true).GetHelpText(), StringComparison.Ordinal);
+                var stop = Assert.Single(view.GetVisualDescendants().OfType<RemoteActionButton>(),
+                    button => Equals(button.Content, "Review stop"));
+                Assert.StartsWith("Review stop. ", Peer(stop).GetHelpText(), StringComparison.Ordinal);
 
                 await model.ReviewPauseCommand.ExecuteAsync();
                 await model.SubmitInterventionCommand.ExecuteAsync();
@@ -87,6 +92,8 @@ public sealed class RemoteBatchPickerAccessibilityTests(HeadlessFixture fixture)
                 model.SelectedIntervention = receipt;
                 RemoteComboBox requestPicker = ExpandPicker("Intervention requests");
                 CheckLabel(requestPicker, "Original intervention request", receipt.Label);
+                Assert.StartsWith($"Original intervention request. {receipt.Label}. Select an original intervention request",
+                    Peer(requestPicker).GetHelpText(), StringComparison.Ordinal);
                 Assert.StartsWith("Select an original intervention request", requestPicker.CreateBridgePeer(voiceOver: true).GetHelpText(), StringComparison.Ordinal);
                 return true;
 

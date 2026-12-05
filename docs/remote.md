@@ -91,6 +91,7 @@ TalkBack and VoiceOver speak heading levels and whether disclosures are expanded
 headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
 from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
 label and reads the checked state as its value. TalkBack receives native button, checkbox, radio button and edit field roles.
+Action buttons speak their visible name before their extra help.
 VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
 iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
 

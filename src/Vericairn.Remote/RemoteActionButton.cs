@@ -16,7 +16,7 @@ public sealed class RemoteActionButton : Button
     protected override Type StyleKeyOverride => typeof(Button);
 
     /// <inheritdoc />
-    protected override AutomationPeer OnCreateAutomationPeer() => new ActionPeer(this);
+    protected override AutomationPeer OnCreateAutomationPeer() => new ActionPeer(this, OperatingSystem.IsIOS());
 
     /// <inheritdoc />
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -27,10 +27,19 @@ public sealed class RemoteActionButton : Button
             peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
     }
 
-    private sealed class ActionPeer(RemoteActionButton owner) : ButtonAutomationPeer(owner), IInvokeProvider
+    private sealed class ActionPeer(RemoteActionButton owner, bool voiceOver) : ButtonAutomationPeer(owner), IInvokeProvider
     {
         // Android forwards the native class name to TalkBack.
         protected override string GetClassNameCore() => "android.widget.Button";
+
+        protected override string? GetHelpTextCore()
+        {
+            string? hint = base.GetHelpTextCore();
+            // Android places this in ContentDescription, which TalkBack reads ahead of the name.
+            return !voiceOver && !string.IsNullOrWhiteSpace(hint) && GetName() is { Length: > 0 } name
+                ? $"{name}. {hint}"
+                : hint;
+        }
 
         void IInvokeProvider.Invoke()
         {

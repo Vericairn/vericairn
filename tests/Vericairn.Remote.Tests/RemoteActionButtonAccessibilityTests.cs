@@ -13,6 +13,8 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemoteActionButtonAccessibilityTests(HeadlessFixture fixture)
 {
+    private static readonly string[] DecisionActionsWithHelp = ["SignDecision", "RefreshDecisionAction", "ReconcileDecisionAction"];
+
     [Fact]
     public async Task ActionsExposeTalkBacksNativeButtonAndKeepTheInvocationProvider()
     {
@@ -38,6 +40,15 @@ public sealed class RemoteActionButtonAccessibilityTests(HeadlessFixture fixture
                     Assert.Equal(AutomationControlType.Button, peer.GetAutomationControlType());
                     Assert.IsAssignableFrom<IInvokeProvider>(peer.GetProvider<IInvokeProvider>());
                 });
+
+                foreach (string controlName in DecisionActionsWithHelp)
+                {
+                    var action = view.GetControl<RemoteActionButton>(controlName);
+                    string? hint = AutomationProperties.GetHelpText(action);
+                    Assert.False(string.IsNullOrWhiteSpace(hint));
+                    var talkBack = Peer(action);
+                    Assert.Equal($"{talkBack.GetName()}. {hint}", talkBack.GetHelpText());
+                }
                 return true;
             }
             finally { window.Close(); }

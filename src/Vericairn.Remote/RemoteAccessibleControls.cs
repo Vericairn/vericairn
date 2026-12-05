@@ -235,6 +235,16 @@ public sealed class RemoteComboBox : ComboBox
     private sealed class AndroidPickerPeer(RemoteComboBox owner) : GuardedPickerPeer(owner)
     {
         protected override string GetClassNameCore() => "android.widget.Spinner";
+
+        protected override string? GetHelpTextCore()
+        {
+            string? hint = base.GetHelpTextCore();
+            // This becomes the content description and takes precedence over node text in TalkBack.
+            return string.IsNullOrWhiteSpace(hint)
+                ? hint
+                : string.Join(". ", new[] { GetName(), ((IValueProvider)this).Value, hint }
+                    .Where(part => !string.IsNullOrWhiteSpace(part)));
+        }
     }
 
     private sealed class PickerPeer(RemoteComboBox owner) : GuardedPickerPeer(owner), IInvokeProvider
