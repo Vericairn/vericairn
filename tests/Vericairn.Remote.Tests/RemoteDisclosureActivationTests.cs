@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia.Automation;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -46,7 +47,7 @@ public sealed class RemoteDisclosureActivationTests(HeadlessFixture fixture)
 
     private static void CheckDisclosure(RemoteExpander disclosure, string headerName)
     {
-        var peer = Peer(disclosure);
+        var peer = disclosure.CreateBridgePeer(voiceOver: true);
         var expand = Assert.IsAssignableFrom<IExpandCollapseProvider>(peer.GetProvider<IExpandCollapseProvider>());
         var header = Assert.Single(disclosure.GetVisualDescendants().OfType<ToggleButton>(),
             button => button.Name == headerName);
@@ -79,11 +80,16 @@ public sealed class RemoteDisclosureActivationTests(HeadlessFixture fixture)
         await fixture.UiAsync(() =>
         {
             var disclosure = new RemoteExpander { Header = "Help" };
+            AutomationProperties.SetHelpText(disclosure, "Review a pause, stop or containment request");
             var peer = Peer(disclosure);
             Assert.Equal("android.widget.Button", peer.GetClassName());
+            Assert.StartsWith("Help, collapsed. ", peer.GetHelpText(), StringComparison.Ordinal);
+            Assert.Null(peer.GetProvider<IExpandCollapseProvider>());
             var invoke = Assert.IsAssignableFrom<IInvokeProvider>(peer.GetProvider<IInvokeProvider>());
             invoke.Invoke();
             Assert.True(disclosure.IsExpanded);
+            Assert.StartsWith("Help, expanded. ", peer.GetHelpText(), StringComparison.Ordinal);
+            Assert.Null(peer.GetProvider<IExpandCollapseProvider>());
             disclosure.IsEnabled = false;
             invoke.Invoke();
             Assert.True(disclosure.IsExpanded);

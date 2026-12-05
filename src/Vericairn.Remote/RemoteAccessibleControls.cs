@@ -133,7 +133,9 @@ public sealed class RemoteExpander : Expander
     /// <inheritdoc />
     protected override Type StyleKeyOverride => typeof(Expander);
     /// <inheritdoc />
-    protected override AutomationPeer OnCreateAutomationPeer() => new DisclosurePeer(this);
+    protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
+
+    internal AutomationPeer CreateBridgePeer(bool voiceOver) => new DisclosurePeer(this, voiceOver);
 
     /// <inheritdoc />
     protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
@@ -187,14 +189,25 @@ public sealed class RemoteExpander : Expander
 
     private static string State(bool expanded) => expanded ? "expanded" : "collapsed";
 
-    private sealed class DisclosurePeer(RemoteExpander owner) : ExpanderAutomationPeer(owner), IExpandCollapseProvider, IInvokeProvider
+    private sealed class DisclosurePeer(RemoteExpander owner, bool voiceOver) : ExpanderAutomationPeer(owner), IExpandCollapseProvider, IInvokeProvider
     {
         private string publishedName = owner.NameWithState(owner.IsExpanded);
 
         protected override string GetClassNameCore() =>
-            OperatingSystem.IsIOS() ? nameof(Expander) : "android.widget.Button";
+            voiceOver ? nameof(Expander) : "android.widget.Button";
 
         protected override string GetNameCore() => owner.NameWithState(owner.IsExpanded);
+
+        protected override string? GetHelpTextCore()
+        {
+            string? hint = base.GetHelpTextCore();
+            return voiceOver ? hint : RemoteAndroidAutomation.NameWithHelp(GetName(), hint);
+        }
+
+        // Android exposes both expansion actions at once. A guarded click and the current spoken
+        // state avoid TalkBack inferring a conflicting state from those actions.
+        protected override object? GetProviderCore(Type providerType) =>
+            !voiceOver && providerType == typeof(IExpandCollapseProvider) ? null : base.GetProviderCore(providerType);
 
         void IExpandCollapseProvider.Expand() => SetExpanded(true);
         void IExpandCollapseProvider.Collapse() => SetExpanded(false);
