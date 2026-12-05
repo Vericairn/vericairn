@@ -177,7 +177,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await Capture("decision-review-200-draft", view.GetControl<TextBlock>("DecisionStatementLabel"));
                 RemoteApp.ApplyTextScale(Application.Current.Resources, 1);
 
-                connections.RenderPreparedCut = RemoteCutReviewSeed.Render;
+                connections.RenderPreparedCut = draft => RemoteCutReviewSeed.Render(draft, ask);
                 RemoteDecisionSeed.Ready(model, "Turn the cache on.");
                 var exactReviewReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 model.PropertyChanged += (_, change) =>
@@ -192,15 +192,15 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                         .WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                     Assert.Same(exactReviewReady.Task, first);
                     var exactReview = view.GetControl<ScrollViewer>("CutReviewScroll");
-                    var material = view.GetControl<SelectableTextBlock>("CutReviewMaterial");
                     var confirm = view.GetControl<Button>("ConfirmCutReviewAction");
-                    Assert.True(material.IsEffectivelyVisible);
                     await Capture("cut-review");
                     await Capture("cut-review-actions", confirm);
                     RemoteApp.ApplyTextScale(Application.Current.Resources, 2);
                     exactReview.Offset = default;
                     await Capture("cut-review-200-top");
-                    await Capture("cut-review-200-material", material);
+                    var evidence = Assert.Single(view.GetControl<ItemsControl>("CutReviewMaterials").GetVisualDescendants().OfType<RemoteHeading>(),
+                        heading => heading.Text == "approval.txt");
+                    await Capture("cut-review-200-material", evidence);
                     await Capture("cut-review-200-actions", confirm);
                 }
                 finally

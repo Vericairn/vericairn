@@ -164,7 +164,7 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
         using var connections = new FakeConnections(estate.Root)
         {
             EnableSignedWrites = true,
-            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft),
+            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft, ask),
         };
         int presenceRequests = 0;
         connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
@@ -212,9 +212,27 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
                 Assert.True(review.IsEffectivelyVisible);
                 Assert.Equal(1, Peer(heading).GetHeadingLevel());
                 Assert.True(material.IsEffectivelyVisible);
-                Assert.Equal(CanonicalJson.SerializePretty(rendering), material.Text);
+                Assert.Equal(CanonicalJson.SerializePretty(rendering).Replace("\u200B", "\\u200b", StringComparison.Ordinal), material.Text);
                 Assert.True(material.TextLayout.TextLines.Sum(line => line.Length) >= material.Text!.Length);
                 Assert.All(material.TextLayout.TextLines, line => Assert.True(line.Width <= material.Bounds.Width + 1));
+                var materials = view.GetControl<ItemsControl>("CutReviewMaterials");
+                var sections = materials.GetVisualDescendants().OfType<RemoteHeading>().ToArray();
+                Assert.Equal(["Proposed record", "approval.txt", "review-notes.txt", "Ask record"], sections.Select(section => section.Text));
+                Assert.All(sections, section => Assert.Equal(3, Peer(section).GetHeadingLevel()));
+                foreach (JsonElement file in rendering.GetProperty("files").EnumerateArray())
+                {
+                    var item = Assert.Single(sections, section => section.Text == file.GetProperty("name").GetString());
+                    var card = item.GetVisualAncestors().OfType<Border>().First();
+                    var content = card.GetVisualDescendants().OfType<SelectableTextBlock>().ToArray();
+                    Assert.Contains(content, block => block.Text == file.GetProperty("hash").GetString());
+                    string readable = file.GetProperty("text").GetString()!.Replace("\u200B", "\\u200b", StringComparison.Ordinal);
+                    var evidence = Assert.Single(content, block => block.Text == readable);
+                    Assert.True(evidence.IsEffectivelyVisible);
+                    Assert.Contains('\n', evidence.Text!);
+                    Assert.All(evidence.TextLayout.TextLines, line => Assert.True(line.Width <= evidence.Bounds.Width + 1));
+                }
+                var askCard = sections[^1].GetVisualAncestors().OfType<Border>().First();
+                Assert.Contains(askCard.GetVisualDescendants().OfType<SelectableTextBlock>(), block => block.Text == ask.ComputedHash);
                 var materialCard = material.GetVisualAncestors().OfType<Border>().First(border => border.Background is ISolidColorBrush);
                 Color foreground = Assert.IsAssignableFrom<ISolidColorBrush>(material.Foreground).Color;
                 Color background = Assert.IsAssignableFrom<ISolidColorBrush>(materialCard.Background).Color;
@@ -289,11 +307,21 @@ internal static class RemoteCutReviewSeed
         Recovery: Turn the cache off and rebuild cleanly from the same inputs before comparing the results again.
         """;
 
-    internal static JsonElement Render(RecordDraft draft) => JsonSerializer.SerializeToElement(new
+    internal static JsonElement Render(RecordDraft draft) => Render(draft, null);
+
+    internal static JsonElement Render(RecordDraft draft, RecordEnvelope? ask)
     {
-        format = "vericairn.cut-rendering/1",
-        cut = new { draft.Type, draft.By, draft.Subject, draft.Supersedes, draft.Body },
-        files = new[] { new { name = "approval.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Material)), text = Material } },
-        records = Array.Empty<object>(),
-    }, ProtocolJson.Options);
+        const string Notes = "Evidence includes the original scope.\nCheck the formatting here\u200B before signing.";
+        return JsonSerializer.SerializeToElement(new
+        {
+            format = "vericairn.cut-rendering/1",
+            cut = new { draft.Type, draft.By, draft.Subject, draft.Supersedes, draft.Body },
+            files = new[]
+            {
+                new { name = "approval.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Material)), text = Material },
+                new { name = "review-notes.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Notes)), text = Notes },
+            },
+            records = ask is null ? [] : new[] { new { ask.Type, ask.Id, hash = ask.ComputedHash, ask.Body } },
+        }, ProtocolJson.Options);
+    }
 }

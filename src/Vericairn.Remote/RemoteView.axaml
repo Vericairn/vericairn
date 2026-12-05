@@ -129,6 +129,22 @@
         <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Value}" />
       </StackPanel>
     </DataTemplate>
+    <DataTemplate x:Key="ReviewMaterialTemplate" x:DataType="vm:RemoteReviewMaterial">
+      <Border Classes="card" Margin="0,0,0,12">
+        <StackPanel Spacing="6">
+          <vm:RemoteHeading Classes="heading" AutomationProperties.HeadingLevel="3" Text="{Binding Heading}" />
+          <TextBlock Classes="muted" Text="{Binding Detail}"
+                     IsVisible="{Binding Detail, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+          <ItemsControl ItemsSource="{Binding Fields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
+          <StackPanel Spacing="3" IsVisible="{Binding Hash, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock FontWeight="SemiBold" Text="Hash" />
+            <SelectableTextBlock Classes="mono" Text="{Binding Hash}" />
+          </StackPanel>
+          <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Text}"
+                               IsVisible="{Binding Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+        </StackPanel>
+      </Border>
+    </DataTemplate>
   </UserControl.Resources>
 
   <UserControl.Styles>
@@ -301,24 +317,6 @@
             <Binding Path="!HasCutReview" />
           </MultiBinding>
         </ScrollViewer.IsVisible>
-        <ScrollViewer.Resources>
-          <DataTemplate x:Key="ReviewMaterialTemplate" x:DataType="vm:RemoteReviewMaterial">
-            <Border Classes="card" Margin="0,0,0,12">
-              <StackPanel Spacing="6">
-                <vm:RemoteHeading Classes="heading" AutomationProperties.HeadingLevel="3" Text="{Binding Heading}" />
-                <TextBlock Classes="muted" Text="{Binding Detail}"
-                           IsVisible="{Binding Detail, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-                <ItemsControl ItemsSource="{Binding Fields}" ItemTemplate="{StaticResource ReviewFieldTemplate}" />
-                <StackPanel Spacing="3">
-                  <TextBlock FontWeight="SemiBold" Text="Hash" />
-                  <SelectableTextBlock Classes="mono" Text="{Binding Hash}" />
-                </StackPanel>
-                <SelectableTextBlock Classes.mono="{Binding Exact}" Text="{Binding Text}"
-                                     IsVisible="{Binding Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-              </StackPanel>
-            </Border>
-          </DataTemplate>
-        </ScrollViewer.Resources>
         <StackPanel Margin="18,20" Spacing="14">
           <Border Classes="card">
             <StackPanel Spacing="10">
@@ -504,13 +502,12 @@
               <TextBlock Classes="muted" Text="{Binding Freshness, StringFormat='Connection · {0}'}" />
             </StackPanel>
           </Border>
-          <Border Classes="card">
-            <StackPanel Spacing="8">
-              <vm:RemoteHeading Classes="heading" Text="Complete approval material" AutomationProperties.HeadingLevel="2" />
-              <SelectableTextBlock x:Name="CutReviewMaterial" Classes="mono" Text="{Binding CutReviewText}" TextWrapping="Wrap"
-                                   AutomationProperties.AutomationId="Remote.CutReview.Material" />
-            </StackPanel>
-          </Border>
+          <vm:RemoteHeading Classes="heading" Text="Complete approval material" AutomationProperties.HeadingLevel="2" />
+          <ItemsControl x:Name="CutReviewMaterials" ItemsSource="{Binding CutReviewMaterials}" ItemTemplate="{StaticResource ReviewMaterialTemplate}" />
+          <vm:RemoteExpander Header="Complete canonical rendering" IsExpanded="True" Template="{StaticResource CardDisclosureTemplate}">
+            <SelectableTextBlock x:Name="CutReviewMaterial" Classes="mono" Text="{Binding CutReviewText}" TextWrapping="Wrap"
+                                 AutomationProperties.AutomationId="Remote.CutReview.Material" />
+          </vm:RemoteExpander>
           <vm:RemoteActionButton x:Name="ConfirmCutReviewAction" Classes="primary" HorizontalAlignment="Stretch"
                                  AutomationProperties.AutomationId="Remote.CutReview.Confirm" AutomationProperties.Name="Confirm and sign"
                                  AutomationProperties.HelpText="Asks for your presence to sign this exact approval."
