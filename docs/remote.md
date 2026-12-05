@@ -299,7 +299,8 @@ Choose **Confirm and sign** to return to the originating review and start the pr
 **Back** or **Cancel** discards the preparation and restores the originating signing action and scroll position,
 including from a later approval in a batch.
 The confirmation reset explains that the exact approval was closed before confirmation. Declining the native presence prompt
-has its own reset reason.
+has its own reset reason. Returning with Back or Cancel, or declining presence, keeps the choices for unchanged items still
+waiting in the batch, including exclusions and dismissal reasons. Review the current choices and confirm again.
 Choosing a drawer destination also discards the preparation. If you choose **Preferences**, Back restores the
 decision or batch action and scroll position you came from. The next approval review starts at the top.
 Signing progress and the outcome appear beside **Sign and submit** on the decision.

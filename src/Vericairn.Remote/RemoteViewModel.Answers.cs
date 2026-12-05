@@ -130,10 +130,12 @@ public sealed partial class RemoteViewModel
         Raise(nameof(AnswerReviewReset));
     }
 
-    private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current, string reviewReset = "")
+    private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current, string reviewReset = "", bool retainChoices = false)
     {
         foreach (RemoteAnswerChoice old in AnswerChoices) old.PropertyChanged -= ChoiceChanged;
-        RemoteAnswerChoice[] choices = [.. items.Select(i => new RemoteAnswerChoice(i))];
+        RemoteAnswerChoice[] choices = [.. items.Select(item =>
+            (retainChoices ? AnswerChoices.FirstOrDefault(choice => SameAnswerItem(item, choice.Item)) : null)
+            ?? new RemoteAnswerChoice(item))];
         foreach (RemoteAnswerChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         answersCurrent = current;
         answersReviewed = false;
@@ -182,6 +184,7 @@ public sealed partial class RemoteViewModel
         OperatorAnswerItem[] chosen = [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();
+        bool retainChoices = false;
         string reviewReset = "The act read the remaining asks. Review the current choices and confirm again.";
         try
         {
@@ -218,9 +221,10 @@ public sealed partial class RemoteViewModel
                 }
 
                 string reason = outcome.Written is { } stored ? $"decision {stored.Id} was stored with a recovery problem: {outcome.Problem!.Message}" : outcome.Problem?.Message ?? "no receipt and no refusal was returned";
+                retainChoices = RetainUnsignedBatchChoices(outcome.Problem);
                 reviewReset = BatchReviewResetAfter(outcome.Problem, reviewReset);
                 AnswerMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {chosen.Length} decisions") +
-                    $": {reason} Read the asks again before answering the rest; an ask already answered is never answered again.";
+                    $": {reason}" + (retainChoices ? "" : " Read the asks again before answering the rest. An ask already answered is never answered again.");
                 if (outcome.Written is { } kept) receipts.Add("Decision " + kept.Id + " at " + kept.Hash + " answers ask " + item.Ask.Id + " (reconcile on the desktop)");
                 return;
             }
@@ -240,15 +244,20 @@ public sealed partial class RemoteViewModel
                 try
                 {
                     OperatorAnswerCandidatesResponse after = await api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok, reviewReset);
+                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok, reviewReset, retainChoices);
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetAnswerChoices([], false); }
             }
         }
     }
 
+    private static bool RetainUnsignedBatchChoices(Problem? problem) => problem?.Code is CutReviewClosedCode or "not-signed" or "presence-required";
+
     private static bool Unchanged(OperatorAnswerCandidatesResponse current, OperatorAnswerItem shown) =>
-        current.Ok && current.Items.SingleOrDefault(i => i.Ask.Id == shown.Ask.Id) is { } now && now.Ask == shown.Ask && now.RecommendationHash == shown.RecommendationHash
+        current.Ok && current.Items.SingleOrDefault(i => i.Ask.Id == shown.Ask.Id) is { } now && SameAnswerItem(now, shown);
+
+    private static bool SameAnswerItem(OperatorAnswerItem now, OperatorAnswerItem shown) =>
+        now.Ask == shown.Ask && now.RecommendationHash == shown.RecommendationHash
         && CanonicalJson.Serialize(JsonSerializer.SerializeToElement(now, ProtocolJson.Options)) == CanonicalJson.Serialize(JsonSerializer.SerializeToElement(shown, ProtocolJson.Options));
 
     private static JsonElement BatchAnswerBody(OperatorClosePin ask, string question, string recommendation, string principal,

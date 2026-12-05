@@ -152,10 +152,12 @@ public sealed partial class RemoteViewModel
         Raise(nameof(ActReviewReset));
     }
 
-    private void SetActChoices(IReadOnlyList<OperatorActItem> items, bool current, string reviewReset = "")
+    private void SetActChoices(IReadOnlyList<OperatorActItem> items, bool current, string reviewReset = "", bool retainChoices = false)
     {
         foreach (RemoteActChoice old in ActChoices) old.PropertyChanged -= ChoiceChanged;
-        RemoteActChoice[] choices = [.. items.Select(i => new RemoteActChoice(i))];
+        RemoteActChoice[] choices = [.. items.Select(item =>
+            (retainChoices ? ActChoices.FirstOrDefault(choice => SameActItem(item, choice.Item)) : null)
+            ?? new RemoteActChoice(item))];
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         actCurrent = current;
         actReviewed = false;
@@ -204,6 +206,7 @@ public sealed partial class RemoteViewModel
         RemoteActChoice[] acting = [.. ActChoices.Where(c => c.Choice != "wait")];
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();
+        bool retainChoices = false;
         string reviewReset = "The act read the remaining ready items. Review the current choices and confirm again.";
         try
         {
@@ -249,9 +252,10 @@ public sealed partial class RemoteViewModel
                 }
 
                 string reason = outcome.Written is { } stored ? $"record {stored.Id} was stored with a recovery problem: {outcome.Problem!.Message}" : outcome.Problem?.Message ?? "no receipt and no refusal was returned";
+                retainChoices = RetainUnsignedBatchChoices(outcome.Problem);
                 reviewReset = BatchReviewResetAfter(outcome.Problem, reviewReset);
                 ActMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {acting.Length} records") +
-                    $": {reason} Read the ready items again before acting on the rest; an item already signed is no longer ready, so nothing is signed twice.";
+                    $": {reason}" + (retainChoices ? "" : " Read the ready items again before acting on the rest. An item already signed is no longer ready.");
                 if (outcome.Written is { } kept) receipts.Add("Signed " + item.Id + " as " + kept.Id + " at " + kept.Hash + " (reconcile on the desktop)");
                 return;
             }
@@ -271,7 +275,7 @@ public sealed partial class RemoteViewModel
                 try
                 {
                     OperatorActListResponse after = await api.OperatorActItemsAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    if (Selected == estate) SetActChoices(after.Ok ? after.Items : [], after.Ok, reviewReset);
+                    if (Selected == estate) SetActChoices(after.Ok ? after.Items : [], after.Ok, reviewReset, retainChoices);
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetActChoices([], false); }
             }
@@ -279,6 +283,9 @@ public sealed partial class RemoteViewModel
     }
 
     private static bool Unchanged(OperatorActListResponse current, OperatorActItem shown) =>
-        current.Ok && current.Items.SingleOrDefault(i => i.Id == shown.Id) is { } now
+        current.Ok && current.Items.SingleOrDefault(i => i.Id == shown.Id) is { } now && SameActItem(now, shown);
+
+    private static bool SameActItem(OperatorActItem now, OperatorActItem shown) =>
+        now.Id == shown.Id
         && CanonicalJson.Serialize(JsonSerializer.SerializeToElement(now, ProtocolJson.Options)) == CanonicalJson.Serialize(JsonSerializer.SerializeToElement(shown, ProtocolJson.Options));
 }
