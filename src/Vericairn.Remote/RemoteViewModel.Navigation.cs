@@ -45,9 +45,10 @@ public sealed partial class RemoteViewModel
         if (SelectedArea == WorkArea && HasWorkDetail)
         {
             int origin = workDetailReturnArea;
-            BackToWorkCommand.Execute(null);
             workDetailReturnArea = WorkArea;
+            // Return directly to the origin so clearing the detail cannot unwind through Work first.
             SelectedArea = origin;
+            BackToWorkCommand.Execute(null);
             return true;
         }
 

@@ -5,6 +5,7 @@ using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using Vericairn.Presentation;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
@@ -88,6 +89,71 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 return true;
             }
             finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task BackFromAnAttentionWorkNoticeRestoresItsOriginAfterVisitingWork()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope order = estate.Load().Current("work-order").Single();
+        estate.Add("work-status", estate.OperatorId, """{"status":"submitted","note":"Ready for acceptance."}""", order.Reference);
+        using var connections = new FakeConnections(estate.Root);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 1;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
+            try
+            {
+                window.Width = 393;
+                window.Height = 280;
+                Settle(window);
+                Assert.True(view.GetControl<ScrollViewer>("WorkScroll").IsEffectivelyVisible);
+                await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));
+                ListBoxItem attention = Assert.Single(view.GetControl<ListBox>("DrawerAreas").GetVisualDescendants().OfType<ListBoxItem>(),
+                    row => Peer(row).GetName() == "Attention");
+                await RemoteDrawerTests.Tap(window, attention);
+
+                var scroll = view.GetControl<ScrollViewer>("AttentionScroll");
+                var list = view.GetControl<ListBox>("AttentionList");
+                Button OpenSubject() => Assert.Single(list.GetVisualDescendants().OfType<Button>(), button =>
+                    Equals(button.Content, "Open subject") && button.CommandParameter is AttentionItem item && item.SubjectId == order.Id);
+                Button open = OpenSubject();
+                open.BringIntoView();
+                Settle(window);
+                double offset = scroll.Offset.Y;
+                Assert.True(offset > 0);
+
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                model.PropertyChanged += (_, _) =>
+                {
+                    if (model.HasWorkDetail && model.IsWorkArea && !model.Busy) entered.TrySetResult();
+                };
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(open)).Invoke();
+                await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Settle(window);
+                Assert.Equal(order.Id, model.WorkDetail!.Id);
+
+                Assert.True(Back(window));
+                Settle(window);
+                Assert.True(model.IsAttentionArea);
+                Assert.False(model.HasWorkDetail);
+                Button restored = OpenSubject();
+                Assert.Same(restored, accessibilityFocus);
+                Assert.Same(restored, window.FocusManager!.GetFocusedElement());
+                Assert.InRange(scroll.Offset.Y, offset - 1, offset + 1);
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
         });
     }
 
