@@ -12,4 +12,4 @@
 >
 > Selection indicators for the drawer and offered answers meet AA contrast in both themes. Multiline fields grow with the draft and scroll with the page.
 >
-> The intervention run picker shows and speaks each run's label, including its last observed state. TalkBack receives the native button role for Remote actions. VoiceOver reads picker purpose and selected value and gives expanded or collapsed state in the hint. Disabled rows and actions preserve the current selection or value when a screen reader sends an activation. Spoken action descriptions include the visible name before any extra hint.
+> The intervention run picker shows and speaks each run's label, including its last observed state. TalkBack receives the native button role for Remote actions. VoiceOver reads picker purpose and selected value and gives expanded or collapsed state in the hint. TalkBack gets the picker label, selected value and current expanded or collapsed state in its spoken description. Disabled rows and actions preserve the current selection or value when a screen reader sends an activation. Spoken action descriptions include the visible name before any extra hint.

@@ -232,18 +232,36 @@ public sealed class RemoteComboBox : ComboBox
         }
     }
 
-    private sealed class AndroidPickerPeer(RemoteComboBox owner) : GuardedPickerPeer(owner)
+    private sealed class AndroidPickerPeer(RemoteComboBox owner) : GuardedPickerPeer(owner), IInvokeProvider
     {
         protected override string GetClassNameCore() => "android.widget.Spinner";
 
-        protected override string? GetHelpTextCore()
+        // Android advertises both expand and collapse regardless of the state. Expose click
+        // instead, so TalkBack does not infer a conflicting state from those actions.
+        protected override object? GetProviderCore(Type providerType) =>
+            providerType == typeof(IExpandCollapseProvider) ? null : base.GetProviderCore(providerType);
+
+        void IInvokeProvider.Invoke() => SetOpen(!Owner.IsDropDownOpen);
+
+        protected override string GetHelpTextCore() => DescribePicker(Owner.IsDropDownOpen);
+
+        protected override void OwnerPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
-            string? hint = base.GetHelpTextCore();
+            base.OwnerPropertyChanged(sender, e);
+            if (e.Property == IsDropDownOpenProperty)
+                RaisePropertyChangedEvent(AutomationElementIdentifiers.HelpTextProperty,
+                    DescribePicker(e.GetOldValue<bool>()), GetHelpText());
+        }
+
+        private string DescribePicker(bool open)
+        {
             // This becomes the content description and takes precedence over node text in TalkBack.
-            return string.IsNullOrWhiteSpace(hint)
-                ? hint
-                : string.Join(". ", new[] { GetName(), ((IValueProvider)this).Value, hint }
-                    .Where(part => !string.IsNullOrWhiteSpace(part)));
+            // The selected item's peer may not be realized yet while the popup is opening.
+            string? selected = ((IValueProvider)this).Value ?? Owner.SelectedItem?.ToString();
+            string? hint = base.GetHelpTextCore()?.Trim().TrimEnd('.');
+            string state = open ? "Picker expanded" : "Picker collapsed";
+            return string.Join(". ", new[] { GetName(), selected, hint, state }
+                .Where(part => !string.IsNullOrWhiteSpace(part))) + ".";
         }
     }
 

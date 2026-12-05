@@ -105,7 +105,7 @@ public sealed class RemoteAccessibilityReviewTests(HeadlessFixture fixture)
                 var field = Assert.IsAssignableFrom<StackPanel>(label.Parent);
                 RemoteComboBox picker = Assert.Single(field.Children.OfType<RemoteComboBox>());
                 Assert.Same(label, AutomationProperties.GetLabeledBy(picker));
-                Assert.Null(Peer(picker).GetProvider<IInvokeProvider>());
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(picker).GetProvider<IInvokeProvider>());
                 var peer = picker.CreateBridgePeer(voiceOver: true);
                 Assert.Equal(label.Text, peer.GetName());
                 Assert.IsAssignableFrom<IExpandCollapseProvider>(peer.GetProvider<IExpandCollapseProvider>());
