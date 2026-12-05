@@ -191,7 +191,9 @@ public partial class RemoteView
             // A batch can open its next approval while the original action is still disabled.
             // Keep that action as the origin when keyboard focus falls back to its row.
             if (origin is { IsEffectivelyEnabled: false }) viewportOrigin = returning?.Origin;
-            Vector offset = returning?.Offset ?? default;
+            Vector offset = returning?.Origin is not null && origin is null && IsCompanionPage(next)
+                ? default
+                : returning?.Offset ?? default;
             scroll.Offset = offset;
             // Accessibility focus needs the updated native tree and the restored row in its original viewport.
             Dispatcher.UIThread.Post(() =>

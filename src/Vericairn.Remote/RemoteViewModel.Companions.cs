@@ -282,6 +282,8 @@ public sealed partial class RemoteViewModel
             }
 
             CompanionResponse response = await api.CompanionRenderAsync(request).ConfigureAwait(true);
+            if (restoreItem is not null && Selected == estate && CompanionsOpen)
+                (request, response) = await FindCompanionReturnPageAsync(estate, api, request, response, restoreItem).ConfigureAwait(true);
             if (Selected != estate || !CompanionsOpen) return;
             if (response is not { Version: 1, Status: "success", Text: not null } ||
                 (item is not null && !HasCompanionSource(response, item)))
@@ -292,6 +294,7 @@ public sealed partial class RemoteViewModel
                 return;
             }
 
+            companionRequest = request;
             var observation = new CompanionObservation(request, response, Now);
             if (request.Revision is null) cachedCollection = observation;
             else cachedItem = observation;
@@ -306,11 +309,48 @@ public sealed partial class RemoteViewModel
         {
             if (Selected == estate && CompanionsOpen)
             {
-                if (restoreItem is not null) SelectedCompanionItem = CompanionItems.FirstOrDefault(row => row.Source == restoreItem);
+                if (restoreItem is not null)
+                {
+                    SelectedCompanionItem = CompanionItems.FirstOrDefault(row => row.Source == restoreItem);
+                    if (SelectedCompanionItem is null && companionPage is not null)
+                        CompanionMessage = $"{CompanionMessage} The original item revision could not be restored.".TrimStart();
+                }
                 if (restoreGenerator is not null) SelectedCompanionCollection = CompanionCollections.FirstOrDefault(row => row.Generator.Id == restoreGenerator);
             }
             Busy = false;
         }
+    }
+
+    private async Task<(CompanionRequest, CompanionResponse)> FindCompanionReturnPageAsync(
+        RemoteEstate estate, IEstateApi api, CompanionRequest request, CompanionResponse response, AttentionReference origin)
+    {
+        // A checked snapshot can also have fewer pages than the item’s original snapshot.
+        if (response is not { Status: "success" } && request.Page > 1 &&
+            response.Snapshot == request.Snapshot && response.Generator?.Id == request.Generator)
+        {
+            request = request with { Page = 1 };
+            response = await api.CompanionRenderAsync(request).ConfigureAwait(true);
+        }
+
+        if (response is not { Version: 1, Status: "success", Text: not null, Page: { } page } ||
+            response.Snapshot != request.Snapshot || ContainsOrigin(page))
+            return (request, response);
+
+        // Locate the exact selected revision on the current authorized snapshot before restoring focus.
+        for (int number = 1; number <= page.Total && Selected == estate && CompanionsOpen; number++)
+        {
+            if (number == request.Page) continue;
+            CompanionRequest candidate = request with { Page = number };
+            CompanionResponse result = await api.CompanionRenderAsync(candidate).ConfigureAwait(true);
+            if (result is not { Version: 1, Status: "success", Text: not null, Page: { } candidatePage } ||
+                result.Snapshot != request.Snapshot || candidatePage.Number != number)
+                break;
+            if (ContainsOrigin(candidatePage)) return (candidate, result);
+        }
+        return (request, response);
+
+        bool ContainsOrigin(CompanionPage page) => page.Items.Any(item =>
+            item.RecordType == origin.Type && item.Revision == origin.Id && item.Hash == origin.Hash);
     }
 
     private async Task ShowCompanionRenditionAsync(RemoteEstate estate, IEstateApi api, CompanionObservation observation, bool cached = false)

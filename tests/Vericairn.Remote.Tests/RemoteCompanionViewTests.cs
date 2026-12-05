@@ -17,18 +17,34 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
     [InlineData("collection")]
     [InlineData("item")]
     [InlineData("paged item")]
+    [InlineData("moved item")]
+    [InlineData("withdrawn item")]
     [InlineData("handoff")]
     public async Task RenderedBackRestoresTheCompanionActionAndItsViewport(string destination)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, WithoutPresenceKey = true };
+        RemoteCompanionItem? item = null;
+        bool snapshotChanged = false;
+        bool withdrawn = destination == "withdrawn item";
+        bool paged = withdrawn || destination is "paged item" or "moved item";
         if (destination == "handoff") connections.CompanionRenditionUnavailable = request => request.Revision is not null;
-        if (destination == "paged item")
+        if (paged)
         {
             // Supply two fixture pages without generating a quarter megabyte of record text.
             connections.MapCompanionRenditionRequest = request => request with { Page = 1 };
             connections.TransformCompanionRendition = (request, response) => request.Revision is not null ? response
-                : response with { Page = response.Page! with { Number = request.Page, Total = 2 } };
+                : response with
+                {
+                    Page = response.Page! with
+                    {
+                        Number = request.Page,
+                        Total = 2,
+                        Items = request.Page == (snapshotChanged ? 2 : 1) || snapshotChanged && withdrawn
+                            ? [.. response.Page.Items.Where(row => row.Revision != (item?.Source.Id ?? response.Page.Items[^1].Revision))]
+                            : response.Page.Items,
+                    },
+                };
         }
         await fixture.UiAsync(async () =>
         {
@@ -46,7 +62,6 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
                 var origin = view.GetControl<ScrollViewer>("ProductScroll");
                 string label = "Readable companions";
                 RemoteCompanionCollectionRow? collection = null;
-                RemoteCompanionItem? item = null;
                 if (destination != "catalog")
                 {
                     await model.OpenCompanionsCommand.ExecuteAsync();
@@ -54,10 +69,10 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
                     origin = companion;
                     label = "Open collection";
                 }
-                if (destination is "item" or "paged item" or "handoff")
+                if (paged || destination is "item" or "handoff")
                 {
                     await model.OpenCompanionCollectionCommand.ExecuteAsync();
-                    if (destination == "paged item")
+                    if (paged)
                     {
                         RemotePhoneLayoutTests.Settle(window);
                         Button next = FindAction(companion, "Next page");
@@ -83,7 +98,7 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
                 opener.BringIntoView();
                 RemotePhoneLayoutTests.Settle(window);
                 var offset = origin.Offset;
-                if (destination is "item" or "paged item") Assert.True(offset.Y > 0);
+                if (paged || destination == "item") Assert.True(offset.Y > 0);
 
                 await InvokeAndWait(opener);
                 ScrollViewer opened = destination == "handoff" ? view.GetControl<ScrollViewer>("HandoffFormScroll") : companion;
@@ -92,13 +107,29 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
                 Assert.IsAssignableFrom<TextBlock>(focused);
                 Assert.Equal(1, AutomationProperties.GetHeadingLevel(focused!));
 
+                if (withdrawn || destination == "moved item")
+                {
+                    RemoteDecisionSeed.Ask(estate);
+                    snapshotChanged = true;
+                }
                 await InvokeAndWait(view.GetControl<Button>("BackButton"));
                 Assert.True(origin.IsEffectivelyVisible);
+                if (withdrawn)
+                {
+                    Assert.Null(model.SelectedCompanionItem);
+                    Assert.Contains("The original item revision could not be restored.", model.CompanionMessage, StringComparison.Ordinal);
+                    Assert.Equal("Estate records", Assert.IsAssignableFrom<TextBlock>(focused).Text);
+                    Assert.Same(focused, window.FocusManager!.GetFocusedElement());
+                    Assert.Equal(default, companion.Offset);
+                    return true;
+                }
                 Assert.Same(opener, focused);
                 Assert.Same(opener, window.FocusManager!.GetFocusedElement());
                 Assert.Equal(offset, origin.Offset);
                 if (destination == "collection") Assert.Equal(collection?.Generator.Id, model.SelectedCompanionCollection?.Generator.Id);
-                if (destination is "item" or "paged item") Assert.Equal(item?.Source, model.SelectedCompanionItem?.Source);
+                if (paged || destination == "item") Assert.Equal(item?.Source, model.SelectedCompanionItem?.Source);
+                if (destination == "moved item")
+                    Assert.Contains("Page 1 of 2", model.CompanionFreshness, StringComparison.Ordinal);
                 if (destination == "paged item")
                 {
                     Assert.Contains("Page 2 of 2", model.CompanionFreshness, StringComparison.Ordinal);

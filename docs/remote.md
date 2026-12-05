@@ -212,6 +212,8 @@ to confirm current access and match the saved source and generator basis. A reus
 original observation time and age. Choose **Refresh** to request a fresh rendition. If the phone is offline or its access
 has been revoked, the reader reports that the companion is unavailable and hides its text, item rows and source details.
 A refused or unavailable read or home refresh discards both cached pages.
+Back from an item looks for its exact authorized revision in the checked collection, including another page if
+the collection has been reordered. If the revision is gone, Remote explains that it could not restore the selection.
 
 If the runtime confirms access to the exact item but its rendition is unavailable, choose **Continue in Workbench** to
 prepare a [desktop task](#desktop-tasks) for the pinned revision. Workbench checks access and availability again when you
