@@ -280,13 +280,15 @@ public sealed class RemoteComboBox : ComboBox
     internal void CloseNativePicker(bool restoreOrigin)
     {
         nativePickerOpen = false;
-        restorePickerOrigin = restoreOrigin;
         if (restoreOrigin) RestorePickerOrigin();
+        else SuppressPickerReturn();
     }
+
+    internal void SuppressPickerReturn() => restorePickerOrigin = false;
 
     internal void DismissPickerForNavigation()
     {
-        restorePickerOrigin = false;
+        SuppressPickerReturn();
         SetCurrentValue(IsDropDownOpenProperty, false);
     }
 

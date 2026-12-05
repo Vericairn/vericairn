@@ -35,6 +35,7 @@ public partial class RemoteView : UserControl
                 model.PropertyChanged -= DetailChanged;
                 model.NotificationFeedFailed -= NotifyFeedFailure;
                 model.PhoneNoticeAttentionOpened -= FocusPhoneNoticeAttention;
+                model.WorkDetailAccountChanged -= OpenWorkForSelectedAccount;
                 model.CancelCutReview();
             }
             model = DataContext as RemoteViewModel;
@@ -49,6 +50,7 @@ public partial class RemoteView : UserControl
                 model.PropertyChanged += DetailChanged;
                 model.NotificationFeedFailed += NotifyFeedFailure;
                 model.PhoneNoticeAttentionOpened += FocusPhoneNoticeAttention;
+                model.WorkDetailAccountChanged += OpenWorkForSelectedAccount;
             }
             ResetInterventionEvidence();
             UpdatePage();

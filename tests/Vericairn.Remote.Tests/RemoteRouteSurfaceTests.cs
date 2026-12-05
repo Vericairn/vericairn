@@ -609,6 +609,101 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task SwitchingAccountsFromWorkDetailOpensTheNewAccountsWorkAtItsHeading(bool native, bool retained)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope assignment = RemoteInspectionSeed.Assign(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            await connections.PairAsync("192.168.1.21:7443", "fixture", "Test phone", TestContext.Current.CancellationToken);
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            RemoteEstate original = model.Selected!;
+            RemoteEstate other = Assert.Single(model.Estates, account => account != original);
+            if (retained)
+            {
+                model.Selected = other;
+                await model.RefreshCommand.ExecuteAsync();
+                model.SelectedAssignment = Assert.Single(model.Assignments);
+                await model.OpenAssignmentCommand.ExecuteAsync();
+                Assert.Equal(assignment.Id, model.WorkDetail?.Assignment);
+                model.Selected = original;
+                await model.RefreshCommand.ExecuteAsync();
+            }
+            model.SelectedArea = RemoteViewModel.HomeArea;
+            using var screen = new RouteScreen(model);
+            screen.ConnectionAdd("Home");
+            await screen.Invoke(screen.FindButton("Home", "Work"), () => model.IsWorkArea);
+            screen.ConnectionAdd("Work");
+            ScrollViewer work = screen.Viewport("Work");
+            work.ScrollToEnd();
+            Settle(screen.Window);
+            Assert.True(work.Offset.Y > 0);
+            Button openWork = Assert.Single(work.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Open work"));
+            await screen.Invoke(openWork, () => model.HasWorkDetail);
+            Assert.Null(model.WorkDetail?.Assignment);
+
+            screen.ConnectionAdd("WorkDetail");
+            ScrollViewer detail = screen.Viewport("WorkDetail");
+            var picker = Assert.Single(detail.GetVisualDescendants().OfType<RemoteComboBox>(), combo =>
+                AutomationProperties.GetAutomationId(combo) == "Remote.Connection.EstateSelector");
+            Assert.True(picker.Focus());
+            Vector offset = screen.Reveal("WorkDetail", picker);
+            Assert.True(offset.Y > 0);
+            OpenPicker();
+            if (native) RemotePickerPresentation.CloseNative(picker);
+            else Assert.True(screen.Back());
+            Settle(screen.Window);
+            Assert.Same(original, model.Selected);
+            screen.AssertRestored("WorkDetail", picker, offset);
+
+            RemotePickerPresentation? presentation = OpenPicker();
+            if (native)
+            {
+                RemotePickerPresentation.Select(picker, Assert.Single(presentation!.Choices, choice => choice.Item == other));
+                RemotePickerPresentation.CloseNative(picker);
+            }
+            else
+            {
+                var choice = Assert.IsAssignableFrom<ComboBoxItem>(picker.ContainerFromIndex(picker.Items.IndexOf(other)));
+                Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(choice).GetProvider<ISelectionItemProvider>()).Select();
+            }
+            Settle(screen.Window);
+            Assert.Same(other, model.Selected);
+            if (retained)
+            {
+                AssertVisibleHeading("WorkDetail");
+                Assert.Equal(assignment.Id, model.WorkDetail?.Assignment);
+                Assert.True(screen.Back());
+            }
+            AssertVisibleHeading("Work");
+            Assert.True(screen.Back());
+            AssertVisibleHeading("Home");
+            Assert.Same(other, model.Selected);
+            Assert.False(screen.Back());
+            return true;
+
+            void AssertVisibleHeading(string destination)
+            {
+                screen.AssertEntry(destination);
+                AssertInViewport(Assert.IsAssignableFrom<Control>(screen.Focused), screen.Viewport(destination));
+            }
+
+            RemotePickerPresentation? OpenPicker()
+            {
+                Assert.IsAssignableFrom<IInvokeProvider>(picker.CreateBridgePeer(voiceOver: native).GetProvider<IInvokeProvider>()).Invoke();
+                Settle(screen.Window);
+                Assert.True(picker.IsDropDownOpen);
+                return native ? Assert.IsType<RemotePickerPresentation>(RemotePickerPresentation.OpenNative(picker)) : null;
+            }
+        });
+    }
+
+    [Theory]
     [InlineData("Preferences", "Preferences and access")]
     [InlineData("Pairing", "Shared phone")]
     public async Task ReviewSignOutStaysInPlaceThenSuccessReturnsToFirstPairing(string origin, string section)

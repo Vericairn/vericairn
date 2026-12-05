@@ -64,6 +64,8 @@ Use **Close menu** or Android Back to dismiss the drawer and return focus to the
 returns to its preceding screen and restores the originating row and scroll position. Screen readers speak the return
 destination on Back and on the Cancel buttons for pairing and exact approval. Android Back dismisses the keyboard first.
 Choosing **Work** from the drawer opens the Work list at its heading. Android Back from that list returns to Home.
+Switching accounts from Work details opens the selected account’s Work list or its retained detail at the heading and top.
+Back from that retained detail opens the selected account’s Work list at its heading and top.
 
 An Attention card shows the subject and a status badge followed by the notice details and freshness. Expand **Next action**
 to see what to do and the exact subject identity. Choose **Open subject** to inspect it. A work order, assignment, attempt or

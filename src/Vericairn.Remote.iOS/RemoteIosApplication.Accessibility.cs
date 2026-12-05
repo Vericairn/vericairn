@@ -94,8 +94,12 @@ public partial class RemoteIosApplication
         {
             if (dismissing) return;
             dismissing = true;
-            if (choice is not null) choose(choice);
-            DismissViewController(animated, () => onDismissed(restoreOrigin));
+            DismissViewController(animated, () =>
+            {
+                // The destination heading can receive VoiceOver focus once the native picker has left.
+                if (restoreOrigin && choice is not null) choose(choice);
+                onDismissed(restoreOrigin);
+            });
         }
     }
 

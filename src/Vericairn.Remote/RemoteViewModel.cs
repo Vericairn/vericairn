@@ -145,12 +145,15 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>Estates this phone is paired with.</summary>
     public ObservableCollection<RemoteEstate> Estates { get; } = [];
 
+    internal event EventHandler? WorkDetailAccountChanged;
+
     /// <summary>The estate the home shows.</summary>
     public RemoteEstate? Selected
     {
         get => selected;
         set
         {
+            bool switchingWorkDetailAccount = !Pairing && IsWorkArea && HasWorkDetail && value is not null;
             if (!Set(ref selected, value)) return;
             DiscardApprovalPreferencesOrigin();
             CancelCutReview();
@@ -186,6 +189,7 @@ public sealed partial class RemoteViewModel : Observable
             DetailMessage = string.Empty;
             Show(value);
             RefreshCommand.NotifyCanExecuteChanged();
+            if (switchingWorkDetailAccount) WorkDetailAccountChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 

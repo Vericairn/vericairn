@@ -107,6 +107,24 @@ public partial class RemoteView
         restoreCompanionViewport = null;
     }
 
+    private void OpenWorkForSelectedAccount(object? sender, EventArgs args)
+    {
+        ViewportFor(Page.WorkDetail)?.GetVisualDescendants().OfType<RemoteComboBox>()
+            .FirstOrDefault(picker => AutomationProperties.GetAutomationId(picker) == "Remote.Connection.EstateSelector")
+            ?.SuppressPickerReturn();
+
+        // An expanded connection from the former account can cover the destination heading at the top.
+        foreach (Page destination in new[] { Page.Home, Page.Work, Page.WorkDetail })
+        {
+            if (ViewportFor(destination)?.GetVisualDescendants().OfType<RemoteExpander>()
+                .FirstOrDefault(expander => expander.Name == "ConnectionDisclosure") is { } disclosure)
+                disclosure.SetCurrentValue(Expander.IsExpandedProperty, false);
+        }
+        ForgetViewports();
+        page = Page.None;
+        UpdatePage();
+    }
+
     private void UpdatePage()
     {
         Page next = CurrentPage(model);
