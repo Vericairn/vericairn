@@ -18,7 +18,7 @@ public partial class RemoteView
     private enum Page
     {
         None, Pairing, Home, Attention, NoticeAttention, Work, WorkDetail, Product, CompanionCatalog, CompanionCollection, CompanionItem, Nodes, Handoffs, Preferences,
-        Policy, Decision, CutReview, Intervention, HandoffForm,
+        Policy, Decision, CutReview, Intervention, HandoffForm, ApprovalPreferences, ApprovalNoticeAttention,
     }
 
     private sealed record FocusOrigin(Control Control, string? RowKey);
@@ -26,7 +26,8 @@ public partial class RemoteView
 
     private TopLevel? navigationHost;
     private Page page;
-    private bool ShowingAttention => page is Page.Attention or Page.NoticeAttention;
+    private bool ShowingAttention => page is Page.Attention or Page.NoticeAttention or Page.ApprovalNoticeAttention;
+    private bool ShowingPreferences => page is Page.Preferences or Page.ApprovalPreferences;
     private readonly List<Page> routes = [];
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
     private FocusOrigin? viewportOrigin;
@@ -66,7 +67,8 @@ public partial class RemoteView
 
     private static Page AreaPage(RemoteViewModel current, int area, Page closing) => area switch
     {
-        RemoteViewModel.AttentionArea when current.NoticeAttentionOpen => Page.NoticeAttention,
+        RemoteViewModel.AttentionArea when current.NoticeAttentionOpen => current.HasApprovalPreferencesOrigin
+            ? Page.ApprovalNoticeAttention : Page.NoticeAttention,
         RemoteViewModel.AttentionArea => Page.Attention,
         RemoteViewModel.WorkArea when current.HasWorkDetail && closing != Page.WorkDetail => Page.WorkDetail,
         RemoteViewModel.WorkArea => Page.Work,
@@ -76,7 +78,7 @@ public partial class RemoteView
         RemoteViewModel.ProductsArea => Page.Product,
         RemoteViewModel.NodesArea => Page.Nodes,
         RemoteViewModel.HandoffsArea => Page.Handoffs,
-        RemoteViewModel.PreferencesArea => Page.Preferences,
+        RemoteViewModel.PreferencesArea => current.HasApprovalPreferencesOrigin ? Page.ApprovalPreferences : Page.Preferences,
         _ => Page.Home,
     };
 
@@ -86,7 +88,8 @@ public partial class RemoteView
         ? null
         : this.FindControl<ScrollViewer>(target switch
         {
-            Page.NoticeAttention => "AttentionScroll",
+            Page.NoticeAttention or Page.ApprovalNoticeAttention => "AttentionScroll",
+            Page.ApprovalPreferences => "PreferencesScroll",
             _ when IsCompanionPage(target) => "CompanionScroll",
             _ => target + "Scroll",
         });
@@ -119,6 +122,7 @@ public partial class RemoteView
         restoreCompanionViewport = null;
 
         bool leavingCutReview = page == Page.CutReview;
+        bool restoreApprovalOrigin = leavingCutReview || page == Page.ApprovalPreferences && next != Page.ApprovalNoticeAttention;
         if (!leavingCutReview && ViewportFor(page) is { } previous)
         {
             // A batch can open its next approval before the originating viewport has been restored.
@@ -162,7 +166,7 @@ public partial class RemoteView
             if (change != routeChange || ViewportFor(next) is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } scroll)
                 return;
 
-            Control? origin = FindOrigin(scroll, returning?.Origin, allowDisabled: leavingCutReview);
+            Control? origin = FindOrigin(scroll, returning?.Origin, allowDisabled: restoreApprovalOrigin);
             // Keyboard focus needs an enabled control. Screen readers can focus the disabled action in the row.
             Control? target = origin is { IsEffectivelyEnabled: false }
                 ? origin.FindAncestorOfType<RemoteFocusGroup>()
@@ -182,8 +186,8 @@ public partial class RemoteView
             {
                 if (change != routeChange || !scroll.IsEffectivelyEnabled) return;
                 restoringViewport = null;
-                if (returning is not null) scroll.Offset = offset;
-                FocusForAccessibility(origin ?? target, allowDisabled: leavingCutReview);
+                if (returning is not null || next == Page.Handoffs) scroll.Offset = offset;
+                FocusForAccessibility(origin ?? target, allowDisabled: restoreApprovalOrigin);
             }, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
     }
@@ -241,7 +245,8 @@ public partial class RemoteView
     private void UpdateBar()
     {
         bool areaRoot = page is Page.Attention or Page.Work or Page.Product or Page.Nodes or Page.Handoffs;
-        bool backOnly = IsCompanionPage(page) || page is Page.NoticeAttention or Page.WorkDetail or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm or Page.Preferences;
+        bool backOnly = IsCompanionPage(page) || ShowingPreferences || page is Page.NoticeAttention or Page.ApprovalNoticeAttention
+            or Page.WorkDetail or Page.Policy or Page.Decision or Page.CutReview or Page.Intervention or Page.HandoffForm;
         this.GetControl<Button>("MenuButton").IsVisible = areaRoot || page == Page.Home;
         this.GetControl<Button>("CutReviewMenuButton").IsVisible = page == Page.CutReview;
         this.GetControl<Button>("BackButton").IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
@@ -255,7 +260,7 @@ public partial class RemoteView
             Page.CutReview => "Approval",
             Page.Intervention => "Work",
             Page.HandoffForm => "Desktop handoff",
-            Page.Preferences => "Preferences",
+            Page.Preferences or Page.ApprovalPreferences => "Preferences",
             _ => "Remote",
         };
     }
@@ -267,13 +272,15 @@ public partial class RemoteView
 
         Page destination = page switch
         {
-            Page.NoticeAttention => Page.Preferences,
-            Page.WorkDetail or Page.Preferences => AreaPage(current, current.AreaAfterBack, page),
+            Page.NoticeAttention or Page.ApprovalNoticeAttention => Page.Preferences,
+            Page.ApprovalPreferences when current.PreferencesReturnsToDecision => Page.Decision,
+            Page.ApprovalPreferences when current.PreferencesReturnsToNoticeAttention => Page.NoticeAttention,
+            Page.WorkDetail or Page.Preferences or Page.ApprovalPreferences => AreaPage(current, current.AreaAfterBack, page),
             _ => CurrentPage(current, page),
         };
         string name = IsCompanionPage(page) ? current.CompanionBackDestination ?? "Products" : destination switch
         {
-            Page.NoticeAttention => "Attention",
+            Page.NoticeAttention or Page.ApprovalNoticeAttention => "Attention",
             Page.Product => "Products",
             Page.WorkDetail => "Work details",
             Page.CompanionCatalog or Page.CompanionCollection or Page.CompanionItem => current.CompanionHeading,
@@ -392,8 +399,11 @@ public partial class RemoteView
         SetDrawerOpen(false, returnFocus: !changingArea);
         if (fromDrawer && changingArea)
         {
-            if (area == RemoteViewModel.PreferencesArea && !selected.HasCutReview)
-                viewportOrigin = new(this.GetControl<Button>("MenuButton"), null);
+            if (area == RemoteViewModel.PreferencesArea)
+            {
+                if (!selected.HasCutReview)
+                    viewportOrigin = new(this.GetControl<Button>("MenuButton"), null);
+            }
             else
                 ForgetViewports();
         }

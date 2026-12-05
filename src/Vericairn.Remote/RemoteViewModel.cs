@@ -152,6 +152,7 @@ public sealed partial class RemoteViewModel : Observable
         set
         {
             if (!Set(ref selected, value)) return;
+            DiscardApprovalPreferencesOrigin();
             CancelCutReview();
             ObserveClient(value?.Client);
             if (value is not null) value.Current = false;

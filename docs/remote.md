@@ -292,7 +292,8 @@ Choose **Confirm and sign** to return to the originating review and start the pr
 including from a later approval in a batch.
 The confirmation reset explains that the exact approval was closed before confirmation. Declining the native presence prompt
 has its own reset reason.
-Choosing a drawer destination also discards the preparation. The next approval review starts at the top.
+Choosing a drawer destination also discards the preparation. If you choose **Preferences**, Back restores the
+decision or batch action and scroll position you came from. The next approval review starts at the top.
 Signing progress and the outcome appear beside **Sign and submit** on the decision.
 
 Remote prepares these records with the phone's request key and submits them with its separate presence key. From 0.9.5,

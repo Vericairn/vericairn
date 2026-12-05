@@ -228,6 +228,98 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Answer asks with their recommendations", false)]
+    [InlineData("Ready items: one reviewed act", false)]
+    [InlineData(null, true)]
+    public async Task PreferencesFromExactApprovalReturnsToItsOriginalAction(string? batchSection, bool changeAccount)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = RemoteCutReviewSeed.Render,
+        };
+        const string draft = "Keep this reviewed statement when opening Preferences.";
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            string origin = batchSection is null ? "Decision" : "Attention";
+            if (batchSection is null)
+            {
+                await RemoteDecisionSeed.Open(model, ask);
+                RemoteDecisionSeed.Ready(model, draft);
+            }
+            else
+            {
+                model.SelectedArea = RemoteViewModel.AttentionArea;
+                if (batchSection.StartsWith("Answer", StringComparison.Ordinal))
+                {
+                    await model.ReadAnswersCommand.ExecuteAsync();
+                    model.AnswersReviewed = true;
+                }
+                else
+                {
+                    await model.ReadActCommand.ExecuteAsync();
+                    model.ActReviewed = true;
+                }
+            }
+            using var screen = new RouteScreen(model);
+            Button action;
+            if (batchSection is not null)
+            {
+                var batch = Assert.Single(screen.Viewport(origin).GetVisualDescendants().OfType<Expander>(),
+                    expander => Equals(expander.Header, batchSection));
+                batch.IsExpanded = true;
+                Settle(screen.Window);
+                action = Assert.Single(batch.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Sign the act"));
+            }
+            else
+            {
+                action = screen.View.GetControl<Button>("SignDecision");
+            }
+            Vector offset = screen.Reveal(origin, action);
+            Assert.True(offset.Y > 0);
+            Task finished = await screen.OpenExactApproval(action);
+            await screen.OpenDrawer("Preferences");
+            await finished.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+            Settle(screen.Window);
+            screen.AssertEntry("Preferences");
+            string backName = batchSection is null ? "Decision review" : "Attention";
+            Assert.Equal("Back to " + backName, Peer(screen.View.GetControl<Button>("BackButton")).GetName());
+            Assert.False(model.HasCutReview);
+            Assert.False(model.ConfirmCutReviewCommand.CanExecute(null));
+            Assert.Equal(0, connections.PresenceSignatures);
+            Assert.Equal(0, connections.SignedWrites);
+
+            if (changeAccount)
+            {
+                var current = model.Selected!.Connection;
+                var alternate = new RemoteEstate(current with { Id = Vericairn.Records.Identity.Ulid.NewUlid().Value, Principal = estate.BuilderId });
+                model.Estates.Add(alternate);
+                model.Selected = alternate;
+                Settle(screen.Window);
+                Assert.True(screen.Back());
+                Assert.True(screen.Viewport("Home").IsEffectivelyVisible);
+                Assert.Null(model.Decision);
+                return true;
+            }
+            Assert.True(screen.Back());
+            Assert.True(screen.Viewport(origin).IsEffectivelyVisible);
+            Assert.Same(action, screen.Focused);
+            double restored = Math.Min(offset.Y, screen.Viewport(origin).ScrollBarMaximum.Y);
+            Assert.InRange(screen.Viewport(origin).Offset.Y, restored - 1, restored + 1);
+            if (batchSection is null)
+            {
+                Assert.Equal(draft, model.DecisionStatement);
+                Assert.False(model.MaterialReviewed);
+            }
+            return true;
+        });
+    }
+
     [Fact]
     public async Task OpeningAnOriginalDraftReturnsToItsAttentionAction()
     {

@@ -16,6 +16,9 @@ public sealed partial class RemoteViewModel
     internal const int PreferencesArea = 5;
     private int workDetailReturnArea = WorkArea;
     private int preferencesReturnArea = HomeArea;
+    private ApprovalPreferencesOrigin? approvalPreferencesOrigin;
+
+    private sealed record ApprovalPreferencesOrigin(RemoteDecisionDraft? Decision, int? NoticePreferencesOrigin);
 
     // These routes can be open underneath another screen that hides them.
     internal bool HandoffOpen => handoffForm is not null;
@@ -23,6 +26,9 @@ public sealed partial class RemoteViewModel
     internal bool PolicyOpen => policyDetail is not null;
 
     internal int AreaAfterBack => IsWorkArea ? workDetailReturnArea : preferencesReturnArea;
+    internal bool HasApprovalPreferencesOrigin => approvalPreferencesOrigin is not null;
+    internal bool PreferencesReturnsToDecision => approvalPreferencesOrigin?.Decision is not null;
+    internal bool PreferencesReturnsToNoticeAttention => approvalPreferencesOrigin?.NoticePreferencesOrigin is not null;
 
     internal bool NavigateBack()
     {
@@ -66,7 +72,7 @@ public sealed partial class RemoteViewModel
 
         if (SelectedArea == PreferencesArea)
         {
-            SelectedArea = AreaAfterBack;
+            BackFromPreferences();
             return true;
         }
 
@@ -79,15 +85,42 @@ public sealed partial class RemoteViewModel
 
     internal void LeaveCutReviewForArea(int area)
     {
+        if (area == PreferencesArea)
+        {
+            approvalPreferencesOrigin = new(decision, noticePreferencesOrigin);
+        }
+        else
+        {
+            DiscardApprovalPreferencesOrigin();
+        }
+
         noticePreferencesOrigin = null;
         SelectRootArea(area);
-        if (HasDecisionReview) SetDecision(null);
+        if (DecisionOpen) SetDecision(null);
         CancelCutReview();
     }
 
     internal void SelectRootArea(int area)
     {
         if (area == WorkArea && HasWorkDetail) ClearWorkDetail();
+        SelectedArea = area;
+    }
+
+    private void DiscardApprovalPreferencesOrigin() => approvalPreferencesOrigin = null;
+
+    private void BackFromPreferences()
+    {
+        int area = preferencesReturnArea;
+        if (approvalPreferencesOrigin is { } origin)
+        {
+            DiscardApprovalPreferencesOrigin();
+            noticePreferencesOrigin = origin.NoticePreferencesOrigin;
+            if (origin.Decision is { } draft)
+            {
+                SetDecision(draft, CutReviewClosedMessage + " Review the retained draft and confirm again before signing.");
+                DecisionMessage = "Your words remain a draft. Refresh the decision before signing.";
+            }
+        }
         SelectedArea = area;
     }
 

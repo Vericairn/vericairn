@@ -999,6 +999,7 @@ public sealed partial class RemoteViewModel
         if (fromPhone)
         {
             // End the previous route before refreshing so a review cannot reopen over the checked result.
+            DiscardApprovalPreferencesOrigin();
             noticePreferencesOrigin = null;
             SelectedArea = AttentionArea;
             CancelCutReview();
