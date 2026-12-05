@@ -137,6 +137,45 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                     var card = Id<ListBoxItem>(view, "Remote.Attention.DecisionCard-" + key);
                     Id<Button>(card, "Remote.Attention.OpenSubject-" + key);
                     Id<Button>(card, "Remote.Attention.Acknowledge-" + key);
+                    var next = Id<ToggleButton>(card, "Remote.Attention.NextAction-" + key);
+                    Assert.Equal("Next action, collapsed", Peer(next).GetName());
+                    Assert.IsAssignableFrom<IToggleProvider>(Peer(next).GetProvider<IToggleProvider>());
+                }
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task PossibleTodoGuideIdsUseRecordIdentityWhenActionNamesMatch()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope work = estate.Load().Current("work-order").Single();
+        var first = RemoteOperatorActTests.RequestBody(estate, 1);
+        first["optional"] = true;
+        var second = RemoteOperatorActTests.RequestBody(estate, 2);
+        second["optional"] = true;
+        second["action"] = "Perform action 1";
+        RecordEnvelope a = estate.Add("operator-request", estate.BuilderId, first.ToJsonString(), work.Reference);
+        RecordEnvelope b = estate.Add("operator-request", estate.BuilderId, second.ToJsonString(), work.Reference);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                Settle(window);
+                Assert.Equal(2, model.PossibleTodos.Count);
+                foreach (var todo in new[] { a, b })
+                {
+                    var guide = Id<ToggleButton>(view, "Remote.Attention.PossibleTodoGuide-" + todo.Id);
+                    Assert.Equal("Guide for Perform action 1, collapsed", Peer(guide).GetName());
+                    var toggle = Assert.IsAssignableFrom<IToggleProvider>(Peer(guide).GetProvider<IToggleProvider>());
+                    toggle.Toggle();
+                    Assert.Equal("Guide for Perform action 1, expanded", Peer(guide).GetName());
                 }
                 return true;
             }
@@ -241,6 +280,8 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 var work = Assert.Single(model.Work);
                 var item = Id<ListBoxItem>(list, "Remote.Work.Item-" + work.Id);
                 Id<Button>(item, "Remote.Work.OpenWork-" + work.Id);
+                var assignment = Assert.Single(model.Assignments);
+                Id<Button>(view, "Remote.Work.OpenAssignment-" + assignment.Id);
                 model.SelectedWork = work;
                 await model.OpenWorkCommand.ExecuteAsync();
                 Settle(window);
@@ -250,8 +291,10 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 Settle(window);
                 var pause = Id<Button>(view, "Remote.Work.ReviewPause");
                 var stop = Id<Button>(view, "Remote.Work.ReviewStop");
+                var contain = Id<Button>(view, "Remote.Work.ReviewContain");
                 Assert.False(pause.IsEffectivelyEnabled);
                 Assert.False(stop.IsEffectivelyEnabled);
+                Assert.False(contain.IsEffectivelyEnabled);
                 var picker = Id<RemoteComboBox>(view, "Remote.Work.RunPicker");
                 picker.BringIntoView();
                 picker.IsDropDownOpen = true;
@@ -263,6 +306,9 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 picker.IsDropDownOpen = false;
                 Assert.True(pause.IsEffectivelyEnabled);
                 Assert.True(stop.IsEffectivelyEnabled);
+                Assert.True(contain.IsEffectivelyEnabled);
+                Assert.Equal("Review containment", Peer(contain).GetName());
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(contain).GetProvider<IInvokeProvider>());
                 Assert.Same(picker, Id<RemoteComboBox>(view, "Remote.Work.RunPicker"));
 
                 await model.ReviewPauseCommand.ExecuteAsync();
@@ -367,12 +413,13 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                     "Remote.Attention.Heading", "Remote.Attention.List",
                     "Remote.Attention.DecisionCard-" + decisionNotice.Key, "Remote.Attention.Card-" + ordinaryNotice.Key,
                     "Remote.Attention.OpenSubject-" + decisionNotice.Key, "Remote.Attention.Acknowledge-" + decisionNotice.Key,
+                    "Remote.Attention.NextAction-" + decisionNotice.Key, "Remote.Attention.NextAction-" + ordinaryNotice.Key,
                     "Remote.Decision.Heading", "Remote.Decision.Statement", "Remote.Decision.Review",
                     "Remote.Decision.SignAndSubmit", "Remote.Decision.Outcome",
                     "Remote.Work.Heading", "Remote.Work.List", "Remote.WorkDetail.Heading",
                     "Remote.Work.Item-" + work.Id, "Remote.Work.OpenWork-" + work.Id,
                     "Remote.Work.Intervene", "Remote.Work.RunPicker", "Remote.Work.RunItem-" + run.Run,
-                    "Remote.Work.ReviewPause", "Remote.Work.ReviewStop", "Remote.Work.InterventionRequests",
+                    "Remote.Work.ReviewPause", "Remote.Work.ReviewStop", "Remote.Work.ReviewContain", "Remote.Work.InterventionRequests",
                     "Remote.Work.RequestPicker", "Remote.Work.RequestItem-" + Assert.Single(model.Interventions).Id,
                     "Remote.Work.InterventionStatus", "Remote.Intervention.Heading", "Remote.Intervention.Request",
                     "Remote.Intervention.Outcome", "Remote.Products.Heading", "Remote.Nodes.Heading", "Remote.Handoffs.Heading",

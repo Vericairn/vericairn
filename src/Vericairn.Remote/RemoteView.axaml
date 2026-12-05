@@ -728,6 +728,7 @@
                           <TextBlock Classes="muted small" Text="{Binding AsOf, StringFormat='As of {0}'}" />
                         </vm:RemoteCardSummary>
                         <vm:RemoteExpander Header="Next action" Template="{StaticResource CardDisclosureTemplate}"
+                                           HeaderAutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionNextAction}}"
                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                           <StackPanel Spacing="6">
                             <SelectableTextBlock Text="{Binding NextAction, StringFormat='Next: {0}'}" />
@@ -834,7 +835,8 @@
                           <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
                         </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
-                        <vm:RemoteExpander Header="Guide" AutomationProperties.Name="{Binding Action, StringFormat='Guide for {0}'}">
+                        <vm:RemoteExpander Header="Guide" HeaderAutomationId="{Binding Id, StringFormat='Remote.Attention.PossibleTodoGuide-{0}'}"
+                                           AutomationProperties.Name="{Binding Action, StringFormat='Guide for {0}'}">
                           <SelectableTextBlock MinHeight="24" Text="{Binding Guide}" TextWrapping="Wrap" />
                         </vm:RemoteExpander>
                       </StackPanel>
@@ -1163,7 +1165,7 @@
                   <WrapPanel Orientation="Horizontal">
                     <vm:RemoteActionButton Content="Review pause" Command="{Binding ReviewPauseCommand}" AutomationProperties.Name="Review pause" AutomationProperties.AutomationId="Remote.Work.ReviewPause" AutomationProperties.HelpText="Review the effect of pausing the run’s goal" />
                     <vm:RemoteActionButton Content="Review stop" Command="{Binding ReviewCancelCommand}" AutomationProperties.Name="Review stop" AutomationProperties.AutomationId="Remote.Work.ReviewStop" AutomationProperties.HelpText="Review the effect of requesting this run to stop" />
-                    <vm:RemoteActionButton Content="Review containment" Command="{Binding ReviewContainCommand}" AutomationProperties.Name="Review containment" AutomationProperties.HelpText="Review the effect of requesting containment for this run" />
+                    <vm:RemoteActionButton Content="Review containment" Command="{Binding ReviewContainCommand}" AutomationProperties.Name="Review containment" AutomationProperties.AutomationId="Remote.Work.ReviewContain" AutomationProperties.HelpText="Review the effect of requesting containment for this run" />
                   </WrapPanel>
                 </StackPanel>
               </vm:RemoteExpander>

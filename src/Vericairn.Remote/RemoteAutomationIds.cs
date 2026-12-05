@@ -17,6 +17,9 @@ internal static class RemoteAutomationIds
     public static IValueConverter AttentionAcknowledge { get; } = new FuncValueConverter<AttentionItem, string?>(
         item => AttentionId("Acknowledge", item));
 
+    public static IValueConverter AttentionNextAction { get; } = new FuncValueConverter<AttentionItem, string?>(
+        item => AttentionId("NextAction", item));
+
     private static string? AttentionId(string control, AttentionItem? item)
     {
         string? key = item?.Notice?.Key;

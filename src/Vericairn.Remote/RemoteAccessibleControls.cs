@@ -125,8 +125,16 @@ public sealed class RemoteExpander : Expander
 {
     private ToggleButton? headerButton;
 
+    /// <summary>Identifies the actionable disclosure, including headers bound to a card's identity.</summary>
+    public static readonly StyledProperty<string?> HeaderAutomationIdProperty =
+        AvaloniaProperty.Register<RemoteExpander, string?>(nameof(HeaderAutomationId));
+
     /// <summary>The identifier given to the disclosure's actionable accessibility element.</summary>
-    public string? HeaderAutomationId { get; set; }
+    public string? HeaderAutomationId
+    {
+        get => GetValue(HeaderAutomationIdProperty);
+        set => SetValue(HeaderAutomationIdProperty, value);
+    }
 
     /// <inheritdoc />
     protected override Type StyleKeyOverride => typeof(Expander);
@@ -159,6 +167,9 @@ public sealed class RemoteExpander : Expander
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
+        if (change.Property == HeaderAutomationIdProperty &&
+            (OperatingSystem.IsAndroid() ? this : (Control?)headerButton) is { } action)
+            action.SetCurrentValue(AutomationProperties.AutomationIdProperty, HeaderAutomationId);
         if (change.Property == IsExpandedProperty || change.Property == HeaderProperty || change.Property == AutomationProperties.NameProperty)
         {
             UpdateHeaderName();
