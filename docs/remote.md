@@ -114,6 +114,7 @@ including the total row count and each row's position.
 VoiceOver reads the summary of each Attention and Work card in one swipe. The following swipes reach its individual
 actions, including **Guide** under Possible todos. Informational Attention rows include their details in the summary.
 **Open work** speaks the work key, title and state. **Open assignment** speaks the work key, contributor and assignment state.
+When those details match, the action also speaks the row's position among the matching descriptions.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.

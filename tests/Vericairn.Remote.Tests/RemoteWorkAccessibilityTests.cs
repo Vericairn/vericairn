@@ -47,17 +47,22 @@ public sealed class RemoteWorkAccessibilityTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ChildActionsDistinguishWorkStatesAndAssignmentContributors(bool workOrders)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ChildActionsDistinguishRowsEvenWithIdenticalDescriptions(bool workOrders, bool identical)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         var original = Assert.Single(estate.Load().Current("work-order"));
         var assignment = RemoteInspectionSeed.Assign(estate);
         var duplicate = estate.Add("work-order", estate.OperatorId, original.Body.GetRawText());
-        estate.Add("work-status", estate.OperatorId, """{"status":"submitted","note":"Ready for acceptance."}""", duplicate.Reference);
         var secondBrief = JsonNode.Parse(assignment.Body.GetRawText())!.AsObject();
-        secondBrief["contributor"] = estate.OperatorId;
+        if (!identical)
+        {
+            estate.Add("work-status", estate.OperatorId, """{"status":"submitted","note":"Ready for acceptance."}""", duplicate.Reference);
+            secondBrief["contributor"] = estate.OperatorId;
+        }
         estate.Add("assignment", estate.OperatorId, secondBrief.ToJsonString(), original.Reference);
 
         using var connections = new FakeConnections(estate.Root);
@@ -71,12 +76,17 @@ public sealed class RemoteWorkAccessibilityTests(HeadlessFixture fixture)
                 RemotePhoneLayoutTests.Settle(window);
                 Assert.Equal(2, model.Work.Count);
                 Assert.Equal(2, model.Assignments.Count);
-                if (workOrders)
-                    Assert.Equal(model.Work.Select(work => $"Open work {work.Key}: {work.Title}, {work.StatusLabel}"),
-                        DistinctActionNames("WorkList", "Open work"));
-                else
-                    Assert.Equal(model.Assignments.Select(item => $"Open assignment of {item.Key}: {item.Contributor}, {item.State}"),
-                        DistinctActionNames("AssignmentList", "Open assignment"));
+                IEnumerable<string> descriptions = workOrders
+                    ? model.Work.Select(work => $"Open work {work.Key}: {work.Title}, {work.StatusLabel}")
+                    : model.Assignments.Select(item => $"Open assignment of {item.Key}: {item.Contributor}, {item.State}");
+                string[] names = DistinctActionNames(workOrders ? "WorkList" : "AssignmentList",
+                    workOrders ? "Open work" : "Open assignment");
+                if (identical)
+                {
+                    string description = Assert.Single(descriptions.Distinct(StringComparer.Ordinal));
+                    Assert.Equal([$"{description}, matching row 1 of 2", $"{description}, matching row 2 of 2"], names);
+                }
+                else Assert.Equal(descriptions, names);
                 return true;
             }
             finally { window.Close(); }
@@ -84,11 +94,10 @@ public sealed class RemoteWorkAccessibilityTests(HeadlessFixture fixture)
             string[] DistinctActionNames(string listName, string action)
             {
                 var list = view.GetControl<ListBox>(listName);
-                string[] names = list.GetVisualDescendants().OfType<Button>()
-                    .Where(button => Equals(button.Content, action))
-                    .Select(button => RemotePhoneLayoutTests.Peer(button).GetName()).ToArray();
-                Assert.Equal(2, names.Distinct(StringComparer.Ordinal).Count());
-                return names;
+                var peers = list.GetVisualDescendants().OfType<Button>()
+                    .Where(button => Equals(button.Content, action)).Select(RemotePhoneLayoutTests.Peer).ToArray();
+                Assert.Equal(2, peers.Select(peer => peer.GetAutomationId()).Distinct(StringComparer.Ordinal).Count());
+                return peers.Select(peer => peer.GetName()).ToArray();
             }
         });
     }
