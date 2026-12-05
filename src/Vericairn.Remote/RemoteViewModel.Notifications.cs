@@ -12,6 +12,7 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     private const int NoticeLimit = 32;
+    private const string NotificationPreferencesSaved = "Notification preferences saved.";
     private const string ReplayHistoryResetMessage = "Notification replay history was reset.";
     private static readonly TimeSpan QueuedRecheckDelay = TimeSpan.FromSeconds(2);
     private readonly IRemoteNotificationPresenter? presenter;
@@ -129,6 +130,10 @@ public sealed partial class RemoteViewModel
 
     /// <summary>The result of saving the account's notification preferences.</summary>
     public string NotificationSaveMessage { get => notificationSaveMessage; private set => Set(ref notificationSaveMessage, value); }
+
+    // Keep the confirmation readable beside Save while the permission prompt or denial speaks.
+    internal string NotificationSaveAnnouncement => NotificationSaveMessage == NotificationPreferencesSaved &&
+        NotificationPermissionMessage.Length != 0 ? string.Empty : NotificationSaveMessage;
 
     /// <summary>The result of checking the selected notice through current access.</summary>
     public string NotificationOpenMessage
@@ -313,10 +318,9 @@ public sealed partial class RemoteViewModel
         StopNotifications();
         notificationPreferences = preferences;
         ClearNotifications();
-        if (!fromPermissionPanel && (!NotificationDeliveryRequested || presenter?.CanShow != false))
-            NotificationSaveMessage = "Notification preferences saved.";
         if (NotificationDeliveryRequested) presenter?.RequestPermission();
         StartNotifications(estate, null);
+        if (!fromPermissionPanel) NotificationSaveMessage = NotificationPreferencesSaved;
         return Task.CompletedTask;
     }
 

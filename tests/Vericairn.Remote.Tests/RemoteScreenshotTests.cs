@@ -146,6 +146,12 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 surface.Children.Add(permission);
                 await Capture("notifications-permission");
                 surface.Children.Remove(permission);
+                var saveNotifications = Assert.Single(view.GetVisualDescendants().OfType<Button>(), button =>
+                    AutomationProperties.GetAutomationId(button) == "Remote.Preferences.SaveNotifications" && button.IsEffectivelyVisible);
+                saveNotifications.BringIntoView();
+                Settle(window);
+                await RemoteDrawerTests.Tap(window, saveNotifications);
+                await Capture("notifications-saved-permission-blocked", saveNotifications);
 
                 model.SelectedArea = 0;
                 await RemoteDecisionSeed.Open(model, ask);

@@ -128,6 +128,9 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
         {
             var model = new RemoteViewModel(connections, presenter: presenter);
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            var announcements = new List<string>();
+            Action<string>? previous = RemoteApp.AnnounceSigningStatus;
+            RemoteApp.AnnounceSigningStatus = announcements.Add;
             try
             {
                 model.SetNotificationForeground(true);
@@ -135,13 +138,22 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 await OpenNotificationPreferencesAsync(window, view);
                 CheckBox enable = NotificationCheckbox(view, "Enable notifications");
                 Assert.Equal(optedInOnLaunch, enable.IsChecked);
+                const string saveConfirmation = "Notification preferences saved.";
                 if (!optedInOnLaunch)
                 {
                     Assert.Equal(0, presenter.LaunchRequests);
                     await TapControlAsync(window, enable);
                     Assert.True(enable.IsChecked);
                     Assert.Equal(0, presenter.Requests);
-                    await TapControlAsync(window, SavePreferencesButton(view));
+                    Button save = SavePreferencesButton(view);
+                    await TapControlAsync(window, save);
+                    Assert.Equal(saveConfirmation, model.NotificationSaveMessage);
+                    var form = Assert.IsType<StackPanel>(save.Parent);
+                    var feedback = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(save) + 1]);
+                    Assert.True(feedback.IsEffectivelyVisible);
+                    Assert.Equal(saveConfirmation, feedback.Text);
+                    Assert.DoesNotContain(saveConfirmation, announcements);
+                    Assert.Equal("Private", connections.NotificationPreferences[phone.Id].Privacy);
                 }
 
                 Assert.Equal(optedInOnLaunch ? 1 : 0, presenter.LaunchRequests);
@@ -161,6 +173,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 await arrivals.Writer.WriteAsync(new("cursor", envelope));
                 Assert.Equal("ask", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
                 Assert.Empty(model.NotificationPermissionMessage);
+                Assert.Equal(optedInOnLaunch ? string.Empty : saveConfirmation, model.NotificationSaveMessage);
 
                 presenter.CanShow = false;
                 model.NotificationPermissionChanged();
@@ -171,6 +184,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
             }
             finally
             {
+                RemoteApp.AnnounceSigningStatus = previous;
                 model.Selected = null;
                 window.Close();
             }

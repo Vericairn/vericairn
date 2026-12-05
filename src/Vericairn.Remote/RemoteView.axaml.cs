@@ -79,7 +79,7 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.NotificationPermissionMessage) => model.NotificationPermissionMessage,
             nameof(RemoteViewModel.NotificationFeedMessage) when page == Page.Preferences => model.NotificationFeedMessage,
             nameof(RemoteViewModel.NotificationEnableMessage) when page == Page.Preferences => model.NotificationEnableMessage,
-            nameof(RemoteViewModel.NotificationSaveMessage) when page == Page.Preferences => model.NotificationSaveMessage,
+            nameof(RemoteViewModel.NotificationSaveMessage) when page == Page.Preferences => model.NotificationSaveAnnouncement,
             nameof(RemoteViewModel.NotificationOpenMessage) when page == Page.Preferences => model.NotificationOpenMessage,
             nameof(RemoteViewModel.NotificationDismissMessage) when page == Page.Preferences => model.NotificationDismissMessage,
             nameof(RemoteViewModel.AccessRequestMessage) when page == Page.Preferences => model.AccessRequestMessage,

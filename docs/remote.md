@@ -132,6 +132,7 @@ text and its tap opens **Attention** through an authenticated read of the paired
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
 If you decline permission, follow the Settings direction there and return to Remote.
 
+**Save notification preferences** confirms that the account settings were saved even if the phone still needs posting permission.
 Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting
 Remote in the background or closing it stops the live watch. This build has no Android foreground service, background
 scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subject to the runtime's delivery rules. Open
