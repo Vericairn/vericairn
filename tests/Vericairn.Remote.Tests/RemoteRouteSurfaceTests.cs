@@ -10,6 +10,7 @@ using Avalonia.VisualTree;
 using Vericairn.Presentation;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Sdk;
 using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
 
 namespace Vericairn.Remote.Tests;
@@ -174,6 +175,12 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
     [InlineData("R25", "Attention", "work")]
     [InlineData("R26", "Home", "unavailable")]
     [InlineData("R26", "Attention", "unavailable")]
+    [InlineData("R49", "Home", "release")]
+    [InlineData("R50", "Attention", "release")]
+    [InlineData("R51", "Home", "result")]
+    [InlineData("R52", "Attention", "result")]
+    [InlineData("R53", "Home", "result-fallback")]
+    [InlineData("R54", "Attention", "result-fallback")]
     public async Task OpenSubjectUsesItsCheckedRouteAndRestoresTheOriginalCard(string route, string origin, string kind)
     {
         using var policy = kind == "policy" ? new PolicyFixture() : null;
@@ -183,6 +190,9 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
         {
             "policy" => new RemotePolicySeed(policy!).Missed,
             "work" => SubmittedWork(estate),
+            "release" => estate.Add("release", estate.OperatorId, RemoteReleaseDecisionTests.Candidate,
+                estate.Load().Current("product").Single().Reference),
+            "result" or "result-fallback" => RemoteDecisionSeed.Result(estate),
             _ => RemoteDecisionSeed.Ask(estate),
         };
         using var connections = new FakeConnections(estate.Root);
@@ -217,9 +227,30 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             }
             else
             {
-                string destination = kind switch { "policy" => "Policy", "work" => "WorkDetail", _ => "Decision" };
-                await screen.Invoke(open, () => !model.Busy && screen.Viewport(destination).IsEffectivelyVisible);
+                if (kind == "result-fallback")
+                {
+                    connections.BeforeApiCall = name =>
+                    {
+                        if (name == nameof(IEstateApi.StatusAsync)) throw new HttpRequestException("The decision status could not be read.");
+                    };
+                }
+                string destination = kind switch
+                {
+                    "policy" => "Policy",
+                    "work" or "result-fallback" => "WorkDetail",
+                    _ => "Decision",
+                };
+                await screen.Invoke(open, () => !model.Busy && screen.Viewport(destination).IsEffectivelyVisible,
+                    multipleReads: kind is "result" or "result-fallback");
                 screen.AssertEntry(destination);
+                if (kind is "release" or "result")
+                    Assert.Equal(subject.Id, model.Decision?.Review.Subject.Id);
+                else if (kind == "result-fallback")
+                {
+                    Assert.Null(model.Decision);
+                    Assert.Contains("complete review", model.AttentionOpenFailure?.Message, StringComparison.Ordinal);
+                    Assert.Equal(estate.Load().Current("work-order").Single().Id, model.WorkDetail?.Id);
+                }
                 Assert.True(screen.Back());
                 Assert.True(screen.Viewport(origin).IsEffectivelyVisible, $"{route} Back left {destination} open.");
                 screen.AssertRestored(origin, OpenSubject(), offset);
@@ -612,20 +643,33 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             return Viewport(page).Offset;
         }
 
-        internal async Task Invoke(Button button, Func<bool> completed)
+        internal async Task Invoke(Button button, Func<bool> completed, bool multipleReads = false)
         {
             Assert.True(button.IsEffectivelyEnabled, Peer(button).GetName());
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool observedBusy = false;
             void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
             {
-                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy) done.TrySetResult();
+                if (args.PropertyName == nameof(RemoteViewModel.Busy))
+                {
+                    observedBusy |= model.Busy;
+                    if (!multipleReads && !model.Busy) done.TrySetResult();
+                }
+                if (multipleReads && args.PropertyName is nameof(RemoteViewModel.Busy) or nameof(RemoteViewModel.SelectedArea))
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!model.Busy && completed()) done.TrySetResult();
+                    }, Avalonia.Threading.DispatcherPriority.Background);
+                }
             }
             model.PropertyChanged += Changed;
             try
             {
                 Assert.IsAssignableFrom<IInvokeProvider>(Peer(button).GetProvider<IInvokeProvider>()).Invoke();
                 Settle(Window);
-                if (model.Busy) await done.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                if (model.Busy || multipleReads && observedBusy && !completed())
+                    await done.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                 Settle(Window);
                 Assert.True(completed(), $"{Peer(button).GetName()} did not reach its destination.");
             }

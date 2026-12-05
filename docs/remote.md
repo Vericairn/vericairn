@@ -68,8 +68,9 @@ Choosing **Work** from the drawer opens the Work list at its heading. Android Ba
 An Attention card shows the subject and a status badge followed by the notice details and freshness. Expand **Next action**
 to see what to do and the exact subject identity. Choose **Open subject** to inspect it. A work order, assignment, attempt or
 agent run opens its work in the Work area. Back returns to the original notice’s **Open subject** action at its previous scroll
-position. An ask addressed to you, a result awaiting review or a release candidate opens its decision review directly from
-Attention. When a subject requires more material than the phone can display, Remote explains the reason and offers the desktop route.
+position. An ask addressed to you, a result awaiting review or a release candidate can open its decision review directly from
+Home or Attention. A result without an available decision review can open its checked Work detail. When a subject
+requires more material than the phone can display, Remote explains the reason and offers the desktop route.
 If the first read fails, Home and Attention show and announce Workbench directions beside **Open subject**, with the notice's
 subject identity.
 

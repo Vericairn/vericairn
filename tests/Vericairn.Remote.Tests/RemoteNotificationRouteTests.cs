@@ -274,11 +274,14 @@ public sealed class RemoteNotificationRouteTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(RemoteViewModel.HomeArea)]
-    [InlineData(RemoteViewModel.AttentionArea)]
-    public async Task OpenNoticeFromPreferencesReturnsToTheActionAndItsScroll(int origin)
+    [InlineData(RemoteViewModel.HomeArea, null)]
+    [InlineData(RemoteViewModel.AttentionArea, null)]
+    [InlineData(RemoteViewModel.HomeArea, "Open subject")]
+    [InlineData(RemoteViewModel.AttentionArea, "Open retained draft or submission")]
+    public async Task OpenNoticeFromPreferencesReturnsToTheActionAndItsScroll(int origin, string? reviewAction)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope? ask = reviewAction is null ? null : RemoteDecisionSeed.Ask(estate);
         using var connections = new FakeConnections(estate.Root);
         RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
         connections.SaveNotificationPreferences(account, new("Private", ["information"]));
@@ -292,6 +295,13 @@ public sealed class RemoteNotificationRouteTests(HeadlessFixture fixture)
         {
             var model = new RemoteViewModel(connections, new InspectionClock(), presenter: new TestPresenter());
             await model.RefreshCommand.ExecuteAsync();
+            if (reviewAction == "Open retained draft or submission")
+            {
+                await RemoteDecisionSeed.Open(model, ask!);
+                model.DecisionStatement = "Keep the retained checked-Attention draft.";
+                await model.CloseDecisionCommand.ExecuteAsync();
+                model.SelectedDraft = Assert.Single(model.DecisionDrafts);
+            }
             await arrivals.Writer.WriteAsync(new(notice.Cursor, notice));
             await ReachedAsync(model, () => model.Notifications.Count == 1);
             model.SelectedArea = origin;
@@ -319,6 +329,27 @@ public sealed class RemoteNotificationRouteTests(HeadlessFixture fixture)
                 Assert.Equal(0, attention.Offset.Y);
                 Assert.Same(attention.GetVisualDescendants().OfType<TextBlock>().First(text => text.Text == "Attention"), focus);
                 var back = view.GetControl<Button>("BackButton");
+                if (reviewAction is not null)
+                {
+                    Button SubjectAction() => Assert.Single(attention.GetVisualDescendants().OfType<Button>(), button =>
+                        button.IsEffectivelyVisible && Equals(button.Content, reviewAction) &&
+                        (reviewAction != "Open subject" || button.CommandParameter is Vericairn.Presentation.AttentionItem item && item.SubjectId == ask!.Id));
+                    Button review = SubjectAction();
+                    review.BringIntoView();
+                    Settle(window);
+                    double attentionOffset = attention.Offset.Y;
+                    Assert.True(attentionOffset > 0);
+                    Assert.IsAssignableFrom<IInvokeProvider>(Peer(review)).Invoke();
+                    await ReachedAsync(model, () => model.HasDecisionReview && !model.Busy);
+                    Settle(window);
+                    Assert.Equal(ask!.Id, model.Decision!.Review.Subject.Id);
+                    Assert.Equal("Back to Attention", Peer(back).GetName());
+                    Assert.True(Back(window));
+                    Settle(window);
+                    Assert.True(attention.IsEffectivelyVisible);
+                    Assert.Same(SubjectAction(), focus);
+                    Assert.InRange(attention.Offset.Y, attentionOffset - 1, attentionOffset + 1);
+                }
                 Assert.Equal("Back to Preferences", Peer(back).GetName());
                 await RemoteDrawerTests.Tap(window, back);
                 Settle(window);

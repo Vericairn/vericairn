@@ -136,12 +136,8 @@ public partial class RemoteView
 
     private void BringSubjectOpenOutcomeIntoView()
     {
-        if (ViewportFor(page) is not { } scroll) return;
-        if (page == Page.WorkDetail)
-        {
-            BringOutcomeIntoView(this.GetControl<TextBlock>("WorkDetailSubjectOpenOutcome"), scroll);
-            return;
-        }
+        // Work details already present the outcome under their heading. A fallback opens at that heading.
+        if (page == Page.WorkDetail || ViewportFor(page) is not { } scroll) return;
 
         var outcome = scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(text =>
             text.Name is "HomeSubjectOpenActionOutcome" or "AttentionSubjectOpenActionOutcome" && text.IsEffectivelyVisible);
