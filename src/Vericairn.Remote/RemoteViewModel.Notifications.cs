@@ -943,29 +943,36 @@ public sealed partial class RemoteViewModel
 
     internal void OpenPhoneNotification(RemoteNotificationTap tap) => Command(() => OpenPhoneNotificationAsync(tap), () => !Busy).Execute(null);
 
-    internal Task OpenPhoneNotificationAsync(RemoteNotificationTap tap)
+    internal Task OpenPhoneNotificationAsync(RemoteNotificationTap tap) => PhoneNotificationRecipient(tap, reportFailure: true) is { } recipient
+        ? ReadNotificationAsync(recipient, tap.Key, fromPhone: true)
+        : Task.CompletedTask;
+
+    internal void YieldCutReviewToPhoneNotification(RemoteNotificationTap tap)
+    {
+        if (HasCutReview && PhoneNotificationRecipient(tap, reportFailure: false) is not null)
+            CancelCutReview();
+    }
+
+    private RemoteEstate? PhoneNotificationRecipient(RemoteNotificationTap tap, bool reportFailure)
     {
         string key = tap.Key;
         if (!Guid.TryParseExact(tap.Id, "N", out _) || key.Length != 71 || !key.StartsWith("sha256:", StringComparison.Ordinal) ||
             !key.Skip(7).All(Uri.IsHexDigit))
-            return Task.CompletedTask;
+            return null;
 
-        RemoteEstate? recipient;
         try
         {
-            recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap));
-            if (recipient is null) return Task.CompletedTask;
+            RemoteEstate? recipient = Estates.FirstOrDefault(estate => connections.ReceivedPhoneNotification(estate.Connection, tap));
+            if (recipient is null) return null;
             RemoteNotificationPreferences preferences = recipient == Selected
                 ? notificationPreferences : connections.LoadNotificationPreferences(recipient.Connection);
-            if (preferences.Privacy == "Off") return Task.CompletedTask;
+            return preferences.Privacy == "Off" ? null : recipient;
         }
         catch (Exception exception) when (StorageFailure(exception))
         {
-            NotificationOpenMessage = "This phone could not check which account received the notice.";
-            return Task.CompletedTask;
+            if (reportFailure) NotificationOpenMessage = "This phone could not check which account received the notice.";
+            return null;
         }
-
-        return ReadNotificationAsync(recipient, key, fromPhone: true);
     }
 
     private Task OpenNotificationAsync() => Selected is { } estate && SelectedNotification is { } notice && Notifications.Contains(notice)

@@ -49,6 +49,100 @@ public sealed class RemoteNotificationRouteTests(HeadlessFixture fixture)
     public Task UnavailablePhoneTapShowsTheRecipientCurrentnessExplanation(string outcome, bool other) =>
         OpenFromDecisionAsync("decision-needed", null, other, outcome);
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task NativeTapReplacesAnExactApprovalWaitingForConfirmation(bool other, bool stale)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = RemoteCutReviewSeed.Render,
+        };
+        var clock = new InspectionClock();
+        connections.Service.WorkerOptions = connections.Service.WorkerOptions with { Clock = clock };
+        RuntimeConnection first = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        RuntimeConnection recipient = other ? first with { Id = Ulid.NewUlid().Value, Principal = estate.BuilderId } : first;
+        if (other) connections.Kept.Add(recipient);
+        connections.SaveNotificationPreferences(recipient, new("Private", ["decision-needed"]));
+        var tap = new RemoteNotificationTap(EventKey, Guid.NewGuid().ToString("N"));
+        connections.RememberPhoneNotification(recipient, tap, []);
+        connections.EventToRetrieve = new(EventVocabulary.Format, EventKey, "cursor", "ask", "raised", At,
+            new(ask.Type, ask.Id, stale ? "sha256:" + new string('b', 64) : ask.ComputedHash), [], recipient.Principal, "decision-needed");
+        int presenceRequests = 0;
+        connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, clock);
+            await model.RefreshCommand.ExecuteAsync();
+            RemoteApp.TrackPhoneModel(model);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Action<Control>? previousFocus = RemoteApp.FocusAccessibilityElement;
+            Control? focus = null;
+            RemoteApp.FocusAccessibilityElement = control => focus = control;
+            try
+            {
+                window.Width = 393;
+                window.Height = 300;
+                model.SelectedArea = RemoteViewModel.AttentionArea;
+                await RemoteDecisionSeed.Open(model, ask);
+                const string draft = "Keep the draft behind the exact approval.";
+                RemoteDecisionSeed.Ready(model, draft);
+                var sign = view.GetControl<Button>("SignDecision");
+                sign.BringIntoView();
+                Settle(window);
+                Assert.True(sign.IsEffectivelyEnabled, model.DecisionEligibility);
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(sign)).Invoke();
+                Settle(window);
+                await ReachedAsync(model, () => model.HasCutReview || !model.Busy);
+                Assert.True(model.HasCutReview, model.DecisionMessage);
+                Settle(window);
+                var cut = view.GetControl<ScrollViewer>("CutReviewScroll");
+                Assert.True(cut.IsEffectivelyVisible);
+                Assert.True(model.Busy);
+
+                RemoteApp.OpenNotification(tap with { Id = Guid.NewGuid().ToString("N") });
+                Settle(window);
+                Assert.True(cut.IsEffectivelyVisible);
+                Assert.Same(view.GetControl<TextBlock>("CutReviewHeading"), focus);
+                Assert.Empty(connections.NotificationReads);
+
+                RemoteApp.OpenNotification(tap);
+                Settle(window);
+                Assert.False(model.HasCutReview);
+                await ReachedAsync(model, () => model.NotificationOpenMessage.Length > 0 && !model.Busy);
+                Settle(window);
+
+                Assert.Equal(recipient.Id, Assert.Single(connections.NotificationReads));
+                Assert.Equal(recipient.Id, model.Selected!.Connection.Id);
+                Assert.False(cut.IsEffectivelyVisible);
+                var attention = view.GetControl<ScrollViewer>("AttentionScroll");
+                Assert.True(attention.IsEffectivelyVisible);
+                Assert.Equal(0, attention.Offset.Y);
+                Assert.Same(attention.GetVisualDescendants().OfType<TextBlock>().First(text => text.Text == "Attention"), focus);
+                Assert.Contains(stale ? "earlier or unavailable" : "retrieved under current access", model.NotificationOpenMessage);
+                Assert.Contains(connections.LoadDecisions(first), decision => decision.Statement == draft);
+                Assert.Equal(0, Volatile.Read(ref presenceRequests));
+                Assert.Equal(0, connections.SignedWrites);
+                Assert.True(Back(window));
+                Settle(window);
+                Assert.True(view.GetControl<ScrollViewer>("HomeScroll").IsEffectivelyVisible);
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previousFocus;
+                model.CancelCutReview();
+                model.Selected = null;
+                window.Close();
+            }
+        });
+    }
+
     private async Task OpenFromDecisionAsync(string category, string? reminder, bool other, string outcome, string kind = "ask")
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

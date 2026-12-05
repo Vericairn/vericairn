@@ -141,7 +141,8 @@ preferences. The button in the phone permission panel also saves the selected ca
 opens the platform permission prompt when required. **Show category** adds the category in Remote. The system alert uses generic
 text. Tapping it opens **Attention** at the top for the paired account that received it, through an authenticated read. If the
 notice can no longer be checked, Attention explains its currentness. Open a notice from Preferences and use Back to return to
-the **Open notice** action at its prior scroll position.
+the **Open notice** action at its prior scroll position. If an exact approval is waiting for confirmation when you tap a
+recognized alert, Remote closes the preparation and keeps the draft before opening the recipient's checked Attention.
 
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
 The phone permission panel waits for your answer before giving Settings directions. If you decline permission,

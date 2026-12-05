@@ -48,7 +48,15 @@ public partial class RemoteApp : Application
 
     private static void OpenPendingNotification()
     {
-        if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null || model.Busy) return;
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null) return;
+        if (model.Busy)
+        {
+            // Confirmation can wait indefinitely. Cancel it for an admitted receipt, then let
+            // the signing command finish retaining its draft before the checked read starts.
+            if (model.HasCutReview && Volatile.Read(ref pendingNotification) is { } waiting)
+                model.YieldCutReviewToPhoneNotification(waiting);
+            return;
+        }
         if (Interlocked.Exchange(ref pendingNotification, null) is RemoteNotificationTap tap) model.OpenPhoneNotification(tap);
     }
 
@@ -86,6 +94,21 @@ public partial class RemoteApp : Application
     /// <inheritdoc />
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
+    internal static void TrackPhoneModel(RemoteViewModel model)
+    {
+        activeModel = new(model);
+        model.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
+                Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+            if ((args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy ||
+                args.PropertyName == nameof(RemoteViewModel.HasCutReview) && model.HasCutReview) &&
+                Volatile.Read(ref pendingNotification) is not null)
+                Dispatcher.UIThread.Post(OpenPendingNotification);
+        };
+        Dispatcher.UIThread.Post(OpenPendingNotification);
+    }
+
     /// <inheritdoc />
     public override void OnFrameworkInitializationCompleted()
     {
@@ -94,16 +117,8 @@ public partial class RemoteApp : Application
             IRemoteConnections connections = (Connections ?? throw new InvalidOperationException("The platform head supplies the phone's connections."))();
             ApplyTextScale(Resources, textScale);
             var model = new RemoteViewModel(connections, presenter: NotificationPresenter);
-            activeModel = new(model);
+            TrackPhoneModel(model);
             single.MainView = new RemoteView { DataContext = model };
-            model.PropertyChanged += (_, args) =>
-            {
-                if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
-                    Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
-                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy &&
-                    Volatile.Read(ref pendingNotification) is not null)
-                    Dispatcher.UIThread.Post(OpenPendingNotification);
-            };
 
             // Android uses the activity's start callback, including its first launch.
             if (!OperatingSystem.IsAndroid() && TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
@@ -115,7 +130,6 @@ public partial class RemoteApp : Application
                 };
             }
 
-            Dispatcher.UIThread.Post(OpenPendingNotification);
             // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
             if (!OperatingSystem.IsAndroid()) ResumeConnection();
         }
