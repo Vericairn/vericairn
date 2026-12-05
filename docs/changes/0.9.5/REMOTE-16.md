@@ -18,7 +18,7 @@
 >
 > To ask the worker to stop a run, select it under **Intervene on a run**, choose **Review stop** and inspect the **Stop run** review. The original request remains available for reconciliation and shows the runtime's recorded state. Remote uses stop wording in new and retained outcomes.
 >
-> When a first review cannot be read, Home and Attention show and announce Workbench directions beside the notice's Open subject action. The directions identify the subject.
+> When a first review cannot be read, Home and Attention show and announce Workbench directions beside the notice's Open subject action. The directions identify the subject. A failed or missing Work read also reveals its outcome beside the same notice’s Open subject action.
 >
 > Connection and review disclosures, the selected rows in lists and pickers, and checked controls keep readable text and indicators in both themes, including during pointer and touch interaction. Multiline fields grow with the draft and scroll with the page.
 >

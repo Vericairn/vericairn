@@ -121,6 +121,38 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 }
                 connections.FailRecordRead = false;
 
+                var workNotice = unreadableNotice with
+                {
+                    SubjectType = "work-order",
+                    SubjectId = estate.Load().Current("work-order").Single().Id,
+                    Subject = "Check the faster build cache",
+                    Why = "Work ready for review.",
+                    NextAction = "Open the reviewed work.",
+                    Ask = null,
+                    Target = null,
+                };
+                connections.NotificationAttention = attention with
+                {
+                    Items = [unreadableNotice, workNotice],
+                };
+                await model.RefreshCommand.ExecuteAsync();
+                Settle(window);
+                var attentionScroll = view.GetControl<ScrollViewer>("AttentionScroll");
+                var openWorkNotice = Assert.Single(attentionScroll.GetVisualDescendants().OfType<Button>(), button =>
+                    Equals(button.Content, "Open subject") && button.CommandParameter is AttentionItem item &&
+                    item.Notice?.Key == workNotice.Key);
+                openWorkNotice.BringIntoView();
+                Settle(window);
+                model.SelectedAttention = (AttentionItem)openWorkNotice.CommandParameter!;
+                connections.BeforeApiCall = operation =>
+                {
+                    if (operation == nameof(IEstateApi.ObserveAsync)) throw new HttpRequestException("Work detail read failed.");
+                };
+                await model.OpenAttentionCommand.ExecuteAsync();
+                connections.BeforeApiCall = null;
+                Assert.Equal(workNotice.Key, model.AttentionOpenFailure?.NoticeKey);
+                await Capture("attention-work-unavailable");
+
                 connections.NotificationAttention = null;
                 RemoteInspectionSeed.Run(estate, assignment);
                 await model.RefreshCommand.ExecuteAsync();
