@@ -93,14 +93,17 @@ public sealed partial class RemoteViewModel
         string text = CutRenderingJson.Serialize(rendering, pretty: true);
         if (Encoding.UTF8.GetByteCount(text) > CutReviewByteLimit) return null;
 
+        RemoteDecisionEvidence[] evidence = RemoteDecisionReader.Rows(rendering, "files").Select(file =>
+            new RemoteDecisionEvidence(RemoteDecisionReader.Text(file, "hash")!,
+                CutRenderingJson.EscapeInvisibleCharacters(RemoteDecisionReader.Text(file, "text")!))
+            {
+                Title = CutRenderingJson.EscapeInvisibleCharacters(RemoteDecisionReader.Text(file, "name") ?? ""),
+            }).ToArray();
         return new(text,
         [
             new("Proposed record", prepared.Id, prepared.Hash,
                 CutRenderingJson.Serialize(RemoteDecisionReader.Property(rendering, "cut"), pretty: true), true),
-            .. RemoteDecisionReader.Rows(rendering, "files").Select(file => new RemoteReviewMaterial(
-                CutRenderingJson.EscapeInvisibleCharacters(RemoteDecisionReader.Text(file, "name") ?? "Evidence file"),
-                "Verified text", RemoteDecisionReader.Text(file, "hash")!,
-                CutRenderingJson.EscapeInvisibleCharacters(RemoteDecisionReader.Text(file, "text")!), false)),
+            .. RemoteDecisionReader.EvidenceCards(evidence, "Evidence"),
             .. RemoteDecisionReader.Rows(rendering, "records").Select(record => new RemoteReviewMaterial(
                 CutRecordHeading(record), RemoteDecisionReader.Text(record, "id") ?? "",
                 RemoteDecisionReader.Text(record, "hash") ?? "", CutRenderingJson.Serialize(record, pretty: true), true)),

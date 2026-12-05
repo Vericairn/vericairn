@@ -237,18 +237,22 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
             .Select(record => new RemoteReviewMaterial((original ? "Original " : "Complete ") + record.Type.Replace('-', ' ') + " record",
                 original ? "Retained revision" : record.Current ? "Current at observation" : "Historical revision", record.Hash,
                 CanonicalJson.SerializePretty(record.Envelope), true));
-        string evidenceHeading = original ? "Original evidence" : "Evidence";
-        var evidenceTitles = review.Evidence.ToLookup(item => item.Title?.Trim() ?? "", StringComparer.OrdinalIgnoreCase);
-        IEnumerable<RemoteReviewMaterial> evidence = review.Evidence.Select((item, index) =>
-        {
-            string title = item.Title?.Trim() ?? "";
-            string heading = title.Length == 0 || evidenceTitles[title].Count() > 1 ? $"{evidenceHeading} {index + 1}" : evidenceHeading;
-            return new RemoteReviewMaterial(title.Length == 0 ? heading : $"{heading} · {title}", "Verified text", item.Hash, item.Text, false);
-        });
+        IEnumerable<RemoteReviewMaterial> evidence = EvidenceCards(review.Evidence, original ? "Original evidence" : "Evidence");
 
         return original
             ? [.. records, .. evidence]
             : [.. evidence, .. review.Material.Where(record => record.Type == "review").Select(ReviewSummary), .. records];
+    }
+
+    internal static IEnumerable<RemoteReviewMaterial> EvidenceCards(IReadOnlyList<RemoteDecisionEvidence> evidence, string label)
+    {
+        var titles = evidence.ToLookup(item => item.Title?.Trim() ?? "", StringComparer.OrdinalIgnoreCase);
+        return evidence.Select((item, index) =>
+        {
+            string title = item.Title?.Trim() ?? "";
+            string heading = title.Length == 0 || titles[title].Count() > 1 ? $"{label} {index + 1}" : label;
+            return new RemoteReviewMaterial(title.Length == 0 ? heading : $"{heading} · {title}", "Verified text", item.Hash, item.Text, false);
+        });
     }
 
     private static RemoteReviewMaterial ReviewSummary(RecordResponse record)

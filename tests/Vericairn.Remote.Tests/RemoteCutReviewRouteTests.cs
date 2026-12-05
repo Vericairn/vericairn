@@ -165,9 +165,10 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(393, 852, true)]
-    [InlineData(412, 915, false)]
-    public async Task OnlyTheExactReviewActionStartsPresenceAfterTheCompleteView(int width, int height, bool dark)
+    [InlineData(393, 852, true, false)]
+    [InlineData(412, 915, false, false)]
+    [InlineData(393, 852, false, true)]
+    public async Task OnlyTheExactReviewActionStartsPresenceAfterTheCompleteView(int width, int height, bool dark, bool repeatedTitle)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -175,7 +176,7 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
         using var connections = new FakeConnections(estate.Root)
         {
             EnableSignedWrites = true,
-            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft, ask),
+            RenderPreparedCut = draft => rendering = RemoteCutReviewSeed.Render(draft, ask, repeatedTitle),
         };
         int presenceRequests = 0;
         connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
@@ -228,11 +229,17 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
                 Assert.All(material.TextLayout.TextLines, line => Assert.True(line.Width <= material.Bounds.Width + 1));
                 var materials = view.GetControl<ItemsControl>("CutReviewMaterials");
                 var sections = materials.GetVisualDescendants().OfType<RemoteHeading>().ToArray();
-                Assert.Equal(["Proposed record", "approval.txt", "review-notes.txt", "Ask record"], sections.Select(section => section.Text));
+                string[] evidenceHeadings = repeatedTitle
+                    ? ["Evidence 1 · approval.txt", "Evidence 2 · approval.txt"]
+                    : ["Evidence · approval.txt", "Evidence · review-notes.txt"];
+                Assert.Equal(["Proposed record", .. evidenceHeadings, "Ask record"], sections.Select(section => section.Text));
                 Assert.All(sections, section => Assert.Equal(3, Peer(section).GetHeadingLevel()));
-                foreach (JsonElement file in rendering.GetProperty("files").EnumerateArray())
+                var evidenceFiles = rendering.GetProperty("files");
+                for (int index = 0; index < evidenceFiles.GetArrayLength(); index++)
                 {
-                    var item = Assert.Single(sections, section => section.Text == file.GetProperty("name").GetString());
+                    JsonElement file = evidenceFiles[index];
+                    var item = Assert.Single(sections, section => section.Text == evidenceHeadings[index]);
+                    Assert.Equal(evidenceHeadings[index] + ", heading level 3", Peer(item).GetName());
                     var card = item.GetVisualAncestors().OfType<Border>().First();
                     var content = card.GetVisualDescendants().OfType<SelectableTextBlock>().ToArray();
                     Assert.Contains(content, block => block.Text == file.GetProperty("hash").GetString());
@@ -320,7 +327,7 @@ internal static class RemoteCutReviewSeed
 
     internal static JsonElement Render(RecordDraft draft) => Render(draft, null);
 
-    internal static JsonElement Render(RecordDraft draft, RecordEnvelope? ask)
+    internal static JsonElement Render(RecordDraft draft, RecordEnvelope? ask, bool repeatedTitle = false)
     {
         const string Notes = "Evidence includes the original scope.\nCheck the formatting here\u200B before signing.";
         return JsonSerializer.SerializeToElement(new
@@ -330,7 +337,7 @@ internal static class RemoteCutReviewSeed
             files = new[]
             {
                 new { name = "approval.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Material)), text = Material },
-                new { name = "review-notes.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Notes)), text = Notes },
+                new { name = repeatedTitle ? "approval.txt" : "review-notes.txt", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(Notes)), text = Notes },
             },
             records = ask is null ? [] : new[] { new { ask.Type, ask.Id, hash = ask.ComputedHash, ask.Body } },
         }, ProtocolJson.Options);

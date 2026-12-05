@@ -230,7 +230,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                     exactReview.Offset = default;
                     await Capture("cut-review-200-top");
                     var evidence = Assert.Single(view.GetControl<ItemsControl>("CutReviewMaterials").GetVisualDescendants().OfType<RemoteHeading>(),
-                        heading => heading.Text == "approval.txt");
+                        heading => heading.Text == "Evidence · approval.txt");
                     await Capture("cut-review-200-material", evidence);
                     await Capture("cut-review-200-actions", confirm);
                 }

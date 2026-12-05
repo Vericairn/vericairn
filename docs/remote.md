@@ -283,8 +283,8 @@ presence prompt signs and sends nothing, and your words stay a draft for another
 
 When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
 screen. It identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key.
-The proposed record and each file and related record have their own heading and hash. Evidence files keep their
-original line breaks. You can also read the complete canonical rendering.
+The proposed record and each file and related record have their own heading and hash. Evidence files with the same
+title have distinct numbered headings. Files keep their original line breaks, and the complete canonical rendering is available.
 Choose **Confirm and sign** to return to the originating review and start the presence check.
 **Back** or **Cancel** discards the preparation and restores the originating signing action and scroll position,
 including from a later approval in a batch.
