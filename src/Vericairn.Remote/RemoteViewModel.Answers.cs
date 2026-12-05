@@ -218,7 +218,7 @@ public sealed partial class RemoteViewModel
                 }
 
                 string reason = outcome.Written is { } stored ? $"decision {stored.Id} was stored with a recovery problem: {outcome.Problem!.Message}" : outcome.Problem?.Message ?? "no receipt and no refusal was returned";
-                if (outcome.Problem?.Code is "not-signed" or "presence-required") reviewReset = BatchPresenceReviewMessage;
+                reviewReset = BatchReviewResetAfter(outcome.Problem, reviewReset);
                 AnswerMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {chosen.Length} decisions") +
                     $": {reason} Read the asks again before answering the rest; an ask already answered is never answered again.";
                 if (outcome.Written is { } kept) receipts.Add("Decision " + kept.Id + " at " + kept.Hash + " answers ask " + item.Ask.Id + " (reconcile on the desktop)");

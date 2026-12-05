@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
@@ -126,7 +127,15 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
                     Assert.Equal(Statement, model.DecisionStatement);
                     Assert.Equal("draft", model.Decision.State);
                     Assert.False(model.MaterialReviewed);
-                    Assert.NotEmpty(model.DecisionReviewReset);
+                    const string reset = "The exact approval was closed before confirmation. Review the retained draft and confirm again before signing.";
+                    var checkbox = view.GetControl<CheckBox>("DecisionConfirmation");
+                    Assert.False(checkbox.IsChecked);
+                    var card = Assert.IsType<Border>(checkbox.GetVisualParent());
+                    var form = Assert.IsAssignableFrom<Panel>(card.GetVisualParent());
+                    var reason = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(card) + 1]);
+                    Assert.True(reason.IsEffectivelyVisible);
+                    Assert.Equal(reset, reason.Text);
+                    Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(reason));
                     var signingRow = view.GetControl<Control>("DecisionSigningRow");
                     Assert.Same(sign, accessibilityFocus);
                     Assert.Same(signingRow, window.FocusManager.GetFocusedElement());

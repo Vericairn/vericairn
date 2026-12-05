@@ -238,6 +238,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                     RemoteApp.ApplyTextScale(Application.Current.Resources, 1);
                 }
 
+                await Capture("decision-review-approval-closed", view.GetControl<CheckBox>("DecisionConfirmation"));
                 await model.CloseDecisionCommand.ExecuteAsync();
 
                 await model.AddEstateCommand.ExecuteAsync();

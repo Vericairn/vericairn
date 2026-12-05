@@ -157,13 +157,21 @@ public sealed class RemotePresenceKeyTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DecliningBatchPresenceExplainsTheResetBesideItsCheckbox(bool readyItems)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StoppingBatchApprovalExplainsTheResetBesideItsCheckbox(bool readyItems, bool closeExactApproval)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         _ = RemoteDecisionSeed.Ask(estate);
-        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = closeExactApproval ? RemoteCutReviewSeed.Render : null,
+        };
+        int presenceRequests = 0;
+        connections.BeforePresenceSignature = () => Interlocked.Increment(ref presenceRequests);
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
@@ -193,17 +201,34 @@ public sealed class RemotePresenceKeyTests(HeadlessFixture fixture)
                 RemotePhoneLayoutTests.Settle(window);
                 CheckBox checkbox = Assert.Single(batch.GetVisualDescendants().OfType<CheckBox>(), check => Equals(check.Content, confirmation));
                 Assert.True(checkbox.IsChecked);
-                connections.PresenceKeys.Decline = true;
                 var command = readyItems ? model.SignActCommand : model.SignAnswersCommand;
                 Assert.True(command.CanExecute(null));
-                await command.ExecuteAsync();
+                if (closeExactApproval)
+                {
+                    var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    model.PropertyChanged += (_, args) =>
+                    {
+                        if (args.PropertyName == nameof(model.HasCutReview) && model.HasCutReview) opened.TrySetResult();
+                    };
+                    Task signing = command.ExecuteAsync();
+                    await opened.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                    await model.CancelCutReviewCommand.ExecuteAsync();
+                    await signing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                }
+                else
+                {
+                    connections.PresenceKeys.Decline = true;
+                    await command.ExecuteAsync();
+                }
                 RemotePhoneLayoutTests.Settle(window);
                 Panel form = Assert.IsAssignableFrom<Panel>(checkbox.GetVisualParent());
                 TextBlock reason = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(checkbox) + 1]);
                 Assert.False(checkbox.IsChecked);
                 Assert.True(reason.IsEffectivelyVisible);
-                Assert.Equal("Presence was not confirmed. Review the current choices and confirm again before signing.", reason.Text);
+                string expected = closeExactApproval ? "The exact approval was closed before confirmation." : "Presence was not confirmed.";
+                Assert.Equal(expected + " Review the current choices and confirm again before signing.", reason.Text);
                 Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(reason));
+                Assert.Equal(closeExactApproval ? 0 : 1, Volatile.Read(ref presenceRequests));
                 Assert.False(command.CanExecute(null));
                 Assert.Equal(0, connections.SignedWrites);
                 Assert.Empty(estate.Load().Current("decision"));

@@ -482,6 +482,13 @@ public sealed partial class RemoteViewModel
     private const string StakeChangeReviewMessage = "Changing the stake changed the proposed record. Review it and confirm again before signing.";
     private const string BatchPresenceReviewMessage = "Presence was not confirmed. Review the current choices and confirm again before signing.";
 
+    private static string BatchReviewResetAfter(Problem? problem, string fallback) => problem?.Code switch
+    {
+        CutReviewClosedCode => CutReviewClosedMessage + " Review the current choices and confirm again before signing.",
+        "not-signed" or "presence-required" => BatchPresenceReviewMessage,
+        _ => fallback,
+    };
+
     private static string AnswerTitle(string? question)
     {
         const int maxTitleLength = 200; // decision.title in the record format
@@ -564,10 +571,15 @@ public sealed partial class RemoteViewModel
                         : "The runtime returned a write receipt with a recovery problem: " + outcome.Problem.Message + " Reconcile the original; never resubmit." };
             else if (signingTimeProblem is not null)
                 retained = retained with { State = "draft", Message = signingTimeProblem };
-            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" } unsigned)
+            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" or CutReviewClosedCode } unsigned)
             {
                 retained = retained with { State = "draft", Message = "Nothing was signed or sent: " + unsigned.Message + " Your words remain a draft; review them again before signing." };
-                confirmationReset = "Presence was not confirmed. Review the retained draft and confirm again before signing.";
+                confirmationReset = unsigned.Code switch
+                {
+                    CutReviewClosedCode => CutReviewClosedMessage + " Review the retained draft and confirm again before signing.",
+                    "not-signed" or "presence-required" => "Presence was not confirmed. Review the retained draft and confirm again before signing.",
+                    _ => confirmationReset,
+                };
             }
             else if (changed is null && outcome.Problem is { } refusal)
                 retained = retained with { State = "rejected", Problem = refusal, Message = "Rejected: " + refusal.Message +

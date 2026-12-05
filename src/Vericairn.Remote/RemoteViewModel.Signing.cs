@@ -16,6 +16,8 @@ public sealed partial class RemoteViewModel
 {
     private const string PreparingSignature = "Preparing…";
     private const int CutReviewByteLimit = 256 * 1024;
+    private const string CutReviewClosedCode = "approval-review-closed";
+    private const string CutReviewClosedMessage = "The exact approval was closed before confirmation.";
     private enum SigningAction { Decision, Intervention, Answers, Act }
     private sealed record CutReviewContent(string CanonicalText, IReadOnlyList<RemoteReviewMaterial> Items);
     private SigningAction signingAction;
@@ -178,7 +180,12 @@ public sealed partial class RemoteViewModel
 
                 var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 awaitingReview.SetResult((content, confirmation));
-                if (!confirmation.Task.GetAwaiter().GetResult() || !review(prepared)) return false;
+                if (!confirmation.Task.GetAwaiter().GetResult())
+                {
+                    cutProblem = new(CutReviewClosedCode, CutReviewClosedMessage, []);
+                    return false;
+                }
+                if (!review(prepared)) return false;
             }
             Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send);
             return true;

@@ -281,6 +281,8 @@ original line breaks. You can also read the complete canonical rendering.
 Choose **Confirm and sign** to return to the originating review and start the presence check.
 **Back** or **Cancel** discards the preparation and restores the originating signing action and scroll position,
 including from a later approval in a batch.
+The confirmation reset explains that the exact approval was closed before confirmation. Declining the native presence prompt
+has its own reset reason.
 Choosing a drawer destination also discards the preparation. The next approval review starts at the top.
 Signing progress and the outcome appear beside **Sign and submit** on the decision.
 
