@@ -144,8 +144,8 @@ notice can no longer be checked, Attention explains its currentness. Open a noti
 the **Open notice** action at its prior scroll position.
 
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
-On Android, the phone permission panel waits for your answer before giving Settings directions. If you decline
-permission, follow those directions and return to Remote.
+The phone permission panel waits for your answer before giving Settings directions. If you decline permission,
+follow those directions and return to Remote.
 **Save notification preferences** confirms that the account settings were saved even if the phone still needs posting permission.
 
 Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting

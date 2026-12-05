@@ -71,7 +71,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
             {
                 Items = attention.Items.OrderByDescending(item => item.SubjectId == ask.Id).ToArray(),
             };
-            var presenter = new PermissionPreviewPresenter(android: phone != "iphone");
+            var presenter = new PermissionPreviewPresenter();
             var model = new RemoteViewModel(connections, clock, presenter);
             await model.RefreshCommand.ExecuteAsync();
             initial.Selected = null;
@@ -169,10 +169,8 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await RemoteDrawerTests.Tap(window, enableNotifications);
                 Assert.Equal(1, presenter.Requests);
                 Assert.False(presenter.CanShow);
-                if (presenter.PermissionRequestPending)
-                    Assert.Empty(model.NotificationPermissionMessage);
-                else
-                    Assert.Equal(presenter.PermissionBlockedMessage, model.NotificationPermissionStatus);
+                Assert.True(presenter.PermissionRequestPending);
+                Assert.Empty(model.NotificationPermissionMessage);
                 Control permission = RemoteScreenshotSystemOverlays.Permission(window, phone == "iphone");
                 surface.Children.Add(permission);
                 await Capture("notifications-permission");
@@ -295,7 +293,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
         });
     }
 
-    private sealed class PermissionPreviewPresenter(bool android) : IRemoteNotificationPresenter
+    private sealed class PermissionPreviewPresenter : IRemoteNotificationPresenter
     {
         public int Requests { get; private set; }
         public bool CanShow => false;
@@ -304,7 +302,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
         public void RequestPermission()
         {
             Requests++;
-            PermissionRequestPending = android && Requests == 1;
+            PermissionRequestPending = Requests == 1;
         }
         public void Show(RemoteNotificationTap tap) { }
         public void Clear() { }
