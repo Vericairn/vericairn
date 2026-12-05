@@ -568,7 +568,7 @@
                          Text="Scroll through the operation, pinned revision, expected effect, acting account and runtime to enable the request." />
             </Panel>
             <vm:RemoteActionButton x:Name="InterventionAction" AutomationProperties.AutomationId="Remote.Intervention.Request" IsEnabled="False" Classes="primary" HorizontalAlignment="Stretch" MinHeight="48"
-                    Content="{Binding InterventionActionLabel}" IsVisible="{Binding HasIntervention}"
+                    Content="{Binding InterventionActionLabel}"
                     Command="{Binding SubmitInterventionCommand}"
                     AutomationProperties.Name="{Binding InterventionActionLabel}"
                     AutomationProperties.HelpText="Send this exact reviewed intervention once." />

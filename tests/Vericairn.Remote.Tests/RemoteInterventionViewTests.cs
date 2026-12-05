@@ -224,6 +224,11 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
 
                 RemotePhoneLayoutTests.Settle(window);
                 var outcome = view.GetControl<TextBlock>("InterventionOutcome");
+                Assert.True(action.IsEffectivelyVisible);
+                Assert.False(action.IsEffectivelyEnabled);
+                Assert.Equal("Request reviewed action", action.Content);
+                var actionRow = Assert.IsAssignableFrom<Panel>(action.GetVisualParent());
+                Assert.Same(outcome, actionRow.Children[actionRow.Children.IndexOf(action) + 1]);
                 Assert.Equal(receipt.Observation, outcome.Text);
                 RemotePhoneLayoutTests.AssertInViewport(outcome, scroll);
                 Assert.Single(announcements, message => message == receipt.Observation);
