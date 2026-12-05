@@ -274,6 +274,25 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 }
 
                 await Capture("decision-review-approval-closed", view.GetControl<CheckBox>("DecisionConfirmation"));
+
+                connections.RenderPreparedCut = null;
+                connections.PresenceKeys.Decline = true;
+                await model.CloseDecisionCommand.ExecuteAsync();
+                await RemoteDecisionSeed.Open(model, ask);
+                RemoteDecisionSeed.Ready(model, "Turn the cache on.");
+                RemoteApp.ApplyTextScale(Application.Current.Resources, 2);
+                Settle(window);
+                Assert.True(model.SubmitDecisionCommand.CanExecute(null));
+                var sign = view.GetControl<Button>("SignDecision");
+                sign.BringIntoView();
+                Settle(window);
+                await model.SubmitDecisionCommand.ExecuteAsync();
+                Settle(window);
+                AssertInViewport(sign, view.GetControl<ScrollViewer>("DecisionScroll"));
+                Assert.StartsWith("Nothing was signed or sent:", view.GetControl<TextBlock>("DecisionOutcome").Text, StringComparison.Ordinal);
+                await Capture("decision-review-200-declined");
+                RemoteApp.ApplyTextScale(Application.Current.Resources, 1);
+
                 await model.CloseDecisionCommand.ExecuteAsync();
 
                 await model.AddEstateCommand.ExecuteAsync();

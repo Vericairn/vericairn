@@ -149,6 +149,7 @@ public partial class RemoteView : UserControl
                 nameof(RemoteViewModel.InterventionRequestMessage) when page == Page.WorkDetail => () => BringOutcomeIntoView("WorkInterventionOutcome", "WorkDetailScroll"),
                 nameof(RemoteViewModel.InterventionReconcileMessage) when page == Page.Intervention => () => BringActionOutcomeIntoView("InterventionReconcileAction", "InterventionReconcileOutcome", "InterventionScroll"),
                 nameof(RemoteViewModel.InterventionReconcileMessage) when page == Page.WorkDetail => () => BringActionOutcomeIntoView("WorkReconcileAction", "WorkReconcileOutcome", "WorkDetailScroll"),
+                nameof(RemoteViewModel.DecisionMessage) when page == Page.Decision && model?.DecisionSigningInProgress == true => BringDecisionSigningOutcomeIntoView,
                 nameof(RemoteViewModel.DecisionRefreshMessage) => () => BringActionOutcomeIntoView("RefreshDecisionAction", "DecisionRefreshOutcome", "DecisionScroll"),
                 nameof(RemoteViewModel.DecisionReconcileMessage) => () => BringActionOutcomeIntoView("ReconcileDecisionAction", "DecisionReconcileOutcome", "DecisionScroll"),
                 nameof(RemoteViewModel.DecisionDeferMessage) => () => BringActionOutcomeIntoView("DecisionDeferAction", "DecisionDeferOutcome", "DecisionScroll"),
@@ -166,6 +167,13 @@ public partial class RemoteView : UserControl
             if (reveal is not null) Dispatcher.UIThread.Post(reveal, DispatcherPriority.Loaded);
             RemoteApp.AnnounceSigningStatus?.Invoke(message);
         }
+    }
+
+    private void BringDecisionSigningOutcomeIntoView()
+    {
+        // Exact approval restores its origin before revealing the outcome of the completed signing attempt.
+        Dispatcher.UIThread.Post(() => BringActionOutcomeIntoView("SignDecision", "DecisionOutcome", "DecisionScroll"),
+            DispatcherPriority.Background);
     }
 
     private void BringActionOutcomeIntoView(string actionName, string outcomeName, string scrollName)

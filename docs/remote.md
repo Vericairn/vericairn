@@ -137,6 +137,7 @@ feed failures, including an unreadable checkpoint at startup. Attention shows an
 notice revision you acted on. **Sign and submit**, **Refresh review**, **Reconcile**, **Defer** and **Request changes**
 show their outcomes beneath their own buttons and announce them. **Reconcile request** does the same in Work and in the
 intervention review. When you decline presence, the reason appears beside the confirmation checkbox and Remote announces it.
+Remote also brings the outcome below **Sign and submit** into view, including at enlarged text sizes.
 The compact connection disclosure updates its spoken label as the observation becomes cached.
 
 ## Notifications
