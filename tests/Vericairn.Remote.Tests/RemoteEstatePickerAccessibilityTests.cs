@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
@@ -26,11 +27,19 @@ public sealed class RemoteEstatePickerAccessibilityTests(HeadlessFixture fixture
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
+                window.Height = 250;
                 var disclosure = Assert.Single(view.GetVisualDescendants().OfType<RemoteExpander>(),
                     expander => expander.Name == "ConnectionDisclosure" && expander.IsEffectivelyVisible);
                 disclosure.IsExpanded = true;
                 Settle(window);
                 var picker = Assert.Single(disclosure.GetVisualDescendants().OfType<RemoteComboBox>());
+                var scroll = view.GetControl<ScrollViewer>("HomeScroll");
+                picker.BringIntoView();
+                Assert.True(picker.Focus());
+                Settle(window);
+                Vector offset = scroll.Offset;
+                Assert.True(offset.Y > 0);
+                var initial = model.Selected;
                 picker.IsDropDownOpen = true;
                 Settle(window);
 
@@ -42,6 +51,10 @@ public sealed class RemoteEstatePickerAccessibilityTests(HeadlessFixture fixture
                     name => Assert.Equal("Test Estate\nTest Operator at 192.168.1.20:7443", name));
 
                 picker.IsDropDownOpen = false;
+                Settle(window);
+                Assert.Same(picker, window.FocusManager!.GetFocusedElement());
+                Assert.Equal(offset, scroll.Offset);
+                Assert.Same(initial, model.Selected);
                 var selectedValue = Assert.IsAssignableFrom<IValueProvider>(Peer(picker).GetProvider<IValueProvider>());
                 var selected = Assert.IsType<RemoteEstate>(picker.SelectedItem);
                 Assert.Equal($"{selected.Name}\n{selected.Detail}", selectedValue.Value);

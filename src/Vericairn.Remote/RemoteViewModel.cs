@@ -452,8 +452,9 @@ public sealed partial class RemoteViewModel : Observable
             PairingMessage = $"Paired with {connection.EstateName ?? connection.Estate} as {connection.PrincipalName ?? connection.Principal}." +
                 (connections.HasPresenceKey(connection) ? " Its presence key signs your decisions after you confirm your presence."
                     : " This phone holds no presence key for it, so it signs no decision; a decision review offers to add one with a new code.");
-            Pairing = false;
             Selected = Estates.FirstOrDefault(e => e.Connection.Id == connection.Id) ?? Estates.LastOrDefault();
+            SelectedArea = HomeArea;
+            Pairing = false;
         }
         catch (PairingException exception)
         {

@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Provider;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using Vericairn.Presentation;
+using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
+
+namespace Vericairn.Remote.Tests;
+
+public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
+{
+    [Theory]
+    [InlineData("R02", false)]
+    [InlineData("R05", true)]
+    public async Task SuccessfulPairingOpensTheNewAccountsHome(string route, bool additional)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            var clock = new InspectionClock();
+            var model = additional ? await RemoteInspectionSeed.Pair(connections, clock) : new RemoteViewModel(connections, clock);
+            using var screen = new RouteScreen(model);
+            if (additional)
+            {
+                screen.Viewport("Home").ScrollToEnd();
+                Settle(screen.Window);
+                Assert.True(screen.Viewport("Home").Offset.Y > 0, route);
+                await screen.OpenDrawer("Preferences");
+                Button add = screen.ConnectionAdd("Preferences");
+                await screen.Invoke(add, () => model.Pairing);
+            }
+
+            screen.AssertEntry("Pairing");
+            model.Address = additional ? "192.168.1.21:7443" : "192.168.1.20:7443";
+            model.Code = "fixture";
+            Assert.Same(model.PairCommand, screen.View.GetControl<Button>("PairButton").Command);
+            await model.PairCommand.ExecuteAsync();
+            Settle(screen.Window);
+
+            screen.AssertEntry("Home");
+            Assert.Equal(model.Address, model.Selected!.Connection.Address);
+            Assert.False(model.NavigateBack());
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("R06", "Attention")]
+    [InlineData("R07", "Work")]
+    [InlineData("R08", "Products")]
+    [InlineData("R09", "Nodes")]
+    [InlineData("R10", "Handoffs")]
+    public async Task AHomeAreaReturnsToItsExactButtonAndOffset(string route, string area)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            using var screen = new RouteScreen(model);
+            screen.Window.Height = 185;
+            Settle(screen.Window);
+            Button button = screen.FindButton("Home", area);
+            Vector offset = screen.Reveal("Home", button);
+            Assert.True(offset.Y > 0, route);
+            await screen.Invoke(button, () => screen.Viewport(area).IsEffectivelyVisible);
+            screen.AssertEntry(area);
+            screen.AssertReturn("Home", button, offset);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("R12", "Home")]
+    [InlineData("R13", "Attention")]
+    [InlineData("R14", "Work")]
+    [InlineData("R15", "Products")]
+    [InlineData("R16", "Nodes")]
+    [InlineData("R17", "Handoffs")]
+    public async Task DrawerRoutesOpenAtTheHeadingAndHaveHomeAsTheirRoot(string route, string area)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            using var screen = new RouteScreen(model);
+            if (area != "Home")
+            {
+                await screen.Invoke(screen.FindButton("Home", area), () => screen.Viewport(area).IsEffectivelyVisible);
+                await screen.OpenDrawer(area == "Work" ? "Attention" : "Work");
+            }
+            else
+            {
+                screen.Viewport("Home").ScrollToEnd();
+                Settle(screen.Window);
+                Assert.True(screen.Viewport("Home").Offset.Y > 0, route);
+                await screen.Invoke(screen.FindButton("Home", "Work"), () => screen.Viewport("Work").IsEffectivelyVisible);
+            }
+
+            await screen.OpenDrawer(area);
+            screen.AssertEntry(area);
+            if (area != "Home")
+            {
+                Assert.True(screen.Back());
+                screen.AssertEntry("Home");
+            }
+            Assert.False(screen.Back());
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("R20", "Home", "ask")]
+    [InlineData("R21", "Attention", "ask")]
+    [InlineData("R22", "Home", "policy")]
+    [InlineData("R23", "Attention", "policy")]
+    [InlineData("R24", "Home", "work")]
+    [InlineData("R25", "Attention", "work")]
+    [InlineData("R26", "Home", "unavailable")]
+    [InlineData("R26", "Attention", "unavailable")]
+    public async Task OpenSubjectUsesItsCheckedRouteAndRestoresTheOriginalCard(string route, string origin, string kind)
+    {
+        using var policy = kind == "policy" ? new PolicyFixture() : null;
+        using TestEstate? ordinary = policy is null ? RemoteFixtures.Seeded(3) : null;
+        TestEstate estate = ordinary ?? policy!.Estate;
+        RecordEnvelope subject = kind switch
+        {
+            "policy" => new RemotePolicySeed(policy!).Missed,
+            "work" => SubmittedWork(estate),
+            _ => RemoteDecisionSeed.Ask(estate),
+        };
+        using var connections = new FakeConnections(estate.Root);
+        var clock = new InspectionClock();
+        connections.Service.WorkerOptions = connections.Service.WorkerOptions with { Clock = clock };
+        var attention = connections.Service.AttentionGet(estate.OperatorId);
+        connections.NotificationAttention = attention with
+        {
+            Items = attention.Items.OrderByDescending(item => kind == "policy"
+                ? item.Policy?.Finding.Policy.Id == subject.Id : item.SubjectId == subject.Id).ToList(),
+        };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, clock);
+            if (origin == "Attention") model.SelectedArea = RemoteViewModel.AttentionArea;
+            using var screen = new RouteScreen(model);
+            Button OpenSubject() => Assert.Single(screen.Viewport(origin).GetVisualDescendants().OfType<Button>(), button =>
+                button.IsEffectivelyVisible && Equals(button.Content, "Open subject") && button.CommandParameter is AttentionItem item &&
+                (kind == "policy" ? item.Notice?.Policy?.Finding.Policy.Id == subject.Id : item.SubjectId == subject.Id));
+            Button open = OpenSubject();
+            Assert.True(open.Focus());
+            Vector offset = screen.Reveal(origin, open);
+            Assert.True(offset.Y > 0, route);
+            if (kind == "unavailable")
+            {
+                connections.FailRecordRead = true;
+                await screen.Invoke(open, () => !model.Busy && model.AttentionOpenFailure is not null);
+                Button restored = OpenSubject();
+                Assert.Same(restored, screen.Focused);
+                Assert.Same(restored, screen.Window.FocusManager!.GetFocusedElement());
+                Assert.True(screen.Viewport(origin).IsEffectivelyVisible);
+            }
+            else
+            {
+                string destination = kind switch { "policy" => "Policy", "work" => "WorkDetail", _ => "Decision" };
+                await screen.Invoke(open, () => !model.Busy && screen.Viewport(destination).IsEffectivelyVisible);
+                screen.AssertEntry(destination);
+                Assert.True(screen.Back());
+                Assert.True(screen.Viewport(origin).IsEffectivelyVisible, $"{route} Back left {destination} open.");
+                screen.AssertRestored(origin, OpenSubject(), offset);
+            }
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task OpeningAnOriginalDraftReturnsToItsAttentionAction()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            await RemoteDecisionSeed.Open(model, ask);
+            model.DecisionStatement = "Retain these exact words.";
+            await model.CloseDecisionCommand.ExecuteAsync();
+            model.SelectedDraft = Assert.Single(model.DecisionDrafts);
+            using var screen = new RouteScreen(model);
+
+            Button open = screen.FindButton("Attention", "Open retained draft or submission");
+            Vector offset = screen.Reveal("Attention", open);
+            Assert.True(offset.Y > 0, "R27");
+            await screen.Invoke(open, () => !model.Busy && model.HasDecisionReview);
+            screen.AssertEntry("Decision");
+            Assert.Equal("Retain these exact words.", model.DecisionStatement);
+            screen.AssertReturn("Attention", open, offset);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("R34", "Review pause")]
+    [InlineData("R35", "Review stop")]
+    [InlineData("R36", "Review containment")]
+    public async Task EachInterventionReviewReturnsToItsOwnWorkDetailAction(string route, string action)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAssignment = Assert.Single(model.Assignments);
+            await model.OpenAssignmentCommand.ExecuteAsync();
+            model.InterventionTarget = Assert.Single(model.InterventionTargets);
+            using var screen = new RouteScreen(model);
+            var disclosure = Assert.Single(screen.Viewport("WorkDetail").GetVisualDescendants().OfType<Expander>(),
+                expander => Equals(expander.Header, "Intervene on a run"));
+            disclosure.IsExpanded = true;
+            Settle(screen.Window);
+            Button review = screen.FindButton("WorkDetail", action);
+            Vector offset = screen.Reveal("WorkDetail", review);
+            Assert.True(offset.Y > 0, route);
+            await screen.Invoke(review, () => !model.Busy && model.ShowInterventionReview);
+            screen.AssertEntry("Intervention");
+            screen.AssertReturn("WorkDetail", review, offset);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("R41", "WorkDetail", "Continue in Workbench")]
+    [InlineData("R42", "Decision", "Continue in Workbench")]
+    [InlineData("R43", "Policy", "Send task to Workbench")]
+    [InlineData("R44", "Products", "Continue in Workbench")]
+    public async Task EachDesktopHandoffOpenerRestoresItsOwnFocusAndOffset(string route, string origin, string action)
+    {
+        using var policy = origin == "Policy" ? new PolicyFixture() : null;
+        using TestEstate? ordinary = policy is null ? RemoteFixtures.Seeded(3) : null;
+        TestEstate estate = ordinary ?? policy!.Estate;
+        var seed = policy is null ? null : new RemotePolicySeed(policy);
+        RecordEnvelope? ask = origin == "Decision" ? RemoteDecisionSeed.Ask(estate) : null;
+        if (origin == "WorkDetail") RemoteInspectionSeed.Assign(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            if (seed is not null)
+            {
+                model.SelectedAttention = Assert.Single(model.Attention, row => row.Notice?.Policy?.Finding.Policy.Id == seed.Missed.Id);
+                await model.OpenAttentionCommand.ExecuteAsync();
+            }
+            else if (ask is not null)
+            {
+                await RemoteDecisionSeed.Open(model, ask);
+                model.DecisionStatement = "Keep this draft when leaving the handoff.";
+            }
+            else if (origin == "WorkDetail")
+            {
+                model.SelectedAssignment = Assert.Single(model.Assignments);
+                await model.OpenAssignmentCommand.ExecuteAsync();
+            }
+            else
+            {
+                model.SelectedArea = RemoteViewModel.ProductsArea;
+                model.SelectedProduct = Assert.Single(model.Products);
+            }
+            using var screen = new RouteScreen(model);
+            Button compose = screen.FindButton(origin, action);
+            Vector offset = screen.Reveal(origin, compose);
+            Assert.True(offset.Y > 0, route);
+            await screen.Invoke(compose, () => !model.Busy && model.HasHandoffForm);
+            screen.AssertEntry("HandoffForm");
+            screen.AssertReturn(origin, compose, offset);
+            if (ask is not null) Assert.Equal("Keep this draft when leaving the handoff.", model.DecisionStatement);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparationShowsTheCheckedDesktopTaskOrRetainsTheOriginalForm(bool lostResponse)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RemoteInspectionSeed.Assign(estate);
+        using var connections = new FakeConnections(estate.Root) { LoseDesktopHandoffResponse = lostResponse };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedAssignment = Assert.Single(model.Assignments);
+            await model.OpenAssignmentCommand.ExecuteAsync();
+            using var screen = new RouteScreen(model);
+            Button compose = screen.FindButton("WorkDetail", "Continue in Workbench");
+            Vector offset = screen.Reveal("WorkDetail", compose);
+            await screen.Invoke(compose, () => !model.Busy && model.HasHandoffForm);
+            Button prepare = screen.FindButton("HandoffForm", "Prepare for Workbench");
+            await screen.Invoke(prepare, () => !model.Busy && model.HandoffPreparationMessage.Length > 0);
+            if (lostResponse)
+            {
+                Assert.Contains("uncertain", model.HandoffPreparationMessage, StringComparison.Ordinal);
+                Assert.Equal("Check original preparation", Peer(prepare).GetName());
+                screen.AssertReturn("WorkDetail", compose, offset);
+            }
+            else
+            {
+                Assert.Single(model.Handoffs);
+                screen.AssertEntry("Handoffs");
+                await screen.OpenDrawer("Work");
+                screen.AssertEntry("Work");
+                Assert.True(screen.Back());
+                Assert.True(screen.Viewport("Home").IsEffectivelyVisible);
+            }
+            return true;
+        });
+    }
+
+    private static RecordEnvelope SubmittedWork(TestEstate estate)
+    {
+        RecordEnvelope order = estate.Load().Current("work-order").Single();
+        estate.Add("work-status", estate.OperatorId, """{"status":"submitted","note":"Ready for acceptance."}""", order.Reference);
+        return order;
+    }
+
+    [Theory]
+    [InlineData("Preferences", "Preferences and access")]
+    [InlineData("Pairing", "Shared phone")]
+    public async Task ReviewSignOutStaysInPlaceThenSuccessReturnsToFirstPairing(string origin, string section)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            using var screen = new RouteScreen(model);
+            if (origin == "Pairing") await screen.Invoke(screen.ConnectionAdd("Home"), () => model.Pairing);
+            else await screen.OpenDrawer(origin);
+            var disclosure = Assert.Single(screen.Viewport(origin).GetVisualDescendants().OfType<Expander>(),
+                expander => Equals(expander.Header, section));
+            disclosure.IsExpanded = true;
+            Settle(screen.Window);
+            Button review = screen.FindButton(origin, "Review sign-out");
+            await screen.Invoke(review, () => model.SignOutReviewed);
+            Assert.True(screen.Viewport(origin).IsEffectivelyVisible);
+            Assert.NotEmpty(model.Estates);
+            model.ConfirmSignOut = true;
+            await screen.Invoke(screen.FindButton(origin, "Sign out of this phone"), () => model.Pairing && !model.Busy);
+            Assert.Empty(model.Estates);
+            Assert.True(screen.Viewport("Pairing").IsEffectivelyVisible);
+            Assert.False(screen.View.GetControl<Button>("CancelPairingAction").IsEffectivelyVisible);
+            Assert.True(screen.Back());
+            Assert.True(model.Pairing);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task BackDismissesTheKeyboardBeforeLeavingTheReview()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            await RemoteDecisionSeed.Open(model, ask);
+            model.DecisionStatement = "Keep the reviewed statement.";
+            using var screen = new RouteScreen(model);
+            var field = screen.View.GetControl<TextBox>("DecisionStatement");
+            Assert.True(field.Focus());
+            screen.View.SetKeyboardHeight(70);
+            Settle(screen.Window);
+            Assert.True(screen.Back());
+            Assert.True(model.HasDecisionReview);
+            Assert.False(field.IsFocused);
+            Assert.Equal("Keep the reviewed statement.", model.DecisionStatement);
+            screen.View.SetKeyboardHeight(0);
+            Assert.True(screen.Back());
+            Assert.True(screen.Viewport("Attention").IsEffectivelyVisible);
+            return true;
+        });
+    }
+
+    private sealed class RouteScreen : IDisposable
+    {
+        private readonly Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+        private readonly RemoteViewModel model;
+
+        internal RouteScreen(RemoteViewModel model)
+        {
+            this.model = model;
+            RemoteApp.FocusAccessibilityElement = target => Focused = target;
+            (Window, View) = RemoteFixtures.Show(model);
+            Window.Width = 393;
+            Window.Height = 240;
+            Settle(Window);
+        }
+
+        internal Window Window { get; }
+        internal RemoteView View { get; }
+        internal Control? Focused { get; private set; }
+
+        internal ScrollViewer Viewport(string page) => View.GetControl<ScrollViewer>((page == "Products" ? "Product" : page) + "Scroll");
+
+        internal Button FindButton(string page, string label) =>
+            Assert.Single(Viewport(page).GetVisualDescendants().OfType<Button>(), button =>
+                button.IsEffectivelyVisible && Peer(button).GetName() == label);
+
+        internal Button ConnectionAdd(string page)
+        {
+            var disclosure = Assert.Single(Viewport(page).GetVisualDescendants().OfType<RemoteExpander>(),
+                expander => expander.Name == "ConnectionDisclosure");
+            disclosure.IsExpanded = true;
+            Settle(Window);
+            return FindButton(page, "Add, pair with another estate");
+        }
+
+        internal async Task OpenDrawer(string area)
+        {
+            await RemoteDrawerTests.Tap(Window, View.GetControl<Button>("MenuButton"));
+            if (area == "Home")
+            {
+                Button home = Assert.Single(View.GetControl<Grid>("NavigationDrawer").GetVisualDescendants().OfType<Button>(),
+                    button => AutomationProperties.GetAutomationId(button) == "Remote.Menu.Home");
+                await RemoteDrawerTests.Tap(Window, home);
+                return;
+            }
+            ListBoxItem destination = Assert.Single(View.GetControl<ListBox>("DrawerAreas").GetVisualDescendants().OfType<ListBoxItem>(),
+                row => Peer(row).GetName() == area);
+            Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(destination).GetProvider<ISelectionItemProvider>()).Select();
+            Settle(Window);
+        }
+
+        internal Vector Reveal(string page, Control control)
+        {
+            control.BringIntoView();
+            Settle(Window);
+            return Viewport(page).Offset;
+        }
+
+        internal async Task Invoke(Button button, Func<bool> completed)
+        {
+            Assert.True(button.IsEffectivelyEnabled, Peer(button).GetName());
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy) done.TrySetResult();
+            }
+            model.PropertyChanged += Changed;
+            try
+            {
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(button).GetProvider<IInvokeProvider>()).Invoke();
+                Settle(Window);
+                if (model.Busy) await done.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Settle(Window);
+                Assert.True(completed(), $"{Peer(button).GetName()} did not reach its destination.");
+            }
+            finally { model.PropertyChanged -= Changed; }
+        }
+
+        internal bool Back()
+        {
+            var args = new RoutedEventArgs(TopLevel.BackRequestedEvent);
+            Window.RaiseEvent(args);
+            Settle(Window);
+            return args.Handled;
+        }
+
+        internal void AssertEntry(string page)
+        {
+            ScrollViewer scroll = Viewport(page);
+            Assert.True(scroll.IsEffectivelyVisible, page);
+            Assert.Equal(default, scroll.Offset);
+            Control heading = page == "Decision" && View.GetControl<TextBlock>("DecisionRecommendation") is { IsEffectivelyVisible: true } recommendation
+                ? recommendation
+                : scroll.GetVisualDescendants().OfType<TextBlock>().First(text =>
+                    text.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(text) == 1);
+            Assert.Same(heading, Focused);
+            Assert.Same(heading, Window.FocusManager!.GetFocusedElement());
+        }
+
+        internal void AssertReturn(string page, Control origin, Vector offset)
+        {
+            Assert.True(Back());
+            AssertRestored(page, origin, offset);
+        }
+
+        internal void AssertRestored(string page, Control origin, Vector offset)
+        {
+            Assert.True(Viewport(page).IsEffectivelyVisible, page);
+            Assert.Same(origin, Focused);
+            Assert.Same(origin, Window.FocusManager!.GetFocusedElement());
+            Assert.InRange(Viewport(page).Offset.Y, offset.Y - 1, offset.Y + 1);
+        }
+
+        public void Dispose()
+        {
+            RemoteApp.FocusAccessibilityElement = previous;
+            Window.Close();
+        }
+    }
+}

@@ -141,12 +141,18 @@ public sealed partial class RemoteViewModel
         OpenAssignmentCommand = Command(() => OpenDetailAsync(SelectedAssignment!.Id, "assignment"), () => !Busy && SelectedAssignment is not null);
         BackToWorkCommand = Command(() =>
         {
-            if (Selected is { } estate) estate.DetailKey = null;
-            WorkDetail = null;
-            DetailMessage = string.Empty;
-            RaiseDetailFreshness();
+            ClearWorkDetail();
             return Task.CompletedTask;
         }, () => !Busy && HasWorkDetail);
+    }
+
+    private void ClearWorkDetail()
+    {
+        if (Selected is { } estate) estate.DetailKey = null;
+        workDetailReturnArea = WorkArea;
+        WorkDetail = null;
+        DetailMessage = string.Empty;
+        RaiseDetailFreshness();
     }
 
     private void NotifyInspectionCommands()

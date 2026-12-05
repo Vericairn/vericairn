@@ -375,6 +375,7 @@ public sealed partial class RemoteViewModel
 
     private void ShowPreparedHandoff(DesktopHandoff handoff, bool refreshing = false)
     {
+        if (HasWorkDetail) ClearWorkDetail();
         SetHandoff(null);
         SetDecision(null);
         SetPolicyDetail(null);

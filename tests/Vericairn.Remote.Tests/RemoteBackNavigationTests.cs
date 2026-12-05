@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Avalonia;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -77,22 +78,45 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             model.SelectedArea = area;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
             try
             {
-                await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));
+                window.Height = 250;
+                var origin = view.GetControl<ScrollViewer>(viewport);
+                var disclosure = Assert.Single(origin.GetVisualDescendants().OfType<RemoteExpander>(),
+                    expander => expander.Name == "ConnectionDisclosure");
+                disclosure.IsExpanded = true;
+                Settle(window);
+                origin.ScrollToEnd();
+                Settle(window);
+                Vector offset = origin.Offset;
+                Assert.True(offset.Y > 0);
+                var menu = view.GetControl<Button>("MenuButton");
+                await RemoteDrawerTests.Tap(window, menu);
                 ListBoxItem preferences = Assert.Single(view.GetControl<ListBox>("DrawerAreas").GetVisualDescendants().OfType<ListBoxItem>(),
                     row => RemotePhoneLayoutTests.Peer(row).GetName() == "Preferences");
+                preferences.BringIntoView();
                 await RemoteDrawerTests.Tap(window, preferences);
                 Assert.True(view.GetControl<ScrollViewer>("PreferencesScroll").IsEffectivelyVisible);
                 var back = view.GetControl<Button>("BackButton");
                 Assert.Equal($"Back to {destination}", Peer(back).GetName());
                 if (headerBack) await RemoteDrawerTests.Tap(window, back);
                 else Assert.True(Back(window));
+                Settle(window);
                 Assert.Equal(area, model.SelectedArea);
-                Assert.True(view.GetControl<ScrollViewer>(viewport).IsEffectivelyVisible);
+                Assert.True(origin.IsEffectivelyVisible);
+                Assert.Same(menu, accessibilityFocus);
+                Assert.Same(menu, window.FocusManager!.GetFocusedElement());
+                Assert.InRange(origin.Offset.Y, offset.Y - 1, offset.Y + 1);
                 return true;
             }
-            finally { window.Close(); }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
         });
     }
 
@@ -171,10 +195,11 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
         await fixture.UiAsync(() =>
         {
             var model = new RemoteViewModel(connections);
-            (Window window, _) = RemoteFixtures.Show(model);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 Assert.True(model.Pairing);
+                Assert.False(view.GetControl<Button>("CancelPairingAction").IsEffectivelyVisible);
                 Assert.True(Back(window));
                 Assert.True(model.Pairing);
                 return Task.FromResult(true);
@@ -281,8 +306,12 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 await model.OpenWorkCommand.ExecuteAsync();
             }
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Control? accessibilityFocus = null;
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
             try
             {
+                window.Height = 235;
                 var origin = view.GetControl<ScrollViewer>(viewport);
                 var disclosure = Assert.Single(origin.GetVisualDescendants().OfType<RemoteExpander>(),
                     expander => expander.Name == "ConnectionDisclosure");
@@ -290,6 +319,10 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 Settle(window);
                 var add = Assert.Single(disclosure.GetVisualDescendants().OfType<Button>(),
                     button => Equals(button.Content, "Add"));
+                add.BringIntoView();
+                Settle(window);
+                Vector offset = origin.Offset;
+                Assert.True(offset.Y > 0);
                 Assert.IsAssignableFrom<IInvokeProvider>(Peer(add).GetProvider<IInvokeProvider>()).Invoke();
                 Settle(window);
                 var pairing = view.GetControl<ScrollViewer>("PairingScroll");
@@ -303,6 +336,9 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 Settle(window);
                 Assert.False(pairing.IsEffectivelyVisible);
                 Assert.True(origin.IsEffectivelyVisible);
+                Assert.Same(add, accessibilityFocus);
+                Assert.Same(add, window.FocusManager!.GetFocusedElement());
+                Assert.InRange(origin.Offset.Y, offset.Y - 1, offset.Y + 1);
                 if (viewport == "WorkDetailScroll")
                 {
                     Assert.Equal("Back to Work", Peer(view.GetControl<Button>("BackButton")).GetName());
@@ -311,7 +347,11 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 }
                 return true;
             }
-            finally { window.Close(); }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
+            }
         });
     }
 

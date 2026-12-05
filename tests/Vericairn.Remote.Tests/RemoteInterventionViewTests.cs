@@ -33,13 +33,27 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
+                window.Height = 250;
                 Expander section = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
                     expander => Equals(expander.Header, "Intervene on a run"));
                 section.IsExpanded = true;
                 RemotePhoneLayoutTests.Settle(window);
                 RemoteComboBox picker = Assert.Single(section.GetVisualDescendants().OfType<RemoteComboBox>());
                 Assert.Equal("Run to review", picker.CreateBridgePeer(voiceOver: false).GetName());
+                var scroll = view.GetControl<ScrollViewer>("WorkDetailScroll");
                 picker.BringIntoView();
+                Assert.True(picker.Focus());
+                RemotePhoneLayoutTests.Settle(window);
+                Vector offset = scroll.Offset;
+                Assert.True(offset.Y > 0);
+                RemoteInterventionTarget? original = model.InterventionTarget;
+                picker.IsDropDownOpen = true;
+                RemotePhoneLayoutTests.Settle(window);
+                picker.IsDropDownOpen = false;
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Same(picker, window.FocusManager!.GetFocusedElement());
+                Assert.Equal(offset, scroll.Offset);
+                Assert.Same(original, model.InterventionTarget);
                 picker.IsDropDownOpen = true;
                 RemotePhoneLayoutTests.Settle(window);
 

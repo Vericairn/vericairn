@@ -197,9 +197,15 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
             RemoteApp.FocusAccessibilityElement = target => accessibilityFocus = target;
             try
             {
+                window.Height = 235;
                 Settle(window);
+                var scroll = view.GetControl<ScrollViewer>("WorkScroll");
                 var rows = view.GetControl<ListBox>(list);
                 var open = Assert.Single(rows.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, action));
+                open.BringIntoView();
+                Settle(window);
+                double offset = scroll.Offset.Y;
+                Assert.True(offset > 0);
                 object? item = open.CommandParameter;
                 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 model.PropertyChanged += (_, _) =>
@@ -215,6 +221,7 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                     button => Equals(button.Content, action) && Equals(button.CommandParameter, item));
                 Assert.Same(restored, accessibilityFocus);
                 Assert.Same(restored, window.FocusManager!.GetFocusedElement());
+                Assert.InRange(scroll.Offset.Y, offset - 1, offset + 1);
                 Assert.Equal(AutomationControlType.Button, Peer(restored).GetAutomationControlType());
                 Assert.False(string.IsNullOrEmpty(Peer(restored).GetAutomationId()));
                 return true;

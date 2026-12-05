@@ -86,7 +86,9 @@ public partial class RemoteView
     // Android normally consumes Back in the IME before routing it to Avalonia.
     private bool DismissKeyboard()
     {
-        if (TopLevel.GetTopLevel(this) is not { InputPane.State: InputPaneState.Open, FocusManager: { } focus } ||
+        bool insetVisible = this.GetControl<Grid>("Screen").Margin.Bottom > 0;
+        if (TopLevel.GetTopLevel(this) is not { FocusManager: { } focus } top ||
+            (!insetVisible && top.InputPane?.State != InputPaneState.Open) ||
             focus.GetFocusedElement() is not TextBox) return false;
         focus.Focus(null);
         return true;
@@ -145,7 +147,11 @@ public partial class RemoteView
             text.Name is "HomeSubjectOpenActionOutcome" or "AttentionSubjectOpenActionOutcome" && text.IsEffectivelyVisible);
         if (outcome?.GetVisualParent()?.GetVisualDescendants().OfType<Button>().FirstOrDefault(button =>
             Equals(button.Content, "Open subject")) is { } action)
+        {
+            action.Focus();
             BringActionOutcomeIntoView(action, outcome, scroll);
+            FocusForAccessibility(action);
+        }
     }
 
     private static void BringOutcomeIntoView(TextBlock outcome, ScrollViewer scroll)

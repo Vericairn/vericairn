@@ -37,11 +37,8 @@ public partial class RemoteView : UserControl
                 model.CancelCutReview();
             }
             model = DataContext as RemoteViewModel;
-            routes.Clear();
-            suspendedViewports.Clear();
+            ForgetViewports();
             announced.Clear();
-            viewportOrigin = null;
-            restoringViewport = null;
             routeChange++;
             page = Page.None;
             SetDrawerOpen(false, returnFocus: false);
@@ -68,6 +65,8 @@ public partial class RemoteView : UserControl
 
     private void DetailChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(RemoteViewModel.Selected) && model is { Pairing: true, Selected: not null })
+            ForgetViewports();
         UpdatePage();
         if (args.PropertyName == nameof(RemoteViewModel.InterventionReviewText))
             ResetInterventionEvidence();

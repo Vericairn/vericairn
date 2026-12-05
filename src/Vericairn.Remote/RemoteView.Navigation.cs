@@ -86,6 +86,15 @@ public partial class RemoteView
 
     private void ResetCutReviewViewport() => this.GetControl<ScrollViewer>("CutReviewScroll").Offset = default;
 
+    private void ForgetViewports()
+    {
+        routes.Clear();
+        suspendedViewports.Clear();
+        viewportOrigin = null;
+        restoringViewport = null;
+        restoreCompanionViewport = null;
+    }
+
     private void UpdatePage()
     {
         Page next = CurrentPage(model);
@@ -198,7 +207,8 @@ public partial class RemoteView
                 Equals(button.Content, source.Content) && RowKey(button) == key);
         }
 
-        return origin?.Control is { IsEffectivelyVisible: true } control && scroll.IsVisualAncestorOf(control) &&
+        return origin?.Control is { IsEffectivelyVisible: true } control &&
+            (scroll.IsVisualAncestorOf(control) || control.Name == "MenuButton") &&
             (control.IsEffectivelyEnabled || allowDisabled && control is Button) ? control : null;
     }
 
@@ -337,19 +347,19 @@ public partial class RemoteView
     private void DrawerSelected(object? sender, SelectionChangedEventArgs args)
     {
         if (sender is ListBox { SelectedItem: RemoteSection section } && this.GetControl<Grid>("NavigationDrawer").IsVisible)
-            SelectArea(section.Area);
+            SelectArea(section.Area, fromDrawer: true);
     }
 
     private void DrawerCurrentDestinationInvoked(object? sender, EventArgs args)
     {
-        if (model is { HasCutReview: true, SelectedArea: var area }) SelectArea(area);
+        if (model is { HasCutReview: true, SelectedArea: var area }) SelectArea(area, fromDrawer: true);
         else SetDrawerOpen(false);
     }
 
     private void DrawerTapped(object? sender, TappedEventArgs args)
     {
         if (args.Source is not Visual source || source.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not { } row) return;
-        if (model?.HasCutReview == true && row.Content is RemoteSection section) SelectArea(section.Area);
+        if (model?.HasCutReview == true && row.Content is RemoteSection section) SelectArea(section.Area, fromDrawer: true);
         else SetDrawerOpen(false);
     }
 
@@ -362,12 +372,20 @@ public partial class RemoteView
         }
     }
 
-    private void OpenHome(object? sender, RoutedEventArgs args) => SelectArea(RemoteViewModel.HomeArea);
+    private void OpenHome(object? sender, RoutedEventArgs args) => SelectArea(RemoteViewModel.HomeArea, fromDrawer: true);
 
-    private void SelectArea(int area)
+    private void SelectArea(int area, bool fromDrawer = false)
     {
         if (model is not { } selected || selected.Busy && !selected.HasCutReview) return;
-        SetDrawerOpen(false, returnFocus: !selected.HasCutReview && area == selected.SelectedArea);
+        bool changingArea = selected.HasCutReview || area != selected.SelectedArea;
+        SetDrawerOpen(false, returnFocus: !changingArea);
+        if (fromDrawer && changingArea)
+        {
+            if (area == RemoteViewModel.PreferencesArea && !selected.HasCutReview)
+                viewportOrigin = new(this.GetControl<Button>("MenuButton"), null);
+            else
+                ForgetViewports();
+        }
         if (selected.HasCutReview) selected.LeaveCutReviewForArea(area);
         else selected.SelectedArea = area;
     }
