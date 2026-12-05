@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Vericairn.Presentation;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
@@ -468,9 +469,13 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            using var screen = new RouteScreen(model);
+            Button work = screen.FindButton("Home", "Work");
+            Assert.True(screen.Reveal("Home", work).Y > 0);
+            await screen.Invoke(work, () => model.IsWorkArea);
             model.SelectedAssignment = Assert.Single(model.Assignments);
             await model.OpenAssignmentCommand.ExecuteAsync();
-            using var screen = new RouteScreen(model);
+            Settle(screen.Window);
             Button compose = screen.FindButton("WorkDetail", "Continue in Workbench");
             Vector offset = screen.Reveal("WorkDetail", compose);
             await screen.Invoke(compose, () => !model.Busy && model.HasHandoffForm);
@@ -486,11 +491,112 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             {
                 Assert.Single(model.Handoffs);
                 screen.AssertEntry("Handoffs");
-                await screen.OpenDrawer("Work");
-                screen.AssertEntry("Work");
                 Assert.True(screen.Back());
-                Assert.True(screen.Viewport("Home").IsEffectivelyVisible);
+                screen.AssertEntry("Home");
             }
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("check original")]
+    [InlineData("unobserved")]
+    public async Task RetainedHandoffRecoveryUsesItsOriginalAndShowsTheCheckedDestination(string recovery)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { LoseDesktopHandoffResponse = true };
+        bool unobserved = recovery == "unobserved";
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            using var screen = new RouteScreen(model);
+            Button products = screen.FindButton("Home", "Products");
+            Assert.True(screen.Reveal("Home", products).Y > 0);
+            await screen.Invoke(products, () => model.IsProductsArea);
+            model.SelectedProduct = Assert.Single(model.Products);
+            Button compose = screen.FindButton("Products", "Continue in Workbench");
+            Vector productOffset = screen.Reveal("Products", compose);
+            await screen.Invoke(compose, () => model.HasHandoffForm);
+            model.HandoffDraft = "Retain the original draft.";
+            int sends = 0;
+            connections.BeforeApiCall = name =>
+            {
+                if (name != nameof(IEstateApi.PrepareDesktopHandoffAsync)) return;
+                sends++;
+                if (unobserved) throw new HttpRequestException("The outcome is unavailable.");
+            };
+            await screen.Invoke(screen.FindButton("HandoffForm", "Prepare for Workbench"),
+                () => model.HandoffPreparationMessage.Contains("uncertain", StringComparison.Ordinal));
+            RuntimeConnection connection = Assert.Single(connections.Kept);
+            DesktopHandoffRequest original = Assert.Single(connections.LoadPendingHandoffs(connection));
+            Assert.Equal(1, sends);
+
+            screen.AssertReturn("Products", compose, productOffset);
+            await screen.Invoke(compose, () => model.HasHandoffForm);
+            screen.AssertEntry("HandoffForm");
+            Assert.False(model.HandoffEditable);
+            Assert.Equal(original.Task, model.HandoffTask);
+            Assert.Equal(original.Reason, model.HandoffReason);
+            Assert.Equal(original.Draft, model.HandoffDraft);
+            Button recover = recovery == "check original"
+                ? screen.FindButton("HandoffForm", "Check original preparation")
+                : screen.View.GetControl<Button>("RefreshHandoffFormAction");
+            Vector offset = screen.Reveal("HandoffForm", recover);
+            Assert.True(recover.Focus());
+            connections.LoseDesktopHandoffResponse = false;
+            await screen.Invoke(recover, () => unobserved ? model.HandoffRefreshMessage.Contains("uncertain", StringComparison.Ordinal) : model.IsHandoffsArea);
+            if (unobserved)
+            {
+                Assert.True(screen.Viewport("HandoffForm").IsEffectivelyVisible);
+                Assert.Same(recover, screen.Window.FocusManager!.GetFocusedElement());
+                Assert.Same(recover, screen.Focused);
+                Assert.Equal(offset, screen.Viewport("HandoffForm").Offset);
+                Assert.Equal(original.RequestId, Assert.Single(connections.LoadPendingHandoffs(connection)).RequestId);
+                Assert.Equal(1, sends);
+                return true;
+            }
+
+            Assert.Equal(recovery == "check original" ? 2 : 1, sends);
+            Assert.Equal(original.RequestId, Assert.Single(connections.Service.DesktopHandoffs(estate.OperatorId).Handoffs).Id);
+            Assert.Empty(connections.LoadPendingHandoffs(connection));
+            screen.AssertEntry("Handoffs");
+            Assert.True(screen.Back());
+            screen.AssertEntry("Home");
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task RefreshingTheHandoffsAreaKeepsItsOwnViewport()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { LoseDesktopHandoffResponse = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.ProductsArea;
+            model.SelectedProduct = Assert.Single(model.Products);
+            using var screen = new RouteScreen(model);
+            await screen.Invoke(screen.FindButton("Products", "Continue in Workbench"), () => model.HasHandoffForm);
+            await screen.Invoke(screen.FindButton("HandoffForm", "Prepare for Workbench"),
+                () => model.HandoffPreparationMessage.Contains("uncertain", StringComparison.Ordinal));
+            RuntimeConnection connection = Assert.Single(connections.Kept);
+            DesktopHandoffRequest original = Assert.Single(connections.LoadPendingHandoffs(connection));
+            Assert.True(screen.Back());
+            await screen.OpenDrawer("Handoffs");
+            Button refresh = screen.View.GetControl<Button>("RefreshHandoffsAction");
+            Vector offset = screen.Reveal("Handoffs", refresh);
+            Assert.True(refresh.Focus());
+            await screen.Invoke(refresh, () => model.Handoffs.Count == 1);
+            Assert.True(screen.Viewport("Handoffs").IsEffectivelyVisible);
+            Assert.Same(refresh, screen.Window.FocusManager!.GetFocusedElement());
+            Assert.Same(refresh, screen.Focused);
+            Assert.Equal(offset, screen.Viewport("Handoffs").Offset);
+            Assert.Equal(original.Task, Assert.Single(model.Handoffs).Task);
+            Assert.Empty(connections.LoadPendingHandoffs(connection));
+            Assert.True(screen.Back());
+            screen.AssertEntry("Home");
             return true;
         });
     }

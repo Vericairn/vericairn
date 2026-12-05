@@ -225,7 +225,8 @@ When a record collection has no page metadata, Remote still shows its text. If t
 From a work detail, decision or product choose **Continue in Workbench**. From a policy condition choose **Send task to
 Workbench**. Review the exact subject and edit the next task, reason and optional draft. **Prepare for Workbench** retains
 that context and its evidence references for your principal on the paired runtime. An offline draft is never queued. If the
-response is lost, **Refresh handoffs** checks for the original task. After going Back or restarting Remote, composing for
+response is lost, **Refresh handoffs** checks for the original task. A matching original opens Handoffs at its heading.
+An unconfirmed check keeps the form and explains the observed state. After going Back or restarting Remote, composing for
 the same subject restores the original task, draft and request identity. **Check original preparation** uses that identity.
 
 In Workbench on the serving runtime's machine, use **Hand-over and resume** as the same principal and open the task from

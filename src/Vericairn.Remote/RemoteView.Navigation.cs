@@ -32,6 +32,7 @@ public partial class RemoteView
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
     private FocusOrigin? viewportOrigin;
     private Viewport? restoringViewport;
+    private Viewport? handoffRefreshOrigin;
     private Action? restoreCompanionViewport;
     private int routeChange;
     private int accessibilityTargetId;
@@ -102,6 +103,7 @@ public partial class RemoteView
         suspendedViewports.Clear();
         viewportOrigin = null;
         restoringViewport = null;
+        handoffRefreshOrigin = null;
         restoreCompanionViewport = null;
     }
 
@@ -116,14 +118,24 @@ public partial class RemoteView
                 restoreCompanionViewport = null;
                 restore();
             }
+            if (model?.Busy == false && handoffRefreshOrigin is { } refreshOrigin)
+            {
+                handoffRefreshOrigin = null;
+                RestoreHandoffRefreshOrigin(refreshOrigin);
+            }
             return;
         }
 
         restoreCompanionViewport = null;
+        handoffRefreshOrigin = null;
 
         bool leavingCutReview = page == Page.CutReview;
         bool restoreApprovalOrigin = leavingCutReview || page == Page.ApprovalPreferences && next != Page.ApprovalNoticeAttention;
-        if (!leavingCutReview && ViewportFor(page) is { } previous)
+        if (page == Page.HandoffForm && next == Page.Handoffs)
+        {
+            ForgetViewports();
+        }
+        else if (!leavingCutReview && ViewportFor(page) is { } previous)
         {
             // A batch can open its next approval before the originating viewport has been restored.
             suspendedViewports[page] = restoringViewport ?? new(previous.Offset, viewportOrigin);
@@ -306,7 +318,26 @@ public partial class RemoteView
     {
         // An automation invoke raises Click before running the command and can leave keyboard focus unchanged.
         if (args.Source is Button { Command: not null } button)
+        {
             RememberOrigin(button);
+            if (button.Command == model?.RefreshHandoffsCommand && ViewportFor(page) is { } scroll)
+                handoffRefreshOrigin = new(scroll.Offset, viewportOrigin);
+        }
+    }
+
+    private void RestoreHandoffRefreshOrigin(Viewport origin)
+    {
+        int change = routeChange;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (change != routeChange || ViewportFor(page) is not { IsEffectivelyVisible: true } scroll ||
+                FindOrigin(scroll, origin.Origin, allowDisabled: false) is not { } action)
+                return;
+
+            action.Focus();
+            scroll.Offset = origin.Offset;
+            FocusForAccessibility(action);
+        }, DispatcherPriority.Background);
     }
 
     private void RememberOrigin(Control? control)

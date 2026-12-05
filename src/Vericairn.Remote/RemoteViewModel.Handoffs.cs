@@ -304,9 +304,9 @@ public sealed partial class RemoteViewModel
     private async Task RefreshHandoffsAsync()
     {
         if (Selected is not { Current: true, Observation: { } observation } estate) return;
+        Busy = true;
         HandoffRefreshMessage = "";
         HandoffPreparationMessage = "";
-        Busy = true;
         handoffsCurrent = false;
         try
         {
@@ -375,11 +375,11 @@ public sealed partial class RemoteViewModel
 
     private void ShowPreparedHandoff(DesktopHandoff handoff, bool refreshing = false)
     {
+        SelectedArea = HandoffsArea;
         if (HasWorkDetail) ClearWorkDetail();
-        SetHandoff(null);
         SetDecision(null);
         SetPolicyDetail(null);
-        SelectedArea = HandoffsArea;
+        SetHandoff(null);
         string message = $"Prepared at {handoff.PreparedAt}. Open this task in Workbench.";
         if (refreshing) HandoffRefreshMessage = message;
         else HandoffPreparationMessage = message;
