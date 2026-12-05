@@ -38,6 +38,7 @@ public sealed class RemoteFlowDecisionTests(HeadlessFixture fixture)
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Decisions of runs", StringComparison.Ordinal) == true);
             Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Decisions, list.ItemsSource);
+            RemoteVoiceOverCardTests.AssertInformationCard(window, list, decision.Heading, decision.Detail);
             window.Close();
             return true;
         });

@@ -110,8 +110,8 @@ to hear its label and whether it is selected. Double-tap to choose it and return
 TalkBack can navigate list rows and their actions. The Android bridge omits native collection and item metadata,
 including the total row count and each row's position.
 VoiceOver reads the summary of each Attention and Work card in one swipe. The following swipes reach its individual
-actions. **Open work** speaks the work key, title and state. **Open assignment** speaks the work key, contributor and
-assignment state.
+actions, including **Guide** under Possible todos. Informational Attention rows include their details in the summary.
+**Open work** speaks the work key, title and state. **Open assignment** speaks the work key, contributor and assignment state.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.

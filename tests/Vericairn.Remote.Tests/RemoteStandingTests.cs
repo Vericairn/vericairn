@@ -31,6 +31,8 @@ public sealed class RemoteStandingTests(HeadlessFixture fixture)
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Standing agents", StringComparison.Ordinal) == true);
             Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Standing, list.ItemsSource);
+            StandingRow row = Assert.Single(model.Standing);
+            RemoteVoiceOverCardTests.AssertInformationCard(window, list, row.Heading, row.Detail);
             window.Close();
             return true;
         });

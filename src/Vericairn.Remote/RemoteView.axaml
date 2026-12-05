@@ -679,7 +679,7 @@
               <TextBlock Text="{Binding DecisionStorageProblem}"
                          IsVisible="{Binding DecisionStorageProblem, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               <TextBlock Classes="muted" IsVisible="{Binding AttentionEmpty}" Text="Nothing needs attention in the last observation. The absence of notices never proves the absence of issues; refresh to check." />
-              <vm:RemoteListBox Classes="in-page" x:Name="AttentionList" HasCardActions="True" AutomationProperties.AutomationId="Remote.Attention.List" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
+              <vm:RemoteListBox Classes="in-page" x:Name="AttentionList" ExposeCardContents="True" AutomationProperties.AutomationId="Remote.Attention.List" ItemsSource="{Binding Attention}" SelectedItem="{Binding SelectedAttention}"
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Attention">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:AttentionItem">
@@ -734,7 +734,7 @@
               <TextBlock Classes="muted" FontSize="{DynamicResource RemoteSmallFontSize}" Text="{x:Static vm:RemoteViewModel.AttentionLater}" />
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStops}" Text="Stops of runs: what waits on a person" />
               <TextBlock Classes="muted" IsVisible="{Binding HasStops}" Text="{Binding StopsAsOf}" TextWrapping="Wrap" />
-              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding Stops}" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs, with the operator's next reserved step">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:StopRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -744,8 +744,10 @@
                   <DataTemplate x:DataType="p:StopRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" TextWrapping="Wrap" />
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        <vm:RemoteCardSummary Spacing="2">
+                          <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding KindLabel}" TextWrapping="Wrap" />
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
                       </StackPanel>
                     </Border>
@@ -761,7 +763,7 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasExposureStops}" Text="Exposure stops" />
-              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding ExposureStops}" IsVisible="{Binding HasExposureStops}" AutomationProperties.Name="Exposure stops">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:ExposureStopView">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -771,7 +773,9 @@
                   <DataTemplate x:DataType="p:ExposureStopView">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
                       </StackPanel>
                     </Border>
@@ -779,7 +783,7 @@
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasPossibleTodos}" Text="Possible todos: optional requests, which hold nothing" />
-              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:TodoRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -789,9 +793,11 @@
                   <DataTemplate x:DataType="p:TodoRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
-                        <vm:RemoteExpander Header="Guide" AutomationProperties.Name="The request's guide">
+                        <vm:RemoteExpander Header="Guide" AutomationProperties.Name="{Binding Action, StringFormat='Guide for {0}'}">
                           <SelectableTextBlock MinHeight="24" Text="{Binding Guide}" TextWrapping="Wrap" />
                         </vm:RemoteExpander>
                       </StackPanel>
@@ -800,7 +806,7 @@
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasStanding}" Text="Standing agents: each one's state and next occurrence" />
-              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding Standing}" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents, each with its state and next occurrence">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:StandingRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -810,7 +816,9 @@
                   <DataTemplate x:DataType="p:StandingRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
                       </StackPanel>
                     </Border>
@@ -818,7 +826,7 @@
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDue}" Text="Due times of runs: when each timed step is due" />
-              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding Due}" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs, before each timed step runs">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:DueRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -828,7 +836,9 @@
                   <DataTemplate x:DataType="p:DueRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
                       </StackPanel>
                     </Border>
@@ -836,7 +846,7 @@
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasDecisions}" Text="Decisions of runs: who decided what and why" />
-              <vm:RemoteListBox Classes="in-page" ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding Decisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs: who decided each path and why">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:DecisionRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
@@ -846,7 +856,9 @@
                   <DataTemplate x:DataType="p:DecisionRow">
                     <Border Classes="card">
                       <StackPanel Spacing="2">
-                        <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
                         <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
                       </StackPanel>
                     </Border>
@@ -957,7 +969,7 @@
               <vm:RemoteHeading Classes="title screen-heading" Text="Work" AutomationProperties.AutomationId="Remote.Work.Heading" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
               <TextBlock Text="{Binding DetailMessage}" />
               <TextBlock Classes="muted" IsVisible="{Binding WorkEmpty}" Text="No open work in the last observation." />
-              <vm:RemoteListBox Classes="in-page" x:Name="WorkList" HasCardActions="True" AutomationProperties.AutomationId="Remote.Work.List" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
+              <vm:RemoteListBox Classes="in-page" x:Name="WorkList" ExposeCardContents="True" AutomationProperties.AutomationId="Remote.Work.List" ItemsSource="{Binding Work}" SelectedItem="{Binding SelectedWork}" AutomationProperties.Name="Work">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:WorkOrderRow">
                     <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id, StringFormat='Remote.Work.Item-{0}'}" />
@@ -995,7 +1007,7 @@
                   </DataTemplate>
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
-              <vm:RemoteListBox Classes="in-page" x:Name="AssignmentList" HasCardActions="True" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
+              <vm:RemoteListBox Classes="in-page" x:Name="AssignmentList" ExposeCardContents="True" ItemsSource="{Binding Assignments}" SelectedItem="{Binding SelectedAssignment}" AutomationProperties.Name="Assignments">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="vm:AssignmentItem">
                     <Setter Property="AutomationProperties.Name">

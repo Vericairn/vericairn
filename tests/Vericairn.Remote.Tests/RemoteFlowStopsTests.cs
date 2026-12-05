@@ -42,6 +42,7 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Stops of runs", StringComparison.Ordinal) == true);
             Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Stops, list.ItemsSource);
+            RemoteVoiceOverCardTests.AssertInformationCard(window, list, stop.Heading, stop.Detail);
             window.Close();
             return true;
         });
@@ -71,6 +72,7 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
                 Assert.Contains($"operation {operation.Id} at {operation.ComputedHash}", stop.Detail, StringComparison.Ordinal);
                 Assert.Contains($"operator-request {request.Id} at {request.ComputedHash}", stop.Detail, StringComparison.Ordinal);
                 Assert.Contains("uncovered workspace commits (present) from fixture repository", stop.Detail, StringComparison.Ordinal);
+                RemoteVoiceOverCardTests.AssertInformationCard(window, list, stop.Heading, stop.Detail);
                 Assert.Empty(list.GetLogicalDescendantsOfType<Button>());
                 RecordEnvelope predecessor = supersession == "request" ? request : operation;
                 JsonObject body = PolicyFixture.Body(predecessor);

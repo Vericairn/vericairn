@@ -14,8 +14,8 @@ namespace Vericairn.Remote;
 /// <summary>A list whose rows can be selected safely through mobile accessibility.</summary>
 public class RemoteListBox : ListBox
 {
-    /// <summary>On iOS, separates a card's summary and individual actions in the accessibility tree.</summary>
-    public bool HasCardActions { get; set; }
+    /// <summary>On iOS, exposes a card's summary, details and actions as separate accessibility elements.</summary>
+    public bool ExposeCardContents { get; set; }
 
     /// <inheritdoc />
     protected override Type StyleKeyOverride => typeof(ListBox);
@@ -37,7 +37,7 @@ public class RemoteListBox : ListBox
         protected override Type StyleKeyOverride => typeof(ListBoxItem);
         protected override AutomationPeer OnCreateAutomationPeer() => CreateBridgePeer(OperatingSystem.IsIOS());
 
-        internal AutomationPeer CreateBridgePeer(bool voiceOver) => new RowPeer(this, voiceOver && list.HasCardActions);
+        internal AutomationPeer CreateBridgePeer(bool voiceOver) => new RowPeer(this, voiceOver && list.ExposeCardContents);
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
@@ -46,7 +46,7 @@ public class RemoteListBox : ListBox
             if (change.Property == AutomationProperties.NameProperty)
             {
                 peer.RaisePropertyChangedEvent(AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
-                if (OperatingSystem.IsIOS() && list.HasCardActions &&
+                if (OperatingSystem.IsIOS() && list.ExposeCardContents &&
                     this.FindDescendantOfType<RemoteCardSummary>() is { } summary)
                     ControlAutomationPeer.FromElement(summary)?.RaisePropertyChangedEvent(
                         AutomationElementIdentifiers.NameProperty, change.OldValue, peer.GetName());
@@ -57,11 +57,11 @@ public class RemoteListBox : ListBox
 
         private void InvokeSelected() => list.InvokeSelectedItem();
 
-        private sealed class RowPeer(RemoteListItem owner, bool exposeActions) : ListItemAutomationPeer(owner), ISelectionItemProvider
+        private sealed class RowPeer(RemoteListItem owner, bool exposeContents) : ListItemAutomationPeer(owner), ISelectionItemProvider
         {
             protected override object? GetProviderCore(Type providerType) =>
-                // Avalonia's iOS bridge makes a named selection item a leaf, hiding every action inside it.
-                exposeActions && providerType == typeof(ISelectionItemProvider) ? null : base.GetProviderCore(providerType);
+                // Avalonia's iOS bridge makes a named selection item a leaf and hides its children.
+                exposeContents && providerType == typeof(ISelectionItemProvider) ? null : base.GetProviderCore(providerType);
 
             void ISelectionItemProvider.Select()
             {
@@ -77,7 +77,7 @@ public class RemoteListBox : ListBox
         ((RemoteListItem)item).CreateBridgePeer(voiceOver);
 }
 
-/// <summary>Groups the visible parts of an action card's summary into one VoiceOver swipe.</summary>
+/// <summary>Groups the visible parts of a card's summary into one VoiceOver swipe.</summary>
 public sealed class RemoteCardSummary : StackPanel
 {
     /// <inheritdoc />

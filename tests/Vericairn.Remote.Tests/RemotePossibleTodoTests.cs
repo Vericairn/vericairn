@@ -2,9 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
-using Vericairn.Remote;
+using static Vericairn.Remote.Tests.RemotePhoneLayoutTests;
 
 namespace Vericairn.Remote.Tests;
 
@@ -33,6 +37,30 @@ public sealed class RemotePossibleTodoTests(HeadlessFixture fixture)
             Assert.Contains($"vericairn operator dismiss {todo.Id} --by {estate.OperatorId} --expected {todo.ComputedHash}", row.Detail, StringComparison.Ordinal);
             Assert.StartsWith("# Perform action 2\n", row.Guide, StringComparison.Ordinal);
             Assert.DoesNotContain(model.Attention, a => a.Notice?.SubjectId == todo.Id);
+
+            model.SelectedArea = 0;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(),
+                    control => ReferenceEquals(control.ItemsSource, model.PossibleTodos));
+                var card = RemoteVoiceOverCardTests.AssertInformationCard(window, list, row.Heading, row.Detail);
+                var header = Assert.Single(card.OfType<ControlAutomationPeer>(),
+                    peer => peer.Owner is ToggleButton { Content: "Guide" });
+                Assert.True(header.IsControlElement());
+                Assert.False(header.IsOffscreen());
+                Assert.Contains("Guide", header.GetName(), StringComparison.OrdinalIgnoreCase);
+                var toggle = Assert.IsAssignableFrom<IToggleProvider>(header.GetProvider<IToggleProvider>());
+                toggle.Toggle();
+                Settle(window);
+
+                card = RemoteVoiceOverCardTests.AssertInformationCard(window, list, row.Heading, row.Detail);
+                Assert.Contains(card.OfType<ControlAutomationPeer>(),
+                    peer => peer.Owner is SelectableTextBlock text && text.Text == row.Guide &&
+                        peer.IsControlElement() && !peer.IsOffscreen());
+                Assert.Contains("expanded", header.GetName(), StringComparison.Ordinal);
+            }
+            finally { window.Close(); }
             return true;
         });
     }

@@ -32,6 +32,8 @@ public sealed class RemoteFlowTimingTests(HeadlessFixture fixture)
             ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(), l => Avalonia.Automation.AutomationProperties.GetName(l)?.StartsWith("Due times of runs", StringComparison.Ordinal) == true);
             Assert.True(list.IsEffectivelyVisible);
             Assert.Same(model.Due, list.ItemsSource);
+            DueRow due = Assert.Single(model.Due);
+            RemoteVoiceOverCardTests.AssertInformationCard(window, list, due.Heading, due.Detail);
             window.Close();
             return true;
         });

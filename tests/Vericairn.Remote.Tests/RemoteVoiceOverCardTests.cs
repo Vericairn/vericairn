@@ -46,7 +46,19 @@ public sealed class RemoteVoiceOverCardTests(HeadlessFixture fixture)
         });
     }
 
-    private static void AssertCard(ListBoxItem row, params string[] actionLabels)
+    internal static IReadOnlyList<AutomationPeer> AssertInformationCard(Window window, ListBox list, string heading, string detail)
+    {
+        Settle(window);
+        var row = Assert.Single(list.GetVisualDescendants().OfType<ListBoxItem>());
+        IReadOnlyList<AutomationPeer> descendants = AssertCard(row);
+        Assert.Equal(heading, Peer(row).GetName());
+        Assert.Contains(descendants.OfType<ControlAutomationPeer>(),
+            peer => peer.Owner is SelectableTextBlock text && text.Text == detail &&
+                peer.IsControlElement() && !peer.IsOffscreen());
+        return descendants;
+    }
+
+    private static IReadOnlyList<AutomationPeer> AssertCard(ListBoxItem row, params string[] actionLabels)
     {
         // Avalonia iOS makes a named selection item a leaf. A card must instead expose its descendants.
         AutomationPeer voiceOver = RemoteListBox.CreateRowBridgePeer(row, voiceOver: true);
@@ -74,6 +86,7 @@ public sealed class RemoteVoiceOverCardTests(HeadlessFixture fixture)
             Assert.False(action.IsOffscreen());
             Assert.IsAssignableFrom<IInvokeProvider>(action.GetProvider<IInvokeProvider>());
         }
+        return descendants;
     }
 
     private static IEnumerable<AutomationPeer> Descendants(AutomationPeer peer)
