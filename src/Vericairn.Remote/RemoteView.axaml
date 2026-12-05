@@ -529,6 +529,8 @@
                       AutomationProperties.HelpText="Read the outcome of the original request." />
               <TextBlock x:Name="InterventionReconcileOutcome" Text="{Binding InterventionReconcileMessage}" AutomationProperties.LiveSetting="Polite"
                          IsVisible="{Binding InterventionReconcileMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock Text="{Binding InterventionRetainedObservation, StringFormat='Last observation: {0}'}"
+                         IsVisible="{Binding InterventionRetainedObservation, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
           </Border>
         </StackPanel>

@@ -168,6 +168,7 @@ If the runtime holds no record, Remote shows **not-delivered** and lets you revi
 review keeps the original request identity. Refused, failed and superseded requests also allow a fresh review.
 
 In **Nodes**, **Reconnect** checks the pinned runtime identity and this phone's current access. **Check workers** reads a
+If the reconciliation read fails, the last observation remains beside the result in both places.
 separately dated view of the work in flight, with every heartbeat and stop observation that runtime can supply. A current
 connection and an unavailable worker observation can appear together. Cached worker facts keep the time they were read.
 

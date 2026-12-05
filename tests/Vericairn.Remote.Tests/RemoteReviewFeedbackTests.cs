@@ -76,6 +76,7 @@ public sealed partial class RemoteReviewFeedbackTests(HeadlessFixture fixture)
 
     [Theory]
     [InlineData(false, false)]
+    [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
     public async Task ReconcileInterventionShowsFeedbackBesideItsActionOnReviewAndWork(bool onWork, bool failedRead)

@@ -11,6 +11,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Rendering.Composition;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Objects;
@@ -113,6 +114,18 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await model.ReviewCancelCommand.ExecuteAsync();
                 Assert.True(model.ShowInterventionReview);
                 await Capture("stop-review");
+                connections.DispatchSignedIntervention = _ => throw new HttpRequestException("The submission response was lost.");
+                await model.SubmitInterventionCommand.ExecuteAsync();
+                Assert.Equal("uncertain", Assert.Single(model.Interventions).State);
+                connections.DispatchSignedIntervention = null;
+                connections.BeforeApiCall = operation =>
+                {
+                    if (operation is nameof(IEstateApi.RecordAsync) or nameof(IEstateApi.RecordsAsync))
+                        throw new HttpRequestException("The reconciliation response was lost.");
+                };
+                await model.ReconcileInterventionCommand.ExecuteAsync();
+                connections.BeforeApiCall = null;
+                await Capture("stop-reconcile-retained-observation", view.GetControl<Button>("InterventionReconcileAction"));
                 await model.CloseInterventionReviewCommand.ExecuteAsync();
                 await model.BackToWorkCommand.ExecuteAsync();
 
