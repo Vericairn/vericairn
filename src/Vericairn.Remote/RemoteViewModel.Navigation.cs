@@ -8,14 +8,21 @@ namespace Vericairn.Remote;
 public sealed partial class RemoteViewModel
 {
     internal const int HomeArea = -1;
-    private const int AttentionArea = 0;
-    private const int WorkArea = 1;
-    private const int ProductsArea = 2;
-    private const int NodesArea = 3;
-    private const int HandoffsArea = 4;
-    private const int PreferencesArea = 5;
+    internal const int AttentionArea = 0;
+    internal const int WorkArea = 1;
+    internal const int ProductsArea = 2;
+    internal const int NodesArea = 3;
+    internal const int HandoffsArea = 4;
+    internal const int PreferencesArea = 5;
     private int workDetailReturnArea = WorkArea;
     private int preferencesReturnArea = HomeArea;
+
+    // These routes can be open underneath another screen that hides them.
+    internal bool HandoffOpen => handoffForm is not null;
+    internal bool DecisionOpen => decision is not null;
+    internal bool PolicyOpen => policyDetail is not null;
+
+    internal int AreaAfterBack => IsWorkArea ? workDetailReturnArea : preferencesReturnArea;
 
     internal bool NavigateBack()
     {
@@ -49,7 +56,7 @@ public sealed partial class RemoteViewModel
 
         if (SelectedArea == WorkArea && HasWorkDetail)
         {
-            int origin = workDetailReturnArea;
+            int origin = AreaAfterBack;
             workDetailReturnArea = WorkArea;
             // Return directly to the origin so clearing the detail cannot unwind through Work first.
             SelectedArea = origin;
@@ -59,7 +66,7 @@ public sealed partial class RemoteViewModel
 
         if (SelectedArea == PreferencesArea)
         {
-            SelectedArea = preferencesReturnArea;
+            SelectedArea = AreaAfterBack;
             return true;
         }
 

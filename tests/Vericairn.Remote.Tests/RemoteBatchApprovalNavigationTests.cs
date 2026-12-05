@@ -97,6 +97,8 @@ public sealed class RemoteBatchApprovalNavigationTests(HeadlessFixture fixture)
                     Settle(window);
                 }
                 Assert.Equal(approvalNumber - 1, connections.SignedWrites);
+                Assert.Equal("Back to Attention", Peer(view.GetControl<Button>("BackButton")).GetName());
+                Assert.Equal("Cancel, back to Attention", Peer(view.GetControl<Button>("CancelCutReviewAction")).GetName());
 
                 var back = new RoutedEventArgs(TopLevel.BackRequestedEvent);
                 window.RaiseEvent(back);

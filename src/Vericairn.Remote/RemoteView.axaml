@@ -269,7 +269,7 @@
             <vm:RemoteTextBox x:Name="NameBox" Text="{Binding DeviceName}" AutomationProperties.Name="This phone's name on the estate" AutomationProperties.LabeledBy="{Binding #DeviceNameLabel}" />
             <WrapPanel>
               <vm:RemoteActionButton x:Name="PairButton" Classes="primary" Content="Pair" Command="{Binding PairCommand}" AutomationProperties.Name="Pair with this runtime" />
-              <vm:RemoteActionButton Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" AutomationProperties.Name="Cancel, back to home" />
+              <vm:RemoteActionButton x:Name="CancelPairingAction" Content="Cancel" Command="{Binding CancelPairingCommand}" IsVisible="{Binding HasEstates}" />
             </WrapPanel>
             <TextBlock x:Name="PairingResult" Text="{Binding PairingMessage}" IsVisible="{Binding PairingMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
             <vm:RemoteExpander x:Name="SharedPhoneDisclosure" Header="Shared phone" Template="{StaticResource CardDisclosureTemplate}"

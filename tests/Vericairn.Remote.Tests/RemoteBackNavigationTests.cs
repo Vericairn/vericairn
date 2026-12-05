@@ -35,15 +35,17 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             model.SelectedArea = 0;
-            (Window window, _) = RemoteFixtures.Show(model);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
             try
             {
                 await RemoteDecisionSeed.Open(model, subject);
                 model.DecisionStatement = "Keep this draft.";
                 Assert.True(model.HasDecisionReview);
                 int calls = connections.ApiCalls;
+                Assert.Equal("Back to Attention", Peer(view.GetControl<Button>("BackButton")).GetName());
 
                 Assert.True(Back(window));
+                Assert.True(view.GetControl<ScrollViewer>("AttentionScroll").IsEffectivelyVisible);
                 Assert.False(model.HasDecisionReview);
                 Assert.True(model.ShowAreas);
                 Assert.Contains(model.DecisionDrafts, d => d.Statement == "Keep this draft.");
@@ -60,13 +62,13 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(-1, "HomeScroll", false)]
-    [InlineData(0, "AttentionScroll", true)]
-    [InlineData(1, "WorkScroll", false)]
-    [InlineData(2, "ProductScroll", true)]
-    [InlineData(3, "NodesScroll", false)]
-    [InlineData(4, "HandoffsScroll", true)]
-    public async Task BackFromDrawerPreferencesRestoresTheOrigin(int area, string viewport, bool headerBack)
+    [InlineData(-1, "HomeScroll", "Home", false)]
+    [InlineData(0, "AttentionScroll", "Attention", true)]
+    [InlineData(1, "WorkScroll", "Work", false)]
+    [InlineData(2, "ProductScroll", "Products", true)]
+    [InlineData(3, "NodesScroll", "Nodes", false)]
+    [InlineData(4, "HandoffsScroll", "Handoffs", true)]
+    public async Task BackFromDrawerPreferencesRestoresTheOrigin(int area, string viewport, string destination, bool headerBack)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
@@ -82,7 +84,9 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                     row => RemotePhoneLayoutTests.Peer(row).GetName() == "Preferences");
                 await RemoteDrawerTests.Tap(window, preferences);
                 Assert.True(view.GetControl<ScrollViewer>("PreferencesScroll").IsEffectivelyVisible);
-                if (headerBack) await RemoteDrawerTests.Tap(window, view.GetControl<Button>("BackButton"));
+                var back = view.GetControl<Button>("BackButton");
+                Assert.Equal($"Back to {destination}", Peer(back).GetName());
+                if (headerBack) await RemoteDrawerTests.Tap(window, back);
                 else Assert.True(Back(window));
                 Assert.Equal(area, model.SelectedArea);
                 Assert.True(view.GetControl<ScrollViewer>(viewport).IsEffectivelyVisible);
@@ -138,6 +142,7 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                 Settle(window);
                 Assert.Equal(order.Id, model.WorkDetail!.Id);
+                Assert.Equal("Back to Attention", Peer(view.GetControl<Button>("BackButton")).GetName());
 
                 Assert.True(Back(window));
                 Settle(window);
@@ -235,6 +240,7 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 Assert.IsAssignableFrom<IInvokeProvider>(Peer(handoff)).Invoke();
                 Settle(window);
                 Assert.True(model.HasHandoffForm);
+                Assert.Equal("Back to Decision review", Peer(view.GetControl<Button>("BackButton")).GetName());
                 Assert.True(Back(window));
                 Settle(window);
                 Assert.False(model.HasHandoffForm);
@@ -249,6 +255,63 @@ public sealed class RemoteBackNavigationTests(HeadlessFixture fixture)
                 RemoteApp.FocusAccessibilityElement = previous;
                 window.Close();
             }
+        });
+    }
+
+    [Theory]
+    [InlineData(-1, "HomeScroll", "Home")]
+    [InlineData(0, "AttentionScroll", "Attention")]
+    [InlineData(1, "WorkScroll", "Work")]
+    [InlineData(2, "ProductScroll", "Products")]
+    [InlineData(3, "NodesScroll", "Nodes")]
+    [InlineData(4, "HandoffsScroll", "Handoffs")]
+    [InlineData(5, "PreferencesScroll", "Preferences")]
+    [InlineData(1, "WorkDetailScroll", "Work details")]
+    public async Task PairingCancelNamesTheScreenItActuallyReturnsTo(int area, string viewport, string destination)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = area;
+            if (viewport == "WorkDetailScroll")
+            {
+                model.SelectedWork = Assert.Single(model.Work);
+                await model.OpenWorkCommand.ExecuteAsync();
+            }
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                var origin = view.GetControl<ScrollViewer>(viewport);
+                var disclosure = Assert.Single(origin.GetVisualDescendants().OfType<RemoteExpander>(),
+                    expander => expander.Name == "ConnectionDisclosure");
+                disclosure.IsExpanded = true;
+                Settle(window);
+                var add = Assert.Single(disclosure.GetVisualDescendants().OfType<Button>(),
+                    button => Equals(button.Content, "Add"));
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(add).GetProvider<IInvokeProvider>()).Invoke();
+                Settle(window);
+                var pairing = view.GetControl<ScrollViewer>("PairingScroll");
+                Assert.True(pairing.IsEffectivelyVisible);
+                var cancel = Assert.Single(pairing.GetVisualDescendants().OfType<Button>(),
+                    button => Equals(button.Content, "Cancel"));
+                Assert.Equal($"Cancel, back to {destination}", Peer(cancel).GetName());
+                Assert.Equal($"Back to {destination}", Peer(view.GetControl<Button>("BackButton")).GetName());
+
+                Assert.IsAssignableFrom<IInvokeProvider>(Peer(cancel).GetProvider<IInvokeProvider>()).Invoke();
+                Settle(window);
+                Assert.False(pairing.IsEffectivelyVisible);
+                Assert.True(origin.IsEffectivelyVisible);
+                if (viewport == "WorkDetailScroll")
+                {
+                    Assert.Equal("Back to Work", Peer(view.GetControl<Button>("BackButton")).GetName());
+                    Assert.True(Back(window));
+                    Assert.True(view.GetControl<ScrollViewer>("WorkScroll").IsEffectivelyVisible);
+                }
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 

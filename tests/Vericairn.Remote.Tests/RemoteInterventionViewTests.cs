@@ -169,7 +169,9 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                     window.UpdateLayout();
                     Assert.False(action.IsEffectivelyEnabled);
 
+                    Assert.Equal("Back to Work details", RemotePhoneLayoutTests.Peer(view.GetControl<Button>("BackButton")).GetName());
                     Assert.True(model.NavigateBack());
+                    Assert.True(view.GetControl<ScrollViewer>("WorkDetailScroll").IsEffectivelyVisible);
                     await model.ReviewPauseCommand.ExecuteAsync();
                     RemotePhoneLayoutTests.Settle(window);
                     Assert.False(action.IsEffectivelyEnabled);

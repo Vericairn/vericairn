@@ -50,23 +50,28 @@ public partial class RemoteView
         base.OnDetachedFromVisualTree(e);
     }
 
-    private static Page CurrentPage(RemoteViewModel? current) => current switch
+    private static Page CurrentPage(RemoteViewModel? current, Page closing = Page.None) => current switch
     {
         null => Page.None,
-        { Pairing: true } => Page.Pairing,
-        { HasCutReview: true } => Page.CutReview,
-        { HasHandoffForm: true } => Page.HandoffForm,
-        { HasDecisionReview: true } => Page.Decision,
-        { HasPolicyDetail: true } => Page.Policy,
-        { ShowInterventionReview: true } => Page.Intervention,
-        { IsAttentionArea: true } => Page.Attention,
-        { IsWorkArea: true, HasWorkDetail: true } => Page.WorkDetail,
-        { IsWorkArea: true } => Page.Work,
-        { IsProductsArea: true, CompanionsOpen: true } => Page.Companion,
-        { IsProductsArea: true } => Page.Product,
-        { IsNodesArea: true } => Page.Nodes,
-        { IsHandoffsArea: true } => Page.Handoffs,
-        { IsPreferencesArea: true } => Page.Preferences,
+        { Pairing: true } when closing != Page.Pairing => Page.Pairing,
+        { HasCutReview: true } when closing != Page.CutReview => Page.CutReview,
+        { HandoffOpen: true } when closing != Page.HandoffForm => Page.HandoffForm,
+        { DecisionOpen: true } when closing != Page.Decision => Page.Decision,
+        { PolicyOpen: true } when closing != Page.Policy => Page.Policy,
+        { ShowInterventionReview: true } when closing != Page.Intervention => Page.Intervention,
+        _ => AreaPage(current, current.SelectedArea, closing),
+    };
+
+    private static Page AreaPage(RemoteViewModel current, int area, Page closing) => area switch
+    {
+        RemoteViewModel.AttentionArea => Page.Attention,
+        RemoteViewModel.WorkArea when current.HasWorkDetail && closing != Page.WorkDetail => Page.WorkDetail,
+        RemoteViewModel.WorkArea => Page.Work,
+        RemoteViewModel.ProductsArea when current.CompanionsOpen && closing != Page.Companion => Page.Companion,
+        RemoteViewModel.ProductsArea => Page.Product,
+        RemoteViewModel.NodesArea => Page.Nodes,
+        RemoteViewModel.HandoffsArea => Page.Handoffs,
+        RemoteViewModel.PreferencesArea => Page.Preferences,
         _ => Page.Home,
     };
 
@@ -79,7 +84,11 @@ public partial class RemoteView
     private void UpdatePage()
     {
         Page next = CurrentPage(model);
-        if (next == page) return;
+        if (next == page)
+        {
+            UpdateBackNames();
+            return;
+        }
 
         bool leavingCutReview = page == Page.CutReview;
         if (!leavingCutReview && ViewportFor(page) is { } previous)
@@ -186,6 +195,7 @@ public partial class RemoteView
         this.GetControl<Button>("MenuButton").IsVisible = areaRoot || page == Page.Home;
         this.GetControl<Button>("CutReviewMenuButton").IsVisible = page == Page.CutReview;
         this.GetControl<Button>("BackButton").IsVisible = backOnly || page == Page.Pairing && model?.HasEstates == true;
+        UpdateBackNames();
         this.GetControl<TextBlock>("PageTitle").Text = page switch
         {
             Page.WorkDetail => "Work",
@@ -198,6 +208,35 @@ public partial class RemoteView
             Page.Preferences => "Preferences",
             _ => "Remote",
         };
+    }
+
+    private void UpdateBackNames()
+    {
+        var back = this.GetControl<Button>("BackButton");
+        if (model is not { } current || !back.IsVisible) return;
+
+        Page destination = page is Page.WorkDetail or Page.Preferences
+            ? AreaPage(current, current.AreaAfterBack, page)
+            : CurrentPage(current, page);
+        string name = page == Page.Companion && current.CompanionBackDestination is { } companion ? companion : destination switch
+        {
+            Page.Product => "Products",
+            Page.WorkDetail => "Work details",
+            Page.Companion => "Readable companions",
+            Page.Decision => "Decision review",
+            Page.Policy => "Policy review",
+            Page.Intervention => "Intervention review",
+            Page.HandoffForm => "Desktop handoff",
+            Page.CutReview => "Exact approval",
+            Page.Pairing => "Pairing",
+            _ => destination.ToString(),
+        };
+
+        AutomationProperties.SetName(back, $"Back to {name}");
+        if (page == Page.Pairing)
+            AutomationProperties.SetName(this.GetControl<Button>("CancelPairingAction"), $"Cancel, back to {name}");
+        else if (page == Page.CutReview)
+            AutomationProperties.SetName(this.GetControl<Button>("CancelCutReviewAction"), $"Cancel, back to {name}");
     }
 
     private void RememberFocus(object? sender, FocusChangedEventArgs args) => RememberOrigin(args.Source as Control);

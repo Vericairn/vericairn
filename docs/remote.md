@@ -61,7 +61,8 @@ worker observations and prepare desktop tasks for Workbench.
 Remote follows the phone's text size in light and dark themes, with scrolling forms and controls at least 48 dp high and wide.
 Multiline draft fields grow with their contents and scroll with the page.
 Use **Close menu** or Android Back to dismiss the drawer and return focus to the menu button. On a review or detail, **Back**
-returns to its preceding screen and restores the originating row and scroll position. Android Back dismisses the keyboard first.
+returns to its preceding screen and restores the originating row and scroll position. Screen readers speak the return
+destination on Back and on the Cancel buttons for pairing and exact approval. Android Back dismisses the keyboard first.
 
 An Attention card shows the subject and a status badge followed by the notice details and freshness. Expand **Next action**
 to see what to do and the exact subject identity. Choose **Open subject** to inspect it. A work order, assignment, attempt or

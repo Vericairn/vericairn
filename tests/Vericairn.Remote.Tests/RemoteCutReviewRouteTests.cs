@@ -70,6 +70,8 @@ public sealed class RemoteCutReviewRouteTests(HeadlessFixture fixture)
                 var cut = view.GetControl<ScrollViewer>("CutReviewScroll");
                 Assert.True(cut.IsEffectivelyVisible);
                 Assert.False(decision.IsEffectivelyVisible);
+                Assert.Equal("Back to Decision review", Peer(view.GetControl<Button>("BackButton")).GetName());
+                Assert.Equal("Cancel, back to Decision review", Peer(view.GetControl<Button>("CancelCutReviewAction")).GetName());
                 var heading = view.GetControl<TextBlock>("CutReviewHeading");
                 Assert.Same(heading, accessibilityFocus);
                 Assert.Same(heading, window.FocusManager.GetFocusedElement());

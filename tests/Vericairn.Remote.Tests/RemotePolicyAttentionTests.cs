@@ -22,6 +22,7 @@ public sealed class RemotePolicyAttentionTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             string[] before = policy.Estate.Load().Records.Select(r => r.ComputedHash).ToArray();
             PolicyResponse evaluated = connections.Service.Policies();
@@ -82,6 +83,9 @@ public sealed class RemotePolicyAttentionTests(HeadlessFixture fixture)
             Assert.Equal(before, policy.Estate.Load().Records.Select(r => r.ComputedHash));
             Assert.Equal(0, connections.PreparedCalls);
             Assert.Equal(0, connections.SignedWrites);
+            Assert.Equal("Back to Attention", RemotePhoneLayoutTests.Peer(view.GetControl<Button>("BackButton")).GetName());
+            Assert.True(model.NavigateBack());
+            Assert.True(view.GetControl<ScrollViewer>("AttentionScroll").IsEffectivelyVisible);
             window.Close();
             return true;
         });

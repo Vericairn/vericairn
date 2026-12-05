@@ -151,6 +151,10 @@ public sealed partial class RemoteViewModel
         ComposeCompanionHandoffCommand?.NotifyCanExecuteChanged();
     }
 
+    internal string? CompanionBackDestination => returnToCollection is { } parent
+        ? CollectionName(parent.Generator)
+        : companionRequest is not null ? "Readable collections" : null;
+
     private Task BackCompanionAsync()
     {
         if (companionRequest is null)

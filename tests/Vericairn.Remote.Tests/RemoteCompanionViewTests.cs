@@ -40,6 +40,21 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
                     Assert.Equal(item.Label, row.Text);
                     Assert.Equal(item.Label, AutomationProperties.GetName(row));
                 });
+
+                var back = RemotePhoneLayoutTests.Peer(view.GetControl<Button>("BackButton"));
+                Assert.Equal("Back to Readable collections", back.GetName());
+                model.SelectedCompanionItem = Assert.IsType<RemoteCompanionItem>(rows[0].DataContext);
+                await model.OpenCompanionItemCommand.ExecuteAsync();
+                Assert.Equal("Back to Estate records", back.GetName());
+
+                await model.BackCompanionCommand.ExecuteAsync();
+                Assert.True(model.ShowCompanionItems);
+                Assert.Equal("Back to Readable collections", back.GetName());
+                await model.BackCompanionCommand.ExecuteAsync();
+                Assert.True(model.ShowCompanionCollections);
+                Assert.Equal("Back to Products", back.GetName());
+                await model.BackCompanionCommand.ExecuteAsync();
+                Assert.True(view.GetControl<ScrollViewer>("ProductScroll").IsEffectivelyVisible);
             }
             finally
             {
