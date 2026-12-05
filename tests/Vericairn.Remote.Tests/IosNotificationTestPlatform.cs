@@ -14,7 +14,9 @@ internal sealed partial class IosNotifications
     private void ReadSystemPermission(Action<bool, bool> finished) => settingsReads.Enqueue(finished);
     private void NotifyPermissionChanged() => PermissionChanged?.Invoke();
 
-    internal void ReplyToSettingsRead(bool determined, bool canShow) => settingsReads.Dequeue()(determined, canShow);
+    internal Action<bool, bool> TakeSettingsRead() => settingsReads.Dequeue();
+
+    internal void ReplyToSettingsRead(bool determined, bool canShow) => TakeSettingsRead()(determined, canShow);
 
     public void Show(RemoteNotificationTap tap) { }
     public void Clear() { }
