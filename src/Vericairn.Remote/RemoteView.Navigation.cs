@@ -29,6 +29,7 @@ public partial class RemoteView
     private readonly List<Page> routes = [];
     private readonly Dictionary<Page, Viewport> suspendedViewports = [];
     private FocusOrigin? viewportOrigin;
+    private Viewport? restoringViewport;
     private int routeChange;
     private int accessibilityTargetId;
 
@@ -82,7 +83,10 @@ public partial class RemoteView
 
         bool leavingCutReview = page == Page.CutReview;
         if (!leavingCutReview && ViewportFor(page) is { } previous)
-            suspendedViewports[page] = new(previous.Offset, viewportOrigin);
+        {
+            // A batch can open its next approval before the originating viewport has been restored.
+            suspendedViewports[page] = restoringViewport ?? new(previous.Offset, viewportOrigin);
+        }
 
         Viewport? returning = null;
         int index = routes.IndexOf(next);
@@ -100,6 +104,7 @@ public partial class RemoteView
 
         page = next;
         viewportOrigin = null;
+        restoringViewport = returning;
         if (leavingCutReview)
         {
             ResetCutReviewViewport();
@@ -134,6 +139,7 @@ public partial class RemoteView
             Dispatcher.UIThread.Post(() =>
             {
                 if (change != routeChange || !scroll.IsEffectivelyEnabled) return;
+                restoringViewport = null;
                 if (returning is not null) scroll.Offset = offset;
                 FocusForAccessibility(origin ?? target, allowDisabled: leavingCutReview);
             }, DispatcherPriority.Background);

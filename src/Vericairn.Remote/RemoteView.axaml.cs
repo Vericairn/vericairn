@@ -41,6 +41,7 @@ public partial class RemoteView : UserControl
             suspendedViewports.Clear();
             announced.Clear();
             viewportOrigin = null;
+            restoringViewport = null;
             routeChange++;
             page = Page.None;
             SetDrawerOpen(false, returnFocus: false);
