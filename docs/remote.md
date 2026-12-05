@@ -134,7 +134,8 @@ opens the platform permission prompt when required. **Show category** adds the c
 text and its tap opens **Attention** through an authenticated read of the paired account.
 
 Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
-If you decline permission, follow the Settings direction there and return to Remote.
+On Android, the phone permission panel waits for your answer before giving Settings directions. If you decline
+permission, follow those directions and return to Remote.
 **Save notification preferences** confirms that the account settings were saved even if the phone still needs posting permission.
 
 Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting

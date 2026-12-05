@@ -26,6 +26,6 @@ public sealed partial class RemoteActivity
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == AndroidNotifications.PermissionRequest) RemoteApp.NotificationPermissionChanged();
+        if (requestCode == AndroidNotifications.PermissionRequest) AndroidNotifications.CompletePermissionRequest();
     }
 }

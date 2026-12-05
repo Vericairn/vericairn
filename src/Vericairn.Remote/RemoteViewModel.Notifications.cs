@@ -133,7 +133,7 @@ public sealed partial class RemoteViewModel
 
     // Keep the confirmation readable beside Save while the permission prompt or denial speaks.
     internal string NotificationSaveAnnouncement => NotificationSaveMessage == NotificationPreferencesSaved &&
-        NotificationPermissionMessage.Length != 0 ? string.Empty : NotificationSaveMessage;
+        (NotificationPermissionMessage.Length != 0 || presenter?.PermissionRequestPending == true) ? string.Empty : NotificationSaveMessage;
 
     /// <summary>The result of checking the selected notice through current access.</summary>
     public string NotificationOpenMessage
@@ -163,6 +163,7 @@ public sealed partial class RemoteViewModel
 
     /// <summary>The permission state beside the enable action.</summary>
     public string NotificationPermissionStatus => NotificationPermissionMessage.Length > 0 ? NotificationPermissionMessage
+        : presenter?.PermissionRequestPending == true ? "Waiting for your phone’s notification permission."
         : presenter?.CanShow switch
         {
             false => "Permission required to show notifications on this phone.",
@@ -384,18 +385,15 @@ public sealed partial class RemoteViewModel
     {
         Raise(nameof(NotificationPermissionStatus));
         presenter?.ObserveNotificationPreferences(notificationPreferences.Privacy != "Off", notificationPreferences.Categories.Count);
-        if (NotificationDeliveryRequested && presenter is { CanShow: false })
-        {
-            StopNotifications();
-            NotificationPermissionMessage = presenter.PermissionBlockedMessage;
-            NotificationMessage = NotificationPermissionMessage;
-            return false;
-        }
+        bool blocked = NotificationDeliveryRequested && presenter is { CanShow: false };
+        if (blocked) StopNotifications();
 
         string previousPermission = NotificationPermissionMessage;
-        if (NotificationMessage == previousPermission) NotificationMessage = string.Empty;
-        NotificationPermissionMessage = string.Empty;
-        return true;
+        // The system prompt is still asking. Explain how to change Settings only after the answer.
+        NotificationPermissionMessage = blocked && presenter is { PermissionRequestPending: false }
+            ? presenter.PermissionBlockedMessage : string.Empty;
+        if (blocked || NotificationMessage == previousPermission) NotificationMessage = NotificationPermissionMessage;
+        return !blocked;
     }
 
     internal void ResumeNotifications()

@@ -70,7 +70,7 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
             {
                 Items = attention.Items.OrderByDescending(item => item.SubjectId == ask.Id).ToArray(),
             };
-            var presenter = new PermissionPreviewPresenter();
+            var presenter = new PermissionPreviewPresenter(android: phone != "iphone");
             var model = new RemoteViewModel(connections, clock, presenter);
             await model.RefreshCommand.ExecuteAsync();
             initial.Selected = null;
@@ -141,11 +141,16 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await RemoteDrawerTests.Tap(window, enableNotifications);
                 Assert.Equal(1, presenter.Requests);
                 Assert.False(presenter.CanShow);
-                Assert.Equal(presenter.PermissionBlockedMessage, model.NotificationPermissionStatus);
+                if (presenter.PermissionRequestPending)
+                    Assert.Empty(model.NotificationPermissionMessage);
+                else
+                    Assert.Equal(presenter.PermissionBlockedMessage, model.NotificationPermissionStatus);
                 Control permission = RemoteScreenshotSystemOverlays.Permission(window, phone == "iphone");
                 surface.Children.Add(permission);
                 await Capture("notifications-permission");
                 surface.Children.Remove(permission);
+                presenter.PermissionRequestPending = false;
+                model.NotificationPermissionChanged();
                 var saveNotifications = Assert.Single(view.GetVisualDescendants().OfType<Button>(), button =>
                     AutomationProperties.GetAutomationId(button) == "Remote.Preferences.SaveNotifications" && button.IsEffectivelyVisible);
                 saveNotifications.BringIntoView();
@@ -261,12 +266,17 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
         });
     }
 
-    private sealed class PermissionPreviewPresenter : IRemoteNotificationPresenter
+    private sealed class PermissionPreviewPresenter(bool android) : IRemoteNotificationPresenter
     {
         public int Requests { get; private set; }
         public bool CanShow => false;
+        public bool PermissionRequestPending { get; set; }
         public string PermissionBlockedMessage => "Permission required to show notifications on this phone.";
-        public void RequestPermission() => Requests++;
+        public void RequestPermission()
+        {
+            Requests++;
+            PermissionRequestPending = android && Requests == 1;
+        }
         public void Show(RemoteNotificationTap tap) { }
         public void Clear() { }
     }

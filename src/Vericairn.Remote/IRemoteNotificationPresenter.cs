@@ -9,6 +9,9 @@ public interface IRemoteNotificationPresenter
     /// <summary>Whether this platform currently allows Remote to post an alert.</summary>
     bool CanShow => true;
 
+    /// <summary>Whether the system is still waiting for the person to answer a permission prompt.</summary>
+    bool PermissionRequestPending => false;
+
     /// <summary>Explains the platform's permission state while it prevents posting an alert.</summary>
     string PermissionBlockedMessage => "Notifications are off. Allow notifications for Remote in your phone's settings to receive alerts.";
 

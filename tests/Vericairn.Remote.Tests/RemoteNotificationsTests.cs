@@ -107,15 +107,17 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MissingPhonePermissionStopsDeliveryUntilAndroidAllowsIt(bool optedInOnLaunch)
+    [InlineData("Save")]
+    [InlineData("Enable")]
+    [InlineData("Launch")]
+    public async Task PendingPhonePermissionWaitsForTheAnswerBeforeGivingSettingsAdvice(string entry)
     {
+        bool optedInOnLaunch = entry == "Launch";
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root);
         RuntimeConnection phone = await connections.PairAsync("192.168.1.20:7443", "code", "Test phone", CancellationToken.None);
         if (optedInOnLaunch) connections.SaveNotificationPreferences(phone, new("Private", ["decision-needed"]));
-        var presenter = new TestPresenter { CanShow = false };
+        var presenter = new TestPresenter { CanShow = false, DeferPermissionResult = true };
         var arrivals = Channel.CreateUnbounded<EventStreamItem>();
         var subscribed = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         connections.NotificationStream = (_, _, _, token) =>
@@ -139,7 +141,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 CheckBox enable = NotificationCheckbox(view, "Enable notifications");
                 Assert.Equal(optedInOnLaunch, enable.IsChecked);
                 const string saveConfirmation = "Notification preferences saved.";
-                if (!optedInOnLaunch)
+                if (entry == "Save")
                 {
                     Assert.Equal(0, presenter.LaunchRequests);
                     await TapControlAsync(window, enable);
@@ -153,11 +155,28 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                     Assert.True(feedback.IsEffectivelyVisible);
                     Assert.Equal(saveConfirmation, feedback.Text);
                     Assert.DoesNotContain(saveConfirmation, announcements);
-                    Assert.Equal("Private", connections.NotificationPreferences[phone.Id].Privacy);
                 }
+                else if (entry == "Enable")
+                {
+                    var enablePhone = view.GetVisualDescendants().OfType<Button>().Single(button => button is not CheckBox &&
+                        Equals(button.Content, "Enable notifications"));
+                    await TapControlAsync(window, enablePhone);
+                    Assert.True(enable.IsChecked);
+                }
+                Assert.Equal("Private", connections.NotificationPreferences[phone.Id].Privacy);
 
                 Assert.Equal(optedInOnLaunch ? 1 : 0, presenter.LaunchRequests);
                 Assert.Equal(optedInOnLaunch ? 0 : 1, presenter.Requests);
+                Assert.True(presenter.PermissionRequestPending);
+                Assert.Empty(model.NotificationPermissionMessage);
+                Assert.DoesNotContain(presenter.PermissionBlockedMessage, announcements);
+                Assert.False(subscribed.Task.IsCompleted);
+                Assert.Null(connections.LoadNotificationCheckpoint(phone));
+
+                presenter.PermissionRequestPending = false;
+                model.NotificationPermissionChanged();
+                model.NotificationPermissionChanged();
+                Assert.Single(announcements, message => message == presenter.PermissionBlockedMessage);
                 Assert.Contains("Notifications are off.", model.NotificationPermissionMessage, StringComparison.Ordinal);
                 Assert.Contains("Android Settings", model.NotificationPermissionMessage, StringComparison.Ordinal);
                 Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), text =>
@@ -173,7 +192,7 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
                 await arrivals.Writer.WriteAsync(new("cursor", envelope));
                 Assert.Equal("ask", await presenter.Deliveries.Reader.ReadAsync().AsTask().WaitAsync(timeout));
                 Assert.Empty(model.NotificationPermissionMessage);
-                Assert.Equal(optedInOnLaunch ? string.Empty : saveConfirmation, model.NotificationSaveMessage);
+                Assert.Equal(entry == "Save" ? saveConfirmation : string.Empty, model.NotificationSaveMessage);
 
                 presenter.CanShow = false;
                 model.NotificationPermissionChanged();
@@ -642,11 +661,23 @@ public sealed class RemoteNotificationsTests(HeadlessFixture fixture)
             Channel.CreateUnbounded<(RemoteNotificationStreamState, string?)>();
         public bool CanShow { get; set; } = true;
         public string PermissionBlockedMessage => "Notifications are off. Allow notifications for Remote in Android Settings to receive alerts.";
+        public bool DeferPermissionResult { get; init; }
+        public bool PermissionRequestPending { get; set; }
         public int Requests { get; private set; }
         public int LaunchRequests { get; private set; }
         public string? Latest { get; private set; }
-        public void RequestPermission() => Requests++;
-        public void RequestPermissionOnLaunch() => LaunchRequests++;
+        public void RequestPermission()
+        {
+            Requests++;
+            PermissionRequestPending = DeferPermissionResult;
+        }
+
+        public void RequestPermissionOnLaunch()
+        {
+            LaunchRequests++;
+            PermissionRequestPending = DeferPermissionResult;
+        }
+
         public void ObserveNotificationPreferences(bool optedIn, int categoryCount) => PreferenceDiagnostics.Add((optedIn, categoryCount));
         public void ObserveNotificationStream(RemoteNotificationStreamState state, string? eventCategory) =>
             StreamDiagnostics.Writer.TryWrite((state, eventCategory));

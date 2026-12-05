@@ -18,7 +18,10 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
     private const string PermissionAsked = "notification-permission-asked";
     private const string EventKey = "vericairn.remote.event";
     private const string TapId = "vericairn.remote.tap";
+    private static bool permissionRequestPending;
     internal static WeakReference<RemoteActivity>? Activity { get; set; }
+
+    public bool PermissionRequestPending => permissionRequestPending;
 
     private static Context Context => global::Android.App.Application.Context;
     private static NotificationManager Manager => (NotificationManager)Context.GetSystemService(Context.NotificationService)!;
@@ -44,7 +47,7 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
 
     private static void RequestPermission(bool onlyFirstRequest)
     {
-        if (!OperatingSystem.IsAndroidVersionAtLeast(33) || PermissionGranted ||
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33) || PermissionGranted || permissionRequestPending ||
             Activity is not { } reference || !reference.TryGetTarget(out RemoteActivity? activity)) return;
 
         using var preferences = activity.GetPreferences(FileCreationMode.Private);
@@ -52,7 +55,14 @@ internal sealed class AndroidNotifications : IRemoteNotificationPresenter
         using var editor = preferences?.Edit();
         editor?.PutBoolean(PermissionAsked, true)?.Apply();
         Log.Info(DiagnosticTag, "permission=requested");
+        permissionRequestPending = true;
         activity.RequestPermissions([global::Android.Manifest.Permission.PostNotifications], PermissionRequest);
+    }
+
+    internal static void CompletePermissionRequest()
+    {
+        permissionRequestPending = false;
+        RemoteApp.NotificationPermissionChanged();
     }
 
     public void ObserveNotificationPreferences(bool optedIn, int categoryCount)
