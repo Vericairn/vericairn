@@ -103,6 +103,13 @@
     <Setter Property="CornerRadius" Value="8" />
     <Setter Property="Padding" Value="12,8" />
   </Style>
+  <Style Selector="ComboBoxItem:selected /template/ ContentPresenter,
+                   ListBox.in-page ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="BorderThickness" Value="4,0,0,0" />
+  </Style>
   <Style Selector="TextBox">
     <Setter Property="PlaceholderForeground" Value="{DynamicResource BrandTextMuted}" />
     <Setter Property="TextWrapping" Value="Wrap" />
@@ -127,6 +134,14 @@
   <Style Selector=":is(CheckBox):checked /template/ Path#CheckGlyph,
                    :is(RadioButton):checked /template/ Ellipse#CheckGlyph">
     <Setter Property="Fill" Value="{DynamicResource BrandAccentText}" />
+  </Style>
+  <Style Selector=":is(CheckBox):checked:not(:disabled) /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+  </Style>
+  <Style Selector=":is(RadioButton):checked:not(:disabled) /template/ Ellipse#CheckOuterEllipse">
+    <Setter Property="Fill" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="Stroke" Value="{DynamicResource BrandAccent}" />
   </Style>
   <Style Selector="Button.review-action">
     <Setter Property="HorizontalAlignment" Value="Stretch" />

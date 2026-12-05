@@ -88,6 +88,11 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
             try
             {
                 await Capture("home");
+                var connection = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                    disclosure => disclosure.Name == "ConnectionDisclosure" && disclosure.IsEffectivelyVisible);
+                connection.IsExpanded = true;
+                await Capture("home-connection-expanded");
+                connection.IsExpanded = false;
                 model.SelectedArea = 0;
                 await Capture("attention");
                 await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));

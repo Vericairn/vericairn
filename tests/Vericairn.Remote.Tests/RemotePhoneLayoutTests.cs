@@ -321,15 +321,28 @@ public sealed class RemotePhoneLayoutTests(HeadlessFixture fixture)
             [
                 ("BrandText", "BrandSurface", 4.5),
                 ("BrandText", "BrandSurfaceRaised", 4.5),
+                ("BrandText", "RemoteRaised", 4.5),
                 ("BrandTextMuted", "BrandSurface", 4.5),
                 ("BrandTextMuted", "BrandSurfaceRaised", 4.5),
+                ("BrandTextMuted", "RemoteRaised", 4.5),
                 ("BrandText", "RemoteSelection", 4.5),
+                ("BrandTextMuted", "RemoteSelection", 4.5),
+                ("BrandAccent", "BrandSurface", 4.5),
                 ("BrandAccentText", "BrandAccent", 4.5),
+                ("BrandAttention", "BrandSurface", 4.5),
+                ("BrandAttention", "BrandSurfaceRaised", 4.5),
                 ("BrandAttention", "RemoteWarningSurface", 4.5),
+                ("BrandAccent", "BrandSurfaceRaised", 3),
+                ("BrandAccent", "RemoteRaised", 3),
+                ("BrandAccent", "RemoteSelection", 3),
                 ("BrandOutline", "BrandSurface", 3),
                 ("BrandOutline", "BrandSurfaceRaised", 3),
+                ("BrandOutline", "RemoteRaised", 3),
+                ("BrandOutline", "RemoteSelection", 3),
                 ("RemoteFocus", "BrandSurface", 3),
                 ("RemoteFocus", "BrandSurfaceRaised", 3),
+                ("RemoteFocus", "RemoteRaised", 3),
+                ("RemoteFocus", "RemoteSelection", 3),
             ];
             foreach ((string foreground, string background, double minimum) in pairs)
             {

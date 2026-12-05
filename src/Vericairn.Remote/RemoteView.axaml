@@ -17,6 +17,25 @@
     <DataTemplate x:Key="InterventionRequestLabel" x:DataType="vm:RemoteInterventionReceipt">
       <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
     </DataTemplate>
+    <ControlTheme x:Key="DisclosureHeaderTheme" TargetType="ToggleButton">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ContentPresenter x:Name="PART_ContentPresenter" Background="{TemplateBinding Background}"
+                            Foreground="{TemplateBinding Foreground}" Padding="{TemplateBinding Padding}" Content="{TemplateBinding Content}"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="Center" />
+        </ControlTemplate>
+      </Setter>
+      <!-- The fixed text and icon roles are paired with the raised surfaces, including during touch. -->
+      <Style Selector="^:checked, ^:pointerover">
+        <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
+      </Style>
+      <Style Selector="^:pressed">
+        <Setter Property="Background" Value="{DynamicResource RemoteRaised}" />
+      </Style>
+    </ControlTheme>
     <DataTemplate x:Key="ConnectionDetails" x:DataType="vm:RemoteViewModel">
       <vm:RemoteExpander x:Name="ConnectionDisclosure" Classes="connection" HeaderAutomationId="Remote.Connection.Row" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                 AutomationProperties.Name="{Binding CompactStatus}">
@@ -24,8 +43,8 @@
           <ControlTemplate>
             <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}" BorderThickness="0,0,0,1">
               <StackPanel>
-                <vm:RemoteDisclosureHeader x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                              Padding="18,6" Background="Transparent" BorderThickness="0"
+                <vm:RemoteDisclosureHeader x:Name="PART_HeaderSite" Theme="{StaticResource DisclosureHeaderTheme}"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="18,6"
                               IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                               Content="{TemplateBinding Header}" AutomationProperties.AccessibilityView="Raw" />
                 <ContentPresenter x:Name="PART_ContentPresenter" Content="{TemplateBinding Content}" IsVisible="{TemplateBinding IsExpanded}" />
@@ -100,8 +119,8 @@
       <Border Background="{DynamicResource BrandSurfaceRaised}" BorderBrush="{DynamicResource RemoteDivider}"
               BorderThickness="1" CornerRadius="8">
         <StackPanel>
-          <vm:RemoteDisclosureHeader x:Name="PART_HeaderSite" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                        Padding="12,8" Background="Transparent" FontWeight="SemiBold"
+          <vm:RemoteDisclosureHeader x:Name="PART_HeaderSite" Theme="{StaticResource DisclosureHeaderTheme}"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="12,8" FontWeight="SemiBold"
                         IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                         Content="{TemplateBinding Header}" AutomationProperties.AccessibilityView="Raw">
             <vm:RemoteDisclosureHeader.Template>
@@ -111,7 +130,7 @@
                     <Path Classes="summary-marker" Width="9" Height="9" VerticalAlignment="Center"
                           Data="M0 0L9 4.5L0 9Z" Fill="{DynamicResource BrandText}"
                           AutomationProperties.AccessibilityView="Raw" />
-                    <ContentPresenter x:Name="PART_ContentPresenter" Grid.Column="1" Content="{TemplateBinding Content}"
+                    <ContentPresenter x:Name="PART_ContentPresenter" Grid.Column="1" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
                                       VerticalAlignment="Center" />
                   </Grid>
                 </Border>
