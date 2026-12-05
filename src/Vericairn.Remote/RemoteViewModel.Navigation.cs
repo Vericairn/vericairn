@@ -80,9 +80,15 @@ public sealed partial class RemoteViewModel
     internal void LeaveCutReviewForArea(int area)
     {
         noticePreferencesOrigin = null;
-        SelectedArea = area;
+        SelectRootArea(area);
         if (HasDecisionReview) SetDecision(null);
         CancelCutReview();
+    }
+
+    internal void SelectRootArea(int area)
+    {
+        if (area == WorkArea && HasWorkDetail) ClearWorkDetail();
+        SelectedArea = area;
     }
 
     private void ShowWorkDetailArea()

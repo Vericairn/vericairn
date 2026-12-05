@@ -63,6 +63,7 @@ Multiline draft fields grow with their contents and scroll with the page.
 Use **Close menu** or Android Back to dismiss the drawer and return focus to the menu button. On a review or detail, **Back**
 returns to its preceding screen and restores the originating row and scroll position. Screen readers speak the return
 destination on Back and on the Cancel buttons for pairing and exact approval. Android Back dismisses the keyboard first.
+Choosing **Work** from the drawer opens the Work list at its heading. Android Back from that list returns to Home.
 
 An Attention card shows the subject and a status badge followed by the notice details and freshness. Expand **Next action**
 to see what to do and the exact subject identity. Choose **Open subject** to inspect it. A work order, assignment, attempt or

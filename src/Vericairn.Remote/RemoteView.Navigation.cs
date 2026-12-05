@@ -398,7 +398,7 @@ public partial class RemoteView
                 ForgetViewports();
         }
         if (selected.HasCutReview) selected.LeaveCutReviewForArea(area);
-        else selected.SelectedArea = area;
+        else if (changingArea) selected.SelectRootArea(area);
     }
 
     private void OpenAttentionRow(object? sender, RoutedEventArgs args)

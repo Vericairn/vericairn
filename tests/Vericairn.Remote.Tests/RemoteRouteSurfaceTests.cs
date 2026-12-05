@@ -119,6 +119,53 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DrawerWorkOpensTheRootAfterAResultReview(bool fromExactApproval)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope result = RemoteDecisionSeed.Result(estate);
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = RemoteCutReviewSeed.Render,
+        };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            await RemoteDecisionSeed.Open(model, result);
+            Assert.NotNull(model.WorkDetail);
+            using var screen = new RouteScreen(model);
+            Task? finished = null;
+            if (fromExactApproval)
+            {
+                RemoteDecisionSeed.Ready(model, "Accept the result after reviewing the material.");
+                var sign = screen.View.GetControl<Button>("SignDecision");
+                screen.Reveal("Decision", sign);
+                finished = await screen.OpenExactApproval(sign);
+            }
+            else
+            {
+                Assert.True(screen.Back());
+                Assert.True(screen.Viewport("Attention").IsEffectivelyVisible);
+            }
+            await screen.OpenDrawer("Work");
+            if (finished is not null) await finished.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+            Settle(screen.Window);
+
+            screen.AssertEntry("Work");
+            Assert.False(screen.Viewport("WorkDetail").IsEffectivelyVisible);
+            Assert.True(screen.Back());
+            screen.AssertEntry("Home");
+            Assert.False(screen.Back());
+            Assert.Equal(0, connections.PresenceSignatures);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Theory]
     [InlineData("R20", "Home", "ask")]
     [InlineData("R21", "Attention", "ask")]
     [InlineData("R22", "Home", "policy")]
@@ -428,7 +475,7 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
 
         internal async Task OpenDrawer(string area)
         {
-            await RemoteDrawerTests.Tap(Window, View.GetControl<Button>("MenuButton"));
+            await RemoteDrawerTests.Tap(Window, View.GetControl<Button>(model.HasCutReview ? "CutReviewMenuButton" : "MenuButton"));
             if (area == "Home")
             {
                 Button home = Assert.Single(View.GetControl<Grid>("NavigationDrawer").GetVisualDescendants().OfType<Button>(),
@@ -440,6 +487,30 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
                 row => Peer(row).GetName() == area);
             Assert.IsAssignableFrom<ISelectionItemProvider>(Peer(destination).GetProvider<ISelectionItemProvider>()).Select();
             Settle(Window);
+        }
+
+        internal async Task<Task> OpenExactApproval(Button action)
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(RemoteViewModel.HasCutReview) && model.HasCutReview) entered.TrySetResult();
+                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy)
+                {
+                    model.PropertyChanged -= Changed;
+                    finished.TrySetResult();
+                }
+            }
+            model.PropertyChanged += Changed;
+            Assert.True(action.IsEffectivelyEnabled, Peer(action).GetName());
+            Assert.IsAssignableFrom<IInvokeProvider>(Peer(action).GetProvider<IInvokeProvider>()).Invoke();
+            Task outcome = await Task.WhenAny(entered.Task, finished.Task)
+                .WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+            Assert.Same(entered.Task, outcome);
+            Settle(Window);
+            AssertEntry("CutReview");
+            return finished.Task;
         }
 
         internal Vector Reveal(string page, Control control)
