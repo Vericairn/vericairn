@@ -899,8 +899,14 @@
                         <TextBlock Classes="muted" Text="{Binding StatusLabel}" />
                         <vm:RemoteActionButton Content="Open work" CommandParameter="{Binding}" Click="OpenWorkRow"
                                 IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
-                                AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.OpenWork-{0}'}"
-                                AutomationProperties.Name="{Binding Key, StringFormat='Open work {0}'}" />
+                                AutomationProperties.AutomationId="{Binding Id, StringFormat='Remote.Work.OpenWork-{0}'}">
+                          <AutomationProperties.Name>
+                            <MultiBinding StringFormat="Open work {0}: {1}">
+                              <Binding Path="Key" />
+                              <Binding Path="Title" />
+                            </MultiBinding>
+                          </AutomationProperties.Name>
+                        </vm:RemoteActionButton>
                       </StackPanel>
                     </Border>
                   </DataTemplate>

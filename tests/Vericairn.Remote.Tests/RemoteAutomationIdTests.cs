@@ -205,12 +205,17 @@ public sealed class RemoteAutomationIdTests(HeadlessFixture fixture)
                 Assert.Equal(4, ids.Length);
                 Assert.Equal(4, ids.Distinct(StringComparer.Ordinal).Count());
 
+                var names = new List<string>();
                 foreach (string recordId in new[] { original, duplicate.Id })
                 {
                     var item = Id<ListBoxItem>(list, "Remote.Work.Item-" + recordId);
                     var open = Id<Button>(item, "Remote.Work.OpenWork-" + recordId);
-                    Assert.Equal("Open work REMOTE-TEST", Peer(open).GetName());
+                    string title = Assert.Single(model.Work, row => row.Id == recordId).Title;
+                    string name = Peer(open).GetName();
+                    Assert.Equal($"Open work REMOTE-TEST: {title}", name);
+                    names.Add(name);
                 }
+                Assert.Equal(2, names.Distinct(StringComparer.Ordinal).Count());
                 return true;
             }
             finally { window.Close(); }
