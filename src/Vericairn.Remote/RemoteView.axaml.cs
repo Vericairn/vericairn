@@ -97,6 +97,7 @@ public partial class RemoteView : UserControl
             nameof(RemoteViewModel.WorkersMessage) when page == Page.Nodes => model.WorkersMessage,
             nameof(RemoteViewModel.DetailMessage) when page is Page.Home or Page.Attention => model.DetailMessage,
             nameof(RemoteViewModel.AttentionAcknowledgment) when page == Page.Attention => model.AttentionAcknowledgment?.Message,
+            nameof(RemoteViewModel.AttentionOpenFailure) when page is Page.Home or Page.Attention or Page.WorkDetail => model.AttentionOpenFailure?.Message,
             nameof(RemoteViewModel.SigningStatus) => model.SigningStatus,
             nameof(RemoteViewModel.DecisionReviewReset) when page == Page.Decision => model.DecisionReviewReset,
             nameof(RemoteViewModel.ActReviewReset) when page == Page.Attention => model.ActReviewReset,
@@ -146,6 +147,7 @@ public partial class RemoteView : UserControl
                 nameof(RemoteViewModel.HandoffRefreshMessage) when page == Page.HandoffForm => () => BringActionOutcomeIntoView("RefreshHandoffFormAction", "HandoffFormRefreshOutcome", "HandoffFormScroll"),
                 nameof(RemoteViewModel.HandoffRefreshMessage) when page == Page.Handoffs => () => BringActionOutcomeIntoView("RefreshHandoffsAction", "HandoffsRefreshOutcome", "HandoffsScroll"),
                 nameof(RemoteViewModel.AttentionAcknowledgment) => BringAttentionAcknowledgmentIntoView,
+                nameof(RemoteViewModel.AttentionOpenFailure) => BringSubjectOpenOutcomeIntoView,
                 _ => null,
             };
             if (reveal is not null) Dispatcher.UIThread.Post(reveal, DispatcherPriority.Loaded);
@@ -155,13 +157,16 @@ public partial class RemoteView : UserControl
 
     private void BringActionOutcomeIntoView(string actionName, string outcomeName, string scrollName)
     {
-        var outcome = this.GetControl<TextBlock>(outcomeName);
-        var action = this.GetControl<Button>(actionName);
+        BringActionOutcomeIntoView(this.GetControl<Button>(actionName), this.GetControl<TextBlock>(outcomeName),
+            this.GetControl<ScrollViewer>(scrollName));
+    }
+
+    private static void BringActionOutcomeIntoView(Button action, TextBlock outcome, ScrollViewer scroll)
+    {
         if (!action.IsEffectivelyVisible || !outcome.IsEffectivelyVisible || action.TranslatePoint(default, outcome) is not { } origin) return;
 
         // Keep the triggering action and as much of its feedback as fits in one viewport.
-        double viewportHeight = this.GetControl<ScrollViewer>(scrollName).Viewport.Height;
-        double visibleHeight = Math.Min(outcome.Bounds.Height - origin.Y, viewportHeight);
+        double visibleHeight = Math.Min(outcome.Bounds.Height - origin.Y, scroll.Viewport.Height);
         outcome.BringIntoView(new Rect(0, origin.Y, outcome.Bounds.Width, visibleHeight));
     }
 }

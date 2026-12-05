@@ -651,6 +651,15 @@
                   <TextBlock Text="{Binding HomeAttention.Why}" />
                   <vm:RemoteActionButton Classes="primary" Content="Open subject" CommandParameter="{Binding HomeAttention}" AutomationProperties.AutomationId="Remote.Home.OpenSubject" Click="OpenAttentionRow"
                           IsEnabled="{Binding !Busy}" AutomationProperties.Name="{Binding HomeAttention.Subject, StringFormat='Open subject: {0}'}" />
+                  <TextBlock x:Name="HomeSubjectOpenActionOutcome" AutomationProperties.LiveSetting="Polite"
+                             IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock.Text>
+                      <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.FeedbackForNotice}">
+                        <Binding Path="HomeAttention.Notice" />
+                        <Binding Path="AttentionOpenFailure" />
+                      </MultiBinding>
+                    </TextBlock.Text>
+                  </TextBlock>
                 </StackPanel>
               </Border>
               <Border Classes="card">
@@ -717,10 +726,19 @@
                                   AutomationProperties.AutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionAcknowledge}}"
                                   AutomationProperties.Name="{Binding Subject, StringFormat='Acknowledge: {0}'}" />
                         </WrapPanel>
+                        <TextBlock x:Name="AttentionSubjectOpenActionOutcome" AutomationProperties.LiveSetting="Polite"
+                                   IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
+                          <TextBlock.Text>
+                            <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.FeedbackForNotice}">
+                              <Binding Path="Notice" />
+                              <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).AttentionOpenFailure" />
+                            </MultiBinding>
+                          </TextBlock.Text>
+                        </TextBlock>
                         <TextBlock x:Name="AttentionAcknowledgmentOutcome" AutomationProperties.LiveSetting="Polite"
                                    IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
                           <TextBlock.Text>
-                            <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.AcknowledgmentForNotice}">
+                            <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.FeedbackForNotice}">
                               <Binding Path="Notice" />
                               <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).AttentionAcknowledgment" />
                             </MultiBinding>
@@ -953,7 +971,6 @@
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
               <vm:RemoteActionButton Content="Open retained draft or submission" Command="{Binding OpenDraftCommand}" AutomationProperties.Name="Open retained draft or submission" AutomationProperties.HelpText="Open the retained original without sending it" />
-              <TextBlock Text="{Binding DecisionMessage}" />
             </StackPanel>
           </StackPanel>
         </ScrollViewer>
@@ -1060,6 +1077,8 @@
               <vm:RemoteHeading Classes="title screen-heading" Text="{Binding WorkDetail.Name}" AutomationProperties.AutomationId="Remote.WorkDetail.Heading" Focusable="True" IsTabStop="False" AutomationProperties.HeadingLevel="1" />
               <TextBlock Classes="muted" Text="{Binding DetailFreshness}" AutomationProperties.Name="{Binding DetailFreshness, StringFormat='Work detail freshness: {0}'}" />
               <TextBlock Text="{Binding DetailMessage}" IsVisible="{Binding DetailMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock x:Name="WorkDetailSubjectOpenOutcome" Text="{Binding AttentionOpenFailure.Message, FallbackValue=''}" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
               <StackPanel Spacing="8">
                 <vm:RemoteHeading Classes="heading" Text="Goal" />
                 <TextBlock Text="{Binding WorkDetail.Intent}" />

@@ -68,6 +68,8 @@ to see what to do and the exact subject identity. Choose **Open subject** to ins
 agent run opens its work in the Work area. Back returns to the original notice’s **Open subject** action at its previous scroll
 position. An ask addressed to you, a result awaiting review or a release candidate opens its decision review directly from
 Attention. When a subject requires more material than the phone can display, Remote explains the reason and offers the desktop route.
+If the first read fails, Home and Attention show and announce Workbench directions beside **Open subject**, with the notice's
+subject identity.
 
 **Acknowledge** changes only your attention state. The runtime keeps it per principal, keyed by the notice's kind and subject,
 so your other devices, Workbench's attention list and human `vericairn status` show the same acknowledgment after refreshing.

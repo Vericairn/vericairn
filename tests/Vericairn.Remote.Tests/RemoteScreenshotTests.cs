@@ -11,6 +11,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Rendering.Composition;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
+using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -92,6 +93,28 @@ public sealed class RemoteScreenshotTests(HeadlessFixture fixture)
                 await RemoteDrawerTests.Tap(window, view.GetControl<Button>("MenuButton"));
                 await Capture("drawer-open");
                 await RemoteDrawerTests.Tap(window, view.GetControl<Button>("CloseMenuButton"));
+
+                var unreadableNotice = Assert.IsType<AttentionNotice>(model.HomeAttention?.Notice);
+                Assert.Equal(ask.Id, unreadableNotice.SubjectId);
+                connections.FailRecordRead = true;
+                foreach ((int area, string file, string scrollName) in new[]
+                {
+                    (RemoteViewModel.HomeArea, "home-review-unavailable", "HomeScroll"),
+                    (0, "attention-review-unavailable", "AttentionScroll"),
+                })
+                {
+                    model.SelectedArea = area;
+                    Settle(window);
+                    var scroll = view.GetControl<ScrollViewer>(scrollName);
+                    var open = Assert.Single(scroll.GetVisualDescendants().OfType<Button>(), button =>
+                        Equals(button.Content, "Open subject") && button.CommandParameter is AttentionItem item &&
+                        item.Notice?.Key == unreadableNotice.Key);
+                    model.SelectedAttention = (AttentionItem)open.CommandParameter!;
+                    await model.OpenAttentionCommand.ExecuteAsync();
+                    Assert.False(model.HasDecisionReview);
+                    await Capture(file, open);
+                }
+                connections.FailRecordRead = false;
 
                 connections.NotificationAttention = null;
                 RemoteInspectionSeed.Run(estate, assignment);

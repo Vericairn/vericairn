@@ -12,6 +12,8 @@
 >
 > To ask the worker to stop a run, select it under **Intervene on a run**, choose **Review stop** and inspect the **Stop run** review. The original request remains available for reconciliation and shows the runtime's recorded state. Remote uses stop wording in new and retained outcomes.
 >
+> When a first review cannot be read, Home and Attention show and announce Workbench directions beside the notice's Open subject action. The directions identify the subject.
+>
 > Selection indicators for the drawer and offered answers meet AA contrast in both themes. Multiline fields grow with the draft and scroll with the page.
 >
 > The intervention run picker shows and speaks each run's label, including its last observed state. TalkBack receives the native button role for Remote actions. VoiceOver reads picker purpose and selected value and gives expanded or collapsed state in the hint. TalkBack gets the picker label, selected value and current expanded or collapsed state in its spoken description. Disabled rows and actions preserve the current selection or value when a screen reader sends an activation. Open work actions speak the key, title and state of their row. Open assignment actions speak the key, contributor and state. Spoken action descriptions include the visible name before any extra hint. On iOS, swipe through a card's summary and its individual actions, including the Guide disclosure for a possible todo. Each informational Attention row speaks its full summary. The estate picker opens a native list with selectable rows and speaks the current selection.

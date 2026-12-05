@@ -132,6 +132,22 @@ public partial class RemoteView
         if (outcome is not null) BringOutcomeIntoView(outcome, scroll);
     }
 
+    private void BringSubjectOpenOutcomeIntoView()
+    {
+        if (ViewportFor(page) is not { } scroll) return;
+        if (page == Page.WorkDetail)
+        {
+            BringOutcomeIntoView(this.GetControl<TextBlock>("WorkDetailSubjectOpenOutcome"), scroll);
+            return;
+        }
+
+        var outcome = scroll.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(text =>
+            text.Name is "HomeSubjectOpenActionOutcome" or "AttentionSubjectOpenActionOutcome" && text.IsEffectivelyVisible);
+        if (outcome?.GetVisualParent()?.GetVisualDescendants().OfType<Button>().FirstOrDefault(button =>
+            Equals(button.Content, "Open subject")) is { } action)
+            BringActionOutcomeIntoView(action, outcome, scroll);
+    }
+
     private static void BringOutcomeIntoView(TextBlock outcome, ScrollViewer scroll)
     {
         if (!outcome.IsEffectivelyVisible)
@@ -145,10 +161,10 @@ public partial class RemoteView
 
 internal static class RemoteAttentionLayout
 {
-    public static IMultiValueConverter AcknowledgmentForNotice { get; } =
+    public static IMultiValueConverter FeedbackForNotice { get; } =
         new FuncMultiValueConverter<object, string?>((IReadOnlyList<object?> values) =>
             values.Count == 2 && values[0] is Vericairn.Protocol.AttentionNotice notice &&
-            values[1] is RemoteAttentionAcknowledgment outcome && outcome.Matches(notice) ? outcome.Message : null);
+            values[1] is RemoteAttentionFeedback outcome && outcome.Matches(notice) ? outcome.Message : null);
 }
 
 internal static class RemoteDecisionLayout

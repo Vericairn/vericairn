@@ -179,6 +179,7 @@ public sealed partial class RemoteViewModel : Observable
             workDetailReturnArea = WorkArea;
             SelectedAttention = null;
             AttentionAcknowledgment = null;
+            AttentionOpenFailure = null;
             SelectedWork = null;
             SelectedAssignment = null;
             DetailMessage = string.Empty;
@@ -627,6 +628,8 @@ public sealed partial class RemoteViewModel : Observable
         string? assignmentId = SelectedAssignment?.Id;
         if (AttentionAcknowledgment is { } outcome && observation?.Attention.Items.Any(outcome.Matches) != true)
             AttentionAcknowledgment = null;
+        if (AttentionOpenFailure is { } failure && observation?.Attention.Items.Any(failure.Matches) != true)
+            AttentionOpenFailure = null;
         Attention = observation?.Attention.Items.Select(item => AttentionItem.From(item) with
         {
             Subject = AttentionSubject(item),

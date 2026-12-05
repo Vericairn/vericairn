@@ -8,8 +8,8 @@ using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
 
-/// <summary>An acknowledgment outcome associated with the notice that was acted on.</summary>
-public sealed record RemoteAttentionAcknowledgment(string NoticeKey, string Revision, string Message)
+/// <summary>Action feedback associated with the exact notice that was acted on.</summary>
+public sealed record RemoteAttentionFeedback(string NoticeKey, string Revision, string Message)
 {
     internal bool Matches(AttentionNotice notice) => notice.Key == NoticeKey && notice.Revision == Revision;
 }
@@ -20,7 +20,8 @@ public sealed partial class RemoteViewModel
     private WorkOrderRow? selectedWork;
     private AssignmentItem? selectedAssignment;
     private RemoteWorkDetail? workDetail;
-    private RemoteAttentionAcknowledgment? attentionAcknowledgment;
+    private RemoteAttentionFeedback? attentionAcknowledgment;
+    private RemoteAttentionFeedback? attentionOpenFailure;
     private string detailMessage = string.Empty;
     private string communication = string.Empty;
     private string observationAge = "age unknown";
@@ -89,7 +90,9 @@ public sealed partial class RemoteViewModel
     /// <summary>The result of inspection.</summary>
     public string DetailMessage { get => detailMessage; private set => Set(ref detailMessage, value); }
     /// <summary>The most recent outcome of acknowledging a card in Attention.</summary>
-    public RemoteAttentionAcknowledgment? AttentionAcknowledgment { get => attentionAcknowledgment; private set => Set(ref attentionAcknowledgment, value); }
+    public RemoteAttentionFeedback? AttentionAcknowledgment { get => attentionAcknowledgment; private set => Set(ref attentionAcknowledgment, value); }
+    /// <summary>The desktop guidance for an exact notice whose review could not open.</summary>
+    public RemoteAttentionFeedback? AttentionOpenFailure { get => attentionOpenFailure; private set => Set(ref attentionOpenFailure, value); }
     /// <summary>The person's effective communication settings, inheritance, conflicts and preview, read-only.</summary>
     public string Communication { get => communication; private set => Set(ref communication, value); }
     /// <summary>The age of the home observation; refreshing a connection never renews old content.</summary>
@@ -160,6 +163,7 @@ public sealed partial class RemoteViewModel
 
     private async Task OpenAttentionAsync()
     {
+        AttentionOpenFailure = null;
         if (SelectedAttention?.Notice is { Policy: not null } policy)
         {
             await OpenPolicyAsync(policy).ConfigureAwait(true);
@@ -169,8 +173,14 @@ public sealed partial class RemoteViewModel
         RemoteEstate? estate = Selected;
         if (item.SubjectType is not ("ask" or "release"))
             await OpenDetailAsync(id, item.SubjectType, navigate: item.SubjectType != "result").ConfigureAwait(true);
-        if (Selected == estate && item.SubjectType is "ask" or "result" or "release") await OpenDecisionAsync(id).ConfigureAwait(true);
-        if (Selected == estate && item.SubjectType == "result" && !HasDecisionReview && HasWorkDetail) ShowWorkDetailArea();
+        if (Selected != estate || item.SubjectType is not ("ask" or "result" or "release")) return;
+
+        await OpenDecisionAsync(id).ConfigureAwait(true);
+        if (Selected != estate || HasDecisionReview) return;
+        if (item.SubjectType == "result" && HasWorkDetail) ShowWorkDetailArea();
+        if (DecisionMessage.Length != 0 && item.Notice is { } notice)
+            AttentionOpenFailure = new(notice.Key, notice.Revision,
+                $"Remote could not read the complete review. In Workbench, open Attention for this estate and review {item.SubjectType} {id}. Nothing was signed or sent.");
     }
 
     /// <summary>Advances displayed ages locally. This sends no request, including while offline.</summary>
@@ -244,6 +254,7 @@ public sealed partial class RemoteViewModel
     private async Task OpenDetailAsync(string? id, string? type, bool navigate = true)
     {
         if (Selected is not { Observation: { } observation } estate || id is null) return;
+        AttentionOpenFailure = null;
         detailCurrent = false;
         estate.DetailKey = id;
         WorkDetail = observation.Details.GetValueOrDefault(id);
