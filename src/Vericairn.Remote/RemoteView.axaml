@@ -915,7 +915,8 @@
                       <DataTemplate x:DataType="vm:RemoteAnswerChoice">
                         <Border Classes="card">
                           <StackPanel Spacing="2">
-                            <vm:RemoteCheckBox IsChecked="{Binding Selected}" Content="Answer this ask with its recommendation" AutomationProperties.Name="Answer this ask with its recommendation" />
+                            <vm:RemoteCheckBox IsChecked="{Binding Selected}" Content="Answer this ask with its recommendation" AutomationProperties.Name="Answer this ask with its recommendation"
+                                               IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}" />
                             <SelectableTextBlock MinHeight="24" Text="{Binding Label}" TextWrapping="Wrap" />
                           </StackPanel>
                         </Border>
@@ -924,7 +925,7 @@
                   </ItemsControl>
                   <StackPanel IsVisible="{Binding HasAnswerChoices}" Spacing="4">
                     <TextBlock x:Name="AnswerStakeLabel" Text="Each decision's stake" />
-                    <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}"
+                    <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding AnswerStake}" IsEnabled="{Binding !Busy}"
                               AutomationProperties.LabeledBy="{Binding #AnswerStakeLabel}" AutomationProperties.AutomationId="Remote.Attention.AnswerStake" />
                   </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding AnswerReview}" TextWrapping="Wrap" IsVisible="{Binding HasAnswerChoices}" />
@@ -951,6 +952,7 @@
                                                  AutomationProperties.AutomationId="{Binding Item.Id, StringFormat='Remote.Attention.ReadyItem-{0}'}" />
                             <TextBlock x:Name="ReadyItemChoiceLabel" Text="What to do with this item" />
                             <vm:RemoteComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Choice}"
+                                      IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
                                       AutomationProperties.LabeledBy="{Binding #ReadyItemChoiceLabel}"
                                       AutomationProperties.AutomationId="{Binding Item.Id, StringFormat='Remote.Attention.ReadyChoice-{0}'}">
                               <vm:RemoteComboBox.Styles>
@@ -960,7 +962,8 @@
                               </vm:RemoteComboBox.Styles>
                             </vm:RemoteComboBox>
                             <TextBlock x:Name="DismissalReasonLabel" Text="Reason for dismissal" />
-                            <vm:RemoteTextBox Text="{Binding Reason}" AutomationProperties.LabeledBy="{Binding #DismissalReasonLabel}" />
+                            <vm:RemoteTextBox Text="{Binding Reason}" AutomationProperties.LabeledBy="{Binding #DismissalReasonLabel}"
+                                              IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}" />
                           </StackPanel>
                         </Border>
                       </DataTemplate>
@@ -968,7 +971,7 @@
                   </ItemsControl>
                   <StackPanel IsVisible="{Binding HasActChoices}" Spacing="4">
                     <TextBlock x:Name="ActStakeLabel" Text="Each answer's decision stake" />
-                    <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}"
+                    <vm:RemoteComboBox ItemsSource="{x:Static vm:RemoteViewModel.DecisionStakes}" SelectedItem="{Binding ActStake}" IsEnabled="{Binding !Busy}"
                               AutomationProperties.LabeledBy="{Binding #ActStakeLabel}" AutomationProperties.AutomationId="Remote.Attention.ReadyStake" />
                   </StackPanel>
                   <SelectableTextBlock MinHeight="24" Text="{Binding ActReview}" AutomationProperties.AutomationId="Remote.Attention.ReadyPreview" TextWrapping="Wrap" IsVisible="{Binding HasActChoices}" />
