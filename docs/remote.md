@@ -76,6 +76,8 @@ Home or Attention. A result without an available decision review can open its ch
 requires more material than the phone can display, Remote explains the reason and offers the desktop route.
 If the first read fails, Home and Attention show and announce Workbench directions beside **Open subject**, with the notice's
 subject identity. A failed or missing Work read brings its currentness explanation into view beside the same notice’s action.
+A policy condition opens Policy review at once. If its read fails, Policy review explains the currentness beside the original
+condition and any retained policy material, and Back returns to the notice's **Open subject** action.
 
 **Acknowledge** changes only your attention state. The runtime keeps it per principal, keyed by the notice's kind and subject,
 so your other devices, Workbench's attention list and human `vericairn status` show the same acknowledgment after refreshing.

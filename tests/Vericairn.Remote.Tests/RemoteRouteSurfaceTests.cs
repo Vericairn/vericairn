@@ -172,6 +172,8 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
     [InlineData("R21", "Attention", "ask")]
     [InlineData("R22", "Home", "policy")]
     [InlineData("R23", "Attention", "policy")]
+    [InlineData("R22", "Home", "policy-unavailable")]
+    [InlineData("R23", "Attention", "policy-unavailable")]
     [InlineData("R24", "Home", "work")]
     [InlineData("R25", "Attention", "work")]
     [InlineData("R26", "Home", "unavailable")]
@@ -184,12 +186,13 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
     [InlineData("R54", "Attention", "result-fallback")]
     public async Task OpenSubjectUsesItsCheckedRouteAndRestoresTheOriginalCard(string route, string origin, string kind)
     {
-        using var policy = kind == "policy" ? new PolicyFixture() : null;
+        bool policyCondition = kind is "policy" or "policy-unavailable";
+        using var policy = policyCondition ? new PolicyFixture() : null;
         using TestEstate? ordinary = policy is null ? RemoteFixtures.Seeded(3) : null;
         TestEstate estate = ordinary ?? policy!.Estate;
         RecordEnvelope subject = kind switch
         {
-            "policy" => new RemotePolicySeed(policy!).Missed,
+            "policy" or "policy-unavailable" => new RemotePolicySeed(policy!).Missed,
             "work" => SubmittedWork(estate),
             "release" => estate.Add("release", estate.OperatorId, RemoteReleaseDecisionTests.Candidate,
                 estate.Load().Current("product").Single().Reference),
@@ -202,7 +205,7 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
         var attention = connections.Service.AttentionGet(estate.OperatorId);
         connections.NotificationAttention = attention with
         {
-            Items = attention.Items.OrderByDescending(item => kind == "policy"
+            Items = attention.Items.OrderByDescending(item => policyCondition
                 ? item.Policy?.Finding.Policy.Id == subject.Id : item.SubjectId == subject.Id).ToList(),
         };
         await fixture.UiAsync(async () =>
@@ -212,7 +215,7 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             using var screen = new RouteScreen(model);
             Button OpenSubject() => Assert.Single(screen.Viewport(origin).GetVisualDescendants().OfType<Button>(), button =>
                 button.IsEffectivelyVisible && Equals(button.Content, "Open subject") && button.CommandParameter is AttentionItem item &&
-                (kind == "policy" ? item.Notice?.Policy?.Finding.Policy.Id == subject.Id : item.SubjectId == subject.Id));
+                (policyCondition ? item.Notice?.Policy?.Finding.Policy.Id == subject.Id : item.SubjectId == subject.Id));
             Button open = OpenSubject();
             Assert.True(open.Focus());
             Vector offset = screen.Reveal(origin, open);
@@ -235,9 +238,16 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
                         if (name == nameof(IEstateApi.StatusAsync)) throw new HttpRequestException("The decision status could not be read.");
                     };
                 }
+                if (kind == "policy-unavailable")
+                {
+                    connections.BeforeApiCall = name =>
+                    {
+                        if (name == nameof(IEstateApi.PolicyAsync)) throw new HttpRequestException("The policy could not be read.");
+                    };
+                }
                 string destination = kind switch
                 {
-                    "policy" => "Policy",
+                    "policy" or "policy-unavailable" => "Policy",
                     "work" or "result-fallback" => "WorkDetail",
                     _ => "Decision",
                 };
@@ -246,6 +256,14 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
                 screen.AssertEntry(destination);
                 if (kind is "release" or "result")
                     Assert.Equal(subject.Id, model.Decision?.Review.Subject.Id);
+                else if (kind == "policy-unavailable")
+                {
+                    // A failed policy read explains its currentness in Policy review beside the original condition.
+                    Assert.Null(model.AttentionOpenFailure);
+                    Assert.Equal(subject.Id, model.PolicyDetail?.Notice.Policy?.Finding.Policy.Id);
+                    Assert.Contains("Current policy, authority or handoff material is unavailable", model.PolicyOpenMessage, StringComparison.Ordinal);
+                    connections.BeforeApiCall = null;
+                }
                 else if (kind == "result-fallback")
                 {
                     Assert.Null(model.Decision);
