@@ -3,6 +3,7 @@
 
 using System.ComponentModel;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
@@ -15,14 +16,17 @@ using Vericairn.Sdk;
 namespace Vericairn.Remote.Tests;
 
 /// <summary>
-/// A presence signature belongs to the review on screen in the foreground. Once the app leaves the foreground or that review leaves
-/// the screen, no presence prompt starts and a signature that completes late is discarded before anything is kept or sent.
+/// A presence signature belongs to the review instance confirmed on screen in the foreground. From 0.9.5 (REMOTE-16) every
+/// invalidation revokes that instance, and every step of the attempt checks it: once the app leaves the foreground, the review is
+/// hidden or replaced, the account or view changes or a confirmed input changes, no presence prompt starts, a signature that
+/// completes late is discarded, and nothing is kept or sent. Each case pairs one invalidation with one step of one signing path.
 /// </summary>
 public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
 {
     private static readonly string[] Paths = ["decision", "exact", "recommendations", "act", "intervention"];
-    private static readonly string[] Triggers = ["android-stop", "stop-state", "ios-background", "route", "account", "datacontext"];
-    private static readonly string[] Phases = ["before-presence", "during-presence", "after-signature"];
+    private static readonly string[] Triggers =
+        ["android-stop", "stop-state", "ios-background", "route", "account", "datacontext", "drawer", "detach", "collapse", "input"];
+    private static readonly string[] Phases = ["preflight", "before-presence", "at-confirm", "during-presence", "after-signature", "retention"];
 
     public static TheoryData<string, string, string> Cases()
     {
@@ -31,9 +35,13 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
         foreach (string trigger in Triggers)
         foreach (string phase in Phases)
         {
-            // The exact approval asks for presence only after its on-screen confirmation, and the intervention reads nothing after
-            // its signature, so neither has a separate window for these phases.
-            if (path == "exact" && phase == "before-presence" || path == "intervention" && phase == "after-signature") continue;
+            bool batch = path is "recommendations" or "act";
+            // The exact approval asks for presence only after its on-screen confirmation, and only it waits at Confirm. The
+            // intervention reads nothing after its signature, and only decisions and interventions keep an original before sending.
+            // Only a batch has a disclosure to collapse, and an intervention has no input to change.
+            if (path == "exact" && phase == "before-presence" || path != "exact" && phase == "at-confirm" ||
+                path == "intervention" && phase == "after-signature" || batch && phase == "retention" ||
+                trigger == "collapse" && !batch || trigger == "input" && path == "intervention") continue;
             cases.Add(path, trigger, phase);
         }
         return cases;
@@ -52,7 +60,7 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
             RenderPreparedCut = path == "exact" ? RemoteCutReviewSeed.Render : null,
         };
         CancellationToken cancellation = TestContext.Current.CancellationToken;
-        var gate = new Gate(cancellation);
+        var gate = new RemoteSigningInvariantTests.SigningGate(cancellation);
         int dispatched = 0;
         connections.DispatchSignedIntervention = submit =>
         {
@@ -67,12 +75,31 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
             model.Estates.Add(new RemoteEstate(account with { Id = Ulid.NewUlid().Value, Address = "192.168.1.21:7443" }));
             AsyncCommand command = await RemoteSigningProgressTests.PrepareAsync(model, subject, path == "exact" ? "decision" : path);
             Assert.True(command.CanExecute(null), model.DecisionEligibility);
+            bool batch = path is "recommendations" or "act";
+            if (batch) model.SelectedArea = RemoteViewModel.AttentionArea;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            window.Width = 393;
+            window.Height = 852;
             RemoteApp.TrackPhoneModel(model);
+            if (batch)
+            {
+                RemoteSigningInvariantTests.BatchDisclosure(view, path).IsExpanded = true;
+                Dispatcher.UIThread.RunJobs();
+            }
             int signatures = connections.PresenceKeys.Signatures;
             int paused = 0;
+            int triggered = 0;
             switch (phase)
             {
+                case "preflight":
+                    // The last read of each preflight on the interface thread, before the runtime is asked to prepare the record.
+                    string read = path == "intervention" ? nameof(IEstateApi.GoalAsync) : nameof(IEstateApi.AttentionGetAsync);
+                    connections.BeforeApiCall = name =>
+                    {
+                        if (name == read && Dispatcher.UIThread.CheckAccess() && Interlocked.Exchange(ref triggered, 1) == 0)
+                            Leave(trigger, path, model, view, window, connections);
+                    };
+                    break;
                 case "before-presence" when path == "intervention":
                     connections.BeforeApiCall = name =>
                     {
@@ -82,11 +109,24 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
                 case "before-presence":
                     connections.BeforeReview = gate.Pause;
                     break;
+                case "at-confirm":
+                    break;
                 case "during-presence" when path == "intervention":
                     connections.BeforeInterventionSignature = gate.Pause;
                     break;
                 case "during-presence":
                     connections.BeforePresenceSignature = gate.Pause;
+                    break;
+                case "retention":
+                    // While the signed original is kept, before it can be dispatched.
+                    connections.BeforeSavingDecision = draft =>
+                    {
+                        if (draft.Attempted && !Dispatcher.UIThread.CheckAccess() && Interlocked.Exchange(ref paused, 1) == 0) gate.Pause();
+                    };
+                    connections.BeforeSavingIntervention = receipt =>
+                    {
+                        if (receipt.Record is not null && !Dispatcher.UIThread.CheckAccess() && Interlocked.Exchange(ref paused, 1) == 0) gate.Pause();
+                    };
                     break;
                 default:
                     // After the signature exists, while the phone reads the runtime's current time before keeping and sending it.
@@ -103,39 +143,25 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
             Task confirmed = Task.CompletedTask;
             try
             {
-                if (path == "exact")
+                if (path == "exact" && phase != "preflight")
                 {
-                    await WaitUntilAsync(model, () => model.HasCutReview, signing, cancellation);
+                    await RemoteSigningInvariantTests.WaitUntilAsync(model, () => model.HasCutReview, signing);
+                    if (phase == "at-confirm")
+                    {
+                        Leave(trigger, path, model, view, window, connections);
+                        Dispatcher.UIThread.RunJobs();
+                        // Nothing confirms a revoked approval, even one that is still beneath the drawer.
+                        Assert.False(model.ConfirmCutReviewCommand.CanExecute(null));
+                        confirmed = model.ConfirmCutReviewCommand.ExecuteAsync();
+                    }
                     // Confirm and sign lasts until the signature is handed to the client or the attempt stops.
-                    confirmed = model.ConfirmCutReviewCommand.ExecuteAsync();
+                    else confirmed = model.ConfirmCutReviewCommand.ExecuteAsync();
                 }
-                Task entered = await Task.WhenAny(gate.Entered, signing).WaitAsync(TestTiming.HangTimeout, cancellation);
-                Assert.Same(gate.Entered, entered);
-                switch (trigger)
+                if (phase is not ("preflight" or "at-confirm"))
                 {
-                    case "android-stop":
-                        // The Android activity's stop callback, on its main thread.
-                        RemoteApp.SetNotificationForeground(false);
-                        break;
-                    case "stop-state":
-                        // The managed state change that stop callback makes.
-                        model.SetNotificationForeground(false);
-                        break;
-                    case "ios-background":
-                        // The iOS application's entered-background observer, on its main thread.
-                        RemoteApp.ObserveAppBackground();
-                        break;
-                    case "route":
-                        // Navigation is held while signing; any route that replaces the review on screen counts.
-                        model.Pairing = true;
-                        Assert.True(view.GetControl<ScrollViewer>("PairingScroll").IsEffectivelyVisible);
-                        break;
-                    case "account":
-                        model.Selected = model.Estates[1];
-                        break;
-                    case "datacontext":
-                        view.DataContext = new RemoteViewModel(connections, new InspectionClock());
-                        break;
+                    Task entered = await Task.WhenAny(gate.Entered, signing).WaitAsync(TestTiming.HangTimeout, cancellation);
+                    Assert.Same(gate.Entered, entered);
+                    Leave(trigger, path, model, view, window, connections);
                 }
             }
             finally
@@ -143,10 +169,14 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
                 gate.Release();
                 await signing.WaitAsync(TestTiming.HangTimeout, cancellation);
                 await confirmed.WaitAsync(TestTiming.HangTimeout, cancellation);
+                connections.BeforeApiCall = null;
+                if (model.HasCutReview) model.CancelCutReview();
                 window.Close();
             }
 
-            Assert.Equal(phase == "before-presence" ? signatures : signatures + 1, connections.PresenceKeys.Signatures);
+            if (phase == "preflight") Assert.Equal(1, triggered);
+            bool signedBefore = phase is "during-presence" or "after-signature" or "retention";
+            Assert.Equal(signedBefore ? signatures + 1 : signatures, connections.PresenceKeys.Signatures);
             Assert.Equal(0, connections.SignedWrites);
             Assert.Equal(0, Volatile.Read(ref dispatched));
             Assert.All(connections.LoadDecisions(account), draft => Assert.False(draft.Attempted));
@@ -158,40 +188,59 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
                 Assert.Equal("draft", model.Decision!.State);
                 Assert.Contains("left this review", model.DecisionMessage, StringComparison.Ordinal);
             }
+            // Nothing regains eligibility without a new confirmation.
+            Assert.False(model.SubmitDecisionCommand.CanExecute(null) || model.SignAnswersCommand.CanExecute(null) || model.SignActCommand.CanExecute(null));
             return true;
         });
     }
 
-    private static async Task WaitUntilAsync(RemoteViewModel model, Func<bool> condition, Task signing, CancellationToken cancellation)
+    private static void Leave(string trigger, string path, RemoteViewModel model, RemoteView view, Window window, FakeConnections connections)
     {
-        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Changed(object? sender, PropertyChangedEventArgs args)
+        switch (trigger)
         {
-            if (condition()) reached.TrySetResult();
+            case "android-stop":
+                // The Android activity's stop callback, on its main thread.
+                RemoteApp.SetNotificationForeground(false);
+                break;
+            case "stop-state":
+                // The managed state change that stop callback makes.
+                model.SetNotificationForeground(false);
+                break;
+            case "ios-background":
+                // The iOS application's entered-background observer, on its main thread.
+                RemoteApp.ObserveAppBackground();
+                break;
+            case "route":
+                // Any route that replaces the review on screen counts.
+                model.Pairing = true;
+                Assert.True(view.GetControl<ScrollViewer>("PairingScroll").IsEffectivelyVisible);
+                break;
+            case "account":
+                model.Selected = model.Estates[1];
+                break;
+            case "datacontext":
+                view.DataContext = new RemoteViewModel(connections, new InspectionClock());
+                break;
+            case "drawer":
+                // The drawer covers the review and removes it from the accessibility tree without changing the page.
+                view.GetControl<Button>(model.HasCutReview ? "CutReviewMenuButton" : "MenuButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(view.GetControl<Grid>("NavigationDrawer").IsVisible);
+                break;
+            case "detach":
+                window.Content = null;
+                break;
+            case "collapse":
+                RemoteSigningInvariantTests.BatchDisclosure(view, path).IsExpanded = false;
+                break;
+            case "input":
+                // A confirmed input changes under the attempt.
+                if (path == "act") model.ActStake = "high";
+                else if (path == "recommendations") model.AnswerStake = "high";
+                else model.DecisionStatement = "Different words after confirmation.";
+                break;
         }
-        model.PropertyChanged += Changed;
-        try
-        {
-            if (condition()) return;
-            Task first = await Task.WhenAny(reached.Task, signing).WaitAsync(TestTiming.HangTimeout, cancellation);
-            Assert.Same(reached.Task, first);
-        }
-        finally { model.PropertyChanged -= Changed; }
     }
 
-    private sealed class Gate(CancellationToken cancellation)
-    {
-        private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task Entered => entered.Task;
-
-        public void Pause()
-        {
-            entered.TrySetResult();
-            released.Task.WaitAsync(TestTiming.HangTimeout, cancellation).GetAwaiter().GetResult();
-        }
-
-        public void Release() => released.TrySetResult();
-    }
+    private static Task WaitUntilAsync(RemoteViewModel model, Func<bool> condition, Task signing) =>
+        RemoteSigningInvariantTests.WaitUntilAsync(model, condition, signing);
 }
