@@ -146,7 +146,7 @@ public partial class RemoteView : UserControl
             announced[property] = message;
             Action? reveal = property switch
             {
-                nameof(RemoteViewModel.InterventionRequestMessage) when page == Page.Intervention => () => BringOutcomeIntoView("InterventionOutcome", "InterventionScroll"),
+                nameof(RemoteViewModel.InterventionRequestMessage) when page == Page.Intervention => () => BringActionOutcomeIntoView("InterventionAction", "InterventionOutcome", "InterventionScroll"),
                 nameof(RemoteViewModel.InterventionRequestMessage) when page == Page.WorkDetail => () => BringOutcomeIntoView("WorkInterventionOutcome", "WorkDetailScroll"),
                 nameof(RemoteViewModel.InterventionReconcileMessage) when page == Page.Intervention => () => BringActionOutcomeIntoView("InterventionReconcileAction", "InterventionReconcileOutcome", "InterventionScroll"),
                 nameof(RemoteViewModel.InterventionReconcileMessage) when page == Page.WorkDetail => () => BringActionOutcomeIntoView("WorkReconcileAction", "WorkReconcileOutcome", "WorkDetailScroll"),

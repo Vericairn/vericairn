@@ -188,7 +188,8 @@ action**. The request reads the target again. The runtime prepares the exact rec
 goal status or run operation revision when the phone submits its signature. The phone signs with your admitted presence
 key. **Preparing…**, **Waiting for your presence…** and **Submitting…** appear beside the request as it advances.
 Remote keeps **Request reviewed action** visible and disabled with the completed outcome or refusal beneath it.
-Remote brings the result into view and announces it to screen readers.
+Remote brings the action and as much of the result as fits into view, including a long refusal on a short screen, and
+announces the result to screen readers.
 Inspect the current state and use **Continue in Workbench**
 to prepare a desktop handoff if the intervention is still needed.
 

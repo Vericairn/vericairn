@@ -85,6 +85,7 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
     [InlineData(915, false, false)]
     [InlineData(235, true, false)]
     [InlineData(620, true, true)]
+    [InlineData(235, true, true)]
     public async Task OneTouchAfterReviewShowsAndAnnouncesTheObservedPauseOutcome(int height, bool longNames, bool refused)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -246,7 +247,11 @@ public sealed class RemoteInterventionViewTests(HeadlessFixture fixture)
                 var actionRow = Assert.IsAssignableFrom<Panel>(action.GetVisualParent());
                 Assert.Same(outcome, actionRow.Children[actionRow.Children.IndexOf(action) + 1]);
                 Assert.Equal(receipt.Observation, outcome.Text);
-                RemotePhoneLayoutTests.AssertInViewport(outcome, scroll);
+                // The request action stays in view with as much of its outcome as fits below it, even for a long refusal.
+                RemotePhoneLayoutTests.AssertInViewport(action, scroll);
+                Assert.InRange(outcome.TranslatePoint(default, scroll)!.Value.Y, 0, scroll.Viewport.Height - 1);
+                if (outcome.TranslatePoint(default, action)!.Value.Y + outcome.Bounds.Height <= scroll.Viewport.Height)
+                    RemotePhoneLayoutTests.AssertInViewport(outcome, scroll);
                 Assert.Single(announcements, message => message == receipt.Observation);
 
                 async Task<Point> RequestPointAsync()
