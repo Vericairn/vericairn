@@ -159,8 +159,7 @@ public sealed class RemoteDrawerTests(HeadlessFixture fixture)
                 await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                 Settle(window);
                 Assert.Equal(subject.Id, model.Decision!.Review.Subject.Id);
-                Assert.Same(view.GetControl<TextBlock>(isResult ? "DecisionQuestion" : "DecisionRecommendation"),
-                    window.FocusManager!.GetFocusedElement());
+                Assert.Same(view.GetControl<TextBlock>("DecisionQuestion"), window.FocusManager!.GetFocusedElement());
 
                 Back(window);
                 Assert.False(model.HasDecisionReview);

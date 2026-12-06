@@ -980,10 +980,8 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             ScrollViewer scroll = Viewport(page);
             Assert.True(scroll.IsEffectivelyVisible, page);
             Assert.Equal(default, scroll.Offset);
-            Control heading = page == "Decision" && View.GetControl<TextBlock>("DecisionRecommendation") is { IsEffectivelyVisible: true } recommendation
-                ? recommendation
-                : scroll.GetVisualDescendants().OfType<TextBlock>().First(text =>
-                    text.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(text) == 1);
+            Control heading = scroll.GetVisualDescendants().OfType<TextBlock>().First(text =>
+                text.IsEffectivelyVisible && AutomationProperties.GetHeadingLevel(text) == 1);
             Assert.Same(heading, Focused);
             Assert.Same(heading, Window.FocusManager!.GetFocusedElement());
         }

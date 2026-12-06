@@ -131,8 +131,9 @@ In VoiceOver, each offered answer speaks its group name and radio option label. 
 with its selection state and omits the native radio role and separately named group.
 
 Opening the drawer hides the page from the screen reader and moves focus to **Close menu**. Navigation focuses the new
-screen's heading or the recommendation at the top of an ask review. Back restores focus to the original control when it is
-still available. From a list detail, focus returns to the original row’s Open action. On Android 13 and earlier, Remote
+screen's heading. In an ask review that is the question, and the recommendation above it comes first in reading order.
+Back restores focus to the original control when it is still available. From a list detail, focus returns to the original
+row’s Open action. On Android 13 and earlier, Remote
 announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
 
 Pairing feedback is a live region. Mobile announcements also cover policy review, handoffs, notification permission and

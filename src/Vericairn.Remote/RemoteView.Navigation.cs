@@ -203,10 +203,8 @@ public partial class RemoteView
             Control? target = origin is { IsEffectivelyEnabled: false }
                 ? origin.FindAncestorOfType<RemoteFocusGroup>()
                 : origin;
-            target ??=
-                (next == Page.Decision && this.GetControl<TextBlock>("DecisionRecommendation") is { IsEffectivelyVisible: true } recommendation
-                    ? recommendation : null) ??
-                ViewportHeading(scroll);
+            // Entry focuses the new screen's heading, including an ask review whose recommendation precedes it.
+            target ??= ViewportHeading(scroll);
             target?.Focus();
             // A batch can open its next approval while the original action is still disabled.
             // Keep that action as the origin when keyboard focus falls back to its row.

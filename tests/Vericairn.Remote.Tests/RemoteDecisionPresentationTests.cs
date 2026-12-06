@@ -56,7 +56,7 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ReviewEntryFocusStartsAtTheFirstReviewMaterial(bool isAsk)
+    public async Task ReviewEntryFocusStartsAtTheReviewHeading(bool isAsk)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope subject = isAsk ? RemoteDecisionSeed.Ask(estate) : RemoteDecisionSeed.Result(estate);
@@ -72,19 +72,18 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
             {
                 await RemoteDecisionSeed.Open(model, subject);
                 RemotePhoneLayoutTests.Settle(window);
+                // Entry focuses the new screen's level-one heading, for an ask too. Its recommendation stays first in reading order.
                 var question = view.GetControl<TextBlock>("DecisionQuestion");
+                Assert.Equal(1, AutomationProperties.GetHeadingLevel(question));
+                Assert.Same(question, focused);
+                Assert.Same(question, window.FocusManager!.GetFocusedElement());
                 if (isAsk)
                 {
                     var recommendation = Assert.Single(view.GetControl<ScrollViewer>("DecisionScroll")
                         .GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "Recommendation · Keep the limit.");
-                    Assert.Same(recommendation, focused);
                     var peers = RemotePhoneLayoutTests.Peer(Assert.IsType<StackPanel>(question.Parent)).GetChildren()!;
                     Assert.Equal(RemotePhoneLayoutTests.Peer(recommendation), peers[0]);
                     Assert.Equal(RemotePhoneLayoutTests.Peer(question), peers[1]);
-                }
-                else
-                {
-                    Assert.Same(question, focused);
                 }
                 return true;
             }
