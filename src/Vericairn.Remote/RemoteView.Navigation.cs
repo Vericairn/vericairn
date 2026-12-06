@@ -44,6 +44,8 @@ public partial class RemoteView
         navigationHost = TopLevel.GetTopLevel(this);
         if (navigationHost is not null) navigationHost.BackRequested += BackRequested;
         UpdatePage();
+        // The page is presented again after a detachment revoked every review.
+        model?.PresentSigningSurface(page.ToString());
     }
 
     /// <inheritdoc />
@@ -51,7 +53,22 @@ public partial class RemoteView
     {
         if (navigationHost is not null) navigationHost.BackRequested -= BackRequested;
         navigationHost = null;
+        // A detached view presents no review: every review it showed is revoked, signing or not.
+        model?.LeaveSigningReview();
+        model?.PresentSigningSurface(null);
         base.OnDetachedFromVisualTree(e);
+    }
+
+    // Collapsing a batch disclosure hides its preview and confirmation without a page change, which revokes that batch's review.
+    private void ConfigureSigningVisibility()
+    {
+        foreach ((string name, bool act) in new[] { ("AnswersDisclosure", false), ("ReadyDisclosure", true) })
+        {
+            this.GetControl<RemoteExpander>(name).PropertyChanged += (_, args) =>
+            {
+                if (args.Property == Expander.IsExpandedProperty && args.GetNewValue<bool>() == false) model?.HideBatchReview(act);
+            };
+        }
     }
 
     private static Page CurrentPage(RemoteViewModel? current, Page closing = Page.None) => current switch
@@ -401,7 +418,7 @@ public partial class RemoteView
         return true;
     }
 
-    private bool SetDrawerOpen(bool open, bool returnFocus = true)
+    private bool SetDrawerOpen(bool open, bool returnFocus = true, bool releaseApproval = true)
     {
         Grid drawer = this.GetControl<Grid>("NavigationDrawer");
         if (drawer.IsVisible == open) return false;
@@ -411,6 +428,14 @@ public partial class RemoteView
         drawer.IsVisible = open;
         this.GetControl<RemoteModalHost>("Screen").SetOverlay(open ? drawer : null);
         this.GetControl<Grid>("PageShell").IsEnabled = !open;
+        // The drawer covers the page and removes it from the accessibility tree: the review under it is hidden and revoked. An exact
+        // approval stays beneath the drawer, unable to be confirmed, so a destination chosen from it still leaves it as before.
+        if (open) model?.HideSigningReviews(holdApproval: page == Page.CutReview);
+        else if (releaseApproval && model is { HasCutReview: true } held)
+        {
+            held.ReleaseHeldApproval();
+            if (!held.HasCutReview) returnFocus = false;
+        }
         if (open || returnFocus)
             Dispatcher.UIThread.Post(() =>
             {
@@ -456,7 +481,7 @@ public partial class RemoteView
     {
         if (model is not { } selected || selected.Busy && !selected.HasCutReview) return;
         bool changingArea = selected.HasCutReview || area != selected.SelectedArea;
-        SetDrawerOpen(false, returnFocus: !changingArea);
+        SetDrawerOpen(false, returnFocus: !changingArea, releaseApproval: !changingArea);
         if (fromDrawer && changingArea)
         {
             if (area == RemoteViewModel.PreferencesArea)

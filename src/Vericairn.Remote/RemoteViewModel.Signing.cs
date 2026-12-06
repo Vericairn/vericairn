@@ -34,6 +34,7 @@ public sealed partial class RemoteViewModel
     private int cutReviewEpoch;
     private readonly RemoteSigningReview?[] signingReviews = new RemoteSigningReview?[4];
     private string? presentedSurface;
+    private bool holdRevokedApproval;
 
     /// <summary>The exact canonical material from the writing runtime, shown before asking the presence key to sign.</summary>
     public string CutReviewText
@@ -103,6 +104,29 @@ public sealed partial class RemoteViewModel
             if (review is not null && !review.Presents(page)) RevokeSigningReview(review, RemoteSigningReview.Left);
     }
 
+    /// <summary>
+    /// The view hides its reviews without changing page, as the drawer does when it opens over them: every review is revoked. With
+    /// <paramref name="holdApproval"/>, an exact approval stays on screen, no longer able to be confirmed, until the drawer closes or
+    /// a destination is chosen.
+    /// </summary>
+    internal void HideSigningReviews(bool holdApproval)
+    {
+        holdRevokedApproval = holdApproval && HasCutReview;
+        LeaveSigningReview();
+    }
+
+    /// <summary>The drawer closed over an exact approval it revoked: the approval leaves the screen with its reason.</summary>
+    internal void ReleaseHeldApproval()
+    {
+        if (!holdRevokedApproval) return;
+        holdRevokedApproval = false;
+        if (HasCutReview && cutReviewSigning?.Live != true) CancelCutReview();
+    }
+
+    /// <summary>A batch's disclosure collapsed, hiding its preview and confirmation: that batch's review is revoked.</summary>
+    internal void HideBatchReview(bool act) =>
+        RevokeSigningReview(signingReviews[(int)(act ? SigningAction.Act : SigningAction.Answers)], RemoteSigningReview.Left);
+
     private string SigningAccount() => Selected?.Connection is not { } connection ? "" : RemoteSigningReview.Digest(connection.Id, connection.Estate,
         connection.Principal, connection.Identity, connection.Device, connection.DevicePublicKey, connection.PresenceDevice, connection.PresenceDevicePublicKey);
 
@@ -141,7 +165,7 @@ public sealed partial class RemoteViewModel
             ConfirmCutReviewCommand.NotifyCanExecuteChanged();
             Dispatcher.UIThread.Post(() =>
             {
-                if (ReferenceEquals(cutReviewSigning, review)) CancelCutReview();
+                if (ReferenceEquals(cutReviewSigning, review) && !holdRevokedApproval) CancelCutReview();
             });
         }
         if (reason == RemoteSigningReview.Changed || !ReferenceEquals(signingReviews[review.Kind], review)) return;
@@ -176,6 +200,7 @@ public sealed partial class RemoteViewModel
         cutReview = null;
         cutReviewHandoff = null;
         cutReviewSigning = null;
+        holdRevokedApproval = false;
         // Confirming moves the review back to its originating page, as one of its steps, before that page returns. Closing the
         // approval revokes the review.
         bool proceed = confirmed && pending is not null && signing is not null && signing.Step(signing.ConfirmExact);

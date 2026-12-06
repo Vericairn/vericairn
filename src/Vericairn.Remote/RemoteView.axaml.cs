@@ -25,6 +25,7 @@ public partial class RemoteView : UserControl
         AvaloniaXamlLoader.Load(this);
         ConfigureKeyboardLayout();
         ConfigureInterventionEvidence();
+        ConfigureSigningVisibility();
         AddHandler(GotFocusEvent, RememberFocus);
         AddHandler(Button.ClickEvent, RememberActivation);
         AddHandler(KeyDownEvent, EscapeDrawer, Avalonia.Interactivity.RoutingStrategies.Tunnel);

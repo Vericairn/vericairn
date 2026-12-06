@@ -906,7 +906,7 @@
                   </DataTemplate>
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
-              <vm:RemoteExpander Header="Answer asks with their recommendations" AutomationProperties.Name="Answer asks with their recommendations" AutomationProperties.HelpText="Answer the asks waiting on you with their recommendations in one act">
+              <vm:RemoteExpander x:Name="AnswersDisclosure" Header="Answer asks with their recommendations" AutomationProperties.Name="Answer asks with their recommendations" AutomationProperties.HelpText="Answer the asks waiting on you with their recommendations in one act">
                 <StackPanel Spacing="6">
                   <vm:RemoteActionButton x:Name="ReadAnswersAction" Content="Read the asks waiting on me" Command="{Binding ReadAnswersCommand}" AutomationProperties.Name="Read the asks waiting on me" AutomationProperties.HelpText="Read the asks waiting on you, each with its recommendation; reading answers nothing" />
                   <TextBlock x:Name="ReadAnswersOutcome" Text="{Binding ReadAnswersMessage}" IsVisible="{Binding ReadAnswersMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
@@ -938,7 +938,7 @@
                   <ItemsControl ItemsSource="{Binding AnswerReceipts}" AutomationProperties.Name="Decisions the act wrote" />
                 </StackPanel>
               </vm:RemoteExpander>
-              <vm:RemoteExpander Header="Ready items: one reviewed act" HeaderAutomationId="Remote.Attention.ReadySection" AutomationProperties.Name="Ready items: one reviewed act" AutomationProperties.HelpText="Every operator item whose command is ready, signed in one reviewed act">
+              <vm:RemoteExpander x:Name="ReadyDisclosure" Header="Ready items: one reviewed act" HeaderAutomationId="Remote.Attention.ReadySection" AutomationProperties.Name="Ready items: one reviewed act" AutomationProperties.HelpText="Every operator item whose command is ready, signed in one reviewed act">
                 <StackPanel Spacing="6">
                   <vm:RemoteActionButton x:Name="ReadActAction" AutomationProperties.AutomationId="Remote.Attention.ReadyRead" Content="Read my ready items" Command="{Binding ReadActCommand}" AutomationProperties.Name="Read my ready items" AutomationProperties.HelpText="Read every operator item whose command is ready for you; reading signs nothing" />
                   <TextBlock x:Name="ReadActOutcome" AutomationProperties.AutomationId="Remote.Attention.ReadyReadOutcome" Text="{Binding ReadActMessage}" IsVisible="{Binding ReadActMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
