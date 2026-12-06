@@ -68,7 +68,8 @@ public sealed partial class RemoteSigningInvariantTests
             Assert.Equal(signatures, connections.PresenceKeys.Signatures);
             Assert.Equal(0, connections.SignedWrites);
             Assert.Equal("draft", model.Decision!.State);
-            Assert.Contains("left this review", model.DecisionMessage, StringComparison.Ordinal);
+            // Presence was being asked for in every case, and the outcome says so.
+            Assert.Contains(moment == "queued" ? "left this review" : "while it was asking for your presence", model.DecisionMessage, StringComparison.Ordinal);
             return true;
         });
     }

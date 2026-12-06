@@ -21,6 +21,7 @@ public sealed partial class RemoteViewModel
     private const string ReviewLeftCode = "review-left";
     private const string ReviewLeftBeforePresence = "Remote left this review before asking for your presence. Nothing was signed or sent.";
     private const string ReviewLeftAfterSignature = "Remote left this review before the signature could leave the phone. The signature was discarded and nothing was sent.";
+    private const string ReviewLeftDuringPresence = "Remote left this review while it was asking for your presence. Nothing was signed or sent.";
     private const string ReviewChangedCode = "review-changed";
     private const string ReviewChangedMessage = "The confirmed review changed before signing: its confirmation was cleared or an input it named changed. Nothing was signed or sent.";
     private enum SigningAction { Decision, Intervention, Answers, Act }
@@ -312,6 +313,7 @@ public sealed partial class RemoteViewModel
         SigningStatus = PreparingSignature;
         if (!signing.Live) return WriteOutcome.Fail(StoppedProblem(signing, signed: false));
         Problem? cutProblem = null;
+        bool asked = false;
         bool signed = false;
         int epoch = cutReviewEpoch;
         var awaitingReview = new TaskCompletionSource<(CutReviewContent Content, TaskCompletionSource<bool> Confirmation, TaskCompletionSource Handoff)>(
@@ -341,7 +343,7 @@ public sealed partial class RemoteViewModel
                     if (!confirmation.Task.GetAwaiter().GetResult() || !review(prepared)) return false;
                 }
                 // Starting native presence: the last step before the key store is asked to sign.
-                return signing.Step(() => Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send));
+                return asked = signing.Step(() => Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send));
             }, prepared =>
             {
                 // Accepting the signature: the prompt can take a while, so the review is checked before the reads that follow it.
@@ -397,15 +399,15 @@ public sealed partial class RemoteViewModel
         }
 
         WriteOutcome outcome = await written.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
-        if (outcome.Written is null && signing.Revocation is not null) return WriteOutcome.Fail(StoppedProblem(signing, signed));
+        if (outcome.Written is null && signing.Revocation is not null) return WriteOutcome.Fail(StoppedProblem(signing, signed, asked));
         return cutProblem is null ? outcome : WriteOutcome.Fail(cutProblem);
     }
 
     // What a revoked review leaves beside the action: closing an exact approval, leaving the review, or changing what was confirmed.
-    private static Problem StoppedProblem(RemoteSigningReview signing, bool signed) => signing.Revocation switch
+    private static Problem StoppedProblem(RemoteSigningReview signing, bool signed, bool asked = false) => signing.Revocation switch
     {
         RemoteSigningReview.Closed => new(CutReviewClosedCode, CutReviewClosedMessage, []),
         RemoteSigningReview.Changed => new(ReviewChangedCode, ReviewChangedMessage, []),
-        _ => new(ReviewLeftCode, signed ? ReviewLeftAfterSignature : ReviewLeftBeforePresence, []),
+        _ => new(ReviewLeftCode, signed ? ReviewLeftAfterSignature : asked ? ReviewLeftDuringPresence : ReviewLeftBeforePresence, []),
     };
 }
