@@ -13,7 +13,8 @@ namespace Vericairn.Remote;
 /// the person confirms. Every step of the attempt (preflight, starting native presence, accepting the signature, retention and
 /// dispatch) runs through <see cref="Step(Func{bool})"/>, which checks the token and runs the step inside one critical section. Revocation never
 /// waits for a step: a step that a revocation overtakes is stopped or undone by the next one, and the dispatch step is the last
-/// point at which a revocation still stops the signature from leaving the phone.
+/// point at which a revocation still stops the signature from leaving the phone. A revocation changes an attempt's outcome only
+/// when it stopped a step (<see cref="Stopped"/>); after dispatch the record has left the phone, and the runtime's answer stands.
 /// </summary>
 internal sealed class RemoteSigningReview
 {
@@ -36,6 +37,7 @@ internal sealed class RemoteSigningReview
     private readonly List<Action> cancellations = [];
     private string? revocation;
     private bool cancelled;
+    private int stopped;
     private string? surface;
     private string? origin;
 
@@ -77,6 +79,12 @@ internal sealed class RemoteSigningReview
     /// <summary>Whether the review is still live. A step must not rely on this alone; it runs through <see cref="Step(Func{bool})"/>.</summary>
     internal bool Live => Revocation is null;
 
+    /// <summary>
+    /// Whether the revocation stopped the attempt: a step found the review revoked and did nothing, or the revocation cancelled
+    /// something a step had started, such as a native presence prompt. A revocation after the last step stopped nothing.
+    /// </summary>
+    internal bool Stopped => Volatile.Read(ref stopped) != 0;
+
     /// <summary>The page that presents the review now, or null before any page presented it.</summary>
     internal string? Surface
     {
@@ -108,18 +116,28 @@ internal sealed class RemoteSigningReview
             cancel = [.. cancellations];
             cancellations.Clear();
         }
+        // A started step that is still registered is one the revocation stops.
+        if (cancel.Length > 0) Volatile.Write(ref stopped, 1);
         foreach (Action action in cancel) action();
         return true;
     }
 
-    /// <summary>Runs one step of the attempt only while the review is live, inside the review's critical section.</summary>
+    /// <summary>
+    /// Runs one step of the attempt only while the review is live, inside the review's critical section. A step that finds the review
+    /// revoked does nothing and records that the revocation stopped the attempt.
+    /// </summary>
     internal bool Step(Func<bool> step)
     {
         lock (steps)
         {
-            return Live && step();
+            if (Live) return step();
+            Volatile.Write(ref stopped, 1);
+            return false;
         }
     }
+
+    /// <summary>Checks the review as one step that does nothing else: false, recording the stop, once the review is revoked.</summary>
+    internal bool Check() => Step(static () => true);
 
     /// <inheritdoc cref="Step(Func{bool})"/>
     internal bool Step(Action step) => Step(() =>
@@ -137,10 +155,13 @@ internal sealed class RemoteSigningReview
     {
         lock (steps)
         {
-            if (!Live) return null;
             lock (cancellationGate)
             {
-                if (cancelled) return null;
+                if (!Live || cancelled)
+                {
+                    Volatile.Write(ref stopped, 1);
+                    return null;
+                }
                 cancellations.Add(cancel);
             }
             var registration = new Registration(this, cancel);

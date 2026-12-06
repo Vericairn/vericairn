@@ -194,6 +194,169 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
         });
     }
 
+    private static readonly string[] RuntimeAnswers = ["refusal", "receipt", "uncertain"];
+
+    public static TheoryData<string, string, string> AfterDispatchCases()
+    {
+        var cases = new TheoryData<string, string, string>();
+        foreach (string path in Paths)
+        foreach (string trigger in Triggers)
+        foreach (string answer in RuntimeAnswers)
+        {
+            if (trigger == "collapse" && path is not ("recommendations" or "act") || trigger == "input" && path == "intervention") continue;
+            cases.Add(path, trigger, answer);
+        }
+        return cases;
+    }
+
+    /// <summary>
+    /// The phase after dispatch: the signed request has left the phone, so a revocation stops nothing. The runtime's answer, whether
+    /// a receipt, a refusal with its code, message and findings, or an uncertain transport failure, is what Remote shows and keeps.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(AfterDispatchCases))]
+    public async Task TheRuntimesAnswerIsKeptWhenTheReviewLeavesAfterDispatch(string path, string trigger, string answer)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope subject = RemoteDecisionSeed.Ask(estate);
+        if (path == "intervention") RemoteSigningProgressTests.SeedIntervention(estate);
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = path == "exact" ? RemoteCutReviewSeed.Render : null,
+        };
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        var gate = new RemoteSigningInvariantTests.SigningGate(cancellation);
+        var refusal = new Problem("after-dispatch-refusal", "The runtime refused the signed record it received.",
+            [new FindingDto("error", "after-dispatch-finding", "record", "The finding the runtime returned with its refusal.")]);
+        int paused = 0;
+        int submitted = 0;
+        WriteOutcome Answer(Func<WriteOutcome> submit)
+        {
+            // The request is in flight when the review leaves; the runtime answers afterwards.
+            if (Interlocked.Exchange(ref paused, 1) == 0) gate.Pause();
+            if (answer == "refusal") return WriteOutcome.Fail(refusal);
+            Interlocked.Increment(ref submitted);
+            WriteOutcome written = submit();
+            if (answer == "uncertain") throw new HttpRequestException("The signed write response was lost.");
+            return written;
+        }
+        connections.DispatchSigned = Answer;
+        connections.DispatchSignedIntervention = Answer;
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            RuntimeConnection account = model.Selected!.Connection;
+            model.Estates.Add(new RemoteEstate(account with { Id = Ulid.NewUlid().Value, Address = "192.168.1.21:7443" }));
+            AsyncCommand command = await RemoteSigningProgressTests.PrepareAsync(model, subject, path == "exact" ? "decision" : path);
+            Assert.True(command.CanExecute(null), model.DecisionEligibility);
+            bool batch = path is "recommendations" or "act";
+            if (batch) model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            window.Width = 393;
+            window.Height = 852;
+            RemoteApp.TrackPhoneModel(model);
+            if (batch)
+            {
+                RemoteSigningInvariantTests.BatchDisclosure(view, path).IsExpanded = true;
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            Task signing = command.ExecuteAsync();
+            Task confirmed = Task.CompletedTask;
+            try
+            {
+                if (path == "exact")
+                {
+                    await RemoteSigningInvariantTests.WaitUntilAsync(model, () => model.HasCutReview, signing);
+                    confirmed = model.ConfirmCutReviewCommand.ExecuteAsync();
+                }
+                Task entered = await Task.WhenAny(gate.Entered, signing).WaitAsync(TestTiming.HangTimeout, cancellation);
+                Assert.Same(gate.Entered, entered);
+                Leave(trigger, path, model, view, window, connections);
+                Dispatcher.UIThread.RunJobs();
+            }
+            finally
+            {
+                gate.Release();
+                await signing.WaitAsync(TestTiming.HangTimeout, cancellation);
+                await confirmed.WaitAsync(TestTiming.HangTimeout, cancellation);
+                if (model.HasCutReview) model.CancelCutReview();
+                window.Close();
+            }
+
+            Assert.Equal(1, paused);
+            Assert.Equal(answer == "refusal" ? 0 : 1, Volatile.Read(ref submitted));
+            const string left = "left this review";
+            switch (path)
+            {
+                case "decision" or "exact":
+                {
+                    RemoteDecisionDraft kept = Assert.Single(connections.LoadDecisions(account));
+                    Assert.True(kept.Attempted);
+                    Assert.DoesNotContain(left, kept.Message, StringComparison.Ordinal);
+                    if (answer == "refusal")
+                    {
+                        Assert.Equal("rejected", kept.State);
+                        Assert.Equal(refusal.Code, kept.Problem?.Code);
+                        Assert.Contains(refusal.Message, kept.Message, StringComparison.Ordinal);
+                        Assert.Contains("after-dispatch-finding: " + refusal.Findings[0].Message, kept.Message, StringComparison.Ordinal);
+                    }
+                    else if (answer == "receipt")
+                    {
+                        Assert.Equal(connections.LastWritten!.Id, kept.Receipt?.Id);
+                        Assert.NotEqual("rejected", kept.State);
+                    }
+                    else
+                    {
+                        Assert.Equal("uncertain", kept.State);
+                        Assert.Null(kept.Receipt);
+                        Assert.StartsWith("Uncertain:", kept.Message, StringComparison.Ordinal);
+                    }
+                    break;
+                }
+                case "intervention":
+                {
+                    RemoteInterventionReceipt kept = Assert.Single(connections.LoadInterventions(account));
+                    Assert.NotNull(kept.Record);
+                    Assert.DoesNotContain(left, kept.Observation, StringComparison.Ordinal);
+                    if (answer == "refusal")
+                    {
+                        Assert.Equal("rejected", kept.State);
+                        Assert.Contains(refusal.Message, kept.Observation, StringComparison.Ordinal);
+                        Assert.Contains("after-dispatch-finding: " + refusal.Findings[0].Message, kept.Observation, StringComparison.Ordinal);
+                    }
+                    else if (answer == "receipt") Assert.NotEqual("rejected", kept.State);
+                    else Assert.Equal("uncertain", kept.State);
+                    break;
+                }
+                default:
+                {
+                    string message = path == "act" ? model.ActMessage : model.AnswerMessage;
+                    IReadOnlyList<string> receipts = path == "act" ? model.ActReceipts : model.AnswerReceipts;
+                    if (answer == "receipt")
+                    {
+                        // The sent record keeps its receipt; a later record of the act is stopped by the revocation.
+                        Assert.Contains(receipts, receipt => receipt.Contains(connections.LastWritten!.Id, StringComparison.Ordinal));
+                        break;
+                    }
+                    Assert.Empty(receipts);
+                    Assert.DoesNotContain(left, message, StringComparison.Ordinal);
+                    if (answer == "refusal")
+                    {
+                        Assert.Contains(refusal.Message, message, StringComparison.Ordinal);
+                        // A refusal is not an unsigned act: the choices are read again rather than kept as if nothing had left.
+                        Assert.Contains(path == "act" ? "Read the ready items again" : "Read the asks again", message, StringComparison.Ordinal);
+                    }
+                    else Assert.Contains("could not be reached or answered unreadably", message, StringComparison.Ordinal);
+                    break;
+                }
+            }
+            return true;
+        });
+    }
+
     private static void Leave(string trigger, string path, RemoteViewModel model, RemoteView view, Window window, FakeConnections connections)
     {
         switch (trigger)

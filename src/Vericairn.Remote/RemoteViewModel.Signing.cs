@@ -304,7 +304,9 @@ public sealed partial class RemoteViewModel
     /// the signature, and <paramref name="keep"/> then durably keeps the original before it leaves. Each of those points is a step of
     /// the review: presence starts, a signature is accepted and an original is kept and sent only while the review is live. Dispatch
     /// is a step of its own after retention; a kept original that a revocation stops there is returned to <paramref name="withdraw"/>,
-    /// since its signature never left the phone.
+    /// since its signature never left the phone. The revoked review's reason replaces the outcome only when the revocation stopped a
+    /// step. Once dispatch has passed, the signed request has left the phone: a later revocation stops nothing, and the runtime's
+    /// answer (its receipt, its refusal, or a failure that leaves the outcome uncertain) is what the caller shows and keeps.
     /// </summary>
     private async Task<WriteOutcome> WriteWithSigningStatusAsync(RemoteSigningReview signing, RuntimeConnection connection, NewRecordRequest request,
         Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend, Func<RecordPrepared, bool>? keep = null,
@@ -328,7 +330,7 @@ public sealed partial class RemoteViewModel
             written = Task.Run(() => connections.WriteSignedAsync(connection, request, prepared =>
             {
                 // Preflight ends here: the prepared record reaches a live review, or nothing is signed.
-                if (!signing.Live || !review(prepared)) return false;
+                if (!signing.Check() || !review(prepared)) return Ends();
                 if (prepared.CutRendering is not null)
                 {
                     if (ReadableCutRendering(connection, prepared) is not { } content)
@@ -340,7 +342,7 @@ public sealed partial class RemoteViewModel
                     var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     awaitingReview.SetResult((content, confirmation, handoff));
-                    if (!confirmation.Task.GetAwaiter().GetResult() || !review(prepared)) return false;
+                    if (!confirmation.Task.GetAwaiter().GetResult() || !review(prepared)) return Ends();
                 }
                 // Starting native presence: the last step before the key store is asked to sign.
                 return asked = signing.Step(() => Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send));
@@ -348,13 +350,13 @@ public sealed partial class RemoteViewModel
             {
                 // Accepting the signature: the prompt can take a while, so the review is checked before the reads that follow it.
                 signed = true;
-                if (!signing.Step(() => true) || !beforeSend(prepared)) return false;
+                if (!signing.Check() || !beforeSend(prepared)) return Ends();
                 // Retention: the original is kept only while the review is live.
                 bool kept = keep is not null;
                 if (kept && !signing.Step(() => keep!(prepared)))
                 {
                     handoff?.TrySetResult();
-                    return false;
+                    return Ends();
                 }
                 // Dispatch: the last step before the SDK hands the signed request to the client, so a revocation during retention or
                 // the reads still stops it, and an original kept for it is withdrawn as never sent.
@@ -399,8 +401,18 @@ public sealed partial class RemoteViewModel
         }
 
         WriteOutcome outcome = await written.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
-        if (outcome.Written is null && signing.Revocation is not null) return WriteOutcome.Fail(StoppedProblem(signing, signed, asked));
+        // A revocation changes the outcome only when it stopped a step. After dispatch the record has left the phone, so a revocation
+        // then stops nothing, and the runtime's answer stands.
+        if (outcome.Written is null && signing.Stopped) return WriteOutcome.Fail(StoppedProblem(signing, signed, asked));
         return cutProblem is null ? outcome : WriteOutcome.Fail(cutProblem);
+
+        // The attempt ends here, before dispatch. If the review was revoked by now, that is what stopped it; otherwise the attempt's
+        // own reason stands.
+        bool Ends()
+        {
+            signing.Check();
+            return false;
+        }
     }
 
     // What a revoked review leaves beside the action: closing an exact approval, leaving the review, or changing what was confirmed.

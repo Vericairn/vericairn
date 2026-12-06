@@ -569,15 +569,24 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         try { signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
         catch (InvalidOperationException exception) { return WriteOutcome.Fail(new("not-signed", $"The presence key did not sign: {exception.Message} Nothing was signed or sent.", [])); }
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
-        AuthoredRecord written = RecordAuthor.Create(draft, new PresignedStandIn(connection.PresenceDevice!, signature));
-        SignedWrites++;
-        RecordAuthor.Write(root, written);
-        LastWritten = new(written.RelativePath, written.Envelope.Id, written.Envelope.ComputedHash);
-        AfterWrite?.Invoke();
-        if (LoseSignedResponse) throw new HttpRequestException("The signed write response was lost.");
-        if (EmptySignedResponse) return new(null, null);
-        return new(LastWritten, WriteProblem);
+        // Dispatched: the signed request has left the phone, and what the runtime answers is up to it.
+        return DispatchSigned?.Invoke(Submit) ?? Submit();
+
+        WriteOutcome Submit()
+        {
+            AuthoredRecord written = RecordAuthor.Create(draft, new PresignedStandIn(connection.PresenceDevice!, signature));
+            SignedWrites++;
+            RecordAuthor.Write(root, written);
+            LastWritten = new(written.RelativePath, written.Envelope.Id, written.Envelope.ComputedHash);
+            AfterWrite?.Invoke();
+            if (LoseSignedResponse) throw new HttpRequestException("The signed write response was lost.");
+            if (EmptySignedResponse) return new(null, null);
+            return new(LastWritten, WriteProblem);
+        }
     }
+
+    /// <summary>Wraps a decision's or batch record's signed request once it has left the phone, on the signing thread.</summary>
+    public Func<Func<WriteOutcome>, WriteOutcome>? DispatchSigned { get; set; }
 
     private async Task<WriteOutcome> WriteWithRuntimeAsync(RuntimeConnection connection, NewRecordRequest request,
         Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend)
