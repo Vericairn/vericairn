@@ -28,6 +28,7 @@ public sealed partial class RemoteViewModel
         bool received = false;
         bool storageFailed = false;
         RemoteInterventionReceipt? durable = null;
+        RemoteInterventionReceipt? unsent = null;
         try
         {
             RuntimeConnection connection = estate.Connection;
@@ -38,6 +39,7 @@ public sealed partial class RemoteViewModel
             }, prepared => Selected == estate && intervention == review, prepared =>
             {
                 if (Selected != estate || intervention != review) return false;
+                unsent = receipt;
                 // The presence key has signed. Persist uncertainty before the signed request can leave the phone.
                 var sending = receipt with
                 {
@@ -56,6 +58,14 @@ public sealed partial class RemoteViewModel
                 durable = sending;
                 submitted = prepared;
                 return true;
+            }, prepared =>
+            {
+                // The review was revoked after the request was kept and before its signature was handed to the client: it never left.
+                try { connections.SaveIntervention(connection, unsent!); }
+                catch (Exception exception) when (StorageFailure(exception)) { return; }
+                receipt = unsent!;
+                durable = null;
+                submitted = null;
             }).ConfigureAwait(true);
 
             if (storageFailed)

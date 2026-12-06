@@ -606,6 +606,20 @@ public sealed partial class RemoteViewModel
                 connections.SaveDecision(estate.Connection, pending);
                 retained = pending;
                 return true;
+            }, prepared =>
+            {
+                // The review was revoked after the original was kept and before its signature was handed to the client: it never left.
+                RemoteDecisionDraft unsent = retained with { Request = null, Prepared = null, State = "draft",
+                    Message = ReviewLeftAfterSignature + " Your words remain a draft; review them again before signing." };
+                try
+                {
+                    connections.WithdrawDecision(estate.Connection, unsent, prepared);
+                    retained = unsent;
+                }
+                catch (Exception exception) when (StorageFailure(exception))
+                {
+                    retained = retained with { Message = "The signature was discarded and nothing was sent, but this phone could not record that. The kept original stays blocked from resubmission; reconcile it." };
+                }
             }).ConfigureAwait(true);
             if (!retained.Attempted && (epoch != decisionEpoch || Selected != estate)) return;
 

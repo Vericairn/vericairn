@@ -64,6 +64,14 @@ public interface IRemoteConnections
     /// <summary>Durably retains input or reserves a prepared identity before signing. An attempted identity cannot be replaced or cleared.</summary>
     void SaveDecision(RuntimeConnection connection, RemoteDecisionDraft draft) => throw new NotSupportedException("This connection cannot retain decision drafts and submission identities.");
 
+    /// <summary>
+    /// From 0.9.5 (REMOTE-16): returns an original kept for <paramref name="undispatched"/> to its unattempted draft, because the review
+    /// that signed it was revoked before its signature was handed to the client, so it never left this phone. Refused unless the kept
+    /// original is exactly that one, without a receipt, and the draft keeps every reviewed input.
+    /// </summary>
+    void WithdrawDecision(RuntimeConnection connection, RemoteDecisionDraft draft, RecordPrepared undispatched) =>
+        throw new NotSupportedException("This connection cannot withdraw a kept original.");
+
     /// <summary>Follows this account's runtime-selected notifications without taking ownership of the paired client.</summary>
     IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
         CancellationToken cancellationToken) => throw new NotSupportedException("This connection cannot follow notifications.");

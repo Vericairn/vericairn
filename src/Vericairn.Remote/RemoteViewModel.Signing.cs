@@ -300,10 +300,13 @@ public sealed partial class RemoteViewModel
     /// Prepares, shows, signs and sends one record under <paramref name="signing"/>, the review instance the person confirmed.
     /// <paramref name="review"/> checks the prepared record before presence, <paramref name="beforeSend"/> checks currentness after
     /// the signature, and <paramref name="keep"/> then durably keeps the original before it leaves. Each of those points is a step of
-    /// the review: presence starts, a signature is accepted and an original is kept and sent only while the review is live.
+    /// the review: presence starts, a signature is accepted and an original is kept and sent only while the review is live. Dispatch
+    /// is a step of its own after retention; a kept original that a revocation stops there is returned to <paramref name="withdraw"/>,
+    /// since its signature never left the phone.
     /// </summary>
     private async Task<WriteOutcome> WriteWithSigningStatusAsync(RemoteSigningReview signing, RuntimeConnection connection, NewRecordRequest request,
-        Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend, Func<RecordPrepared, bool>? keep = null)
+        Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend, Func<RecordPrepared, bool>? keep = null,
+        Action<RecordPrepared>? withdraw = null)
     {
         SigningStatus = PreparingSignature;
         if (!signing.Live) return WriteOutcome.Fail(StoppedProblem(signing, signed: false));
@@ -343,13 +346,17 @@ public sealed partial class RemoteViewModel
                 // Accepting the signature: the prompt can take a while, so the review is checked before the reads that follow it.
                 signed = true;
                 if (!signing.Step(() => true) || !beforeSend(prepared)) return false;
-                // Retention keeps the original only while the review is live; without retention, dispatch follows the reads directly.
-                bool dispatch = signing.Step(() =>
+                // Retention: the original is kept only while the review is live.
+                bool kept = keep is not null;
+                if (kept && !signing.Step(() => keep!(prepared)))
                 {
-                    if (keep is not null && !keep(prepared)) return false;
-                    Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send);
-                    return true;
-                });
+                    handoff?.TrySetResult();
+                    return false;
+                }
+                // Dispatch: the last step before the SDK hands the signed request to the client, so a revocation during retention or
+                // the reads still stops it, and an original kept for it is withdrawn as never sent.
+                bool dispatch = signing.Step(() => Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send));
+                if (!dispatch && kept) withdraw?.Invoke(prepared);
                 handoff?.TrySetResult();
                 return dispatch;
             }));

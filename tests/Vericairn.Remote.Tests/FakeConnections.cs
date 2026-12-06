@@ -514,6 +514,18 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         }
     }
 
+    public void WithdrawDecision(RuntimeConnection connection, RemoteDecisionDraft draft, RecordPrepared undispatched)
+    {
+        if (CannotKeepDecision) throw new IOException("App storage is unavailable.");
+        lock (decisions)
+        {
+            if (!decisions.TryGetValue(connection.Id, out var saved) || !saved.TryGetValue(draft.Key, out var previous) ||
+                !LocalNetworkConnections.Withdrawable(previous, draft, undispatched))
+                throw new InvalidOperationException("Only the exact original kept for a signature that never left this phone can be withdrawn.");
+            saved[draft.Key] = JsonSerializer.Deserialize<RemoteDecisionDraft>(JsonSerializer.Serialize(draft, ProtocolJson.Options), ProtocolJson.Options)!;
+        }
+    }
+
     public Func<RecordDraft, JsonElement>? RenderPreparedCut { get; set; }
 
     public async Task<WriteOutcome> WriteSignedAsync(RuntimeConnection connection, NewRecordRequest request, Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend,

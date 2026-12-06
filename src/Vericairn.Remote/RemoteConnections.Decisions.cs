@@ -32,21 +32,47 @@ public sealed partial class LocalNetworkConnections
                  ImmutableSubmission(previous) != ImmutableSubmission(draft)))
                 throw new InvalidOperationException("This original was already attempted. Reopen it and reconcile its retained identity; it cannot be replaced.");
             drafts[draft.Key] = draft;
-            string path = DecisionPath(connection);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new DecisionStorage(1, Binding(connection), drafts.Values.ToArray()), ProtocolJson.Options);
-                using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    file.Write(bytes);
-                    file.Flush(flushToDisk: true);
-                }
-                File.Move(temporary, path, overwrite: true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            WriteDecisions(connection, drafts);
         }
+    }
+
+    /// <inheritdoc />
+    public void WithdrawDecision(RuntimeConnection connection, RemoteDecisionDraft draft, RecordPrepared undispatched)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        ArgumentNullException.ThrowIfNull(undispatched);
+        lock (DecisionStorageGate)
+        {
+            var drafts = ReadDecisions(connection).ToDictionary(d => d.Key, StringComparer.Ordinal);
+            if (!drafts.TryGetValue(draft.Key, out RemoteDecisionDraft? previous) || !Withdrawable(previous, draft, undispatched))
+                throw new InvalidOperationException("Only the exact original kept for a signature that never left this phone can be withdrawn.");
+            drafts[draft.Key] = draft;
+            WriteDecisions(connection, drafts);
+        }
+    }
+
+    // The kept original is exactly the one whose dispatch was refused, it has no receipt, and the draft keeps every reviewed input.
+    internal static bool Withdrawable(RemoteDecisionDraft previous, RemoteDecisionDraft draft, RecordPrepared undispatched) =>
+        previous.Prepared is { } kept && kept.Id == undispatched.Id && kept.Hash == undispatched.Hash && previous.Receipt is null &&
+        draft is { Attempted: false, Request: null, Receipt: null } &&
+        ImmutableSubmission(previous with { Request = null, Prepared = null }) == ImmutableSubmission(draft);
+
+    private void WriteDecisions(RuntimeConnection connection, Dictionary<string, RemoteDecisionDraft> drafts)
+    {
+        string path = DecisionPath(connection);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new DecisionStorage(1, Binding(connection), drafts.Values.ToArray()), ProtocolJson.Options);
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(bytes);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
     private IReadOnlyList<RemoteDecisionDraft> ReadDecisions(RuntimeConnection connection)
