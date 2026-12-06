@@ -25,7 +25,7 @@ internal sealed partial class FakeConnections
         if (!review(prepared))
             return WriteOutcome.Fail(new("declined", "The review declined the prepared intervention.", []));
         BeforeInterventionSignature?.Invoke();
-        var signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
+        var signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
         if (!beforeSend(prepared))
             return WriteOutcome.Fail(new("declined", "The signature was discarded.", []));
         BeforeApiCall?.Invoke(nameof(IEstateApi.NewSignedRecordAsync));

@@ -359,9 +359,19 @@ public sealed partial class RemoteViewModel
     private async Task SubmitInterventionAsync()
     {
         if (Selected is not { Current: true } estate || intervention is not { } review || InterventionTarget is not { } run) return;
+        // From 0.9.5 (REMOTE-16): the request action confirms the review on screen, whose every line has been in view; the attempt is
+        // bound to that review instance before any read.
+        RemoteSigningReview signing = ConfirmSigningReview(SigningAction.Intervention, review.Operation + ":" + review.Target, review.Revision,
+            RemoteSigningReview.Digest(review.Operation, review.Target, review.Revision, review.KnownState, review.Effect, review.ReviewedSubject?.Id,
+                review.ReviewedSubject?.Hash, review.Run, review.DispatchState, review.GoalStatus, review.ExpectedStopReason), "");
         try
         {
             IEstateApi? api = await CheckRuntimeAsync(estate).ConfigureAwait(true);
+            if (!signing.Live)
+            {
+                if (Selected == estate) InterventionRequestMessage = StoppedProblem(signing, signed: false).Message + InterventionHandoff;
+                return;
+            }
             if (api is null || await ReadInterventionAsync(api, review.Operation, run.Run).ConfigureAwait(true) != review ||
                 Selected != estate || intervention != review)
             {
@@ -375,7 +385,12 @@ public sealed partial class RemoteViewModel
             // keep one request identity and the same pin, which the runtime checks at the write boundary.
             RemoteInterventionReceipt? retry = Interventions.LastOrDefault(r => r.State == "not-delivered" && r.Request.SameReviewedOperation(review));
             RemoteInterventionReceipt receipt = retry ?? new(review, Guid.NewGuid().ToString("N"), "not-delivered", "");
-            if (await SendSignedInterventionAsync(estate, api, review, receipt, retry is not null).ConfigureAwait(true) is not { } result) return;
+            if (!signing.Live)
+            {
+                if (Selected == estate) InterventionRequestMessage = StoppedProblem(signing, signed: false).Message + InterventionHandoff;
+                return;
+            }
+            if (await SendSignedInterventionAsync(signing, estate, api, review, receipt, retry is not null).ConfigureAwait(true) is not { } result) return;
             if (KeepIntervention(estate, result) && Selected == estate) InterventionRequestMessage = result.Observation;
         }
         catch (Exception exception) when (InterventionReadFailure(exception))

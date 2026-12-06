@@ -100,9 +100,33 @@ public sealed partial class RemoteViewModel
         set
         {
             if (!Set(ref actReviewed, value && actCurrent && Selected?.Current == true)) return;
-            if (actReviewed) actReviewReset = "";
+            // From 0.9.5 (REMOTE-16): confirming creates the review instance the act is bound to; clearing it revokes that instance.
+            if (actReviewed)
+            {
+                ConfirmSigningReview(SigningAction.Act, "act", ActRevision(ActChoices.Select(c => c.Item)),
+                    RemoteSigningReview.Digest([ActReview, .. ActChoices.Select(c => c.Label)]), ActInputs(ActingChoices(), ActStake));
+                actReviewReset = "";
+            }
+            else WithdrawSigningReview(SigningAction.Act);
             NotifyActCommands();
         }
+    }
+
+    // The items acted on, each with its chosen action and dismissal reason as confirmed; later edits never reach the records.
+    private sealed record ActingChoice(OperatorActItem Item, string Choice, string Reason);
+
+    private ActingChoice[] ActingChoices() => [.. ActChoices.Where(c => c.Choice != "wait").Select(c => new ActingChoice(c.Item, c.Choice, c.Reason.Trim()))];
+
+    private static string ActRevision(IEnumerable<OperatorActItem> items) =>
+        RemoteSigningReview.Digest([.. items.Select(item => item.Id + "@" + item.Subject.Hash)]);
+
+    private static string ActInputs(IEnumerable<ActingChoice> acting, string stake) =>
+        RemoteSigningReview.Digest([.. acting.Select(c => c.Item.Id + "@" + c.Item.Subject.Hash + ":" + c.Choice + ":" + c.Reason), stake]);
+
+    private void ClearActReviewed()
+    {
+        actReviewed = false;
+        WithdrawSigningReview(SigningAction.Act);
     }
 
     /// <summary>Why the person needs to confirm the ready items again.</summary>
@@ -160,7 +184,7 @@ public sealed partial class RemoteViewModel
             ?? new RemoteActChoice(item))];
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         actCurrent = current;
-        actReviewed = false;
+        ClearActReviewed();
         actReviewReset = choices.Length == 0 ? "" : reviewReset;
         Raise(nameof(ActReviewed));
         ActChoices = choices;
@@ -169,7 +193,7 @@ public sealed partial class RemoteViewModel
         void ChoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             if (actReviewed) actReviewReset = "The choices or dismissal reason changed. Review the proposed act and confirm again.";
-            actReviewed = false;
+            ClearActReviewed();
             Raise(nameof(ActReviewed));
             NotifyActCommands();
         }
@@ -203,16 +227,21 @@ public sealed partial class RemoteViewModel
         if (Selected is not { Client: { } api } estate) return;
         ReadActMessage = string.Empty;
         ActMessage = string.Empty;
-        RemoteActChoice[] acting = [.. ActChoices.Where(c => c.Choice != "wait")];
+        ActingChoice[] acting = ActingChoices();
+        string stake = ActStake;
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();
         bool retainChoices = false;
         string reviewReset = "The act read the remaining ready items. Review the current choices and confirm again.";
+        // From 0.9.5 (REMOTE-16): the act is bound to the review instance confirmed on screen, captured before any read, and every
+        // record of the act checks it.
+        RemoteSigningReview? signing = ConfirmedSigningReview(SigningAction.Act, ActInputs(acting, stake));
         try
         {
+            if (Stopped()) return;
             // The act refuses whole, before any signature, when an item changed since it was shown or another became ready.
             OperatorActListResponse fresh = await api.OperatorActItemsAsync(principal, CancellationToken.None).ConfigureAwait(true);
-            if (Selected != estate) return;
+            if (Selected != estate || Stopped()) return;
             if (!fresh.Ok || fresh.Items.Count != ActChoices.Count || ActChoices.Any(c => !Unchanged(fresh, c.Item)))
             {
                 SetActChoices(fresh.Ok ? fresh.Items : [], fresh.Ok);
@@ -221,8 +250,9 @@ public sealed partial class RemoteViewModel
             }
 
             DateTimeOffset latestSubject = await LatestSubjectTimeAsync(api, acting.Select(c => (c.Item.SubjectType, c.Item.Subject))).ConfigureAwait(true);
+            if (Selected != estate || Stopped()) return;
             (DateTimeOffset runtimeAt, string? timeProblem) = await ReadSigningTimeAsync(api, principal, latestSubject).ConfigureAwait(true);
-            if (Selected != estate) return;
+            if (Selected != estate || Stopped()) return;
             if (timeProblem is not null) { ActMessage = timeProblem; return; }
 
             string act = new MonotonicUlidGenerator().Next(runtimeAt).Value;
@@ -230,20 +260,20 @@ public sealed partial class RemoteViewModel
             int answers = acting.Count(c => c.Item.Kind == "answer");
             for (int i = 0; i < acting.Length; i++)
             {
-                RemoteActChoice choice = acting[i];
+                ActingChoice choice = acting[i];
                 OperatorActItem item = choice.Item;
                 NewRecordRequest request = item.Kind switch
                 {
                     "answer" => new("decision", principal, BatchAnswerBody(item.Subject, item.Question ?? item.Title,
-                        item.Recommendation ?? string.Empty, principal, act, decidedAt, answers, ActStake)),
-                    "request" => new("operator-request-close", principal, JsonSerializer.SerializeToElement(OperatorActs.RequestClose(choice.Choice == "dismiss" ? choice.Reason.Trim() : null)),
+                        item.Recommendation ?? string.Empty, principal, act, decidedAt, answers, stake)),
+                    "request" => new("operator-request-close", principal, JsonSerializer.SerializeToElement(OperatorActs.RequestClose(choice.Choice == "dismiss" ? choice.Reason : null)),
                         Subject: item.SubjectType + ":" + item.Subject.Id + ":" + item.Subject.Hash, Expected: item.Subject.Hash),
                     _ => new("acceptance", principal, JsonSerializer.SerializeToElement(OperatorActs.Acceptance(item.Kind, item.Basis.Select(b => b.Id), item.Self)),
                         Subject: item.SubjectType + ":" + item.Subject.Id + ":" + item.Subject.Hash, Expected: item.Subject.Hash),
                 };
                 // Checked again before the presence key asks and once more before its signature leaves: the exact prepared record and the item
                 // as shown. The runtime checks the record against the estate again when it writes.
-                WriteOutcome outcome = await WriteWithReviewedTimeAsync(estate, api, request, runtimeAt,
+                WriteOutcome outcome = await WriteWithReviewedTimeAsync(signing!, estate, api, request, runtimeAt,
                     () => Unchanged(api.OperatorActItemsAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item)).ConfigureAwait(true);
                 if (outcome.Written is { } written && outcome.Problem is null)
                 {
@@ -279,6 +309,17 @@ public sealed partial class RemoteViewModel
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetActChoices([], false); }
             }
+        }
+
+        // A review revoked before or during the act stops it before its next record, with the reason beside the action.
+        bool Stopped()
+        {
+            if (signing is { Live: true }) return false;
+            Problem stopped = signing is null ? new(ReviewLeftCode, ReviewLeftBeforePresence, []) : StoppedProblem(signing, signed: false);
+            retainChoices = true;
+            reviewReset = BatchReviewResetAfter(stopped, reviewReset);
+            ActMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {acting.Length} records") + $": {stopped.Message}";
+            return true;
         }
     }
 

@@ -196,9 +196,26 @@ public sealed partial class RemoteViewModel
         set
         {
             if (!Set(ref materialReviewed, value && decisionCurrent && Selected?.Current == true && decision?.Review.Eligible == true)) return;
-            if (materialReviewed) DecisionReviewReset = "";
+            // From 0.9.5 (REMOTE-16): confirming creates the review instance a signature is bound to; clearing it revokes that instance.
+            if (materialReviewed && decision is { } draft)
+            {
+                ConfirmSigningReview(SigningAction.Decision, draft.Review.Subject.Type + ":" + draft.Review.Subject.Id, draft.Review.Subject.Hash,
+                    RemoteSigningReview.Digest(DecisionMaterial, DecisionBasis, DecisionPreview), DecisionInputs(draft));
+                DecisionReviewReset = "";
+            }
+            else WithdrawSigningReview(SigningAction.Decision);
             NotifyDecisionCommands();
         }
+    }
+
+    private static string DecisionInputs(RemoteDecisionDraft draft) =>
+        RemoteSigningReview.Digest(draft.Key, draft.Review.Subject.Id, draft.Review.Subject.Hash, draft.Statement, draft.Stake);
+
+    // Clears the confirmation without notifying; any review instance it created is revoked.
+    private void ClearMaterialReviewed()
+    {
+        materialReviewed = false;
+        WithdrawSigningReview(SigningAction.Decision);
     }
     /// <summary>Why signing is unavailable, including a precise desktop route.</summary>
     public string DecisionEligibility => decision is null ? "" : !decision.Review.Eligible ? string.Join("\n", decision.Review.Reasons) + "\nDecide on the desktop in Workbench; your draft stays here." :
@@ -307,7 +324,7 @@ public sealed partial class RemoteViewModel
         ClearDecisionOutcomes();
         DecisionDeferMessage = string.Empty;
         DecisionRequestChangesMessage = string.Empty;
-        materialReviewed = false;
+        ClearMaterialReviewed();
         DecisionReviewReset = reviewReset;
         decisionCurrent = false;
         NotifyDecision();
@@ -368,7 +385,7 @@ public sealed partial class RemoteViewModel
     private void EditDecision(RemoteDecisionDraft draft)
     {
         draft = draft with { State = "draft", Message = "Draft; nothing signed or sent.", Request = null, Problem = null };
-        decision = draft; materialReviewed = false; Interlocked.Increment(ref decisionEpoch);
+        decision = draft; ClearMaterialReviewed(); Interlocked.Increment(ref decisionEpoch);
         if (Selected is { } estate) KeepDecision(estate, draft);
         NotifyDecision();
     }
@@ -396,7 +413,7 @@ public sealed partial class RemoteViewModel
         }
         Busy = true;
         int epoch = Interlocked.Increment(ref decisionEpoch);
-        materialReviewed = false;
+        ClearMaterialReviewed();
         try
         {
             RemoteDecisionReview fresh = await new RemoteDecisionReader(api).ReadAsync(id, estate.Connection.Principal, Now).ConfigureAwait(true);
@@ -459,7 +476,7 @@ public sealed partial class RemoteViewModel
         {
             if (Selected == estate && ReferenceEquals(decision, review) && materialReviewed)
             {
-                materialReviewed = false;
+                ClearMaterialReviewed();
                 DecisionReviewReset = admitted
                     ? "Adding the presence key changed this review's signing identity. Review the material and confirm again before signing."
                     : "The attempt to add a presence key ended. Review the material and confirm again before signing.";
@@ -499,6 +516,7 @@ public sealed partial class RemoteViewModel
     {
         CutReviewClosedCode => CutReviewClosedMessage + " Review the current choices and confirm again before signing.",
         ReviewLeftCode => ReviewLeftConfirmationReset + " Review the current choices and confirm again before signing.",
+        ReviewChangedCode => ReviewChangedMessage + " Review the current choices and confirm again before signing.",
         "not-signed" or "presence-required" => BatchPresenceReviewMessage,
         _ => fallback,
     };
@@ -527,13 +545,23 @@ public sealed partial class RemoteViewModel
         RemoteDecisionReview? changed = null;
         string? signingTimeProblem = null;
         string confirmationReset = "Signing stopped before submission. Review the retained draft and confirm again.";
+        // From 0.9.5 (REMOTE-16): the attempt is bound to the review instance confirmed on screen, captured before any read.
+        RemoteSigningReview? signing = ConfirmedSigningReview(SigningAction.Decision, DecisionInputs(original));
         try
         {
+            if (signing is null)
+            {
+                retained = original with { State = "draft", Message = ReviewLeftBeforePresence + " Your words remain a draft; review them again before signing." };
+                confirmationReset = ReviewLeftConfirmationReset + " Review the retained draft and confirm again before signing.";
+                return;
+            }
             RemoteDecisionReview fresh = await new RemoteDecisionReader(api).ReadAsync(original.Review.Subject.Id, estate.Connection.Principal, Now).ConfigureAwait(true);
             if (Selected != estate || epoch != decisionEpoch) return;
+            if (StoppedDuringPreflight()) return;
             if (!RemoteDecisionReader.Same(original.Review, fresh) || !fresh.Eligible) { changed = fresh; return; }
             (DateTimeOffset runtimeAt, string? timeProblem) = await ReadSigningTimeAsync(api, estate.Connection.Principal, SubjectTime(fresh.Subject)).ConfigureAwait(true);
             if (Selected != estate || epoch != decisionEpoch) return;
+            if (StoppedDuringPreflight()) return;
             if (timeProblem is not null)
             {
                 retained = original with { State = "draft", Message = timeProblem, Request = null, Problem = null };
@@ -562,7 +590,7 @@ public sealed partial class RemoteViewModel
                 { changed = checkedAgain; return false; }
                 return epoch == Volatile.Read(ref decisionEpoch);
             }
-            WriteOutcome outcome = await WriteWithSigningStatusAsync(estate.Connection, request, StillCurrent, prepared =>
+            WriteOutcome outcome = await WriteWithSigningStatusAsync(signing, estate.Connection, request, StillCurrent, prepared =>
             {
                 if (!StillCurrent(prepared)) return false;
                 if (!PreparedTimeIsCurrent(api, estate.Connection.Principal, prepared))
@@ -588,7 +616,7 @@ public sealed partial class RemoteViewModel
                         : "The runtime returned a write receipt with a recovery problem: " + outcome.Problem.Message + " Reconcile the original; never resubmit." };
             else if (signingTimeProblem is not null)
                 retained = retained with { State = "draft", Message = signingTimeProblem };
-            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" or CutReviewClosedCode or ReviewLeftCode } unsigned)
+            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" or CutReviewClosedCode or ReviewLeftCode or ReviewChangedCode } unsigned)
             {
                 retained = retained with { State = "draft", Message = (unsigned.Code == ReviewLeftCode ? unsigned.Message : "Nothing was signed or sent: " + unsigned.Message) +
                     " Your words remain a draft; review them again before signing." };
@@ -596,6 +624,7 @@ public sealed partial class RemoteViewModel
                 {
                     CutReviewClosedCode => CutReviewClosedMessage + " Review the retained draft and confirm again before signing.",
                     ReviewLeftCode => ReviewLeftConfirmationReset + " Review the retained draft and confirm again before signing.",
+                    ReviewChangedCode => ReviewChangedMessage + " Review the retained draft and confirm again before signing.",
                     "not-signed" or "presence-required" => "Presence was not confirmed. Review the retained draft and confirm again before signing.",
                     _ => confirmationReset,
                 };
@@ -622,17 +651,30 @@ public sealed partial class RemoteViewModel
         {
             if (changed is not null && !retained.Attempted && epoch == decisionEpoch && Selected == estate)
             {
+                RevokeSigningReview(signing, RemoteSigningReview.Changed);
                 retained = retained with { Review = changed, State = "draft", Message = "The subject or evidence changed before signing. Nothing was signed or sent. Your words remain a draft beside the new revision; review again." };
                 KeepDecision(estate, retained);
                 confirmationReset = "The subject or its review material changed. Review the current revision and confirm again before signing.";
             }
             if (Selected == estate && epoch == decisionEpoch)
             {
-                bool showReset = materialReviewed && !retained.Attempted;
-                ReplaceDecision(retained); materialReviewed = false; decisionCurrent = changed is not null;
+                bool showReset = !retained.Attempted;
+                ReplaceDecision(retained); ClearMaterialReviewed(); decisionCurrent = changed is not null;
                 if (showReset) DecisionReviewReset = confirmationReset;
                 DecisionMessage = retained.Message; NotifyDecision();
             }
+        }
+
+        // A review revoked while preflight read the runtime stops the attempt with its reason beside the action.
+        bool StoppedDuringPreflight()
+        {
+            if (signing is not { Live: false } revoked) return false;
+            Problem stopped = StoppedProblem(revoked, signed: false);
+            retained = original with { State = "draft", Message = (stopped.Code == ReviewLeftCode ? stopped.Message : "Nothing was signed or sent: " + stopped.Message) +
+                " Your words remain a draft; review them again before signing." };
+            confirmationReset = (stopped.Code == ReviewLeftCode ? ReviewLeftConfirmationReset : ReviewChangedMessage) + " Review the retained draft and confirm again before signing.";
+            KeepDecision(estate, retained);
+            return true;
         }
     }
 

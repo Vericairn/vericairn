@@ -10,7 +10,7 @@ public sealed partial class RemoteViewModel
 {
     private const string InterventionHandoff = " Inspect the current state and prepare a desktop handoff to Workbench if the intervention is still needed.";
 
-    private async Task<RemoteInterventionReceipt?> SendSignedInterventionAsync(RemoteEstate estate, IEstateApi api,
+    private async Task<RemoteInterventionReceipt?> SendSignedInterventionAsync(RemoteSigningReview signing, RemoteEstate estate, IEstateApi api,
         RemoteIntervention review, RemoteInterventionReceipt receipt, bool retry)
     {
         string principal = estate.Connection.Principal;
@@ -31,7 +31,7 @@ public sealed partial class RemoteViewModel
         try
         {
             RuntimeConnection connection = estate.Connection;
-            WriteOutcome written = await WriteWithSigningStatusAsync(connection, request, prepared =>
+            WriteOutcome written = await WriteWithSigningStatusAsync(signing, connection, request, prepared =>
             {
                 exact = PreparedMatches(prepared, request);
                 return exact && Selected == estate && intervention == review;

@@ -194,6 +194,9 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     /// <summary>File-backed stand-in for an admitted presence key. Real phone attestation is tested by the daemon.</summary>
     public PresenceKeyStandIn PresenceKeys => presenceKeys ??= new(phoneHome.FullName, SecureEnclaveCustody.Kind);
     private PresenceKeyStandIn? presenceKeys;
+
+    /// <summary>A store that signs in place of <see cref="PresenceKeys"/>, such as a stand-in for a platform's native prompt.</summary>
+    public IDeviceKeyStore? PresenceSigner { get; set; }
     public FileKeyStore RequestKeys => new(phoneHome.FullName);
 
     /// <summary>Pairs like a phone whose custody cannot require presence: only the request key is registered.</summary>
@@ -495,8 +498,12 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     {
         lock (decisions) return decisions.TryGetValue(connection.Id, out var saved) ? saved.Values.ToArray() : [];
     }
+    /// <summary>Runs before a decision draft or original is kept, on the thread that keeps it.</summary>
+    public Action<RemoteDecisionDraft>? BeforeSavingDecision { get; set; }
+
     public void SaveDecision(RuntimeConnection connection, RemoteDecisionDraft draft)
     {
+        BeforeSavingDecision?.Invoke(draft);
         if (CannotKeepDecision) throw new IOException("App storage is unavailable.");
         lock (decisions)
         {
@@ -547,7 +554,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
         RecordSignature signature;
         BeforePresenceSignature?.Invoke();
-        try { signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
+        try { signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
         catch (InvalidOperationException exception) { return WriteOutcome.Fail(new("not-signed", $"The presence key did not sign: {exception.Message} Nothing was signed or sent.", [])); }
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
         AuthoredRecord written = RecordAuthor.Create(draft, new PresignedStandIn(connection.PresenceDevice!, signature));
@@ -572,7 +579,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
         if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
         BeforePresenceSignature?.Invoke();
-        RecordSignature signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
+        RecordSignature signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
         PresenceSignatures++;
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
         SignedWrites++;

@@ -21,15 +21,18 @@ public sealed partial class RemoteViewModel
     private const string ReviewLeftCode = "review-left";
     private const string ReviewLeftBeforePresence = "Remote left this review before asking for your presence. Nothing was signed or sent.";
     private const string ReviewLeftAfterSignature = "Remote left this review before the signature could leave the phone. The signature was discarded and nothing was sent.";
+    private const string ReviewChangedCode = "review-changed";
+    private const string ReviewChangedMessage = "The confirmed review changed before signing: its confirmation was cleared or an input it named changed. Nothing was signed or sent.";
     private enum SigningAction { Decision, Intervention, Answers, Act }
     private sealed record CutReviewContent(string CanonicalText, IReadOnlyList<RemoteReviewMaterial> Items);
     private SigningAction signingAction;
     private string signingStatus = string.Empty;
     private string cutReviewText = string.Empty;
     private TaskCompletionSource<bool>? cutReview;
+    private RemoteSigningReview? cutReviewSigning;
     private int cutReviewEpoch;
-    private int presentationEpoch;
-    private int signingPresentation;
+    private readonly RemoteSigningReview?[] signingReviews = new RemoteSigningReview?[4];
+    private string? presentedSurface;
 
     /// <summary>The exact canonical material from the writing runtime, shown before asking the presence key to sign.</summary>
     public string CutReviewText
@@ -72,12 +75,15 @@ public sealed partial class RemoteViewModel
     }
 
     /// <summary>
-    /// Discards a presence signature in flight: the review that started it is no longer the one on screen in the foreground, because
-    /// the operating system moved Remote to the background, the view stopped showing this model, the account changed or another
-    /// route replaced the review. No presence prompt starts afterwards, and a signature that completes is never kept or sent. Safe
-    /// to call from any thread.
+    /// Revokes every review instance, confirmed or signing: the review is no longer the one on screen in the foreground, because the
+    /// operating system moved Remote to the background, the view stopped showing this model, the account changed or the review was
+    /// replaced. No presence prompt starts afterwards, a prompt already started is cancelled, and a signature that completes is never
+    /// kept or sent. Only a new confirmation signs again. Safe to call from any thread.
     /// </summary>
-    internal void LeaveSigningReview() => Interlocked.Increment(ref presentationEpoch);
+    internal void LeaveSigningReview()
+    {
+        foreach (RemoteSigningReview? review in signingReviews) RevokeSigningReview(review, RemoteSigningReview.Left);
+    }
 
     /// <summary>
     /// The operating system moved Remote to the background. The app's own native presence prompt over Remote is not a background
@@ -85,20 +91,86 @@ public sealed partial class RemoteViewModel
     /// </summary>
     internal void ObserveAppBackground() => LeaveSigningReview();
 
-    private bool SigningReviewPresented() => Volatile.Read(ref presentationEpoch) == Volatile.Read(ref signingPresentation);
+    /// <summary>
+    /// The view now shows <paramref name="page"/>. A review presented by another page has left the screen and is revoked. A review
+    /// confirmed before any page presented it belongs to the first page that does.
+    /// </summary>
+    internal void PresentSigningSurface(string? page)
+    {
+        presentedSurface = page;
+        foreach (RemoteSigningReview? review in signingReviews)
+            if (review is not null && !review.Presents(page)) RevokeSigningReview(review, RemoteSigningReview.Left);
+    }
+
+    private string SigningAccount() => Selected?.Connection is not { } connection ? "" : RemoteSigningReview.Digest(connection.Id, connection.Estate,
+        connection.Principal, connection.Identity, connection.Device, connection.DevicePublicKey, connection.PresenceDevice, connection.PresenceDevicePublicKey);
+
+    // The person confirmed what is on screen: a new review instance replaces any earlier one for the same action.
+    private RemoteSigningReview ConfirmSigningReview(SigningAction action, string subject, string revision, string material, string inputs)
+    {
+        RevokeSigningReview(signingReviews[(int)action], RemoteSigningReview.Changed);
+        var review = new RemoteSigningReview((int)action, SigningAccount(), subject, revision, material, inputs, presentedSurface);
+        signingReviews[(int)action] = review;
+        return review;
+    }
+
+    // The confirmation was cleared or one of its inputs changed.
+    private void WithdrawSigningReview(SigningAction action) => RevokeSigningReview(signingReviews[(int)action], RemoteSigningReview.Changed);
+
+    // Captured synchronously when the person taps the signing action: the live review they confirmed, for these exact inputs.
+    private RemoteSigningReview? ConfirmedSigningReview(SigningAction action, string inputs) =>
+        signingReviews[(int)action] is { Live: true } review && review.Inputs == inputs && review.Account == SigningAccount() ? review : null;
+
+    private void RevokeSigningReview(RemoteSigningReview? review, string reason)
+    {
+        if (review is null || !review.Revoke(reason)) return;
+        if (Dispatcher.UIThread.CheckAccess()) SigningReviewRevoked(review, reason);
+        else Dispatcher.UIThread.Post(() => SigningReviewRevoked(review, reason));
+    }
+
+    // A revoked review's confirmation is cleared with its reason, so nothing regains eligibility without a new confirmation.
+    private void SigningReviewRevoked(RemoteSigningReview review, string reason)
+    {
+        if (reason == RemoteSigningReview.Changed || !ReferenceEquals(signingReviews[review.Kind], review)) return;
+        const string reset = "Remote left this review. Review it and confirm again before signing.";
+        switch ((SigningAction)review.Kind)
+        {
+            case SigningAction.Decision when materialReviewed:
+                materialReviewed = false;
+                DecisionReviewReset = reset;
+                NotifyDecision();
+                break;
+            case SigningAction.Answers when answersReviewed:
+                answersReviewed = false;
+                answerReviewReset = reset;
+                Raise(nameof(AnswersReviewed));
+                NotifyAnswerCommands();
+                break;
+            case SigningAction.Act when actReviewed:
+                actReviewed = false;
+                actReviewReset = reset;
+                Raise(nameof(ActReviewed));
+                NotifyActCommands();
+                break;
+        }
+    }
 
     private Task EndCutReview(bool confirmed)
     {
         TaskCompletionSource<bool>? pending = cutReview;
+        RemoteSigningReview? signing = cutReviewSigning;
         cutReview = null;
+        cutReviewSigning = null;
+        // Confirming moves the review back to its originating page, as one of its steps, before that page returns. Closing the
+        // approval revokes the review.
+        bool proceed = confirmed && pending is not null && signing is not null && signing.Step(signing.ConfirmExact);
+        if (!proceed) RevokeSigningReview(signing, RemoteSigningReview.Closed);
         CutReviewText = string.Empty;
         CutReviewDestination = [];
         Raise(nameof(CutReviewDestination));
         CutReviewMaterials = [];
         Raise(nameof(CutReviewMaterials));
-        // Confirmation restored the origin screen above. The signature belongs to that screen from here.
-        if (confirmed && pending is not null) Volatile.Write(ref signingPresentation, Volatile.Read(ref presentationEpoch));
-        pending?.TrySetResult(confirmed);
+        pending?.TrySetResult(proceed);
         return Task.CompletedTask;
     }
 
@@ -184,66 +256,68 @@ public sealed partial class RemoteViewModel
     }, canExecute);
 
     /// <summary>
-    /// Prepares, shows, signs and sends one record. <paramref name="beforeSend"/> checks currentness after the signature, and
-    /// <paramref name="keep"/> then durably keeps the original before it leaves. Presence starts and a signature is kept and sent only
-    /// while the review that started it is still the one on screen in the foreground.
+    /// Prepares, shows, signs and sends one record under <paramref name="signing"/>, the review instance the person confirmed.
+    /// <paramref name="review"/> checks the prepared record before presence, <paramref name="beforeSend"/> checks currentness after
+    /// the signature, and <paramref name="keep"/> then durably keeps the original before it leaves. Each of those points is a step of
+    /// the review: presence starts, a signature is accepted and an original is kept and sent only while the review is live.
     /// </summary>
-    private async Task<WriteOutcome> WriteWithSigningStatusAsync(RuntimeConnection connection, NewRecordRequest request,
+    private async Task<WriteOutcome> WriteWithSigningStatusAsync(RemoteSigningReview signing, RuntimeConnection connection, NewRecordRequest request,
         Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend, Func<RecordPrepared, bool>? keep = null)
     {
         SigningStatus = PreparingSignature;
-        Volatile.Write(ref signingPresentation, Volatile.Read(ref presentationEpoch));
+        if (!signing.Live) return WriteOutcome.Fail(StoppedProblem(signing, signed: false));
         Problem? cutProblem = null;
-        Problem? leftProblem = null;
+        bool signed = false;
         int epoch = cutReviewEpoch;
         var awaitingReview = new TaskCompletionSource<(CutReviewContent Content, TaskCompletionSource<bool> Confirmation)>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         // Queue progress ahead of UI continuations so signing can proceed even when the dispatcher is idle.
         // Yield on completion as well so a fast write cannot clear the status before its queued phases run.
-        Task<WriteOutcome> signing = Task.Run(() => connections.WriteSignedAsync(connection, request, prepared =>
+        // The review is bound to the signing flow so a presence key store can tie its native prompt to it.
+        Task<WriteOutcome> written;
+        using (RemoteSigningReview.Bind(signing))
         {
-            if (!review(prepared)) return false;
-            if (prepared.CutRendering is not null)
+            written = Task.Run(() => connections.WriteSignedAsync(connection, request, prepared =>
             {
-                if (ReadableCutRendering(connection, prepared) is not { } content)
+                // Preflight ends here: the prepared record reaches a live review, or nothing is signed.
+                if (!signing.Live || !review(prepared)) return false;
+                if (prepared.CutRendering is not null)
                 {
-                    cutProblem = new("refused", "The complete approval cannot be displayed here. Continue in Workbench.", []);
-                    return false;
-                }
+                    if (ReadableCutRendering(connection, prepared) is not { } content)
+                    {
+                        cutProblem = new("refused", "The complete approval cannot be displayed here. Continue in Workbench.", []);
+                        return false;
+                    }
 
-                var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                awaitingReview.SetResult((content, confirmation));
-                if (!confirmation.Task.GetAwaiter().GetResult())
-                {
-                    cutProblem = new(CutReviewClosedCode, CutReviewClosedMessage, []);
-                    return false;
+                    var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    awaitingReview.SetResult((content, confirmation));
+                    if (!confirmation.Task.GetAwaiter().GetResult() || !review(prepared)) return false;
                 }
-                if (!review(prepared)) return false;
-            }
-            if (!SigningReviewPresented())
+                // Starting native presence: the last step before the key store is asked to sign.
+                return signing.Step(() => Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send));
+            }, prepared =>
             {
-                leftProblem = new(ReviewLeftCode, ReviewLeftBeforePresence, []);
-                return false;
-            }
-            Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send);
-            return true;
-        }, prepared =>
-        {
-            // The presence prompt can take a while, and the currentness checks after it read the runtime. Check the screen before
-            // them and again immediately before the original is kept and can leave.
-            if (!SigningReviewPresented()) return DiscardSignature();
-            bool current = beforeSend(prepared);
-            if (!SigningReviewPresented()) return DiscardSignature();
-            if (!current || keep is not null && !keep(prepared)) return false;
-            Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send);
-            return true;
-        }));
-        if (await Task.WhenAny(signing, awaitingReview.Task).ConfigureAwait(true) == awaitingReview.Task)
+                // Accepting the signature: the prompt can take a while, so the review is checked before the reads that follow it.
+                signed = true;
+                if (!signing.Step(() => true) || !beforeSend(prepared)) return false;
+                // Retention keeps the original only while the review is live; without retention, dispatch follows the reads directly.
+                return signing.Step(() =>
+                {
+                    if (keep is not null && !keep(prepared)) return false;
+                    Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send);
+                    return true;
+                });
+            }));
+        }
+        if (await Task.WhenAny(written, awaitingReview.Task).ConfigureAwait(true) == awaitingReview.Task)
         {
             (CutReviewContent content, TaskCompletionSource<bool> confirmation) = await awaitingReview.Task.ConfigureAwait(true);
-            if (epoch == cutReviewEpoch && Selected is { Current: true } estate && estate.Connection == connection)
+            // Publishing the exact approval is a step of the review: a review revoked while the record was prepared shows nothing.
+            if (epoch == cutReviewEpoch && Selected is { Current: true } estate && estate.Connection == connection &&
+                signing.Step(() => signing.ShowExact(RemoteSigningReview.Digest(content.CanonicalText))))
             {
                 cutReview = confirmation;
+                cutReviewSigning = signing;
                 SigningStatus = string.Empty;
                 CutReviewDestination =
                 [
@@ -260,17 +334,23 @@ public sealed partial class RemoteViewModel
                 Raise(nameof(CutReviewMaterials));
                 CutReviewText = content.CanonicalText;
             }
-            else confirmation.TrySetResult(false);
+            else
+            {
+                RevokeSigningReview(signing, RemoteSigningReview.Closed);
+                confirmation.TrySetResult(false);
+            }
         }
 
-        WriteOutcome outcome = await signing.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
-        if (leftProblem is not null && outcome.Written is null) return WriteOutcome.Fail(leftProblem);
+        WriteOutcome outcome = await written.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
+        if (outcome.Written is null && signing.Revocation is not null) return WriteOutcome.Fail(StoppedProblem(signing, signed));
         return cutProblem is null ? outcome : WriteOutcome.Fail(cutProblem);
-
-        bool DiscardSignature()
-        {
-            leftProblem = new(ReviewLeftCode, ReviewLeftAfterSignature, []);
-            return false;
-        }
     }
+
+    // What a revoked review leaves beside the action: closing an exact approval, leaving the review, or changing what was confirmed.
+    private static Problem StoppedProblem(RemoteSigningReview signing, bool signed) => signing.Revocation switch
+    {
+        RemoteSigningReview.Closed => new(CutReviewClosedCode, CutReviewClosedMessage, []),
+        RemoteSigningReview.Changed => new(ReviewChangedCode, ReviewChangedMessage, []),
+        _ => new(ReviewLeftCode, signed ? ReviewLeftAfterSignature : ReviewLeftBeforePresence, []),
+    };
 }
