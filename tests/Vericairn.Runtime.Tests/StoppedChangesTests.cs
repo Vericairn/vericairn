@@ -18,6 +18,26 @@ public sealed class StoppedChangeSessionIsolation;
 [Collection("stopped change session")]
 public sealed class StoppedChangesTests
 {
+    [Fact]
+    public void ResumingAStoppedPushRetainsItsCheckoutOnThisMachine()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        string worktree = Path.Combine(f.Estate.Root, "linked");
+        ChangeResponse stopped = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId, Worktree = worktree });
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        RecordEnvelope intent = f.Service.Session.Load().ById[stopped.Operation!.Id];
+        Assert.DoesNotContain("linked", intent.Body.GetRawText(), StringComparison.Ordinal);
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, intent.Id, signer);
+
+        ChangeResponse resumed = f.Service.ChangesObserve(new(intent.Id, f.Estate.OperatorId) { Resume = true });
+
+        Assert.True(resumed.Ok, resumed.Message);
+        Assert.Equal(worktree, f.Adapter.Worktree);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
     [Theory]
     [InlineData("MCP")]
     [InlineData("run")]

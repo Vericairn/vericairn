@@ -26,6 +26,27 @@ public sealed class ChangesCommandTests
         Assert.NotEmpty(root.Parse(["changes", action]).Errors);
     }
 
+    [Theory]
+    [InlineData("push", "--branch", "work/change")]
+    [InlineData("open", "--branch", "work/change")]
+    [InlineData("merge", "--pull-request", "1")]
+    public void RepositoryIsAnOptionalKeyAndOnlyPushAcceptsAWorktree(string action, string name, string value)
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command command = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == action);
+        Option<string?> repository = Assert.IsType<Option<string?>>(command.Options.Single(o => o.Name == "--repository"));
+        Assert.False(repository.Required);
+        string[] required = ["changes", action, "--product", "product", name, value, "--head", "commit", "--by", "operator"];
+        if (action == "open") required = [.. required, "--title", "Change", "--body", "Review it."];
+        Assert.Empty(root.Parse(required).Errors);
+        ParseResult selected = root.Parse([.. required, "--repository", "tools"]);
+        Assert.Empty(selected.Errors);
+        Assert.Equal("tools", selected.GetValue(repository));
+        ParseResult worktree = root.Parse([.. required, "--worktree", "linked"]);
+        if (action == "push") Assert.Empty(worktree.Errors);
+        else Assert.NotEmpty(worktree.Errors);
+    }
+
     [Fact]
     public void ObservationKeepsTheOriginalIdentityAndMakesOperatorReconciliationExplicit()
     {

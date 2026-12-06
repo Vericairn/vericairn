@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -58,6 +59,8 @@ public sealed class ChangesFlowTests
             RecordEnvelope last = f.Service.Session.Load().Latest(first);
             Assert.Equal("observed-success", EstateModel.BodyString(last, "status"));
             Assert.True(last.Body.TryGetProperty("observed", out _));
+            Assert.Equal("default", first.Body.GetProperty("target").GetProperty("declaration").GetString());
+            Assert.True(ContentHash.IsValid(first.Body.GetProperty("target").GetProperty("declarationHash").GetString()));
             if (EstateModel.BodyString(first, "action") != "change-observe")
             {
                 JsonElement exposure = first.Body.GetProperty("exposure");
@@ -67,6 +70,82 @@ public sealed class ChangesFlowTests
                 Assert.True(JsonElement.DeepEquals(exposure, last.Body.GetProperty("exposure")));
             }
         }
+    }
+
+    [Fact]
+    public void AddingAnEntryDuringScanKeepsTheSelectedIdentityAndDispatchPin()
+    {
+        using var f = new Fixture();
+        var first = f.Entry("code");
+        string product = f.Declare(f.Product, first);
+        string? revised = null;
+        f.Scanner.BeforeScan = () => revised = f.Declare(product, first, f.OtherEntry());
+        string digest = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(first)));
+
+        ChangeResponse pushed = f.Service.ChangesPush(f.Push with { Product = product });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.NotNull(revised);
+        Assert.Equal($"memory-pull-requests:{first["repository"]!.GetValue<string>()}:change-push:work/change:{Head}:{digest[7..]}", pushed.Identity);
+        foreach (RecordEnvelope revision in f.Service.Session.Load().OfType("operation"))
+        {
+            JsonElement target = revision.Body.GetProperty("target");
+            Assert.Equal(product, target.GetProperty("product").GetString());
+            Assert.Equal("code", target.GetProperty("declaration").GetString());
+            Assert.Equal(digest, target.GetProperty("declarationHash").GetString());
+        }
+        ChangeResponse duplicate = f.Service.ChangesPush(f.Push with { Product = revised, Repository = "code" });
+        Assert.False(duplicate.Ok);
+        Assert.Equal(pushed.Identity, duplicate.Identity);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void ChangingTheSelectedListEntryDuringScanRefusesBeforePushing()
+    {
+        using var f = new Fixture();
+        var selected = f.Entry("code");
+        var other = f.OtherEntry();
+        string product = f.Declare(f.Product, selected, other);
+        f.Scanner.BeforeScan = () =>
+        {
+            selected["requiredChecks"] = new JsonArray("updated");
+            f.Declare(product, selected, other);
+        };
+
+        ChangeResponse result = f.Service.ChangesPush(f.Push with { Product = product, Repository = "code" });
+
+        Assert.Equal("known-failure", result.Status);
+        Assert.Contains("repository declaration changed", result.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void EveryMutationRequiresAnExplicitSelectionWhenThereAreTwoEntries()
+    {
+        using var f = new Fixture();
+        string product = f.Declare(f.Product, f.Entry("code"), f.OtherEntry());
+        ChangeResponse[] refusals = [
+            f.Service.ChangesPush(f.Push with { Product = product }),
+            f.Service.ChangesOpen(f.Open with { Product = product }),
+            f.Service.ChangesMerge(f.Merge with { Product = product }),
+        ];
+        Assert.All(refusals, result =>
+        {
+            Assert.False(result.Ok);
+            Assert.Contains("--repository", result.Message, StringComparison.Ordinal);
+        });
+        Assert.False(f.Service.ChangesPush(f.Push with { Product = product, Repository = "unknown" }).Ok);
+        Assert.Empty(f.Service.Session.Load().OfType("operation"));
+        Assert.True(f.Service.ChangesPush(f.Push with { Product = product, Repository = "code" }).Ok);
+        Assert.False(f.Service.ChangesOpen(f.Open with { Product = product, Repository = "tools" }).Ok);
+        Assert.Equal(0, f.Provider.Memory.Effects);
+        ChangeResponse second = f.Service.ChangesPush(f.Push with { Product = product, Repository = "tools" });
+        Assert.True(second.Ok, second.Message);
+        Assert.Equal("tools", f.Current("change-push").Body.GetProperty("target").GetProperty("declaration").GetString());
+        Assert.Equal(2, f.Adapter.Pushes);
     }
 
     [Theory]
@@ -1130,6 +1209,33 @@ public sealed class ChangesFlowTests
             Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
         }
 
+        internal JsonObject Entry(string key)
+        {
+            JsonObject entry = JsonNode.Parse(Estate.Load().ById[Product].Body.GetProperty("changes").GetRawText())!.AsObject();
+            entry["key"] = key;
+            entry["role"] = "code";
+            return entry;
+        }
+
+        internal JsonObject OtherEntry()
+        {
+            string repository = Estate.Add("resource", Estate.OperatorId,
+                """{"kind":"repository","name":"Tools","role":"Source","location":{"github":"Example/tools"},"visibility":"private"}""").Id;
+            RepositoryClones.Register(Estate.Estate.Id, repository, Estate.Root);
+            JsonObject entry = Entry("tools");
+            entry["repository"] = repository;
+            entry["role"] = "tools";
+            return entry;
+        }
+
+        internal string Declare(string predecessor, params JsonObject[] entries)
+        {
+            JsonObject product = JsonNode.Parse(Estate.Load().ById[predecessor].Body.GetRawText())!.AsObject();
+            product["changes"] = new JsonObject { ["repositories"] = new JsonArray(entries.Select(entry => entry.DeepClone()).ToArray()) };
+            Estate.SetClock(DateTimeOffset.UtcNow);
+            return Estate.Add("product", Estate.OperatorId, product.ToJsonString(), supersedes: predecessor).Id;
+        }
+
         internal string HumanEngineer() => Estate.Add("principal", Estate.OperatorId,
             """{"kind":"human","name":"Test Engineer","roles":["builder"]}""").Id;
 
@@ -1177,6 +1283,18 @@ public sealed class ChangesFlowTests
         internal string TargetHead { get; set; } = Basis;
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
+        internal string? Worktree { get; private set; }
+        public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
+        {
+            Worktree = worktree;
+            return Prepare(directory, remote, branch, target, head, recorded);
+        }
+        public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
+        {
+            Assert.Equal(Worktree, worktree);
+            Push(directory, remote, plan, scan, recorded);
+        }
+
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");

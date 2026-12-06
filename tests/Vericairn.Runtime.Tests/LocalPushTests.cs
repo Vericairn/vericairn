@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using Vericairn.Adapters.Git;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -53,6 +54,131 @@ public sealed class LocalPushTests : IDisposable
         Assert.Equal(head, adapter.Observe(repository, remote, "work/change"));
         Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
         Assert.Empty(Git(remote, "tag", "--list"));
+    }
+
+    [Fact]
+    public void AWorktreePushScansFromTheRegisteredCloneAndLeavesItOnMain()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        using var f = new ChangesFlowTests.Fixture(clone: repository);
+        f.Provider.Remote = remote;
+        var adapter = Adapter();
+        var scanner = new WorktreeScanner((clone, plan) =>
+        {
+            Assert.Equal(repository, clone);
+            Assert.Equal(basis + ".." + head, plan.Range);
+            Assert.Equal(head, Assert.Single(adapter.CommitMessages(clone, plan)!).Commit);
+        });
+        f.Service.Providers = new() { PushAdapter = adapter, SecretScanner = scanner };
+        f.Service.Providers.Register(f.Provider);
+
+        ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal("refs/heads/main", Git(repository, "symbolic-ref", "HEAD"));
+        Assert.Equal(basis, Git(repository, "rev-parse", "HEAD"));
+        Assert.Equal(head, Git(remote, "rev-parse", "refs/heads/work/change"));
+        Assert.Equal(basis, Git(remote, "rev-parse", "refs/heads/main"));
+        var operation = f.Current("change-push");
+        Assert.Equal(basis + ".." + head, operation.Body.GetProperty("scan").GetProperty("range").GetString());
+        Assert.False(operation.Body.GetProperty("target").TryGetProperty("worktree", out _));
+    }
+
+    [Theory]
+    [InlineData("relative", "readable, absolute directory")]
+    [InlineData("missing", "readable, absolute directory")]
+    [InlineData("subdirectory", "root of the checkout")]
+    [InlineData("another clone", "Git common directory differs")]
+    [InlineData("unregistered", "unique Git worktree")]
+    [InlineData("detached", "branch is not checked out")]
+    [InlineData("different branch", "branch is not checked out")]
+    [InlineData("moved head", "not at the requested head")]
+    public void AnInvalidWorktreeCheckoutRefusesBeforeReadingTheRemote(string invalid, string message)
+    {
+        (string worktree, _, string head) = StartWorktree();
+        switch (invalid)
+        {
+            case "relative":
+                worktree = Path.GetFileName(worktree);
+                break;
+            case "missing":
+                worktree = Path.Combine(directory, "missing");
+                break;
+            case "subdirectory":
+                worktree = Directory.CreateDirectory(Path.Combine(worktree, "nested")).FullName;
+                break;
+            case "another clone":
+                worktree = Path.Combine(directory, "unregistered clone");
+                Git(directory, "clone", "--", repository, worktree);
+                Git(worktree, "checkout", "work/change");
+                break;
+            case "unregistered":
+                string unregistered = Directory.CreateDirectory(Path.Combine(directory, "unregistered worktree")).FullName;
+                File.Copy(Path.Combine(worktree, ".git"), Path.Combine(unregistered, ".git"));
+                worktree = unregistered;
+                break;
+            case "detached":
+                Git(worktree, "checkout", "--detach", head);
+                break;
+            case "different branch":
+                Git(worktree, "checkout", "-b", "work/other");
+                break;
+            case "moved head":
+                Git(worktree, "commit", "--allow-empty", "-m", "Move the branch");
+                break;
+        }
+
+        var adapter = new GitPushAdapter(info =>
+        {
+            Assert.Equal("git", info.FileName);
+            Assert.DoesNotContain("ls-remote", info.ArgumentList);
+            Assert.DoesNotContain("push", info.ArgumentList);
+            return BoundedProcess.Run(info, TestTiming.HangTimeout);
+        });
+        var refused = Assert.Throws<ProviderRefusedException>(() => adapter.Prepare(repository, remote, "work/change", "main", head, [], worktree));
+        Assert.Contains(message, refused.Message, StringComparison.Ordinal);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    [Fact]
+    public void AWorktreeCheckoutThatChangesDuringItsScanRefusesThePush()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        using var f = new ChangesFlowTests.Fixture(clone: repository);
+        f.Provider.Remote = remote;
+        f.Service.Providers = new()
+        {
+            PushAdapter = Adapter(),
+            SecretScanner = new WorktreeScanner((_, _) => Git(worktree, "checkout", "--detach", head)),
+        };
+        f.Service.Providers.Register(f.Provider);
+
+        ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
+        Assert.Equal("known-failure", result.Status);
+        Assert.Contains("branch is not checked out", result.Message, StringComparison.Ordinal);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    private (string Worktree, string Basis, string Head) StartWorktree()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Initial content");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--", repository, remote);
+        string worktree = Path.Combine(directory, "linked checkout");
+        Git(repository, "worktree", "add", "-b", "work/change", worktree);
+        File.WriteAllText(Path.Combine(worktree, "addition.txt"), "Checked addition.\n");
+        Git(worktree, "add", "addition.txt");
+        Git(worktree, "commit", "-m", "Add checked content");
+        return (worktree, basis, Git(worktree, "rev-parse", "HEAD"));
+    }
+
+    private sealed class WorktreeScanner(Action<string, PushPlan> observe) : ISecretScanner
+    {
+        public SecretScan Scan(string directory, PushPlan plan)
+        {
+            observe(directory, plan);
+            return new("test-scanner", "1.0.0", plan.Range, "passed", 0);
+        }
     }
 
     [Fact]
@@ -300,7 +426,7 @@ public sealed class LocalPushTests : IDisposable
         info.Environment["GIT_TERMINAL_PROMPT"] = "0";
         string[] arguments = info.ArgumentList.ToArray();
         info.ArgumentList.Clear();
-        foreach (string value in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "core.hooksPath=" + hooks })
+        foreach (string value in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "core.autocrlf=false", "core.hooksPath=" + hooks })
         { info.ArgumentList.Add("-c"); info.ArgumentList.Add(value); }
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
         return BoundedProcess.Run(info, TestTiming.HangTimeout);

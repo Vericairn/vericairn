@@ -45,7 +45,9 @@ public sealed partial class EstateService
             switch (EstateModel.BodyString(stopped, "action"))
             {
                 case "change-push":
-                    return ChangesPush(new(product, branch!, head, request.By), stopped.Id);
+                    string? worktree;
+                    lock (gate) worktree = session.Live.Meta(StoppedWorktreeKey(stopped.Id));
+                    return ChangesPush(new(product, branch!, head, request.By) { Worktree = worktree }, stopped.Id);
                 case "change-open":
                     string? hash = ChangeText(target, "contentHash");
                     byte[]? bytes = hash is null ? null : ChangeOpeningPayload.Read(session.Home, session.Manifest.Estate, hash);
@@ -163,6 +165,11 @@ public sealed partial class EstateService
         pins[action == "change-merge" ? "pullRequest" : "branch"] = name;
         if (openingPayload is not null) pins["contentHash"] = ContentHash.Sha256(openingPayload);
         JsonElement heldTarget = stopped.Body.GetProperty("target");
+        if (!heldTarget.TryGetProperty("declaration", out _))
+        {
+            pins.Remove("declaration");
+            pins.Remove("declarationHash");
+        }
         if (EstateModel.BodyString(stopped, "action") != action || EstateModel.BodyString(stopped, "provider") != configuration.Provider.Provider
             || pins.Any(pin => ChangeText(heldTarget, pin.Key) != pin.Value!.GetValue<string>()))
             throw new ProviderRefusedException("The stopped change's declaration or payload no longer matches its exact pins.");

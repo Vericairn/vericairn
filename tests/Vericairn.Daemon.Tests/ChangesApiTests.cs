@@ -19,14 +19,30 @@ public sealed class ChangesApiTests
 
     public ChangesApiTests() => DaemonTestHome.Ensure();
 
-    [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
-    public async Task AllFourSdkOperationsRoundTripTheirRecordedOutcomesThroughTheLocalApi()
+    [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AllFourSdkOperationsRoundTripTheirRecordedOutcomesThroughTheLocalApi(bool multipleRepositories)
     {
         using var estate = new TestEstate(3);
         string repository = estate.Add("resource", estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+        string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":["tests"]}""";
+        if (multipleRepositories)
+        {
+            string tools = estate.Add("resource", estate.OperatorId,
+                """{"kind":"repository","name":"Tools","role":"Source","location":{"github":"Example/tools"},"visibility":"private"}""").Id;
+            declaration = $$"""
+                {"repositories":[
+                  {"key":"tools","role":"tools","provider":"memory-pull-requests","repository":"{{tools}}","target":"main","requiredChecks":[]},
+                  {"key":"code","role":"code",{{declaration[1..]}}
+                ]}
+                """;
+        }
+        string? selection = multipleRepositories ? "code" : null;
+        string? worktree = multipleRepositories ? Path.Combine(estate.Root, "linked") : null;
         string product = estate.Add("product", estate.OperatorId, $$"""
             {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
-             "changes":{"provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":["tests"]} }
+             "changes":{{declaration}} }
             """).Id;
         RepositoryClones.Register(estate.Estate.Id, repository, estate.Root);
         var provider = new MemoryPullRequestProvider { Checks = [new("tests", Head, "completed", "success")] };
@@ -39,16 +55,23 @@ public sealed class ChangesApiTests
         using var api = new VericairnClient(host.Endpoint);
         TestContext.Current.TestOutputHelper!.WriteLine("Checking the API's authority refusal.");
         Assert.False(api.ChangesPush(new(product, "work/change", Head, estate.BuilderId)).Ok);
-        ChangeResponse pushed = api.ChangesPush(new(product, "work/change", Head, estate.OperatorId));
+        if (multipleRepositories)
+        {
+            ChangeResponse refused = api.ChangesPush(new(product, "work/change", Head, estate.OperatorId));
+            Assert.False(refused.Ok);
+            Assert.Contains("--repository", refused.Message, StringComparison.Ordinal);
+        }
+        ChangeResponse pushed = api.ChangesPush(new(product, "work/change", Head, estate.OperatorId) { Repository = selection, Worktree = worktree });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the push outcome.");
         Assert.True(pushed.Ok, pushed.Message);
         Assert.NotNull(pushed.Operation);
         Assert.NotNull(pushed.Observation);
-        ChangeResponse opened = api.ChangesOpen(new(product, "work/change", Head, "Change", "Review it.", estate.OperatorId));
+        Assert.Equal(worktree, push.Worktree);
+        ChangeResponse opened = api.ChangesOpen(new(product, "work/change", Head, "Change", "Review it.", estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
         provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = Head });
-        ChangeResponse merged = api.ChangesMerge(new(product, opened.PullRequest!, Head, estate.OperatorId));
+        ChangeResponse merged = api.ChangesMerge(new(product, opened.PullRequest!, Head, estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");
         Assert.Equal("observed-success", merged.Status);
         Assert.False(merged.Ok);
@@ -68,6 +91,17 @@ public sealed class ChangesApiTests
     private sealed class LocalStandIn : IPushAdapter, ISecretScanner
     {
         private string? remoteHead;
+        internal string? Worktree { get; private set; }
+        public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
+        {
+            Worktree = worktree;
+            return Prepare(directory, remote, branch, target, head, recorded);
+        }
+        public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
+        {
+            Assert.Equal(Worktree, worktree);
+            Push(directory, remote, plan, scan, recorded);
+        }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded) => new(branch, target, head, Basis, null, Basis);

@@ -26,6 +26,21 @@ public sealed class ChangesProtocolTests
         Assert.Equal(request.GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).Order(), fields);
     }
 
+    [Theory]
+    [InlineData("ChangesPushRequest", true)]
+    [InlineData("ChangesOpenRequest", false)]
+    [InlineData("ChangesMergeRequest", false)]
+    public void DiscoveryAdvertisesRepositorySelectionAndPushWorktreeAsOptional(string name, bool acceptsWorktree)
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement schema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty(name);
+        JsonElement properties = schema.GetProperty("properties");
+        Assert.Equal("string", properties.GetProperty("repository").GetProperty("type").GetString());
+        Assert.Equal(acceptsWorktree, properties.TryGetProperty("worktree", out _));
+        if (schema.TryGetProperty("required", out JsonElement required))
+            Assert.DoesNotContain(required.EnumerateArray(), field => field.ValueEquals("repository") || field.ValueEquals("worktree"));
+    }
+
     [Fact]
     public void ResponsePreservesAnUncertainOutcomeAndItsRecordedIdentity()
     {

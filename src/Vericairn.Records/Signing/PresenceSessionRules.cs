@@ -69,9 +69,9 @@ internal static class PresenceSessionProtocol
     /// <summary>The names each kind entry's fixed values must and may carry.</summary>
     internal static readonly FrozenDictionary<string, (string[] Required, string[] Optional)> FixedNames = new Dictionary<string, (string[], string[])>(StringComparer.Ordinal)
     {
-        ["change-push"] = (["provider", "repository", "product", "productHash", "branch"], ["head"]),
-        ["change-open"] = (["provider", "repository", "product", "productHash", "branch"], ["head"]),
-        ["change-merge"] = (["provider", "repository", "product", "productHash"], ["pullRequest", "head"]),
+        ["change-push"] = (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
+        ["change-open"] = (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
+        ["change-merge"] = (["provider", "repository", "product", "productHash"], ["pullRequest", "head", "declaration", "declarationHash"]),
         ["change-observe"] = ([], ["provider", "repository", "product", "productHash", "head"]),
         ["dispatch-release-workflow"] = (["provider", "destination", "version", "product", "commit", "workflow"], []),
         ["release"] = (["product", "version", "destination", "commit"], []),
@@ -96,7 +96,8 @@ internal static class PresenceSessionProtocol
     {
         "provider" => PresenceText.IsSlug(value),
         "repository" or "product" => PresenceText.IsUlid(value),
-        "productHash" => PresenceText.IsHash(value),
+        "productHash" or "declarationHash" => PresenceText.IsHash(value),
+        "declaration" => value is { Length: <= 24 } && Types.Patterns.Slug.IsMatch(value),
         "branch" or "destination" or "workflow" => PresenceText.IsBranch(value),
         "pullRequest" => PresenceText.IsPullRequest(value),
         "head" or "commit" => PresenceText.IsCommit(value),
@@ -637,6 +638,9 @@ internal sealed class PresenceSessionRules
             {
                 if (!fixedValues.ContainsKey(name)) throw Refuse("terms.invalid", $"{at} does not fix its {name}.");
             }
+            if (fixedValues.ContainsKey("declaration") != fixedValues.ContainsKey("declarationHash"))
+                throw Refuse("terms.invalid", $"{at} must fix both the declaration key and hash.");
+
         }
 
         string? observation = null;
@@ -887,6 +891,11 @@ internal sealed class PresenceSessionRules
                 if (record.Target(name) is null || !Same(record.TargetValue(name), operation.TargetValue(name))) return "An observation's repository, product, product hash or head is not its operation's.";
             }
 
+            foreach (string name in new[] { "declaration", "declarationHash" })
+            {
+                if (operation.TargetValue(name) is not null && !Same(record.TargetValue(name), operation.TargetValue(name)))
+                    return "An observation must keep the observed operation's repository declaration.";
+            }
             foreach (string name in new[] { "branch", "pullRequest" })
             {
                 if (record.TargetValue(name) is not null && operation.TargetValue(name) is not null && !Same(record.TargetValue(name), operation.TargetValue(name)))
@@ -898,6 +907,9 @@ internal sealed class PresenceSessionRules
             if (record.Subject is not { } subject || subject.Type != "product" || entry.Fixed.GetValueOrDefault("product") is not string product || subject.Id != product)
                 return "The record's subject does not name the entry's product.";
             if (subject.Hash is string pinned && pinned != entry.Fixed.GetValueOrDefault("productHash")) return "The record's subject pins a product revision the entry does not fix.";
+            if (record.Target("declaration") != entry.Fixed.GetValueOrDefault("declaration")
+                || record.Target("declarationHash") != entry.Fixed.GetValueOrDefault("declarationHash"))
+                return "The record's repository declaration is outside the entry's fixed values.";
             if (identity != ComposedIdentity(record, entry)) return "The record's identity is not the one the entry's fixed values compose.";
         }
 
@@ -916,7 +928,7 @@ internal sealed class PresenceSessionRules
 
     /// <summary>
     /// The identity an entry's fixed values compose: for a change, provider, repository, action, branch or pull request, head and product
-    /// hash joined by colons, as the runtime's changes join them; for a release build, provider, destination and the v-prefixed version.
+    /// declaration hash joined by colons (product hash on earlier terms); for a release build, provider, destination and the v-prefixed version.
     /// </summary>
     internal string ComposedIdentity(PresenceRecord record, PresenceTermsEntry entry)
     {
@@ -924,8 +936,8 @@ internal sealed class PresenceSessionRules
         if (entry.Action == "dispatch-release-workflow") return $"{f.GetValueOrDefault("provider")}:{f.GetValueOrDefault("destination")}:v{f.GetValueOrDefault("version")}";
         string name = entry.Action == "change-merge" ? f.GetValueOrDefault("pullRequest") ?? record.Target("pullRequest") ?? string.Empty : f.GetValueOrDefault("branch") ?? string.Empty;
         string headValue = f.GetValueOrDefault("head") ?? head ?? record.Target("head") ?? string.Empty;
-        string productHash = f.GetValueOrDefault("productHash") is { Length: > 7 } hash ? hash[7..] : string.Empty;
-        return $"{f.GetValueOrDefault("provider")}:{f.GetValueOrDefault("repository")}:{entry.Action}:{name}:{headValue}:{productHash}";
+        string digest = (f.GetValueOrDefault("declarationHash") ?? f.GetValueOrDefault("productHash")) is { Length: > 7 } hash ? hash[7..] : string.Empty;
+        return $"{f.GetValueOrDefault("provider")}:{f.GetValueOrDefault("repository")}:{entry.Action}:{name}:{headValue}:{digest}";
     }
 
     private static JsonElement Kept(JsonElement body)

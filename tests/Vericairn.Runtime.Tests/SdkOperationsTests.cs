@@ -44,6 +44,31 @@ public sealed class SdkOperationsTests
     }
 
     [Fact]
+    public async Task CheckedChangeClientsSendTheSelectedKeyAndPushWorktree()
+    {
+        string worktree = Path.Combine(Path.GetTempPath(), "linked");
+        var calls = new List<string>();
+        using var client = Client(async (request, token) =>
+        {
+            string action = request.RequestUri!.Segments[^1];
+            using JsonDocument body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            Assert.Equal("tools", body.RootElement.GetProperty("repository").GetString());
+            Assert.Equal(action == "push", body.RootElement.TryGetProperty("worktree", out JsonElement checkout));
+            if (action == "push") Assert.Equal(worktree, checkout.GetString());
+            calls.Add(action);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new ChangeResponse("operation", "observed-success", "Recorded.", true), options: ProtocolJson.Options),
+            };
+        });
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Assert.True(client.ChangesPush(new("product", "branch", "head", "operator") { Repository = "tools", Worktree = worktree }).Ok);
+        Assert.True((await client.ChangesOpenAsync(new("product", "branch", "head", "Title", "Body", "operator") { Repository = "tools" }, token)).Ok);
+        Assert.True((await client.ChangesMergeAsync(new("product", "12", "head", "operator") { Repository = "tools" }, token)).Ok);
+        Assert.Equal(["push", "open", "merge"], calls);
+    }
+
+    [Fact]
     public async Task LegacyNullResultsRemainNullWhileAnAsyncWriteWithoutAResultIsUncertain()
     {
         using var client = Client((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("null") }));

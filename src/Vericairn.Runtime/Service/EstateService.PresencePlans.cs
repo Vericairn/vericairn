@@ -37,8 +37,8 @@ public sealed partial class EstateService
     /// it otherwise), and each observation of it; a step whose operation is recorded lists that operation as a reference, which its
     /// revisions supersede and its observations name. Caller holds the gate.
     /// </summary>
-    private static (List<PresencePlannedKind> Kinds, List<string> References) ChangeKinds(ChangeConfiguration configuration, string? head,
-        List<PresenceChangeStep> steps, EstateModel model)
+    private (List<PresencePlannedKind> Kinds, List<string> References) ChangeKinds(ChangeConfiguration configuration, string? head,
+        List<PresenceChangeStep> steps, EstateModel model, RecordEnvelope? original = null)
     {
         var kinds = new List<PresencePlannedKind>();
         var references = new List<string>();
@@ -48,7 +48,8 @@ public sealed partial class EstateService
             PresenceChangeStep step = steps[i];
             string? name = step.Action == "change-merge" ? step.PullRequest : step.Branch;
             string? identity = head is null || name is null ? null : ChangeIdentity(model, configuration, step.Action, name, head);
-            RecordEnvelope? current = identity is null ? null : model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
+            RecordEnvelope? current = original ?? (identity is null ? null : model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity));
+            ChangeConfiguration pinned = current is null ? configuration : ChangeConfigurationForOperation(model, current);
             if (current is not null) references.Add(current.Id);
             string key = step.Action == "change-merge" ? (name is null ? "the pull request the opening reveals" : "pull request " + name) : "branch " + name;
             string at = head is null ? "at the head the first change record states" : "at head " + head[..12];
@@ -56,9 +57,14 @@ public sealed partial class EstateService
             {
                 var values = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["provider"] = configuration.Provider.Provider, ["repository"] = configuration.Repository.Id, ["product"] = configuration.Product.Id,
-                    ["productHash"] = configuration.Product.ComputedHash,
+                    ["provider"] = pinned.Provider.Provider, ["repository"] = pinned.Repository.Id, ["product"] = pinned.Product.Id,
+                    ["productHash"] = pinned.Product.ComputedHash,
                 };
+                if (current is null || current.Body.GetProperty("target").TryGetProperty("declaration", out _))
+                {
+                    values["declaration"] = pinned.Declaration.Key;
+                    values["declarationHash"] = pinned.Declaration.Hash;
+                }
                 if (head is not null) values["head"] = head;
                 int? from = null;
                 if (step.Action == "change-merge")
@@ -101,22 +107,24 @@ public sealed partial class EstateService
     }
 
     /// <summary>The session of one changes command: its step, under the product's declaration.</summary>
-    private PresenceSessionAction ChangeSession(string action, string product, string head, PresenceChangeStep step) => new(_ =>
+    private PresenceSessionAction ChangeSession(string action, string product, string? repository, string head, string? stoppedOperation, PresenceChangeStep step) => new(_ =>
     {
         lock (gate)
         {
-            ChangeConfiguration configuration;
+            EstateModel model = session.Load();
             try
             {
-                configuration = ChangeConfigurationFor(product, currentDeclaration: true);
+                RecordEnvelope? stopped = stoppedOperation is null ? null : model.Latest(FindStoppedChange(model, stoppedOperation));
+                ChangeConfiguration configuration = stopped is null
+                    ? ChangeConfigurationFor(model, product, repository, currentDeclaration: true)
+                    : ChangeConfigurationForOperation(model, stopped);
+                (List<PresencePlannedKind> kinds, List<string> references) = ChangeKinds(configuration, head, [step], model, stopped);
+                return new PresenceSessionPlan { Action = action, Identity = $"{action}:{product}:{configuration.Declaration.Key}:{step.Branch ?? step.PullRequest}:{head}", Kinds = kinds, References = references };
             }
             catch (ProviderRefusedException)
             {
                 return null;
             }
-
-            (List<PresencePlannedKind> kinds, List<string> references) = ChangeKinds(configuration, head, [step], session.Load());
-            return new PresenceSessionPlan { Action = action, Identity = $"{action}:{product}:{step.Branch ?? step.PullRequest}:{head}", Kinds = kinds, References = references };
         }
     });
 
@@ -133,7 +141,7 @@ public sealed partial class EstateService
             ChangeConfiguration configuration;
             try
             {
-                configuration = ChangeConfigurationFor(ChangeText(target, "product")!, currentDeclaration: false);
+                configuration = ChangeConfigurationForOperation(model, named);
             }
             catch (ProviderRefusedException)
             {
@@ -144,7 +152,7 @@ public sealed partial class EstateService
             List<(string, int, bool)> observations = [(observation, 3, true)];
             if (action == "change-merge" && observation != "target-run") observations.Add(("target-run", 3, true));
             var step = new PresenceChangeStep(action, ChangeText(target, "branch"), ChangeText(target, "pullRequest"), null, 2, observations);
-            (List<PresencePlannedKind> kinds, List<string> references) = ChangeKinds(configuration, ChangeText(target, "head"), [step], model);
+            (List<PresencePlannedKind> kinds, List<string> references) = ChangeKinds(configuration, ChangeText(target, "head"), [step], model, named);
             if (!references.Contains(named.Id, StringComparer.Ordinal)) references.Add(named.Id);
             return new PresenceSessionPlan { Action = "changes observe", Identity = "changes observe:" + named.Id, Kinds = kinds, References = references };
         }

@@ -4,13 +4,28 @@
 namespace Vericairn.Protocol;
 
 /// <summary>Push the named branch at an exact head through the product's declared repository, after its scan passes.</summary>
-public sealed record ChangesPushRequest(string Product, string Branch, string Head, string By, string? Reconciliation = null);
+public sealed record ChangesPushRequest(string Product, string Branch, string Head, string By, string? Reconciliation = null)
+{
+    /// <summary>The declaration key. May be omitted when the product declares exactly one repository.</summary>
+    public string? Repository { get; init; }
+
+    /// <summary>An absolute path on the runtime machine to a worktree of the registered clone.</summary>
+    public string? Worktree { get; init; }
+}
 
 /// <summary>Open a pull request from an exact head already pushed through a recorded, scanned operation.</summary>
-public sealed record ChangesOpenRequest(string Product, string Branch, string Head, string Title, string Body, string By, string? Reconciliation = null);
+public sealed record ChangesOpenRequest(string Product, string Branch, string Head, string Title, string Body, string By, string? Reconciliation = null)
+{
+    /// <summary>The declaration key. May be omitted when the product declares exactly one repository.</summary>
+    public string? Repository { get; init; }
+}
 
 /// <summary>Observe every check and merge only at this exact head, then observe the target's run.</summary>
-public sealed record ChangesMergeRequest(string Product, string PullRequest, string Head, string By, string? Reconciliation = null);
+public sealed record ChangesMergeRequest(string Product, string PullRequest, string Head, string By, string? Reconciliation = null)
+{
+    /// <summary>The declaration key. May be omitted when the product declares exactly one repository.</summary>
+    public string? Repository { get; init; }
+}
 
 /// <summary>Observe a recorded change under its original provider and pins, or act on a stopped intent.</summary>
 public sealed record ChangesObserveRequest(string Operation, string By, string? Cancel = null)

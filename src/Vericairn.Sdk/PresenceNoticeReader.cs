@@ -176,6 +176,8 @@ internal sealed class PresenceSessionView
         if (Value("repository") is string repository) text.Append(", repository ").Append(repository);
         if (Value("product") is string product && entry.Action != "dispatch-release-workflow") text.Append(", product ").Append(product);
         if (Value("productHash") is string productHash) text.Append(" at ").Append(Short(productHash));
+        if (Value("declaration") is string declaration && Value("declarationHash") is string declarationHash)
+            text.Append(", declaration ").Append(declaration).Append(" at ").Append(Short(declarationHash));
         if (Value("provider") is string provider) text.Append(", through ").Append(provider);
         text.Append(entry.Statuses.Count == PresenceSessionProtocol.OperationStatuses.Length ? ", any of its six statuses" : ", status " + string.Join(" or ", entry.Statuses));
         return text.ToString();

@@ -348,13 +348,13 @@ public partial interface IEstateApi
     /// <summary>Observe a release's run, draft and publication, recording what settled; or cancel an intent that had no effect.</summary>
     ReleaseResponse ReleaseObserve(ReleaseObserveRequest request);
 
-    /// <summary>Push an exact head after its recorded secret scan passes.</summary>
+    /// <summary>Push an exact head in the selected repository after its recorded secret scan passes.</summary>
     ChangeResponse ChangesPush(ChangesPushRequest request);
 
-    /// <summary>Open a pull request from a recorded scanned push.</summary>
+    /// <summary>Open a pull request in the selected repository from a recorded scanned push.</summary>
     ChangeResponse ChangesOpen(ChangesOpenRequest request);
 
-    /// <summary>Merge only with every declared check successful at the pinned head.</summary>
+    /// <summary>Merge in the selected repository only with every declared check successful at the pinned head.</summary>
     ChangeResponse ChangesMerge(ChangesMergeRequest request);
 
     /// <summary>Record an observation of an original change, including the target run.</summary>
