@@ -739,24 +739,27 @@
                           </StackPanel>
                         </vm:RemoteExpander>
                         <WrapPanel>
-                          <vm:RemoteActionButton Classes="primary" Content="Open subject" CommandParameter="{Binding}" Click="OpenAttentionRow"
-                                  IsVisible="{Binding CanOpenSubject}" IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
-                                  AutomationProperties.AutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionOpenSubject}}"
-                                  AutomationProperties.Name="{Binding Subject, StringFormat='Open subject: {0}'}" />
+                          <!-- Open subject's outcome stays directly under it, also when the actions stack. -->
+                          <StackPanel Spacing="7" IsVisible="{Binding CanOpenSubject}">
+                            <vm:RemoteActionButton Classes="primary" Content="Open subject" CommandParameter="{Binding}" Click="OpenAttentionRow"
+                                    IsEnabled="{Binding !$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).Busy}"
+                                    AutomationProperties.AutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionOpenSubject}}"
+                                    AutomationProperties.Name="{Binding Subject, StringFormat='Open subject: {0}'}" />
+                            <TextBlock x:Name="AttentionSubjectOpenActionOutcome" AutomationProperties.LiveSetting="Polite"
+                                       IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
+                              <TextBlock.Text>
+                                <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.FeedbackForNotice}">
+                                  <Binding Path="Notice" />
+                                  <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).AttentionOpenFailure" />
+                                </MultiBinding>
+                              </TextBlock.Text>
+                            </TextBlock>
+                          </StackPanel>
                           <vm:RemoteActionButton Content="Acknowledge" CommandParameter="{Binding}" Click="AcknowledgeAttentionRow"
                                   IsVisible="{Binding CanAcknowledge}" IsEnabled="{Binding $parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).CanAcknowledgeNotices}"
                                   AutomationProperties.AutomationId="{Binding Converter={x:Static vm:RemoteAutomationIds.AttentionAcknowledge}}"
                                   AutomationProperties.Name="{Binding Subject, StringFormat='Acknowledge: {0}'}" />
                         </WrapPanel>
-                        <TextBlock x:Name="AttentionSubjectOpenActionOutcome" AutomationProperties.LiveSetting="Polite"
-                                   IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
-                          <TextBlock.Text>
-                            <MultiBinding Converter="{x:Static vm:RemoteAttentionLayout.FeedbackForNotice}">
-                              <Binding Path="Notice" />
-                              <Binding Path="$parent[vm:RemoteView].((vm:RemoteViewModel)DataContext).AttentionOpenFailure" />
-                            </MultiBinding>
-                          </TextBlock.Text>
-                        </TextBlock>
                         <TextBlock x:Name="AttentionAcknowledgmentOutcome" AutomationProperties.LiveSetting="Polite"
                                    IsVisible="{Binding $self.Text, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}">
                           <TextBlock.Text>
