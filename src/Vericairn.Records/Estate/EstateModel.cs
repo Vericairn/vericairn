@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Estate;
 
@@ -22,6 +23,7 @@ public sealed class EstateModel
     private AuthorityReplay? authority;
     private Dictionary<string, CurrentUse>? currentWorkOrderKeys;
     private Dictionary<string, CurrentUse>? currentOperationIdentities;
+    private ILookup<string, string>? currentProductRepositories;
     private IReadOnlyList<LivingDocuments.State>? livingDocuments;
     private Lazy<RecordEnvelope?>? resultAcceptancesBegan;
     private Lazy<RecordEnvelope?>? overlapCheckBegan;
@@ -182,6 +184,7 @@ public sealed class EstateModel
         authority = null;
         currentWorkOrderKeys = null;
         currentOperationIdentities = null;
+        currentProductRepositories = null;
         livingDocuments = null;
         resultAcceptancesBegan = null;
         overlapCheckBegan = null;
@@ -251,6 +254,15 @@ public sealed class EstateModel
     /// map of the current operations' identities built in one pass, as <see cref="AnotherCurrentWorkOrderUses"/> reads keys.
     /// </summary>
     internal bool AnotherCurrentOperationUses(string identity, RecordEnvelope record) => AnotherCurrentUses(ref currentOperationIdentities, "operation", "identity", identity, record);
+
+    internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, RecordEnvelope product)
+    {
+        ILookup<string, string> uses = LazyInitializer.EnsureInitialized(ref currentProductRepositories, () =>
+            Current("product").SelectMany(p => (ProductChanges.Read(p.Body) ?? []).Select(c => (Repository: c.Repository, Product: p.Id)))
+                .Where(entry => ById.TryGetValue(entry.Repository, out RecordEnvelope? resource) && resource.Type == "resource")
+                .ToLookup(entry => Latest(ById[entry.Repository]).Id, entry => entry.Product, StringComparer.Ordinal));
+        return uses[Latest(repository).Id].Any(id => id != product.Id);
+    }
 
     private bool AnotherCurrentUses(ref Dictionary<string, CurrentUse>? map, string type, string field, string value, RecordEnvelope record)
     {
