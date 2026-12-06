@@ -27,6 +27,45 @@ public sealed class RemoteEventRouteTests
 
     public RemoteEventRouteTests() => DaemonTestHome.Ensure();
 
+    [Fact]
+    public async Task ThreeNewAsksAboutOneWorkOrderAndAnIncidentReachThePairedNetworkStream()
+    {
+        await using var fixture = new DeliveryRoute();
+        string principal = fixture.Estate.OperatorId;
+        RecordEnvelope work = OperatorRequestTests.Work(fixture.Estate);
+        string? cursor = fixture.Service.AttentionGet(principal).EventsCursor;
+        Assert.NotNull(cursor);
+        await using var phone = new EventFollower(token => fixture.FollowAsync(["decision-needed", "incident"], token, cursor));
+        EventStreamItem opening = await phone.NextAsync();
+        Assert.Equal(cursor, opening.Cursor);
+        Assert.Equal("local-network", opening.NotificationPath);
+
+        RecordEnvelope[] asks = Enumerable.Range(0, 3).Select(_ => fixture.Ask(principal, work.Reference)).ToArray();
+        fixture.Service.DeriveEvents();
+        var derived = fixture.Service.Events(after: cursor, filter: new EventFilter(Kinds: ["ask"], Categories: ["decision-needed"]), principal: principal);
+        Assert.Equal(asks.Select(ask => ask.Id).Order(), derived.Events.Select(notice => notice.Subject.Id).Order());
+
+        PendingEvent incident = fixture.Notice("incident", 'a');
+        PendingEvent information = fixture.Notice("information", 'b');
+        fixture.Append(incident, information);
+        var delivered = new List<EventEnvelope>();
+        for (int index = 0; index < 4; index++)
+            delivered.Add(await phone.NextEventAsync());
+
+        EventStreamItem drained;
+        do
+        {
+            drained = await phone.NextAsync();
+            Assert.Null(drained.Event);
+            Assert.False(drained.Reset);
+        } while (drained.Cursor == delivered[^1].Cursor);
+        Assert.DoesNotContain(phone.Received, item => item.Event?.Key == information.Key);
+        Assert.Equal(asks.Select(ask => ask.Id).Order(),
+            delivered.Where(notice => notice.Category == "decision-needed").Select(notice => notice.Subject.Id).Order());
+        Assert.Equal(incident.Key, Assert.Single(delivered, notice => notice.Category == "incident").Key);
+        Assert.All(delivered, notice => Assert.Equal(principal, notice.To));
+    }
+
     [Theory]
     [InlineData("changed", false)]
     [InlineData("cleared", false)]
@@ -906,10 +945,10 @@ public sealed class RemoteEventRouteTests
             return Service.Standing(identity)!;
         }
 
-        public RecordEnvelope Ask(string to) => Estate.Add("ask", Estate.BuilderId, JsonSerializer.Serialize(new
+        public RecordEnvelope Ask(string to, RecordReference? subject = null) => Estate.Add("ask", Estate.BuilderId, JsonSerializer.Serialize(new
         {
             to, question = "Approve the test?", recommendation = "Review the test.", consequence = "The test waits.", state = "open",
-        }));
+        }), subject);
 
         public void CloseAsk(RecordEnvelope ask, string state)
         {

@@ -16,6 +16,10 @@ namespace Vericairn.Remote.iOS;
 public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
 {
     private NSObject? clockChanges;
+    private NSObject? textSizeChanges;
+    private NSObject? foregroundChanges;
+    private NSObject? backgroundChanges;
+    private IDisposable? nativePickerOpening;
 
     /// <inheritdoc />
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
@@ -24,25 +28,45 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
         var notifications = new IosNotifications();
         UNUserNotificationCenter.Current.Delegate = notifications;
         RemoteApp.NotificationPresenter = notifications;
+        foregroundChanges ??= UIApplication.Notifications.ObserveDidBecomeActive((_, _) =>
+        {
+            notifications.RefreshPermission();
+            RemoteApp.SetNotificationForeground(true);
+        });
+        // Face ID and the passcode prompt only make Remote inactive. Entering the background discards a signature in flight.
+        backgroundChanges ??= UIApplication.Notifications.ObserveDidEnterBackground(static (_, _) => RemoteApp.ObserveAppBackground());
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), Keys(), PresenceKeys());
-        // Avalonia's iOS bridge does not announce live regions. Publish signing progress to VoiceOver directly.
+        RemoteApp.FocusAccessibilityElement = FocusAccessibilityElement;
+        nativePickerOpening ??= ObserveNativePickerOpening();
+        // Avalonia's iOS bridge does not announce live regions. Publish status messages to VoiceOver directly.
         RemoteApp.AnnounceSigningStatus = status =>
         {
             if (!UIAccessibility.IsVoiceOverRunning) return;
             using var announcement = new NSString(status);
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement, announcement);
         };
-        // Dynamic Type: the body text style's size against its default of 17 points.
-        RemoteApp.TextScale = (UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Body)?.PointSize ?? 17) / 17;
+        ReadDynamicType();
+        textSizeChanges ??= UIApplication.Notifications.ObserveContentSizeCategoryChanged(static (_, _) => ReadDynamicType());
         return base.CustomizeAppBuilder(builder);
     }
 
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
-        if (disposing) clockChanges?.Dispose();
+        if (disposing)
+        {
+            clockChanges?.Dispose();
+            textSizeChanges?.Dispose();
+            foregroundChanges?.Dispose();
+            backgroundChanges?.Dispose();
+            nativePickerOpening?.Dispose();
+        }
         base.Dispose(disposing);
     }
+
+    // Dynamic Type's body size, as a scale of its default of 17 points.
+    private static void ReadDynamicType() =>
+        RemoteApp.SetPlatformTextScale((UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Body)?.PointSize ?? 17) / 17);
 
     /// <summary>
     /// The Secure Enclave on a device. The simulator has none, so a simulator build keeps its key in an owner-only file in the app's

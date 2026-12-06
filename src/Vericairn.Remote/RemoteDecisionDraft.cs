@@ -22,7 +22,22 @@ public sealed record RemoteDecisionReview(string Root, RecordResponse Subject, s
 }
 
 /// <summary>Verified text evidence that the phone can display completely.</summary>
-public sealed record RemoteDecisionEvidence(string Hash, string Text);
+public sealed record RemoteDecisionEvidence(string Hash, string Text)
+{
+    /// <summary>The label supplied with the evidence reference, when available.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+}
+
+/// <summary>A labeled value in an exact review. Identities and digests can be presented in monospace.</summary>
+public sealed record RemoteReviewField(string Label, string Value, bool Exact = false);
+
+/// <summary>One complete, individually headed item in the decision material.</summary>
+public sealed record RemoteReviewMaterial(string Heading, string Detail, string Hash, string Text, bool Exact)
+{
+    /// <summary>Labeled fields for a summary card. The complete underlying record remains a separate item.</summary>
+    public IReadOnlyList<RemoteReviewField> Fields { get; init; } = [];
+}
 
 /// <summary>A local draft or retained original submission, scoped by its store to the connection, runtime, principal and device.</summary>
 public sealed record RemoteDecisionDraft(string Key, RemoteDecisionReview Original, RemoteDecisionReview Review, string Statement,

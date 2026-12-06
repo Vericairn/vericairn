@@ -3,8 +3,10 @@
 
 using System.Text.Json;
 using Avalonia.Automation;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -44,7 +46,7 @@ public sealed class RemoteAccessTests(HeadlessFixture fixture)
 
         await fixture.UiAsync(async () =>
         {
-            var model = new RemoteViewModel(connections);
+            var model = new RemoteViewModel(connections) { SelectedArea = 5 };
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Expander preferences = Assert.Single(view.GetLogicalDescendants().OfType<Expander>(), x => Equals(x.Header, "Preferences and access"));
             preferences.IsExpanded = true;
@@ -59,11 +61,39 @@ public sealed class RemoteAccessTests(HeadlessFixture fixture)
             model.SelectedAccessDevice = new(administrator.Device, "Different account's phone", "admitted");
             Assert.False(model.RequestAccessChangeCommand.CanExecute(null));
 
-            devices.SelectedItem = model.AccessDevices.Single(d => d.Id == older.Id);
+            RemotePhoneLayoutTests.Settle(window);
+            ListBoxItem[] rows = devices.GetVisualDescendants().OfType<ListBoxItem>().ToArray();
+            var oldDevice = Assert.Single(rows, row => AutomationProperties.GetName(row) == "Former tablet");
+            var currentDevice = Assert.Single(rows, row => AutomationProperties.GetName(row) == "Current phone");
+            var currentPeer = RemotePhoneLayoutTests.Peer(currentDevice);
+            Assert.Equal("Current phone", currentPeer.GetName());
+            var selection = Assert.IsAssignableFrom<ISelectionItemProvider>(currentPeer);
+            var oldPeer = RemotePhoneLayoutTests.Peer(oldDevice);
+            int selectionUpdates = 0;
+            oldPeer.PropertyChanged += (_, change) =>
+            {
+                if (change.Property == AutomationElementIdentifiers.NameProperty) selectionUpdates++;
+            };
+            Assert.IsAssignableFrom<ISelectionItemProvider>(oldPeer).Select();
+            Assert.Equal(older.Id, model.SelectedAccessDevice?.Id);
+            Assert.Equal(1, selectionUpdates);
+
             Button request = Assert.Single(preferences.GetLogicalDescendants().OfType<Button>(), x => Equals(x.Content, "Request an access change"));
             Assert.True(request.IsEnabled);
             DeviceRow[] before = connections.Service.Devices().ToArray();
+            int disabledActivations = 0;
+            connections.BeforeApiCall = method =>
+            {
+                if (method != "DevicesAsync") return;
+                Assert.True(model.Busy);
+                Assert.False(currentPeer.IsEnabled());
+                selection.Select();
+                Assert.Equal(older.Id, model.SelectedAccessDevice?.Id);
+                disabledActivations++;
+            };
             await model.RequestAccessChangeCommand.ExecuteAsync();
+            connections.BeforeApiCall = null;
+            Assert.Equal(1, disabledActivations);
 
             RecordEnvelope ask = Assert.Single(estate.Load().Current("ask"));
             Assert.Equal(member, ask.By);

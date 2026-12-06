@@ -4,9 +4,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
 using Vericairn.Sdk;
@@ -27,7 +27,7 @@ public sealed class RemotePairingFormTests(HeadlessFixture fixture) : IDisposabl
             var model = new RemoteViewModel(connections);
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Assert.True(view.FindControl<Button>("PairButton")!.IsEffectivelyVisible);
-            Assert.False(view.FindControl<TabControl>("Home")!.IsVisible);
+            Assert.False(view.FindControl<Grid>("Home")!.IsVisible);
             Assert.Contains(view.GetLogicalDescendants().OfType<TextBlock>(), t => t.Text == RemoteViewModel.Companion);
             Assert.False(model.PairCommand.CanExecute(null));
 
@@ -132,7 +132,7 @@ public sealed class RemoteConnectionStateTests(HeadlessFixture fixture) : IDispo
             await model.PairCommand.ExecuteAsync();
 
             Assert.False(model.Pairing, model.PairingMessage);
-            Assert.True(view.FindControl<TabControl>("Home")!.IsVisible);
+            Assert.True(view.FindControl<Grid>("Home")!.IsVisible);
             Assert.Equal("Test Estate", model.Selected!.Name);
             Assert.Equal(ConnectionStates.Current, model.ConnectionState);
             Assert.Equal("Connection current · current as of 2026-11-01 12:00:00 UTC", model.StatusLine);
@@ -213,18 +213,37 @@ public sealed class RemoteScreenReaderTests(HeadlessFixture fixture) : IDisposab
         {
             var model = new RemoteViewModel(connections, new RemoteFixtures.FixedTime());
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
-            foreach (Control control in view.GetLogicalDescendants().OfType<Control>().Where(c => c is TextBox or Button or ComboBox or TabItem or CheckBox))
+            try
             {
-                Assert.False(string.IsNullOrWhiteSpace(AutomationProperties.GetName(control)), $"{control.GetType().Name} {control.Name} has no screen-reader name.");
-            }
+                AssertNamedInputsAndActions();
 
-            string[] areas = [.. view.FindControl<TabControl>("Home")!.Items.OfType<TabItem>().Select(t => (string)t.Header!)];
-            Assert.Equal(["Attention", "Work", "Products", "Nodes", "Handoffs"], areas);
-            Assert.Contains("have not been observed", model.HandoffFreshness, StringComparison.Ordinal);
-            Assert.Contains("Developer build", RemoteViewModel.BuildLabel, StringComparison.Ordinal);
-            window.Close();
-            await Task.CompletedTask;
-            return true;
+                model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+                view.DataContext = model;
+                AssertNamedInputsAndActions();
+                for (int area = 0; area < 6; area++)
+                {
+                    model.SelectedArea = area;
+                    AssertNamedInputsAndActions();
+                }
+
+                Assert.Contains("have not been observed", model.HandoffFreshness, StringComparison.Ordinal);
+                Assert.Contains("Developer build", RemoteViewModel.BuildLabel, StringComparison.Ordinal);
+                return true;
+            }
+            finally { window.Close(); }
+
+            void AssertNamedInputsAndActions()
+            {
+                RemotePhoneLayoutTests.Settle(window);
+                var controls = view.GetVisualDescendants().OfType<Control>().Where(control =>
+                    control.IsEffectivelyVisible && control is TextBox or Button or ComboBox or CheckBox &&
+                    !control.GetVisualAncestors().Any(ancestor => ancestor is TextBox or ComboBox or Avalonia.Controls.Primitives.ScrollBar));
+                foreach (Control control in controls)
+                {
+                    Assert.False(string.IsNullOrWhiteSpace(RemotePhoneLayoutTests.Peer(control).GetName()),
+                        $"{control.GetType().Name} {control.Name} has no screen-reader name in area {model.SelectedArea}.");
+                }
+            }
         });
     }
 
@@ -271,17 +290,24 @@ public sealed class RemoteTextScaleTests(HeadlessFixture fixture) : IDisposable
             try
             {
                 RemoteApp.ApplyTextScale(resources, 1.5);
-                Assert.Equal(21d, resources["ControlContentThemeFontSize"]);
-                Assert.Equal(18d, resources["RemoteSmallFontSize"]);
-                Assert.Equal(27d, resources["RemoteHeadingFontSize"]);
+                Assert.Equal(24d, resources["ControlContentThemeFontSize"]);
+                Assert.Equal(21d, resources["RemoteSmallFontSize"]);
+                Assert.Equal(30d, resources["RemoteHeadingFontSize"]);
+                Assert.Equal(41.25d, resources["RemoteTitleFontSize"]);
                 (Window window, RemoteView view) = RemoteFixtures.Show(new RemoteViewModel(connections));
-                Assert.Equal(21d, view.FindControl<TextBlock>("PairingResult")!.FontSize);
-                window.Close();
+                try
+                {
+                    Assert.Equal(24d, view.FindControl<TextBlock>("PairingResult")!.FontSize);
+                    RemoteApp.ApplyTextScale(resources, 2);
+                    Assert.Equal(32d, view.FindControl<TextBlock>("PairingResult")!.FontSize);
+                    Assert.Equal(46.4d, view.FindControl<TextBlock>("PairingResult")!.LineHeight);
+                }
+                finally { window.Close(); }
 
                 RemoteApp.ApplyTextScale(resources, 10);
-                Assert.Equal(42d, resources["ControlContentThemeFontSize"]);
+                Assert.Equal(48d, resources["ControlContentThemeFontSize"]);
                 RemoteApp.ApplyTextScale(resources, double.NaN);
-                Assert.Equal(14d, resources["ControlContentThemeFontSize"]);
+                Assert.Equal(16d, resources["ControlContentThemeFontSize"]);
             }
             finally
             {

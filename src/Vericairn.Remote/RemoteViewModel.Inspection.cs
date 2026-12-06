@@ -8,17 +8,25 @@ using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
 
+/// <summary>Action feedback associated with the exact notice that was acted on.</summary>
+public sealed record RemoteAttentionFeedback(string NoticeKey, string Revision, string Message)
+{
+    internal bool Matches(AttentionNotice notice) => notice.Key == NoticeKey && notice.Revision == Revision;
+}
+
 public sealed partial class RemoteViewModel
 {
     private AttentionItem? selectedAttention;
     private WorkOrderRow? selectedWork;
     private AssignmentItem? selectedAssignment;
     private RemoteWorkDetail? workDetail;
+    private RemoteAttentionFeedback? attentionAcknowledgment;
+    private RemoteAttentionFeedback? attentionOpenFailure;
     private string detailMessage = string.Empty;
     private string communication = string.Empty;
     private string observationAge = "age unknown";
     private bool detailCurrent;
-    private int selectedArea;
+    private int selectedArea = HomeArea;
 
     /// <summary>The selected home area; opening a work subject moves to Work.</summary>
     public int SelectedArea
@@ -26,9 +34,34 @@ public sealed partial class RemoteViewModel
         get => selectedArea;
         set
         {
-            if (Set(ref selectedArea, value)) SetCompanionsOpen(false);
+            if (value == PreferencesArea && selectedArea != PreferencesArea)
+                preferencesReturnArea = selectedArea;
+            if (!Set(ref selectedArea, value)) return;
+            SetCompanionsOpen(false);
+            Raise(nameof(IsHomeArea));
+            Raise(nameof(IsAttentionArea));
+            Raise(nameof(IsWorkArea));
+            Raise(nameof(IsProductsArea));
+            Raise(nameof(IsNodesArea));
+            Raise(nameof(IsHandoffsArea));
+            Raise(nameof(IsPreferencesArea));
         }
     }
+
+    /// <summary>Whether the selected area is Home.</summary>
+    public bool IsHomeArea => SelectedArea == HomeArea;
+    /// <summary>Whether the selected area is Attention.</summary>
+    public bool IsAttentionArea => SelectedArea == AttentionArea;
+    /// <summary>Whether the selected area is Work.</summary>
+    public bool IsWorkArea => SelectedArea == WorkArea;
+    /// <summary>Whether the selected area is Products.</summary>
+    public bool IsProductsArea => SelectedArea == ProductsArea;
+    /// <summary>Whether the selected area is Nodes.</summary>
+    public bool IsNodesArea => SelectedArea == NodesArea;
+    /// <summary>Whether the selected area is Handoffs.</summary>
+    public bool IsHandoffsArea => SelectedArea == HandoffsArea;
+    /// <summary>Whether the selected area is Preferences.</summary>
+    public bool IsPreferencesArea => SelectedArea == PreferencesArea;
 
     /// <summary>The selected notice; selection writes nothing.</summary>
     public AttentionItem? SelectedAttention { get => selectedAttention; set { if (Set(ref selectedAttention, value)) NotifyInspectionCommands(); } }
@@ -54,12 +87,25 @@ public sealed partial class RemoteViewModel
     public bool HasWorkDetail => WorkDetail is not null;
     /// <summary>The work list is replaced by the opened detail until the reader goes back.</summary>
     public bool ShowWorkList => !HasWorkDetail;
-    /// <summary>The result of inspection or acknowledgment.</summary>
+    /// <summary>The result of inspection.</summary>
     public string DetailMessage { get => detailMessage; private set => Set(ref detailMessage, value); }
+    /// <summary>The most recent outcome of acknowledging a card in Attention.</summary>
+    public RemoteAttentionFeedback? AttentionAcknowledgment { get => attentionAcknowledgment; private set => Set(ref attentionAcknowledgment, value); }
+    /// <summary>The outcome for an exact notice whose subject could not be read in full.</summary>
+    public RemoteAttentionFeedback? AttentionOpenFailure { get => attentionOpenFailure; private set => Set(ref attentionOpenFailure, value); }
     /// <summary>The person's effective communication settings, inheritance, conflicts and preview, read-only.</summary>
     public string Communication { get => communication; private set => Set(ref communication, value); }
     /// <summary>The age of the home observation; refreshing a connection never renews old content.</summary>
-    public string ObservationAge { get => observationAge; private set => Set(ref observationAge, value); }
+    public string ObservationAge
+    {
+        get => observationAge;
+        private set
+        {
+            if (!Set(ref observationAge, value)) return;
+            Raise(nameof(CompactStatus));
+            Raise(nameof(CompactConnectionDetails));
+        }
+    }
     /// <summary>The work detail's own observation time, separate from the home refresh.</summary>
     public string DetailFreshness => WorkDetail is null ? "not observed" : $"{(detailCurrent && Selected?.Current == true ? "observed" : "cached")} {WorkDetail.AsOf}; {RemoteFreshness.Age(WorkDetail.AsOf, clock)}";
     /// <summary>Each run's state and independently dated worker observation.</summary>
@@ -89,21 +135,29 @@ public sealed partial class RemoteViewModel
     private void InitializeInspectionCommands()
     {
         OpenAttentionCommand = Command(OpenAttentionAsync, () => !Busy && SelectedAttention is not null);
-        AcknowledgeCommand = Command(AcknowledgeAsync, () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null });
+        AcknowledgeCommand = Command(AcknowledgeFromAttentionAsync,
+            () => !Busy && Selected?.Current == true && SelectedAttention?.Notice is { AcknowledgedAt: null });
         OpenWorkCommand = Command(() => OpenDetailAsync(SelectedWork!.Id, "work-order"), () => !Busy && SelectedWork is not null);
         OpenAssignmentCommand = Command(() => OpenDetailAsync(SelectedAssignment!.Id, "assignment"), () => !Busy && SelectedAssignment is not null);
         BackToWorkCommand = Command(() =>
         {
-            if (Selected is { } estate) estate.DetailKey = null;
-            WorkDetail = null;
-            DetailMessage = string.Empty;
-            RaiseDetailFreshness();
+            ClearWorkDetail();
             return Task.CompletedTask;
         }, () => !Busy && HasWorkDetail);
     }
 
+    private void ClearWorkDetail()
+    {
+        if (Selected is { } estate) estate.DetailKey = null;
+        workDetailReturnArea = WorkArea;
+        WorkDetail = null;
+        DetailMessage = string.Empty;
+        RaiseDetailFreshness();
+    }
+
     private void NotifyInspectionCommands()
     {
+        Raise(nameof(CanAcknowledgeNotices));
         OpenAttentionCommand?.NotifyCanExecuteChanged();
         AcknowledgeCommand?.NotifyCanExecuteChanged();
         OpenWorkCommand?.NotifyCanExecuteChanged();
@@ -115,6 +169,7 @@ public sealed partial class RemoteViewModel
 
     private async Task OpenAttentionAsync()
     {
+        AttentionOpenFailure = null;
         if (SelectedAttention?.Notice is { Policy: not null } policy)
         {
             await OpenPolicyAsync(policy).ConfigureAwait(true);
@@ -122,18 +177,35 @@ public sealed partial class RemoteViewModel
         }
         if (SelectedAttention is not { SubjectId: { } id } item) return;
         RemoteEstate? estate = Selected;
-        if (item.SubjectType is not ("ask" or "release")) await OpenDetailAsync(id, item.SubjectType).ConfigureAwait(true);
-        if (Selected == estate && item.SubjectType is "ask" or "result" or "release") await OpenDecisionAsync(id).ConfigureAwait(true);
+        string? failure = null;
+        if (item.SubjectType is not ("ask" or "release"))
+            await OpenDetailAsync(id, item.SubjectType, navigate: item.SubjectType != "result",
+                reportUnavailable: message => failure = message).ConfigureAwait(true);
+        if (Selected != estate) return;
+
+        if (item.SubjectType is "ask" or "result" or "release")
+        {
+            await OpenDecisionAsync(id).ConfigureAwait(true);
+            if (Selected != estate || HasDecisionReview) return;
+            if (item.SubjectType == "result" && HasWorkDetail) ShowWorkDetailArea();
+            if (DecisionMessage.Length != 0)
+                failure ??= $"Remote could not read the complete review. In Workbench, open Attention for this estate and review {item.SubjectType} {id}. Nothing was signed or sent.";
+        }
+        if (failure is not null && item.Notice is { } notice)
+            AttentionOpenFailure = new(notice.Key, notice.Revision, failure);
     }
 
     /// <summary>Advances displayed ages locally. This sends no request, including while offline.</summary>
     public void RefreshFreshness()
     {
         if (companionPage is not null) Raise(nameof(CompanionFreshness));
-        if (Selected?.Observation is not { } observation) return;
+        if (Selected is not { } estate) return;
+        if (ConnectionCheckExpired(estate, ConnectionState)) ShowNode(estate, ConnectionState, ConnectionMessage);
+        if (estate.Observation is not { } observation) return;
+        ShowHomeFreshness(estate);
         ObservationAge = RemoteFreshness.Age(observation.AsOf, clock);
         // Keep the selected list row and scroll position stable while the shared observation age advances.
-        Communication = $"{(Selected.Current ? "Observed" : "Cached")} {observation.AsOf}; {ObservationAge}\n" +
+        Communication = $"{(HomeObservationIsFresh(estate) ? "Observed" : "Cached")} {observation.AsOf}; {ObservationAge}\n" +
             CommunicationPresentation.Describe(observation.Communication) + "\nPreview\n" + CommunicationPresentation.Preview(observation.Communication);
         RaiseDetailFreshness();
     }
@@ -144,18 +216,27 @@ public sealed partial class RemoteViewModel
         NotifyPolicy();
     }
 
-    private static string StopObservation(RunStop stop) => $"Stop {stop.State}: requested {stop.RequestedAt} by {stop.RequestedBy}; {stop.Reason ?? "no reason recorded"}"
+    private static string StopObservation(RunStop stop) => $"Stop {stop.State}: requested {stop.RequestedAt} by {stop.RequestedBy}; " +
+        (stop.Reason is { } reason ? RemoteIntervention.PresentStopMarker(reason) : "no reason recorded")
         + (stop.TransmittedAt is null ? "" : $"\nTransmitted {stop.TransmittedAt}: {stop.Transmission}")
         + (stop.AcknowledgedAt is null ? "" : $"\nHarness acknowledgment observed {stop.AcknowledgedAt}: {stop.Acknowledgment}")
         + (stop.EscalatedAt is null ? "" : $"\nEscalated {stop.EscalatedAt}: {stop.Escalation}")
         + (stop.ContainedAt is null ? "\nContainment not observed." : $"\nContainment observed {stop.ContainedAt}");
 
-    private async Task AcknowledgeAsync()
+    private Task AcknowledgeFromAttentionAsync()
+    {
+        AttentionNotice notice = SelectedAttention!.Notice!;
+        return AcknowledgeAsync(message => AttentionAcknowledgment =
+            message.Length == 0 ? null : new(notice.Key, notice.Revision, message));
+    }
+
+    private async Task AcknowledgeAsync(Action<string> showOutcome)
     {
         if (Selected is not { Current: true, Client: { } api, Observation: { } observation } estate || SelectedAttention?.Notice is not { } notice) return;
         Busy = true;
         try
         {
+            showOutcome(string.Empty);
             AttentionAcknowledgeResponse response = await api.AttentionAcknowledgeAsync(new(estate.Connection.Principal, notice.Kind, notice.SubjectType, notice.SubjectId, notice.Revision)).ConfigureAwait(true);
             if (response is { Ok: true, Item: { } acknowledged })
             {
@@ -165,36 +246,47 @@ public sealed partial class RemoteViewModel
                 {
                     Show(estate);
                     SelectedAttention = Attention.FirstOrDefault(i => i.Notice?.Key == acknowledged.Key);
-                    DetailMessage = "Acknowledged. This notice remains visible; its work has not changed.";
+                    showOutcome("Acknowledged. This notice remains visible; its work has not changed.");
                 }
             }
-            else if (Selected == estate) DetailMessage = response.Problem?.Message ?? "Acknowledgment was not confirmed. Refresh attention.";
+            else if (Selected == estate) showOutcome(response.Problem?.Message ?? "Acknowledgment was not confirmed. Refresh attention.");
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
         {
             estate.Current = false;
-            if (Selected == estate) { Show(estate); DetailMessage = "Acknowledgment was not confirmed. Nothing is queued; refresh to observe its state."; }
+            if (Selected == estate)
+            {
+                Show(estate);
+                showOutcome("Acknowledgment was not confirmed. Nothing is queued; refresh to observe its state.");
+            }
         }
         finally { Busy = false; }
     }
 
-    private async Task OpenDetailAsync(string? id, string? type)
+    private async Task OpenDetailAsync(string? id, string? type, bool navigate = true, Action<string>? reportUnavailable = null)
     {
         if (Selected is not { Observation: { } observation } estate || id is null) return;
+        reportUnavailable ??= message => DetailMessage = message;
+        AttentionOpenFailure = null;
         detailCurrent = false;
         estate.DetailKey = id;
         WorkDetail = observation.Details.GetValueOrDefault(id);
         RaiseDetailFreshness();
+        string desktopGuidance = "Open this subject in Workbench or the command line. " + (SelectedAttention?.NextAction ?? "Inspect the exact record there.");
         if (type is not ("work-order" or "assignment" or "attempt" or "result" or "operation"))
         {
-            DetailMessage = "Open this subject in Workbench or the command line. " + (SelectedAttention?.NextAction ?? "Inspect the exact record there.");
+            reportUnavailable(desktopGuidance);
             return;
         }
         if (!estate.Current || estate.Client is not { } api)
         {
-            Show(estate);
-            if (WorkDetail is not null) SelectedArea = 1;
-            DetailMessage = WorkDetail is null ? "This detail was not cached. Reconnect and refresh to inspect it; nothing was sent." : "Showing the last cached detail. Nothing was sent.";
+            if (navigate)
+            {
+                Show(estate);
+                if (WorkDetail is not null) ShowWorkDetailArea();
+            }
+            if (WorkDetail is null) reportUnavailable("This detail was not cached. Reconnect and refresh to inspect it; nothing was sent.");
+            else DetailMessage = "Showing the last cached detail. Nothing was sent.";
             return;
         }
         Busy = true;
@@ -224,11 +316,15 @@ public sealed partial class RemoteViewModel
             }
             if (kind != "work-order")
             {
-                if (Selected == estate) { WorkDetail = null; DetailMessage = "Open this subject in Workbench or the command line. " + (SelectedAttention?.NextAction ?? "Inspect the exact record there."); }
+                if (Selected == estate) { WorkDetail = null; reportUnavailable(desktopGuidance); }
                 return;
             }
             ObserveResponse? observed = await api.ObserveAsync(order).ConfigureAwait(true);
-            if (observed is null) { if (Selected == estate) DetailMessage = "The runtime did not return this work detail. Refresh attention to inspect what changed."; return; }
+            if (observed is null)
+            {
+                if (Selected == estate) reportUnavailable("The runtime did not return this work detail. Refresh attention to inspect what changed.");
+                return;
+            }
             if (pinnedAssignment is not null) observed = await IncludePinnedAssignmentAsync(api, observed, pinnedAssignment).ConfigureAwait(true);
             List<JsonElement> assigned = RemoteWorkDetail.Rows(observed.Json, "assignments").Where(a => assignment is null || RemoteWorkDetail.Text(a, "id") == assignment).ToList();
             var assignmentIds = assigned.Select(a => RemoteWorkDetail.Text(a, "id")).ToHashSet(StringComparer.Ordinal);
@@ -242,12 +338,23 @@ public sealed partial class RemoteViewModel
             var details = new Dictionary<string, RemoteWorkDetail>(observation.Details, StringComparer.Ordinal) { [id] = detail };
             estate.Observation = observation with { Details = details };
             Keep(estate);
-            if (Selected == estate) { Show(estate); detailCurrent = true; SelectedArea = 1; RaiseDetailFreshness(); DetailMessage = "Work detail observed. Results and progress are claims to inspect."; }
+            if (Selected == estate)
+            {
+                if (navigate) { Show(estate); ShowWorkDetailArea(); }
+                else WorkDetail = detail;
+                detailCurrent = true;
+                RaiseDetailFreshness();
+                DetailMessage = "Work detail observed. Results and progress are claims to inspect.";
+            }
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null || exception is NotSupportedException)
         {
-            estate.Current = false;
-            if (Selected == estate) { Show(estate); DetailMessage = "The runtime did not answer this detail read. Retained observations are cached; refresh to reconnect."; }
+            if (navigate) estate.Current = false;
+            if (Selected == estate)
+            {
+                if (navigate) Show(estate);
+                reportUnavailable("The runtime did not answer this detail read. Retained observations are cached; refresh to reconnect.");
+            }
         }
         finally { Busy = false; }
     }

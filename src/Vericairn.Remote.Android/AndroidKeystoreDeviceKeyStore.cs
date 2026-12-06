@@ -156,7 +156,10 @@ public sealed class AndroidKeystoreDeviceKeyStore : IAppDeviceKeyStore, IAtteste
         .SetUserAuthenticationRequired(true)!
         .SetUserAuthenticationParameters(0, (int)(KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential));
 
-    // The system prompt runs on the main thread and unlocks this one signature; the signing thread waits for its answer.
+    // The system prompt runs on the main thread and unlocks this one signature; the signing thread waits for its answer. From 0.9.5
+    // (REMOTE-16) the prompt belongs to the signing review that asked for it: the start queued to the main thread and the system's
+    // success each run only as a step of that review, and a revocation after the start, such as the activity stopping, cancels the
+    // prompt and releases the signing thread.
     [SupportedOSPlatform("android30.0")]
     private static byte[] SignWithPresence(Signature signature, byte[] digest)
     {
@@ -164,6 +167,12 @@ public sealed class AndroidKeystoreDeviceKeyStore : IAppDeviceKeyStore, IAtteste
         Context context = global::Android.App.Application.Context;
         var outcome = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancel = new CancellationSignal();
+        using var presence = new RemoteNativePresence(() =>
+        {
+            try { cancel.Cancel(); }
+            catch (ObjectDisposedException) { }
+            outcome.TrySetException(new InvalidOperationException(RemoteNativePresence.StoppedMessage));
+        });
         using var main = new Handler(Looper.MainLooper!);
         main.Post(() =>
         {
@@ -174,7 +183,9 @@ public sealed class AndroidKeystoreDeviceKeyStore : IAppDeviceKeyStore, IAtteste
                     .SetDescription("Remote's presence key signs this exact record only after you confirm your presence.")!
                     .SetAllowedAuthenticators((int)(BiometricManagerAuthenticators.BiometricStrong | BiometricManagerAuthenticators.DeviceCredential))!
                     .Build()!;
-                prompt.Authenticate(new BiometricPrompt.CryptoObject(signature), cancel, context.MainExecutor!, new PresenceCallback(outcome, digest));
+                if (!presence.TryStart(() => prompt.Authenticate(new BiometricPrompt.CryptoObject(signature), cancel, context.MainExecutor!,
+                    new PresenceCallback(outcome, digest, presence))))
+                    outcome.TrySetException(new InvalidOperationException(RemoteNativePresence.StoppedMessage));
             }
             catch (Java.Lang.Exception exception)
             {
@@ -201,15 +212,20 @@ public sealed class AndroidKeystoreDeviceKeyStore : IAppDeviceKeyStore, IAtteste
 
     /// <summary>Signs once the person is authenticated for this signature; any refusal or error signs nothing.</summary>
     [SupportedOSPlatform("android30.0")]
-    private sealed class PresenceCallback(TaskCompletionSource<byte[]> outcome, byte[] digest) : BiometricPrompt.AuthenticationCallback
+    private sealed class PresenceCallback(TaskCompletionSource<byte[]> outcome, byte[] digest, RemoteNativePresence presence) : BiometricPrompt.AuthenticationCallback
     {
         public override void OnAuthenticationSucceeded(BiometricPrompt.AuthenticationResult? result)
         {
             try
             {
                 Signature signature = result?.CryptoObject?.Signature ?? throw new InvalidOperationException("The prompt returned no signature to complete.");
-                signature.Update(digest);
-                outcome.TrySetResult(PhoneKeyEncoding.P1363FromDer(signature.Sign() ?? throw new InvalidOperationException("Android Keystore did not sign.")));
+                // The system's answer completes the signature only while the review that asked for it is live.
+                if (!presence.TryComplete(() =>
+                {
+                    signature.Update(digest);
+                    outcome.TrySetResult(PhoneKeyEncoding.P1363FromDer(signature.Sign() ?? throw new InvalidOperationException("Android Keystore did not sign.")));
+                }))
+                    outcome.TrySetException(new InvalidOperationException(RemoteNativePresence.StoppedMessage));
             }
             catch (Java.Lang.Exception exception)
             {

@@ -6,17 +6,32 @@ using UserNotifications;
 
 namespace Vericairn.Remote.iOS;
 
-internal sealed class IosNotifications : UNUserNotificationCenterDelegate, IRemoteNotificationPresenter
+internal sealed partial class IosNotifications : UNUserNotificationCenterDelegate
 {
     private const string Identifier = "vericairn-remote-attention";
     private const string EventKey = "vericairn.remote.event";
     private const string TapId = "vericairn.remote.tap";
     private static UNUserNotificationCenter Center => UNUserNotificationCenter.Current;
+    private static void NotifyPermissionChanged() => RemoteApp.NotificationPermissionChanged();
 
-    public void RequestPermission() => Center.RequestAuthorization(UNAuthorizationOptions.Alert, (_, _) => { });
+    private static void RequestSystemPermission(Action finished) =>
+        Center.RequestAuthorization(UNAuthorizationOptions.Alert, (_, _) => finished());
+
+    private static void ReadSystemPermission(Action<bool, bool> finished)
+    {
+        Center.GetNotificationSettings(settings =>
+        {
+            bool canShow = settings.AuthorizationStatus is UNAuthorizationStatus.Authorized or UNAuthorizationStatus.Provisional &&
+                (settings.AlertSetting == UNNotificationSetting.Enabled ||
+                 settings.NotificationCenterSetting == UNNotificationSetting.Enabled ||
+                 settings.LockScreenSetting == UNNotificationSetting.Enabled);
+            finished(settings.AuthorizationStatus != UNAuthorizationStatus.NotDetermined, canShow);
+        });
+    }
 
     public void Show(RemoteNotificationTap tap)
     {
+        if (!CanShow) return;
         using var payload = new NSMutableDictionary();
         payload[new NSString(EventKey)] = new NSString(tap.Key);
         payload[new NSString(TapId)] = new NSString(tap.Id);

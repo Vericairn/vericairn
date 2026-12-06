@@ -1,0 +1,37 @@
+<!-- The approved phone palette uses the linked Theme.axaml roles. The additional roles belong to Remote's shell. -->
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="BrandSurface" Color="#EFF4F4" />
+      <SolidColorBrush x:Key="BrandSurfaceRaised" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="RemoteRaised" Color="#E7EEEE" />
+      <SolidColorBrush x:Key="BrandText" Color="#16252D" />
+      <SolidColorBrush x:Key="BrandTextMuted" Color="#4B5F69" />
+      <SolidColorBrush x:Key="BrandAccent" Color="#006351" />
+      <SolidColorBrush x:Key="BrandAccentText" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="BrandAttention" Color="#733E12" />
+      <SolidColorBrush x:Key="BrandOutline" Color="#687F84" />
+      <SolidColorBrush x:Key="RemoteDivider" Color="#C2D1D3" />
+      <SolidColorBrush x:Key="RemoteSelection" Color="#D9F3EB" />
+      <SolidColorBrush x:Key="RemoteWarningSurface" Color="#FAEBDA" />
+      <SolidColorBrush x:Key="RemoteFocus" Color="#006351" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="BrandSurface" Color="#101921" />
+      <SolidColorBrush x:Key="BrandSurfaceRaised" Color="#182630" />
+      <SolidColorBrush x:Key="RemoteRaised" Color="#223640" />
+      <SolidColorBrush x:Key="BrandText" Color="#F2F7F7" />
+      <SolidColorBrush x:Key="BrandTextMuted" Color="#B1C4CE" />
+      <SolidColorBrush x:Key="BrandAccent" Color="#83EBD5" />
+      <SolidColorBrush x:Key="BrandAccentText" Color="#0B2B27" />
+      <SolidColorBrush x:Key="BrandAttention" Color="#FFCEA0" />
+      <SolidColorBrush x:Key="BrandOutline" Color="#79939B" />
+      <SolidColorBrush x:Key="RemoteDivider" Color="#3E555F" />
+      <SolidColorBrush x:Key="RemoteSelection" Color="#20413C" />
+      <SolidColorBrush x:Key="RemoteWarningSurface" Color="#49352A" />
+      <SolidColorBrush x:Key="RemoteFocus" Color="#83EBD5" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+  <FontFamily x:Key="RemoteMonoFont">Menlo, Consolas, monospace</FontFamily>
+</ResourceDictionary>

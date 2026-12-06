@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
@@ -40,9 +41,11 @@ public sealed partial class RemoteViewModel
 {
     private IReadOnlyList<RemoteAnswerChoice> answerChoices = [];
     private string answerMessage = string.Empty;
+    private string readAnswersMessage = string.Empty;
     private string answerStake = "low";
     private bool answersReviewed;
     private bool answersCurrent;
+    private string answerReviewReset = "";
     private IReadOnlyList<string> answerReceipts = [];
 
     /// <summary>The asks waiting on the signed-in operator, each with its recommendation, as last read from the runtime.</summary>
@@ -54,11 +57,56 @@ public sealed partial class RemoteViewModel
     /// <summary>What the act observed: a refusal, a stop or its decisions, never an inferred downstream effect.</summary>
     public string AnswerMessage { get => answerMessage; private set => Set(ref answerMessage, value); }
 
+    /// <summary>The observed result of reading the waiting asks.</summary>
+    public string ReadAnswersMessage { get => readAnswersMessage; private set => Set(ref readAnswersMessage, value); }
+
     /// <summary>Each decision's stake; the asks supply none.</summary>
-    public string AnswerStake { get => answerStake; set { if (Set(ref answerStake, value)) { AnswersReviewed = false; NotifyAnswerCommands(); } } }
+    public string AnswerStake
+    {
+        get => answerStake;
+        set
+        {
+            if (!Set(ref answerStake, value)) return;
+            if (AnswersReviewed) answerReviewReset = StakeChangeReviewMessage;
+            AnswersReviewed = false;
+            NotifyAnswerCommands();
+        }
+    }
 
     /// <summary>A fresh deliberate confirmation of the act as shown, cleared by any change.</summary>
-    public bool AnswersReviewed { get => answersReviewed; set { if (Set(ref answersReviewed, value && answersCurrent && Selected?.Current == true)) NotifyAnswerCommands(); } }
+    public bool AnswersReviewed
+    {
+        get => answersReviewed;
+        set
+        {
+            if (!Set(ref answersReviewed, value && answersCurrent && Selected?.Current == true)) return;
+            // From 0.9.5 (REMOTE-16): confirming creates the review instance the act is bound to; clearing it revokes that instance.
+            if (answersReviewed)
+            {
+                ConfirmSigningReview(SigningAction.Answers, "answers", AnswerRevision(AnswerChoices.Select(c => c.Item)),
+                    RemoteSigningReview.Digest([AnswerReview, .. AnswerChoices.Select(c => c.Label)]), AnswerInputs(SelectedAnswers(), AnswerStake));
+                answerReviewReset = "";
+            }
+            else WithdrawSigningReview(SigningAction.Answers);
+            NotifyAnswerCommands();
+        }
+    }
+
+    private OperatorAnswerItem[] SelectedAnswers() => [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
+
+    private static string AnswerRevision(IEnumerable<OperatorAnswerItem> items) =>
+        RemoteSigningReview.Digest([.. items.Select(item => item.Ask.Id + "@" + item.Ask.Hash + "#" + item.RecommendationHash)]);
+
+    private static string AnswerInputs(IEnumerable<OperatorAnswerItem> chosen, string stake) => RemoteSigningReview.Digest(AnswerRevision(chosen), stake);
+
+    private void ClearAnswersReviewed()
+    {
+        answersReviewed = false;
+        WithdrawSigningReview(SigningAction.Answers);
+    }
+
+    /// <summary>Why the person needs to confirm the answers again.</summary>
+    public string AnswerReviewReset => answerReviewReset;
 
     /// <summary>The decisions the last act wrote, each by its record id and hash.</summary>
     public IReadOnlyList<string> AnswerReceipts { get => answerReceipts; private set => Set(ref answerReceipts, value); }
@@ -72,7 +120,9 @@ public sealed partial class RemoteViewModel
             if (chosen.Length == 0) return "Select at least one ask to answer with its recommendation.";
             var text = new StringBuilder($"One act answers {chosen.Length} {(chosen.Length == 1 ? "ask" : "asks")} with {(chosen.Length == 1 ? "its recommendation" : "their recommendations")}, each its own decision of stake {AnswerStake}, ");
             text.Append("each signed by this phone's presence key, which asks for your presence at every signature:");
-            foreach (RemoteAnswerChoice choice in chosen) text.Append("\n- ask ").Append(choice.Item.Ask.Id).Append(" at ").Append(choice.Item.Ask.Hash).Append(", recommendation ").Append(choice.Item.RecommendationHash);
+            foreach (RemoteAnswerChoice choice in chosen)
+                text.Append("\n- Proposed title: ").Append(AnswerTitle(choice.Item.Question)).Append("\n  Ask ").Append(choice.Item.Ask.Id)
+                    .Append(" at ").Append(choice.Item.Ask.Hash).Append(", recommendation ").Append(choice.Item.RecommendationHash);
             return text.ToString();
         }
     }
@@ -86,7 +136,7 @@ public sealed partial class RemoteViewModel
     private void InitializeAnswerCommands()
     {
         ReadAnswersCommand = Command(ReadAnswersAsync, () => !Busy && Selected?.Current == true);
-        SignAnswersCommand = SigningCommand(SignAnswersAsync, CanSignAnswers);
+        SignAnswersCommand = SigningCommand(SigningAction.Answers, SignAnswersAsync, CanSignAnswers);
     }
 
     private bool CanSignAnswers() => !Busy && Selected?.Current == true && answersCurrent && AnswersReviewed && HasPresenceKey &&
@@ -97,22 +147,27 @@ public sealed partial class RemoteViewModel
         ReadAnswersCommand?.NotifyCanExecuteChanged();
         SignAnswersCommand?.NotifyCanExecuteChanged();
         Raise(nameof(AnswerReview));
+        Raise(nameof(AnswerReviewReset));
     }
 
-    private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current)
+    private void SetAnswerChoices(IReadOnlyList<OperatorAnswerItem> items, bool current, string reviewReset = "", bool retainChoices = false)
     {
         foreach (RemoteAnswerChoice old in AnswerChoices) old.PropertyChanged -= ChoiceChanged;
-        RemoteAnswerChoice[] choices = [.. items.Select(i => new RemoteAnswerChoice(i))];
+        RemoteAnswerChoice[] choices = [.. items.Select(item =>
+            (retainChoices ? AnswerChoices.FirstOrDefault(choice => SameAnswerItem(item, choice.Item)) : null)
+            ?? new RemoteAnswerChoice(item))];
         foreach (RemoteAnswerChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         answersCurrent = current;
-        answersReviewed = false;
+        ClearAnswersReviewed();
+        answerReviewReset = choices.Length == 0 ? "" : reviewReset;
         Raise(nameof(AnswersReviewed));
         AnswerChoices = choices;
         NotifyAnswerCommands();
 
         void ChoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            answersReviewed = false;
+            if (answersReviewed) answerReviewReset = "The selected asks changed. Review the proposed answers and confirm again.";
+            ClearAnswersReviewed();
             Raise(nameof(AnswersReviewed));
             NotifyAnswerCommands();
         }
@@ -121,18 +176,22 @@ public sealed partial class RemoteViewModel
     private async Task ReadAnswersAsync()
     {
         if (Selected is not { Current: true, Client: { } api } estate) return;
+        ReadAnswersMessage = string.Empty;
+        AnswerMessage = string.Empty;
+        string reviewReset = AnswersReviewed ? "The asks were read again. Review the current choices and confirm again." : "";
+        answerReviewReset = string.Empty;
         Busy = true;
         try
         {
             OperatorAnswerCandidatesResponse listed = await api.OperatorAnswerCandidatesAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
             if (Selected != estate) return;
-            SetAnswerChoices(listed.Ok ? listed.Items : [], listed.Ok);
-            AnswerMessage = !listed.Ok ? "The runtime cannot list the asks: " + listed.Problem!.Message
+            SetAnswerChoices(listed.Ok ? listed.Items : [], listed.Ok, reviewReset);
+            ReadAnswersMessage = !listed.Ok ? "The runtime cannot list the asks: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No open ask waits on you." : "Review each ask and its recommendation, leave out any you do not answer this way, then confirm the act.";
         }
         catch (Exception exception) when (DecisionFailure(exception))
         {
-            if (Selected == estate) { SetAnswerChoices([], false); AnswerMessage = "The asks could not be read. Refresh and read them again; nothing was signed or sent."; }
+            if (Selected == estate) { SetAnswerChoices([], false); ReadAnswersMessage = "The asks could not be read. Refresh and read them again; nothing was signed or sent."; }
         }
         finally { Busy = false; }
     }
@@ -140,14 +199,23 @@ public sealed partial class RemoteViewModel
     private async Task SignAnswersAsync()
     {
         if (Selected is not { Client: { } api } estate) return;
-        OperatorAnswerItem[] chosen = [.. AnswerChoices.Where(c => c.Selected).Select(c => c.Item)];
+        ReadAnswersMessage = string.Empty;
+        AnswerMessage = string.Empty;
+        OperatorAnswerItem[] chosen = SelectedAnswers();
+        string stake = AnswerStake;
         string principal = estate.Connection.Principal;
         var receipts = new List<string>();
+        bool retainChoices = false;
+        string reviewReset = "The act read the remaining asks. Review the current choices and confirm again.";
+        // From 0.9.5 (REMOTE-16): the act is bound to the review instance confirmed on screen, captured before any read, and every
+        // record of the act checks it.
+        RemoteSigningReview? signing = ConfirmedSigningReview(SigningAction.Answers, AnswerInputs(chosen, stake));
         try
         {
+            if (Stopped()) return;
             // The act refuses whole, before any signature, when an ask or its recommendation changed since it was shown.
             OperatorAnswerCandidatesResponse fresh = await api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).ConfigureAwait(true);
-            if (Selected != estate) return;
+            if (Selected != estate || Stopped()) return;
             if (!fresh.Ok || chosen.Any(c => !Unchanged(fresh, c)))
             {
                 SetAnswerChoices(fresh.Ok ? fresh.Items : [], fresh.Ok);
@@ -156,8 +224,9 @@ public sealed partial class RemoteViewModel
             }
 
             DateTimeOffset latestSubject = await LatestSubjectTimeAsync(api, chosen.Select(c => ("ask", c.Ask))).ConfigureAwait(true);
+            if (Selected != estate || Stopped()) return;
             (DateTimeOffset runtimeAt, string? timeProblem) = await ReadSigningTimeAsync(api, principal, latestSubject).ConfigureAwait(true);
-            if (Selected != estate) return;
+            if (Selected != estate || Stopped()) return;
             if (timeProblem is not null) { AnswerMessage = timeProblem; return; }
 
             string act = new MonotonicUlidGenerator().Next(runtimeAt).Value;
@@ -165,12 +234,11 @@ public sealed partial class RemoteViewModel
             for (int i = 0; i < chosen.Length; i++)
             {
                 OperatorAnswerItem item = chosen[i];
-                JsonElement body = JsonSerializer.SerializeToElement(OperatorAnswers.DecisionBody(item.Ask.Id, item.Ask.Hash, item.Question, item.Recommendation,
-                    principal, act, decidedAt, chosen.Length, AnswerStake));
+                JsonElement body = BatchAnswerBody(item.Ask, item.Question, item.Recommendation, principal, act, decidedAt, chosen.Length, stake);
                 var request = new NewRecordRequest("decision", principal, body);
                 // Checked again before the presence key asks and once more before its signature leaves: the exact prepared record, and the ask
                 // and recommendation as shown. The runtime checks both again when it writes.
-                WriteOutcome outcome = await WriteWithReviewedTimeAsync(estate, api, request, runtimeAt,
+                WriteOutcome outcome = await WriteWithReviewedTimeAsync(signing!, estate, api, request, runtimeAt,
                     () => Unchanged(api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).GetAwaiter().GetResult(), item)).ConfigureAwait(true);
                 if (outcome.Written is { } written && outcome.Problem is null)
                 {
@@ -179,8 +247,10 @@ public sealed partial class RemoteViewModel
                 }
 
                 string reason = outcome.Written is { } stored ? $"decision {stored.Id} was stored with a recovery problem: {outcome.Problem!.Message}" : outcome.Problem?.Message ?? "no receipt and no refusal was returned";
+                retainChoices = RetainUnsignedBatchChoices(outcome.Problem);
+                reviewReset = BatchReviewResetAfter(outcome.Problem, reviewReset);
                 AnswerMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {chosen.Length} decisions") +
-                    $": {reason} Read the asks again before answering the rest; an ask already answered is never answered again.";
+                    $": {reason}" + (retainChoices ? "" : " Read the asks again before answering the rest. An ask already answered is never answered again.");
                 if (outcome.Written is { } kept) receipts.Add("Decision " + kept.Id + " at " + kept.Hash + " answers ask " + item.Ask.Id + " (reconcile on the desktop)");
                 return;
             }
@@ -200,14 +270,38 @@ public sealed partial class RemoteViewModel
                 try
                 {
                     OperatorAnswerCandidatesResponse after = await api.OperatorAnswerCandidatesAsync(principal, CancellationToken.None).ConfigureAwait(true);
-                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok);
+                    if (Selected == estate) SetAnswerChoices(after.Ok ? after.Items : [], after.Ok, reviewReset, retainChoices);
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetAnswerChoices([], false); }
             }
         }
+
+        // A review revoked before or during the act stops it before its next record, with the reason beside the action.
+        bool Stopped()
+        {
+            if (signing is { Live: true }) return false;
+            Problem stopped = signing is null ? new(ReviewLeftCode, ReviewLeftBeforePresence, []) : StoppedProblem(signing, signed: false);
+            retainChoices = true;
+            reviewReset = BatchReviewResetAfter(stopped, reviewReset);
+            AnswerMessage = (receipts.Count == 0 ? "The act signed nothing" : $"The act stopped after {receipts.Count} of {chosen.Length} decisions") + $": {stopped.Message}";
+            return true;
+        }
     }
 
+    private static bool RetainUnsignedBatchChoices(Problem? problem) => problem?.Code is CutReviewClosedCode or ReviewLeftCode or ReviewChangedCode or "not-signed" or "presence-required";
+
     private static bool Unchanged(OperatorAnswerCandidatesResponse current, OperatorAnswerItem shown) =>
-        current.Ok && current.Items.SingleOrDefault(i => i.Ask.Id == shown.Ask.Id) is { } now && now.Ask == shown.Ask && now.RecommendationHash == shown.RecommendationHash
+        current.Ok && current.Items.SingleOrDefault(i => i.Ask.Id == shown.Ask.Id) is { } now && SameAnswerItem(now, shown);
+
+    private static bool SameAnswerItem(OperatorAnswerItem now, OperatorAnswerItem shown) =>
+        now.Ask == shown.Ask && now.RecommendationHash == shown.RecommendationHash
         && CanonicalJson.Serialize(JsonSerializer.SerializeToElement(now, ProtocolJson.Options)) == CanonicalJson.Serialize(JsonSerializer.SerializeToElement(shown, ProtocolJson.Options));
+
+    private static JsonElement BatchAnswerBody(OperatorClosePin ask, string question, string recommendation, string principal,
+        string act, string decidedAt, int count, string stake)
+    {
+        JsonObject body = OperatorAnswers.DecisionBody(ask.Id, ask.Hash, question, recommendation, principal, act, decidedAt, count, stake);
+        body["title"] = AnswerTitle(question);
+        return JsonSerializer.SerializeToElement(body);
+    }
 }

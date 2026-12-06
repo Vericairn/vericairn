@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Presentation;
 using Vericairn.Records.History;
 using Vericairn.Records.Tests;
@@ -35,8 +36,16 @@ public sealed class RemoteHistoryLineTests(HeadlessFixture fixture)
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             Assert.Equal(expected, model.History);
-            TextBlock line = Assert.Single(view.GetLogicalDescendantsOfType<TextBlock>().Distinct(), t => Avalonia.Automation.AutomationProperties.GetName(t) == "History checkpoints");
-            Assert.True(line.IsVisible);
+            var disclosure = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                expander => expander.IsEffectivelyVisible && expander.Classes.Contains("connection"));
+            disclosure.IsExpanded = true;
+            RemotePhoneLayoutTests.Settle(window);
+            Assert.Contains(disclosure.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsEffectivelyVisible && text.Text == expected);
+            model.SelectedArea = 3;
+            RemotePhoneLayoutTests.Settle(window);
+            var line = view.GetControl<TextBlock>("HistoryText");
+            Assert.True(line.IsEffectivelyVisible);
             Assert.Equal(expected, line.Text);
             window.Close();
             return true;

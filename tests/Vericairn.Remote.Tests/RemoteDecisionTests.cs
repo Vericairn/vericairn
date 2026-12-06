@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -86,6 +87,80 @@ public sealed class RemoteDecisionTests(HeadlessFixture fixture)
             Assert.False(model.MaterialReviewed);
             Assert.False(model.SubmitDecisionCommand.CanExecute(null));
             return true;
+        });
+    }
+
+    [Fact]
+    public async Task AcceptancePreviewTracksAResultRevisedDuringPreparation()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope result = RemoteDecisionSeed.Result(estate);
+        RecordEnvelope? revised = null;
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await RemoteDecisionSeed.Open(model, result);
+            RemoteDecisionSeed.Ready(model, "I accept the checked result.");
+            connections.BeforeReview = () =>
+            {
+                connections.BeforeReview = null;
+                revised = estate.Add("result", estate.BuilderId,
+                    result.Body.GetRawText().Replace("The result is ready to inspect.", "The revised result is ready to inspect.", StringComparison.Ordinal),
+                    result.Subject, result.Id);
+            };
+            await model.SubmitDecisionCommand.ExecuteAsync();
+
+            Assert.NotNull(revised);
+            Assert.Empty(estate.Load().Current("acceptance"));
+            Assert.Equal(result.Id, model.Decision!.Original.Subject.Id);
+            Assert.Equal(revised.Id, model.Decision.Review.Subject.Id);
+            string subject = Assert.Single(model.DecisionPreviewFields, field => field.Label == "Subject").Value;
+            Assert.Equal($"result:{revised.Id}:{revised.ComputedHash}", subject);
+            Assert.Contains(model.DecisionPreviewFields, field => field.Label == "Expected revision hash" && field.Value == revised.ComputedHash);
+            Assert.Null(Assert.Single(model.DecisionDrafts).Request);
+            Assert.False(model.MaterialReviewed);
+            Assert.Contains("changed", model.DecisionReviewReset, StringComparison.OrdinalIgnoreCase);
+            Assert.False(model.SubmitDecisionCommand.CanExecute(null));
+
+            model.MaterialReviewed = true;
+            await model.SubmitDecisionCommand.ExecuteAsync();
+            RecordEnvelope accepted = Assert.Single(estate.Load().Current("acceptance"));
+            Assert.Equal(revised.Reference, accepted.Subject);
+            Assert.Equal(subject, model.Decision!.Request!.Subject);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task RefreshPutsTheConfirmationResetBesideTheCheckbox()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await RemoteDecisionSeed.Open(model, ask);
+                RemoteDecisionSeed.Ready(model, "Keep the limit.");
+                await model.RefreshDecisionCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                CheckBox checkbox = view.GetControl<CheckBox>("DecisionConfirmation");
+                Border card = Assert.IsType<Border>(checkbox.GetVisualParent());
+                Panel form = Assert.IsAssignableFrom<Panel>(card.GetVisualParent());
+                TextBlock reason = Assert.IsType<TextBlock>(form.Children[form.Children.IndexOf(card) + 1]);
+                Assert.False(checkbox.IsChecked);
+                Assert.True(reason.IsEffectivelyVisible);
+                Assert.Equal("The review was refreshed. Review it and confirm again.", reason.Text);
+                Assert.False(model.SubmitDecisionCommand.CanExecute(null));
+                Assert.Equal(ask.Id, model.Decision!.Review.Subject.Id);
+                Assert.Equal("Keep the limit.", model.DecisionStatement);
+                return true;
+            }
+            finally { window.Close(); }
         });
     }
 
@@ -371,11 +446,11 @@ public sealed class RemoteDecisionTests(HeadlessFixture fixture)
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             await RemoteDecisionSeed.Open(model, ask);
             Assert.True(view.FindControl<ScrollViewer>("DecisionScroll")!.IsVisible);
-            Assert.Equal(model.DecisionMaterial, view.FindControl<TextBlock>("DecisionMaterial")!.Text);
+            Assert.Equal(model.DecisionMaterialCards, view.FindControl<ItemsControl>("DecisionMaterial")!.Items.OfType<RemoteReviewMaterial>());
             Assert.False(view.FindControl<Button>("SignDecision")!.IsEffectivelyEnabled);
             model.DecisionStatement = "Please supply the missing comparison.";
             await model.RequestDecisionChangesCommand.ExecuteAsync();
-            Assert.Contains("desktop", model.DecisionMessage, StringComparison.Ordinal);
+            Assert.Contains("desktop", model.DecisionRequestChangesMessage, StringComparison.Ordinal);
             int before = estate.Load().Records.Count;
             await model.DeferDecisionCommand.ExecuteAsync();
             Assert.Equal(before, estate.Load().Records.Count);

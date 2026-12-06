@@ -39,30 +39,78 @@ public partial class RemoteApp : Application
             });
     }
 
+    /// <summary>Refreshes the selected estate when the phone activity opens or returns to the foreground.</summary>
+    public static void ResumeConnection() => Dispatcher.UIThread.Post(() =>
+    {
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) == true)
+            model.ResumeConnection();
+    });
+
     private static void OpenPendingNotification()
     {
-        if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null || model.Busy) return;
+        if (activeModel?.TryGetTarget(out RemoteViewModel? model) != true || model is null) return;
+        if (model.Busy)
+        {
+            // Confirmation can wait indefinitely. Cancel it for an admitted receipt, then let
+            // the signing command finish retaining its draft before the checked read starts.
+            if (model.HasCutReview && Volatile.Read(ref pendingNotification) is { } waiting)
+                model.YieldCutReviewToPhoneNotification(waiting);
+            return;
+        }
         if (Interlocked.Exchange(ref pendingNotification, null) is RemoteNotificationTap tap) model.OpenPhoneNotification(tap);
     }
 
-    /// <summary>The phone's text-size setting as a scale of the default, which the platform head reads before the application starts.</summary>
-    public static double TextScale { get; set; } = 1;
+    private static double textScale = 1;
+
+    /// <summary>Applies the system text-size setting at launch or when it changes while Remote is open.</summary>
+    public static void SetPlatformTextScale(double scale)
+    {
+        textScale = scale;
+        if (Current is RemoteApp app)
+            ApplyTextScale(app.Resources, scale);
+    }
 
     /// <summary>The platform's native announcement when its Avalonia accessibility bridge does not announce live regions.</summary>
     public static Action<string>? AnnounceSigningStatus { get; set; }
+
+    /// <summary>Moves native screen-reader focus to a screen heading or to the returning navigation control.</summary>
+    public static Action<Control>? FocusAccessibilityElement { get; set; }
+
+    /// <summary>Closes any native choice sheet before checked navigation replaces its origin.</summary>
+    public static Action? DismissNativePicker { get; set; }
 
     /// <summary>Scales Remote's text sizes, kept within what its layouts were checked at (0.8 to 3 times the default).</summary>
     public static void ApplyTextScale(IResourceDictionary resources, double scale)
     {
         ArgumentNullException.ThrowIfNull(resources);
         double clamped = double.IsFinite(scale) ? Math.Clamp(scale, 0.8, 3) : 1;
-        resources["ControlContentThemeFontSize"] = 14 * clamped;
-        resources["RemoteSmallFontSize"] = 12 * clamped;
-        resources["RemoteHeadingFontSize"] = 18 * clamped;
+        resources["ControlContentThemeFontSize"] = 16 * clamped;
+        resources["RemoteSmallFontSize"] = 14 * clamped;
+        resources["RemoteHeadingFontSize"] = 20 * clamped;
+        resources["RemoteTitleFontSize"] = 27.5 * clamped;
+        resources["RemoteBodyLineHeight"] = 23.2 * clamped;
+        resources["RemoteSmallLineHeight"] = 20.3 * clamped;
+        resources["RemoteHeadingLineHeight"] = 25 * clamped;
+        resources["RemoteTitleLineHeight"] = 31.35 * clamped;
     }
 
     /// <inheritdoc />
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
+
+    internal static void TrackPhoneModel(RemoteViewModel model)
+    {
+        activeModel = new(model);
+        model.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
+                Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
+            if ((args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy ||
+                args.PropertyName == nameof(RemoteViewModel.HasCutReview) && model.HasCutReview) &&
+                Volatile.Read(ref pendingNotification) is not null)
+                Dispatcher.UIThread.Post(OpenPendingNotification);
+        };
+        Dispatcher.UIThread.Post(OpenPendingNotification);
+    }
 
     /// <inheritdoc />
     public override void OnFrameworkInitializationCompleted()
@@ -70,32 +118,23 @@ public partial class RemoteApp : Application
         if (ApplicationLifetime is ISingleViewApplicationLifetime single)
         {
             IRemoteConnections connections = (Connections ?? throw new InvalidOperationException("The platform head supplies the phone's connections."))();
-            ApplyTextScale(Resources, TextScale);
+            ApplyTextScale(Resources, textScale);
             var model = new RemoteViewModel(connections, presenter: NotificationPresenter);
-            activeModel = new(model);
+            TrackPhoneModel(model);
             single.MainView = new RemoteView { DataContext = model };
-            model.PropertyChanged += (_, args) =>
-            {
-                if (args.PropertyName == nameof(RemoteViewModel.Selected) && !model.Busy)
-                    Dispatcher.UIThread.Post(() => model.RefreshCommand.Execute(null));
-                if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy &&
-                    Volatile.Read(ref pendingNotification) is not null)
-                    Dispatcher.UIThread.Post(OpenPendingNotification);
-            };
 
-            // Returning after suspension refreshes access and reconnects a stopped watch.
-            if (TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+            // Android uses the activity's start callback, including its first launch.
+            if (!OperatingSystem.IsAndroid() && TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
             {
                 activatable.Activated += (_, args) =>
                 {
                     if (args.Kind == ActivationKind.Background)
-                        Dispatcher.UIThread.Post(model.ResumeNotifications);
+                        ResumeConnection();
                 };
             }
 
-            Dispatcher.UIThread.Post(OpenPendingNotification);
             // Opening refreshes the selected estate before anything is relied on; a restored screen restores no permission.
-            if (model.Selected is not null) Dispatcher.UIThread.Post(async () => await model.RefreshCommand.ExecuteAsync().ConfigureAwait(true));
+            if (!OperatingSystem.IsAndroid()) ResumeConnection();
         }
 
         base.OnFrameworkInitializationCompleted();

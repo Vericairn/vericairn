@@ -64,7 +64,7 @@ public sealed partial class RemoteViewModel
     private static bool PreparedAtOrAfter(RecordPrepared prepared, DateTimeOffset at) =>
         RequestSigning.TryParseTime(prepared.At, out DateTimeOffset preparedAt) && preparedAt >= at;
 
-    private async Task<WriteOutcome> WriteWithReviewedTimeAsync(RemoteEstate estate, IEstateApi api, NewRecordRequest request,
+    private async Task<WriteOutcome> WriteWithReviewedTimeAsync(RemoteSigningReview signing, RemoteEstate estate, IEstateApi api, NewRecordRequest request,
         DateTimeOffset runtimeAt, Func<bool> unchanged)
     {
         string? timeProblem = null;
@@ -76,7 +76,7 @@ public sealed partial class RemoteViewModel
             return false;
         }
 
-        WriteOutcome outcome = await WriteWithSigningStatusAsync(estate.Connection, request, StillCurrent, prepared =>
+        WriteOutcome outcome = await WriteWithSigningStatusAsync(signing, estate.Connection, request, StillCurrent, prepared =>
         {
             if (!StillCurrent(prepared)) return false;
             if (PreparedTimeIsCurrent(api, request.By, prepared)) return Selected == estate;

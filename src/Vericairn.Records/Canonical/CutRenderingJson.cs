@@ -11,26 +11,28 @@ namespace Vericairn.Records.Canonical;
 // JSON escapes preserve the original text, including the bytes pinned by a file's hash.
 internal static class CutRenderingJson
 {
-    internal static string Serialize(JsonElement document, bool pretty = false)
+    internal static string Serialize(JsonElement document, bool pretty = false) =>
+        EscapeInvisibleCharacters(pretty ? CanonicalJson.SerializePretty(document) : CanonicalJson.Serialize(document));
+
+    internal static string EscapeInvisibleCharacters(string text)
     {
-        string json = pretty ? CanonicalJson.SerializePretty(document) : CanonicalJson.Serialize(document);
         StringBuilder? escaped = null;
         int index = 0;
         int copied = 0;
-        foreach (Rune rune in json.EnumerateRunes())
+        foreach (Rune rune in text.EnumerateRunes())
         {
             int length = rune.Utf16SequenceLength;
             if (!rune.IsAscii && NeedsVisibleEscape(rune))
             {
-                escaped ??= new StringBuilder(json.Length);
-                escaped.Append(json.AsSpan(copied, index - copied));
-                foreach (char unit in json.AsSpan(index, length))
+                escaped ??= new StringBuilder(text.Length);
+                escaped.Append(text.AsSpan(copied, index - copied));
+                foreach (char unit in text.AsSpan(index, length))
                     escaped.Append("\\u").Append(((int)unit).ToString("x4", CultureInfo.InvariantCulture));
                 copied = index + length;
             }
             index += length;
         }
-        return escaped is null ? json : escaped.Append(json.AsSpan(copied)).ToString();
+        return escaped is null ? text : escaped.Append(text.AsSpan(copied)).ToString();
     }
 
     internal static byte[] SerializeUtf8(JsonElement document) => Encoding.UTF8.GetBytes(Serialize(document));

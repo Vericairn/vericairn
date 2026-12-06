@@ -11,7 +11,8 @@ public sealed partial class RemoteViewModel
 {
     private DesktopHandoffRequest? handoffForm;
     private IReadOnlyList<RemoteHandoffRow> handoffs = [];
-    private string handoffMessage = "";
+    private string handoffPreparationMessage = "";
+    private string handoffRefreshMessage = "";
     private bool handoffAttempted;
     private bool handoffRetry;
     private bool handoffsCurrent;
@@ -25,7 +26,21 @@ public sealed partial class RemoteViewModel
         : "Desktop tasks have not been observed. Refresh Handoffs to read them.";
 
     /// <summary>The outcome of preparing or reading the handoff.</summary>
-    public string HandoffMessage { get => handoffMessage; private set => Set(ref handoffMessage, value); }
+    public string HandoffMessage => HandoffRefreshMessage.Length != 0 ? HandoffRefreshMessage : HandoffPreparationMessage;
+
+    /// <summary>The outcome of preparing the current task.</summary>
+    public string HandoffPreparationMessage
+    {
+        get => handoffPreparationMessage;
+        private set { if (Set(ref handoffPreparationMessage, value)) Raise(nameof(HandoffMessage)); }
+    }
+
+    /// <summary>The outcome of refreshing the desktop task list.</summary>
+    public string HandoffRefreshMessage
+    {
+        get => handoffRefreshMessage;
+        private set { if (Set(ref handoffRefreshMessage, value)) Raise(nameof(HandoffMessage)); }
+    }
 
     /// <summary>Whether an exact subject is open for handoff preparation.</summary>
     public bool HasHandoffForm => ShowHome && handoffForm is not null;
@@ -120,6 +135,7 @@ public sealed partial class RemoteViewModel
 
     private void SetHandoff(DesktopHandoffRequest? request, bool retained = false)
     {
+        if (request is not null) HandoffRefreshMessage = "";
         handoffForm = request;
         handoffAttempted = retained;
         handoffRetry = retained;
@@ -144,16 +160,16 @@ public sealed partial class RemoteViewModel
             if (original is not null)
             {
                 SetHandoff(original, retained: true);
-                HandoffMessage = "The original preparation is still uncertain. Refresh Handoffs or check this exact request again.";
+                HandoffPreparationMessage = "The original preparation is still uncertain. Refresh Handoffs or check this exact request again.";
                 return;
             }
-            HandoffMessage = estate.Current ? "" : "Cached subject. Reconnect and refresh before preparing the task.";
+            HandoffPreparationMessage = estate.Current ? "" : "Cached subject. Reconnect and refresh before preparing the task.";
             SetHandoff(new(estate.Connection.Principal, Guid.NewGuid().ToString("N"), subject, defaultTask, reason, draft, evidence));
         }
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
             SetHandoff(null);
-            HandoffMessage = "The original handoff preparations could not be read from this phone.";
+            HandoffPreparationMessage = "The original handoff preparations could not be read from this phone.";
         }
     }
 
@@ -211,35 +227,38 @@ public sealed partial class RemoteViewModel
 
     private void RestorePendingHandoffMessage()
     {
+        HandoffRefreshMessage = "";
         try
         {
-            HandoffMessage = Selected is { } estate && connections.LoadPendingHandoffs(estate.Connection).Count > 0
+            HandoffPreparationMessage = Selected is { } estate && connections.LoadPendingHandoffs(estate.Connection).Count > 0
                 ? "A preparation is still uncertain. Refresh Handoffs to check for the original task."
                 : "";
         }
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
-            HandoffMessage = "The original handoff preparations could not be read from this phone.";
+            HandoffPreparationMessage = "The original handoff preparations could not be read from this phone.";
         }
     }
 
     private async Task PrepareHandoffAsync()
     {
         if (Selected is not { Current: true } estate || handoffForm is not { } request || (handoffAttempted && !handoffRetry)) return;
+        HandoffRefreshMessage = "";
+        HandoffPreparationMessage = "";
         bool wasRetained = handoffAttempted;
         Busy = true;
         try
         {
             if (await CheckRuntimeAsync(estate).ConfigureAwait(true) is not { } api)
             {
-                if (Selected == estate) HandoffMessage = "Reconnect before preparing this desktop task. Nothing was sent.";
+                if (Selected == estate) HandoffPreparationMessage = "Reconnect before preparing this desktop task. Nothing was sent.";
                 return;
             }
             if (await api.RecordAsync(request.Subject.Id).ConfigureAwait(true) is not { } exact ||
                 exact.Type != request.Subject.Type || exact.Hash != request.Subject.Hash ||
                 Selected != estate || handoffForm != request)
             {
-                if (Selected == estate) HandoffMessage = "The exact subject could not be confirmed. Nothing was sent.";
+                if (Selected == estate) HandoffPreparationMessage = "The exact subject could not be confirmed. Nothing was sent.";
                 return;
             }
             try
@@ -248,7 +267,7 @@ public sealed partial class RemoteViewModel
             }
             catch (Exception exception) when (InterventionReadFailure(exception))
             {
-                HandoffMessage = "This phone could not retain the original handoff preparation. Nothing was sent. " + exception.Message;
+                HandoffPreparationMessage = "This phone could not retain the original handoff preparation. Nothing was sent. " + exception.Message;
                 return;
             }
             handoffAttempted = true;
@@ -257,7 +276,7 @@ public sealed partial class RemoteViewModel
             if (Selected != estate || handoffForm != request) return;
             if (response.Handoff is not { } handoff || !MatchesPreparation(handoff, request))
             {
-                HandoffMessage = response.Problem?.Message ?? "Preparation was not confirmed. Refresh Handoffs to see whether the task was kept.";
+                HandoffPreparationMessage = response.Problem?.Message ?? "Preparation was not confirmed. Refresh Handoffs to see whether the task was kept.";
                 if (!wasRetained && response.Problem is { Code: not "unavailable" } &&
                     ForgetPendingHandoff(estate, request.RequestId)) handoffAttempted = false;
                 return;
@@ -272,11 +291,11 @@ public sealed partial class RemoteViewModel
             if (Selected != estate) return;
             if (ClientFailure.FromException(exception) is { Code: "refused" } failure)
             {
-                HandoffMessage = "The runtime refused the handoff. " + failure.Message;
+                HandoffPreparationMessage = "The runtime refused the handoff. " + failure.Message;
                 if (!wasRetained && ForgetPendingHandoff(estate, request.RequestId)) handoffAttempted = false;
             }
             else
-                HandoffMessage = handoffAttempted ? "Preparation is uncertain. Refresh Handoffs and look for the original task." :
+                HandoffPreparationMessage = handoffAttempted ? "Preparation is uncertain. Refresh Handoffs and look for the original task." :
                     "The exact subject could not be read. Nothing was sent.";
         }
         finally { Busy = false; }
@@ -286,24 +305,25 @@ public sealed partial class RemoteViewModel
     {
         if (Selected is not { Current: true, Observation: { } observation } estate) return;
         Busy = true;
+        HandoffRefreshMessage = "";
+        HandoffPreparationMessage = "";
         handoffsCurrent = false;
         try
         {
             if (await CheckRuntimeAsync(estate, allowPartial: true).ConfigureAwait(true) is not { } api)
             {
-                if (Selected == estate) HandoffMessage = "Reconnect to see the current desktop task list.";
+                if (Selected == estate) HandoffRefreshMessage = "Reconnect to see the current desktop task list.";
                 return;
             }
             DesktopHandoffsResponse response = await api.DesktopHandoffsAsync(estate.Connection.Principal).ConfigureAwait(true);
             if (response.Problem is { } problem)
             {
-                if (Selected == estate) HandoffMessage = problem.Message;
+                if (Selected == estate) HandoffRefreshMessage = problem.Message;
                 return;
             }
             estate.Observation = observation with { DesktopHandoffs = response.Handoffs, HandoffsAsOf = Now };
             Keep(estate);
             if (Selected != estate) return;
-            HandoffMessage = response.Handoffs.Count == 0 ? "No desktop tasks were found." : "";
             handoffsCurrent = true;
             DesktopHandoff? openedForm = null;
             bool unobserved = false;
@@ -314,15 +334,16 @@ public sealed partial class RemoteViewModel
                     unobserved = true;
                     continue;
                 }
-                if (!ForgetPendingHandoff(estate, original.RequestId)) return;
+                if (!ForgetPendingHandoff(estate, original.RequestId, refreshing: true)) return;
                 if (handoffForm?.RequestId == original.RequestId) openedForm = kept;
             }
-            if (openedForm is not null) ShowPreparedHandoff(openedForm);
-            if (unobserved) HandoffMessage = "An original preparation was not observed. Its outcome is still uncertain.";
+            if (openedForm is not null) ShowPreparedHandoff(openedForm, refreshing: true);
+            if (unobserved) HandoffRefreshMessage = "An original preparation was not observed. Its outcome is still uncertain.";
+            else if (response.Handoffs.Count == 0) HandoffRefreshMessage = "No desktop tasks were found.";
         }
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
-            if (Selected == estate) HandoffMessage = "The desktop task list could not be refreshed. Any retained tasks are cached.";
+            if (Selected == estate) HandoffRefreshMessage = "The desktop task list could not be refreshed. Any retained tasks are cached.";
         }
         finally
         {
@@ -331,7 +352,7 @@ public sealed partial class RemoteViewModel
         }
     }
 
-    private bool ForgetPendingHandoff(RemoteEstate estate, string id)
+    private bool ForgetPendingHandoff(RemoteEstate estate, string id, bool refreshing = false)
     {
         try
         {
@@ -340,7 +361,9 @@ public sealed partial class RemoteViewModel
         }
         catch (Exception exception) when (InterventionReadFailure(exception))
         {
-            HandoffMessage = "The outcome was observed. This phone could not clear its retained preparation. Refresh Handoffs to check it again.";
+            const string message = "The outcome was observed. This phone could not clear its retained preparation. Refresh Handoffs to check it again.";
+            if (refreshing) HandoffRefreshMessage = message;
+            else HandoffPreparationMessage = message;
             return false;
         }
     }
@@ -350,13 +373,16 @@ public sealed partial class RemoteViewModel
         handoff.Task == request.Task && handoff.Reason == request.Reason && handoff.Draft == request.Draft &&
         handoff.Evidence.SequenceEqual(request.Evidence ?? []);
 
-    private void ShowPreparedHandoff(DesktopHandoff handoff)
+    private void ShowPreparedHandoff(DesktopHandoff handoff, bool refreshing = false)
     {
-        SetHandoff(null);
+        SelectedArea = HandoffsArea;
+        if (HasWorkDetail) ClearWorkDetail();
         SetDecision(null);
         SetPolicyDetail(null);
-        SelectedArea = 4;
-        HandoffMessage = $"Prepared at {handoff.PreparedAt}. Open this task in Workbench.";
+        SetHandoff(null);
+        string message = $"Prepared at {handoff.PreparedAt}. Open this task in Workbench.";
+        if (refreshing) HandoffRefreshMessage = message;
+        else HandoffPreparationMessage = message;
     }
 
     private void ReplaceHandoff(RemoteEstate estate, DesktopHandoff handoff)

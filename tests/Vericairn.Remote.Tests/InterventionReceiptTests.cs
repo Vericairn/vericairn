@@ -2,8 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net;
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Avalonia.Controls;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -14,6 +18,108 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class InterventionReceiptTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task APostSubmitSaveFailureLeavesTheDurableUncertainReceiptSelected()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
+        estate.Add("goal-status", estate.OperatorId, """{"status":"active","note":"Started for the phone check."}""", goal.Reference);
+        _ = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate), goal);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await OpenRun(connections);
+            await model.ReviewPauseCommand.ExecuteAsync();
+            connections.BeforeSavingIntervention = receipt =>
+            {
+                if (receipt.State == "completed") throw new IOException("Cannot save the outcome.");
+            };
+            await model.SubmitInterventionCommand.ExecuteAsync();
+
+            RecordEnvelope paused = Assert.Single(estate.Load().About(goal.Id, "goal-status"), record =>
+                record.Body.GetProperty("status").GetString() == "paused");
+            RemoteInterventionReceipt durable = Assert.Single(connections.LoadInterventions(model.Selected!.Connection));
+            Assert.Equal("uncertain", durable.State);
+            Assert.Equal(paused.Id, durable.Record);
+            Assert.Equal(durable, model.SelectedIntervention);
+            Assert.Equal(durable, Assert.Single(model.Interventions));
+            Assert.Contains(durable.Id, model.InterventionReceipt, StringComparison.Ordinal);
+            Assert.DoesNotContain("No request sent", model.InterventionReceipt, StringComparison.Ordinal);
+            Assert.Contains("may have been sent", model.InterventionMessage, StringComparison.Ordinal);
+            Assert.True(model.ShowInterventionReview);
+            Assert.True(model.CanReconcileReviewedIntervention);
+            Assert.True(model.ReconcileInterventionCommand.CanExecute(null));
+
+            connections.BeforeSavingIntervention = null;
+            await model.ReconcileInterventionCommand.ExecuteAsync();
+            Assert.Equal("completed", model.SelectedIntervention?.State);
+            Assert.Equal(durable.Id, model.SelectedIntervention?.Id);
+            Assert.Empty(model.InterventionStorageProblem);
+            Assert.Equal(2, estate.Load().About(goal.Id, "goal-status").Count());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ForegroundRefreshKeepsTheOpenReviewAndItsOriginalReconcileControl()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
+        estate.Add("goal-status", estate.OperatorId, """{"status":"active","note":"Started for the phone check."}""", goal.Reference);
+        _ = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate), goal);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await OpenRun(connections);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await model.ReviewPauseCommand.ExecuteAsync();
+                connections.DispatchSignedIntervention = send =>
+                {
+                    Assert.True(send().Ok);
+                    throw new HttpRequestException("Response lost after write.");
+                };
+                await model.SubmitInterventionCommand.ExecuteAsync();
+                RemoteInterventionReceipt original = Assert.Single(model.Interventions);
+                Assert.Equal("uncertain", original.State);
+                string inlineOutcome = model.InterventionMessage;
+                string review = model.InterventionReviewText;
+                int opens = connections.ConnectionsMade;
+                var refreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnChanged(object? sender, PropertyChangedEventArgs args)
+                {
+                    if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy && connections.ConnectionsMade > opens)
+                        refreshed.TrySetResult();
+                }
+                model.PropertyChanged += OnChanged;
+                try
+                {
+                    model.ResumeConnection();
+                    Dispatcher.UIThread.RunJobs();
+                    await refreshed.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                }
+                finally { model.PropertyChanged -= OnChanged; }
+
+                RemotePhoneLayoutTests.Settle(window);
+                ScrollViewer scroll = view.GetControl<ScrollViewer>("InterventionScroll");
+                Assert.True(scroll.IsEffectivelyVisible);
+                Assert.Equal(review, model.InterventionReviewText);
+                Assert.Equal(inlineOutcome, model.InterventionMessage);
+                Assert.Contains(scroll.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == inlineOutcome);
+                Assert.Contains(scroll.GetVisualDescendants().OfType<Button>(), button =>
+                    Equals(button.Content, "Reconcile request") && button.IsEffectivelyVisible && button.IsEffectivelyEnabled);
+                Assert.Equal(original, model.SelectedIntervention);
+                Assert.True(model.CanReconcileReviewedIntervention);
+                await model.ReconcileInterventionCommand.ExecuteAsync();
+                Assert.Equal(original.Id, model.SelectedIntervention?.Id);
+                Assert.Equal("completed", model.SelectedIntervention?.State);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
     [Fact]
     public async Task RefusedCancelCanBeReviewedAgainAgainstTheCurrentOperation()
     {
@@ -337,7 +443,7 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task ContainmentAfterAPendingCancelKeepsBothRequests()
+    public async Task ContainmentAfterAPendingStopKeepsBothRequests()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
@@ -347,25 +453,25 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
             RemoteViewModel model = await OpenRun(connections);
             await model.ReviewCancelCommand.ExecuteAsync();
             await model.SubmitInterventionCommand.ExecuteAsync();
-            RemoteInterventionReceipt cancel = Assert.Single(model.Interventions);
+            RemoteInterventionReceipt stop = Assert.Single(model.Interventions);
             var directory = new RunDirectory(connections.Service.Session.Manifest.Estate, run.Id);
-            Assert.Equal(cancel.Marker, directory.ReadStop()?.Reason);
+            Assert.Equal(stop.Marker, directory.ReadStop()?.Reason);
 
             await model.ReviewCancelCommand.ExecuteAsync();
             Assert.Null(model.Intervention);
             await model.ReviewContainCommand.ExecuteAsync();
-            Assert.Contains("earlier cancel", model.Intervention?.Review, StringComparison.Ordinal);
+            Assert.Contains("earlier stop request", model.Intervention?.Review, StringComparison.Ordinal);
             await model.SubmitInterventionCommand.ExecuteAsync();
 
             RemoteInterventionReceipt containment = Assert.IsType<RemoteInterventionReceipt>(model.SelectedIntervention);
             Assert.True(containment.State == "requested", containment.Observation);
-            Assert.NotEqual(cancel.Id, containment.Id);
+            Assert.NotEqual(stop.Id, containment.Id);
             StopRequest effective = Assert.IsType<StopRequest>(directory.ReadStop());
             Assert.Equal(0, effective.GraceSeconds);
             Assert.Equal(containment.Marker, effective.Reason);
             Assert.True(File.Exists(directory.StopRequestFile));
 
-            model.SelectedIntervention = cancel;
+            model.SelectedIntervention = stop;
             await model.ReconcileInterventionCommand.ExecuteAsync();
             Assert.Equal("superseded", model.SelectedIntervention?.State);
             Assert.Equal(2, model.Interventions.Count);
@@ -397,6 +503,33 @@ public sealed class InterventionReceiptTests(HeadlessFixture fixture)
             Assert.Equal("requested", restarted.SelectedIntervention?.State);
             Assert.Contains(previous, restarted.Interventions);
             Assert.Equal(2, restarted.Interventions.Count);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task AStoredStopOutcomeUsesCurrentWordingWhenTheRuntimeHasNoMatchingRecord()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        _ = RemoteInspectionSeed.Run(estate, RemoteInspectionSeed.Assign(estate));
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await OpenRun(connections);
+            await model.ReviewCancelCommand.ExecuteAsync();
+            string id = Guid.NewGuid().ToString("N");
+            var previous = new RemoteInterventionReceipt(model.Intervention!, id, "contained",
+                $"Stop contained. Cancel run requested in Remote ({id}).");
+            connections.SaveIntervention(connections.Kept.Single(), previous);
+
+            var restarted = new RemoteViewModel(connections, new InspectionClock());
+            await restarted.RefreshCommand.ExecuteAsync();
+            restarted.SelectedIntervention = Assert.Single(restarted.Interventions);
+            Assert.Equal($"Stop contained. Stop run requested in Remote ({id}).", restarted.InterventionReceiptObservation);
+            await restarted.ReconcileInterventionCommand.ExecuteAsync();
+
+            Assert.Equal($"Stop contained. Stop run requested in Remote ({id}).", restarted.InterventionMessage);
+            Assert.Equal(previous, Assert.Single(connections.LoadInterventions(connections.Kept.Single())));
             return true;
         });
     }

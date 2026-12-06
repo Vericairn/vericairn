@@ -10,6 +10,7 @@ namespace Vericairn.Remote.Tests;
 internal sealed partial class FakeConnections
 {
     public Action? BeforeInterventionSignature { get; set; }
+    public Action<RemoteInterventionReceipt>? BeforeSavingIntervention { get; set; }
     public Func<Func<WriteOutcome>, WriteOutcome>? DispatchSignedIntervention { get; set; }
 
     private WriteOutcome WriteSignedIntervention(RuntimeConnection connection, NewRecordRequest request,
@@ -24,7 +25,7 @@ internal sealed partial class FakeConnections
         if (!review(prepared))
             return WriteOutcome.Fail(new("declined", "The review declined the prepared intervention.", []));
         BeforeInterventionSignature?.Invoke();
-        var signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
+        var signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
         if (!beforeSend(prepared))
             return WriteOutcome.Fail(new("declined", "The signature was discarded.", []));
         BeforeApiCall?.Invoke(nameof(IEstateApi.NewSignedRecordAsync));

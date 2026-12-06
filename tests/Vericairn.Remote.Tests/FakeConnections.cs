@@ -55,6 +55,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Exception? PairFailure { get; set; }
 
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
+    public VericairnClient? NotificationSdk { get; set; }
     public Func<RuntimeConnection, string, string, bool>? CurrentPhoneNotification { get; set; }
 
     public Task<bool> PhoneNotificationIsCurrentAsync(IEstateApi client, RuntimeConnection connection, string key, string occurrence, CancellationToken cancellationToken)
@@ -91,6 +92,19 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         return (NotificationStream ?? throw new NotSupportedException())(connection, after, categories, cancellationToken);
     }
 
+    public IAsyncEnumerable<EventStreamItem> WatchNotificationsAsync(IEstateApi client, RuntimeConnection connection, string? after, IReadOnlyList<string> categories,
+        Action<RemoteNotificationStreamState, int, string>? observe, CancellationToken cancellationToken)
+    {
+        if (NotificationSdk is { } sdk)
+            return new LocalNetworkConnections(phoneHome.FullName, RequestKeys)
+                .WatchNotificationsAsync(sdk, connection, after, categories, observe, cancellationToken);
+
+        observe?.Invoke(RemoteNotificationStreamState.Connecting, 1, "initial");
+        IAsyncEnumerable<EventStreamItem> stream = WatchNotificationsAsync(client, connection, after, categories, cancellationToken);
+        observe?.Invoke(RemoteNotificationStreamState.Connected, 1, "initial");
+        return stream;
+    }
+
     public RemoteNotificationPreferences LoadNotificationPreferences(RuntimeConnection connection) =>
         NotificationPreferences.GetValueOrDefault(connection.Id, RemoteNotificationPreferences.Default);
 
@@ -101,8 +115,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     private (string Connection, RemoteNotificationTap Tap)? postedNotification;
     private readonly Dictionary<string, IReadOnlyList<RemoteNotificationReceipt>> recentNotifications = [];
 
+    public bool UnreadableNotificationCheckpoint { get; set; }
+
     public string? LoadNotificationCheckpoint(RuntimeConnection connection) =>
-        PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
+        UnreadableNotificationCheckpoint ? throw new IOException("Checkpoint is unreadable.")
+            : PhoneNotifications?.LoadNotificationCheckpoint(connection) ?? notificationCheckpoints.GetValueOrDefault(connection.Id);
 
     public void SaveNotificationCheckpoint(RuntimeConnection connection, string cursor)
     {
@@ -152,8 +169,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public void SavePhoneAlertTimes(RuntimeConnection connection, IReadOnlyList<DateTimeOffset> times, bool breakthrough = false) =>
         phoneAlertTimes[(connection.Estate, connection.Principal, breakthrough)] = times.ToArray();
 
+    public bool CannotSignOut { get; set; }
+
     public void SignOut()
     {
+        if (CannotSignOut) throw new IOException("Test sign-out storage is unavailable.");
         Kept.Clear();
         observations.Clear();
         decisions.Clear();
@@ -174,6 +194,9 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     /// <summary>File-backed stand-in for an admitted presence key. Real phone attestation is tested by the daemon.</summary>
     public PresenceKeyStandIn PresenceKeys => presenceKeys ??= new(phoneHome.FullName, SecureEnclaveCustody.Kind);
     private PresenceKeyStandIn? presenceKeys;
+
+    /// <summary>A store that signs in place of <see cref="PresenceKeys"/>, such as a stand-in for a platform's native prompt.</summary>
+    public IDeviceKeyStore? PresenceSigner { get; set; }
     public FileKeyStore RequestKeys => new(phoneHome.FullName);
 
     /// <summary>Pairs like a phone whose custody cannot require presence: only the request key is registered.</summary>
@@ -270,6 +293,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public Func<StatusResponse, StatusResponse>? RewriteStatus { get; set; }
     public Func<IEstateApi>? ConnectOverride { get; set; }
     public Func<CompanionRequest, bool>? CompanionRenditionUnavailable { get; set; }
+    public Func<CompanionRequest, CompanionRequest>? MapCompanionRenditionRequest { get; set; }
     public Func<CompanionRequest, CompanionResponse, CompanionResponse>? TransformCompanionRendition { get; set; }
     public Func<Task>? WaitBeforeReview { get; set; }
     public Func<Task>? WaitBeforeOperatorListReply { get; set; }
@@ -319,7 +343,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 
     private async Task<CompanionResponse> RenderCompanionAsync(RuntimeConnection connection, CompanionRequest request, CancellationToken token)
     {
-        CompanionResponse response = await ReadCompanionAsync(connection, api => api.CompanionRenderAsync(request, token)).ConfigureAwait(false);
+        CompanionResponse response = await ReadCompanionAsync(connection,
+            api => api.CompanionRenderAsync(MapCompanionRenditionRequest?.Invoke(request) ?? request, token)).ConfigureAwait(false);
         if (response.Status != "success") return response;
         if (CompanionRenditionUnavailable?.Invoke(request) == true)
             return CompanionResponse.Unavailable("The rendition is unavailable on this phone.");
@@ -445,8 +470,11 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     public IReadOnlyList<RemoteInterventionReceipt> LoadInterventions(RuntimeConnection connection) =>
         new LocalNetworkConnections(phoneHome.FullName, new FileKeyStore(phoneHome.FullName)).LoadInterventions(connection);
 
-    public void SaveIntervention(RuntimeConnection connection, RemoteInterventionReceipt request) =>
+    public void SaveIntervention(RuntimeConnection connection, RemoteInterventionReceipt request)
+    {
+        BeforeSavingIntervention?.Invoke(request);
         new LocalNetworkConnections(phoneHome.FullName, new FileKeyStore(phoneHome.FullName)).SaveIntervention(connection, request);
+    }
 
     public IReadOnlyList<DesktopHandoffRequest> LoadPendingHandoffs(RuntimeConnection connection) =>
         new LocalNetworkConnections(phoneHome.FullName, new FileKeyStore(phoneHome.FullName)).LoadPendingHandoffs(connection);
@@ -470,14 +498,33 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
     {
         lock (decisions) return decisions.TryGetValue(connection.Id, out var saved) ? saved.Values.ToArray() : [];
     }
+    /// <summary>Runs before a decision draft or original is kept, on the thread that keeps it.</summary>
+    public Action<RemoteDecisionDraft>? BeforeSavingDecision { get; set; }
+
     public void SaveDecision(RuntimeConnection connection, RemoteDecisionDraft draft)
     {
+        BeforeSavingDecision?.Invoke(draft);
         if (CannotKeepDecision) throw new IOException("App storage is unavailable.");
         lock (decisions)
         {
             if (!decisions.TryGetValue(connection.Id, out var saved)) decisions[connection.Id] = saved = [];
             if (saved.TryGetValue(draft.Key, out var previous) && previous.Attempted && previous.Prepared?.Id != draft.Prepared?.Id)
                 throw new InvalidOperationException("The original was already attempted.");
+            saved[draft.Key] = JsonSerializer.Deserialize<RemoteDecisionDraft>(JsonSerializer.Serialize(draft, ProtocolJson.Options), ProtocolJson.Options)!;
+        }
+    }
+
+    /// <summary>App storage refuses to withdraw a kept original, while it still keeps drafts and originals.</summary>
+    public bool CannotWithdrawDecision { get; set; }
+
+    public void WithdrawDecision(RuntimeConnection connection, RemoteDecisionDraft draft, RecordPrepared undispatched)
+    {
+        if (CannotKeepDecision || CannotWithdrawDecision) throw new IOException("App storage is unavailable.");
+        lock (decisions)
+        {
+            if (!decisions.TryGetValue(connection.Id, out var saved) || !saved.TryGetValue(draft.Key, out var previous) ||
+                !LocalNetworkConnections.Withdrawable(previous, draft, undispatched))
+                throw new InvalidOperationException("Only the exact original kept for a signature that never left this phone can be withdrawn.");
             saved[draft.Key] = JsonSerializer.Deserialize<RemoteDecisionDraft>(JsonSerializer.Serialize(draft, ProtocolJson.Options), ProtocolJson.Options)!;
         }
     }
@@ -522,18 +569,27 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
         RecordSignature signature;
         BeforePresenceSignature?.Invoke();
-        try { signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
+        try { signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash)); }
         catch (InvalidOperationException exception) { return WriteOutcome.Fail(new("not-signed", $"The presence key did not sign: {exception.Message} Nothing was signed or sent.", [])); }
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
-        AuthoredRecord written = RecordAuthor.Create(draft, new PresignedStandIn(connection.PresenceDevice!, signature));
-        SignedWrites++;
-        RecordAuthor.Write(root, written);
-        LastWritten = new(written.RelativePath, written.Envelope.Id, written.Envelope.ComputedHash);
-        AfterWrite?.Invoke();
-        if (LoseSignedResponse) throw new HttpRequestException("The signed write response was lost.");
-        if (EmptySignedResponse) return new(null, null);
-        return new(LastWritten, WriteProblem);
+        // Dispatched: the signed request has left the phone, and what the runtime answers is up to it.
+        return DispatchSigned?.Invoke(Submit) ?? Submit();
+
+        WriteOutcome Submit()
+        {
+            AuthoredRecord written = RecordAuthor.Create(draft, new PresignedStandIn(connection.PresenceDevice!, signature));
+            SignedWrites++;
+            RecordAuthor.Write(root, written);
+            LastWritten = new(written.RelativePath, written.Envelope.Id, written.Envelope.ComputedHash);
+            AfterWrite?.Invoke();
+            if (LoseSignedResponse) throw new HttpRequestException("The signed write response was lost.");
+            if (EmptySignedResponse) return new(null, null);
+            return new(LastWritten, WriteProblem);
+        }
     }
+
+    /// <summary>Wraps a decision's or batch record's signed request once it has left the phone, on the signing thread.</summary>
+    public Func<Func<WriteOutcome>, WriteOutcome>? DispatchSigned { get; set; }
 
     private async Task<WriteOutcome> WriteWithRuntimeAsync(RuntimeConnection connection, NewRecordRequest request,
         Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend)
@@ -547,7 +603,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         if (ChangePrepared is not null) prepared = ChangePrepared(prepared);
         if (!review(prepared)) return WriteOutcome.Fail(new("declined", "Nothing was signed or written.", []));
         BeforePresenceSignature?.Invoke();
-        RecordSignature signature = new StoreSigner(PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
+        RecordSignature signature = new StoreSigner(PresenceSigner ?? PresenceKeys, connection.PresenceDevice!).Sign(RecordSigning.Digest(prepared.Hash));
         PresenceSignatures++;
         if (!beforeSend(prepared)) return WriteOutcome.Fail(new("declined", "The signature was discarded; nothing was sent or written.", []));
         SignedWrites++;

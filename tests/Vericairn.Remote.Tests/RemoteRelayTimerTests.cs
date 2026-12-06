@@ -44,8 +44,10 @@ public sealed class RemoteRelayTimerTests(HeadlessFixture fixture) : IDisposable
                 var checkedTicket = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 model.PropertyChanged += (_, args) =>
                 {
-                    if (args.PropertyName == nameof(RemoteViewModel.Busy) && !model.Busy && connections.ConnectionsMade != 0)
-                        checkedTicket.TrySetResult();
+                    if (args.PropertyName != nameof(RemoteViewModel.Busy) || model.Busy || connections.ConnectionsMade == 0) return;
+                    // The short interval triggers the probe. Restore the normal cadence before a second accelerated tick.
+                    view.TicketTimer.Interval = TimeSpan.FromMinutes(15);
+                    checkedTicket.TrySetResult();
                 };
                 clock.Advance(TimeSpan.FromHours(10));
                 await checkedTicket.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);

@@ -1,0 +1,192 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Vericairn.Remote">
+  <Styles.Resources>
+    <SolidColorBrush x:Key="RemoteDrawerScrim" Color="#A1050D14" />
+    <x:Double x:Key="RemoteTouchTarget">48</x:Double>
+  </Styles.Resources>
+
+  <Style Selector=":is(TextBlock)">
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="LineHeight" Value="{DynamicResource RemoteBodyLineHeight}" />
+  </Style>
+  <Style Selector=":is(TextBlock).muted">
+    <Setter Property="Foreground" Value="{DynamicResource BrandTextMuted}" />
+  </Style>
+  <Style Selector=":is(TextBlock).small">
+    <Setter Property="FontSize" Value="{DynamicResource RemoteSmallFontSize}" />
+    <Setter Property="LineHeight" Value="{DynamicResource RemoteSmallLineHeight}" />
+  </Style>
+  <Style Selector=":is(TextBlock).title">
+    <Setter Property="FontSize" Value="{DynamicResource RemoteTitleFontSize}" />
+    <Setter Property="LineHeight" Value="{DynamicResource RemoteTitleLineHeight}" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="AutomationProperties.HeadingLevel" Value="1" />
+  </Style>
+  <Style Selector=":is(TextBlock).heading">
+    <Setter Property="FontSize" Value="{DynamicResource RemoteHeadingFontSize}" />
+    <Setter Property="LineHeight" Value="{DynamicResource RemoteHeadingLineHeight}" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="AutomationProperties.HeadingLevel" Value="2" />
+  </Style>
+  <Style Selector=":is(TextBlock).mono">
+    <Setter Property="FontFamily" Value="{DynamicResource RemoteMonoFont}" />
+    <Setter Property="FontSize" Value="{DynamicResource RemoteSmallFontSize}" />
+    <Setter Property="LineHeight" Value="{DynamicResource RemoteSmallLineHeight}" />
+  </Style>
+  <Style Selector="SelectableTextBlock">
+    <Setter Property="SelectionBrush" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="SelectionForegroundBrush" Value="{DynamicResource BrandAccentText}" />
+  </Style>
+  <Style Selector="Border.card, Border.panel">
+    <Setter Property="Background" Value="{DynamicResource BrandSurfaceRaised}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource RemoteDivider}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="12" />
+    <Setter Property="Padding" Value="15" />
+  </Style>
+
+  <Style Selector="Button, ToggleButton, TextBox, ComboBox, ComboBoxItem, CheckBox, RadioButton, ListBoxItem">
+    <Setter Property="MinHeight" Value="{StaticResource RemoteTouchTarget}" />
+    <Setter Property="MinWidth" Value="{StaticResource RemoteTouchTarget}" />
+    <Setter Property="FontSize" Value="{DynamicResource ControlContentThemeFontSize}" />
+  </Style>
+  <Style Selector="Button">
+    <Setter Property="Background" Value="{DynamicResource BrandSurfaceRaised}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandOutline}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="13,8" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button:pointerover /template/ ContentPresenter, Button:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandOutline}" />
+  </Style>
+  <Style Selector="Button.primary">
+    <Setter Property="Background" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandAccentText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+  </Style>
+  <Style Selector="Button.primary:pointerover /template/ ContentPresenter, Button.primary:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandAccentText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+  </Style>
+  <Style Selector="Button.icon-button, Button.nav-row">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.icon-button">
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="Button.nav-row">
+    <Setter Property="MinHeight" Value="54" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="Padding" Value="10,8" />
+  </Style>
+  <Style Selector="Button:disabled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RemoteRaised}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandTextMuted}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource RemoteDivider}" />
+  </Style>
+
+  <Style Selector="TextBox, ComboBox">
+    <Setter Property="Background" Value="{DynamicResource BrandSurfaceRaised}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandOutline}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="ComboBoxItem:selected /template/ ContentPresenter,
+                   ListBox.in-page ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RemoteSelection}" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="BorderThickness" Value="4,0,0,0" />
+  </Style>
+  <Style Selector="TextBox">
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource BrandTextMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="SelectionForegroundBrush" Value="{DynamicResource BrandAccentText}" />
+  </Style>
+  <Style Selector="TextBox[AcceptsReturn=True]">
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+  </Style>
+  <Style Selector="TextBox /template/ TextBlock#PART_Placeholder[IsVisible=True],
+                   TextBox /template/ TextBlock#PART_FloatingPlaceholder[IsVisible=True]">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="WrapPanel">
+    <Setter Property="ItemSpacing" Value="8" />
+    <Setter Property="LineSpacing" Value="8" />
+  </Style>
+  <Style Selector="CheckBox, RadioButton">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="Foreground" Value="{DynamicResource BrandText}" />
+  </Style>
+  <Style Selector=":is(CheckBox):checked /template/ Path#CheckGlyph,
+                   :is(RadioButton):checked /template/ Ellipse#CheckGlyph">
+    <Setter Property="Fill" Value="{DynamicResource BrandAccentText}" />
+  </Style>
+  <Style Selector=":is(CheckBox):checked:not(:disabled) /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}" />
+  </Style>
+  <Style Selector=":is(RadioButton):checked:not(:disabled) /template/ Ellipse#CheckOuterEllipse">
+    <Setter Property="Fill" Value="{DynamicResource BrandAccent}" />
+    <Setter Property="Stroke" Value="{DynamicResource BrandAccent}" />
+  </Style>
+  <Style Selector="Button.review-action">
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.review-action TextBlock">
+    <Setter Property="TextAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Expander">
+    <!-- Preserve the Fluent header theme while guarding the VoiceOver toggle. -->
+    <Setter Property="Template">
+      <ControlTemplate>
+        <StackPanel MinWidth="{TemplateBinding MinWidth}" MaxWidth="{TemplateBinding MaxWidth}">
+          <vm:RemoteDisclosureHeader x:Name="ExpanderHeader"
+                                     Theme="{DynamicResource FluentExpanderToggleButtonDownTheme}"
+                                     CornerRadius="{TemplateBinding CornerRadius}"
+                                     Content="{TemplateBinding Header}"
+                                     ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                     IsChecked="{TemplateBinding IsExpanded, Mode=TwoWay}"
+                                     AutomationProperties.AccessibilityView="Raw" />
+          <Border x:Name="ExpanderContent" IsVisible="{TemplateBinding IsExpanded}"
+                  Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"
+                  MinHeight="{TemplateBinding MinHeight}">
+            <ContentPresenter x:Name="PART_ContentPresenter"
+                              Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Foreground="{TemplateBinding Foreground}"
+                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+          </Border>
+        </StackPanel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton">
+    <Setter Property="MinHeight" Value="{StaticResource RemoteTouchTarget}" />
+    <Setter Property="MinWidth" Value="{StaticResource RemoteTouchTarget}" />
+    <Setter Property="FontSize" Value="{DynamicResource ControlContentThemeFontSize}" />
+  </Style>
+  <Style Selector=":is(Control):focus-visible">
+    <Setter Property="FocusAdorner">
+      <Template>
+        <Border IsHitTestVisible="False" BorderBrush="{DynamicResource RemoteFocus}" BorderThickness="2" CornerRadius="8" Margin="-2" />
+      </Template>
+    </Setter>
+  </Style>
+</Styles>

@@ -22,6 +22,7 @@ public sealed class RemotePolicyAttentionTests(HeadlessFixture fixture)
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
             (Window window, RemoteView view) = RemoteFixtures.Show(model);
             string[] before = policy.Estate.Load().Records.Select(r => r.ComputedHash).ToArray();
             PolicyResponse evaluated = connections.Service.Policies();
@@ -72,9 +73,9 @@ public sealed class RemotePolicyAttentionTests(HeadlessFixture fixture)
             Assert.Contains("Qualified from", model.PolicyDetail.Material, StringComparison.Ordinal);
             Assert.True(view.FindControl<ScrollViewer>("PolicyScroll")!.IsVisible);
             Assert.False(view.FindControl<ScrollViewer>("DecisionScroll")!.IsVisible);
-            Assert.False(view.FindControl<TabControl>("Home")!.IsVisible);
+            Assert.False(view.FindControl<Grid>("Home")!.IsVisible);
             Assert.False(view.FindControl<Button>("SignDecision")!.IsEffectivelyEnabled);
-            TextBlock material = view.FindControl<TextBlock>("PolicyMaterial")!;
+            SelectableTextBlock material = view.FindControl<SelectableTextBlock>("PolicyMaterial")!;
             Assert.Equal(model.PolicyDetail.Material, material.Text);
             Assert.Equal(TextWrapping.Wrap, material.TextWrapping);
             using JsonDocument basis = JsonDocument.Parse(model.PolicyDetail.EvaluationBasis);
@@ -82,6 +83,9 @@ public sealed class RemotePolicyAttentionTests(HeadlessFixture fixture)
             Assert.Equal(before, policy.Estate.Load().Records.Select(r => r.ComputedHash));
             Assert.Equal(0, connections.PreparedCalls);
             Assert.Equal(0, connections.SignedWrites);
+            Assert.Equal("Back to Attention", RemotePhoneLayoutTests.Peer(view.GetControl<Button>("BackButton")).GetName());
+            Assert.True(model.NavigateBack());
+            Assert.True(view.GetControl<ScrollViewer>("AttentionScroll").IsEffectivelyVisible);
             window.Close();
             return true;
         });

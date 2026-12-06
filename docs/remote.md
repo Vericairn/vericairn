@@ -12,12 +12,10 @@ worker observations and prepare desktop tasks for Workbench.
 ## What this build does
 
 - **First use** explains the companion role and pairs the phone with an estate you already run.
-- **Estates:** the phone keeps a connection to each estate it paired with; you choose which one the home shows, and pair with
-  another from the home.
-- **Home**, for the selected estate, with its connection state (connecting, current, cached, partial, denied or unavailable) and
-  how fresh the content is, and, from 0.9.2, its history line in the words `status` prints: whether the estate has adopted history
-  checkpoints, its heads by the sixteen hexadecimal digits a fresh machine names to `estate check --expect`, how many records they
-  witness, the unwitnessed tail and the standing problems ([history checkpoints](operator-guide.md#history-checkpoints-092)):
+- **Home** shows the selected estate, acting account and a compact connection row with its state, direct or relayed path when
+  known, and observation age. Expand the row to switch paired estates, **Add** another estate or **Refresh**. The expanded details
+  give the runtime identity and address, observation timestamp, cache and history checkpoint information.
+- The **Open menu** button opens the drawer. The drawer shows its current selection and has icons and labels for these sections.
   - **Attention:** what waits on the signed-in principal, from status and required communication attention, most urgent first.
     Each notice shows its subject, reason, work state, attention state, freshness and next action. Policy conditions and recurring
     duties retain their policy, rule, subject, level, owner and evaluation basis; each duty occurrence remains separate.
@@ -50,26 +48,43 @@ worker observations and prepare desktop tasks for Workbench.
     sponsor, waiting for the sponsor, with the command that approves it; Remote approves nothing
     ([goals](operator-guide.md#17-goals-predicates-and-evaluation)).
   - **Work:** work orders that are not accepted or retired, and assignments that are not accepted. Open either to inspect
-    the goal, admitted scope, attempts, results, runs and requested progress; **Back to work** returns to the list.
+    the goal, admitted scope, attempts, results, runs and requested progress. **Back** returns to the originating row.
   - **Products:** the estate's products, desktop tasks for a selected revision and [readable companions](#readable-companions).
   - **Nodes:** the runtime's direct connection, identity, address, current access and last successful check. **Check workers**
     reads how that runtime sees each in-flight run and shows the last heartbeat when available.
   - **Handoffs:** desktop tasks prepared for the acting person, with separate observations of preparation, Workbench opening
     and subject state.
 
-Every area, input and command has a screen-reader name; states are words, never colour alone; long text wraps rather
-than truncating; and text follows the phone's text-size setting (Dynamic Type on iOS, font size on Android) as Remote
-starts, so a change applies the next time it opens.
+  - **Preferences** holds notification permission, privacy and categories, followed by **Communication** and **Preferences and access**
+    for the current account.
 
-Select an attention item and choose **Open subject**. A work order, assignment, attempt, result or agent run opens its work
-in the Work area. An ask addressed to you, a result awaiting review or a release candidate also opens its decision review.
-For subjects Remote cannot display completely, it explains why and directs you to the desktop.
+Remote follows the phone's text size in light and dark themes, with scrolling forms and controls at least 48 dp high and wide.
+Multiline draft fields grow with their contents and scroll with the page.
+Use **Close menu** or Android Back to dismiss the drawer and return focus to the menu button. On a review or detail, **Back**
+returns to its preceding screen and restores the originating row and scroll position. Screen readers speak the return
+destination on Back and on the Cancel buttons for pairing and exact approval. Android Back dismisses the keyboard first.
+Choosing **Work** from the drawer opens the Work list at its heading. Android Back from that list returns to Home.
+Switching accounts from Work details opens the selected account’s Work list or its retained detail at the heading and top.
+Switching from the Work list to an account with a retained detail opens that detail the same way.
+Back from that retained detail opens the selected account’s Work list at its heading and top.
+
+An Attention card shows the subject and a status badge followed by the notice details and freshness. Expand **Next action**
+to see what to do and the exact subject identity. Choose **Open subject** to inspect it. A work order, assignment, attempt or
+agent run opens its work in the Work area. Back returns to the original notice’s **Open subject** action at its previous scroll
+position. An ask addressed to you, a result awaiting review or a release candidate can open its decision review directly from
+Home or Attention. A result without an available decision review can open its checked Work detail. When a subject
+requires more material than the phone can display, Remote explains the reason and offers the desktop route.
+If the first read fails, Home and Attention show and announce Workbench directions beside **Open subject**, with the notice's
+subject identity. A failed or missing Work read brings its currentness explanation into view beside the same notice’s action.
+A policy condition opens Policy review at once. If its read fails, Policy review explains the currentness beside the original
+condition and any retained policy material, and Back returns to the notice's **Open subject** action.
 
 **Acknowledge** changes only your attention state. The runtime keeps it per principal, keyed by the notice's kind and subject,
 so your other devices, Workbench's attention list and human `vericairn status` show the same acknowledgment after refreshing.
 It creates no record, asks for no record signature, and never resolves, hides or removes the item. The underlying state and next
-action stay visible. A changed item clears its acknowledgment; a stale tap is refused and asks you to refresh. Acknowledgment
+action stay available. A changed item clears its acknowledgment; a stale tap is refused and asks you to refresh. Acknowledgment
 over the local network is kept in the runtime's write ledger even when the person's local signing devices require presence.
+Remote brings the outcome into view on the card you acknowledged.
 Record-authoring writes still follow their own signing and presence rules.
 
 A work detail retains the complete admitted brief and result fields, including limitations, unresolved effects and the next
@@ -79,26 +94,111 @@ and a current phone connection never establishes that another machine's worker i
 Opening a result or run from an earlier assignment retains that assignment's exact admitted brief and work-order pin. Its
 historical context is labeled, including when the current work view does not establish its acceptance state.
 
-**Communication**, reachable from the shell, shows the person's effective settings, inheritance, source revisions, conflicts,
-freshness and a preview using the same presentation as Workbench. These settings remain read-only in this step;
-clarifications to running attempts arrive with PROMPT-02, planned for 0.9.5.
+In **Preferences**, expand **Communication** to read the person's effective settings, inheritance, source revisions, conflicts
+and freshness, with a preview using the same presentation as Workbench. Use **Preferences and access** to review paired devices
+or request an access change.
+
+## Accessibility
+
+TalkBack and VoiceOver speak heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
+headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
+from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
+label and reads the checked state as its value. TalkBack receives native button, checkbox, radio button and edit field roles.
+Action buttons, offered answers and confirmation checkboxes speak their visible name before their extra help.
+TalkBack reads the label of the most recent intervention observation followed by the result.
+VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
+iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
+
+Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Dismissing a picker
+returns focus to the control that opened it. A checked system alert closes the picker and focuses Attention.
+Estate choices include the
+acting account and runtime address. TalkBack receives native picker roles and reads the field labels with the selected
+values. The Android bridge advertises both expand and collapse actions regardless of the current state. Remote uses
+standard activation for pickers and disclosures, and speaks the current expanded or collapsed state with the label.
+The iOS bridge has no native picker role or expanded state. VoiceOver receives the picker as a button with its field
+label and selected value. The estate, run, request and ready-item pickers open a native list on iOS. Swipe to a choice
+to hear its label and whether it is selected. Double-tap to choose it and return to the picker.
+
+TalkBack can navigate list rows and their actions. The Android bridge omits native collection and item metadata,
+including the total row count and each row's position.
+VoiceOver reads the summary of each Attention, Work and assignment card in one swipe and includes its selected state.
+Primary Attention summaries also speak “heading level 2.” The following swipes reach the card's individual actions,
+including **Guide** under Possible todos. Informational Attention rows include their details in the summary.
+**Open work** speaks the work key, title and state. **Open assignment** speaks the work key, contributor and assignment state.
+When those details match, including canonically equivalent spellings, the action also speaks the row's position among the
+matching descriptions.
+
+In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
+with its selection state and omits the native radio role and separately named group.
+
+Opening the drawer hides the page from the screen reader and moves focus to **Close menu**. Navigation focuses the new
+screen's heading. In an ask review that is the question, and the recommendation above it comes first in reading order.
+Back restores focus to the original control when it is still available. From a list detail, focus returns to the original
+row’s Open action. On Android 13 and earlier, Remote
+announces the destination and moves keyboard focus, while TalkBack controls its own focus on Avalonia's virtual elements.
+
+Pairing feedback is a live region. Mobile announcements also cover policy review, handoffs, notification permission and
+feed failures, including an unreadable checkpoint at startup. Attention shows and announces acknowledgment feedback on the
+notice revision you acted on. **Sign and submit**, **Refresh review**, **Reconcile**, **Defer** and **Request changes**
+show their outcomes beneath their own buttons and announce them. **Reconcile request** does the same in Work and in the
+intervention review. When you decline presence, the reason appears beside the confirmation checkbox and Remote announces it.
+Remote also brings the outcome below **Sign and submit** into view, including at enlarged text sizes.
+The compact connection disclosure updates its spoken label as the observation becomes cached.
+
+## Notifications
+
+Open **Preferences** from the drawer. Choose the categories you want and set notification privacy to **Off**, **Private** or
+**Show category**. To opt in, choose at least one category, select the **Enable notifications** checkbox and save the
+preferences. The button in the phone permission panel also saves the selected categories with delivery on. Either route
+opens the platform permission prompt when required. **Show category** adds the category in Remote. The system alert uses generic
+text. Tapping it opens **Attention** at the top for the paired account that received it, through an authenticated read. If the
+notice can no longer be checked, Attention explains its currentness. Open a notice from Preferences and use Back to return to
+the **Open notice** action at its prior scroll position. If an exact approval is waiting for confirmation when you tap a
+recognized alert, Remote closes the preparation and keeps the draft before opening the recipient's checked Attention.
+
+Android 13 and later and iOS may ask for system permission. The phone permission panel shows whether Remote can post.
+With delivery enabled, an iOS permission prompt on launch or resume appears over the screen already open.
+The phone permission panel waits for your answer before giving Settings directions. If you decline permission,
+follow those directions and return to Remote.
+**Save notification preferences** confirms that the account settings were saved even if the phone still needs posting permission.
+
+Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting
+Remote in the background or closing it stops the live watch. This build has no Android foreground service, background
+scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subject to the runtime's delivery rules. Open
+**Attention** for current state.
+
+The November 30 Android rerun found the account had saved categories with delivery off, which kept Remote from opening
+the event stream. Enabling delivery and granting Android permission connected the stream, posted the three pending asks
+and delivered a new ask. Saving categories alone leaves the account's delivery setting as it is.
+Use `adb logcat -v threadtime 'VericairnRemote:I' '*:S'` to check the saved opt-in, permission and channel
+state, stream activity, the last event category and posts to the Android notification manager. Stream diagnostics include
+the attempt number and reason category for a lost connection, each retry and a resumed connection.
 
 ## Interventions and nodes
 
 In **Work**, open an order or assignment with a run, expand **Intervene on a run** and select the run. Review the precise target,
-operation and expected effect. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
-authorized person can resume the goal. **Cancel** asks the run's worker to terminate it with the runtime's configured grace
-period. **Containment** requests the same run's launch boundary with no added grace before escalation. You can review
-containment of a run whose earlier Remote cancel is still in progress. The review pins that earlier cancel.
+acting account, runtime, goal or run revision, dispatch state, effect, reversibility and remaining uncertainty. **Pause** stops new dispatch for the run's active goal. In-flight work continues and an
+authorized person can resume the goal. Choose **Review stop** to open the **Stop run** review. A stop asks the run's worker
+to terminate it with the runtime's configured grace period. **Containment** requests the same run's launch boundary with no
+added grace before escalation. You can review containment while an earlier Remote stop request is still in progress. The
+review pins that earlier request.
 
-**Request reviewed action** reads the target again. The runtime prepares the exact record and checks the reviewed active
+Scroll through the operation, pinned revision, expected effect, acting account and runtime to enable **Request reviewed
+action**. The request reads the target again. The runtime prepares the exact record and checks the reviewed active
 goal status or run operation revision when the phone submits its signature. The phone signs with your admitted presence
-key. If signing or submission is refused, the app explains why. Inspect the current state and use **Continue in Workbench**
+key. **Preparing…**, **Waiting for your presence…** and **Submitting…** appear beside the request as it advances.
+Remote keeps **Request reviewed action** visible and disabled with the completed outcome or refusal beneath it.
+Remote brings the action and as much of the result as fits into view, including a long refusal on a short screen, and
+announces the result to screen readers.
+Inspect the current state and use **Continue in Workbench**
 to prepare a desktop handoff if the intervention is still needed.
 
 The phone keeps the original request after signing and before submission, including across restarts. The result shows the
 recorded pause or the worker's observed request, transmission, harness acknowledgment, escalation and containment.
-If the outcome is pending or uncertain, select the original under **Intervention requests** and choose **Reconcile request**.
+Refreshing keeps the review and its outcome open. If the latest outcome could not be saved, the review shows the original
+uncertain request and explains that it may have been sent. Choose **Reconcile request** in the review or select the original
+under **Intervention requests** to reconcile it there.
+If the reconciliation read fails, the last observation remains beside the result in both places.
 Remote looks for the signed record on the runtime. A stop record confirms receipt, and the worker observations show its effect.
 If the runtime holds no record, Remote shows **not-delivered** and lets you review the current target again. A retry of the same
 review keeps the original request identity. Refused, failed and superseded requests also allow a fresh review.
@@ -121,10 +221,14 @@ to confirm current access and match the saved source and generator basis. A reus
 original observation time and age. Choose **Refresh** to request a fresh rendition. If the phone is offline or its access
 has been revoked, the reader reports that the companion is unavailable and hides its text, item rows and source details.
 A refused or unavailable read or home refresh discards both cached pages.
+Back from an item looks for its exact authorized revision in the checked collection, including another page if
+the collection has been reordered. If the revision is gone, Remote explains that it could not restore the selection.
 
 If the runtime confirms access to the exact item but its rendition is unavailable, choose **Continue in Workbench** to
 prepare a [desktop task](#desktop-tasks) for the pinned revision. Workbench checks access and availability again when you
-open the task in **From Remote**.
+open the task in **From Remote**. If a connection check, such as the one when Remote returns to the foreground, finds the
+companion unavailable while that task form is open, Remote closes the form without preparing a task and shows the
+unavailable explanation from the companion's heading.
 
 When a record collection has no page metadata, Remote still shows its text. If the runtime reports a version older than
 0.9.5, Remote says item navigation requires a newer runtime. Otherwise it says the generator reports no pages.
@@ -134,7 +238,8 @@ When a record collection has no page metadata, Remote still shows its text. If t
 From a work detail, decision or product choose **Continue in Workbench**. From a policy condition choose **Send task to
 Workbench**. Review the exact subject and edit the next task, reason and optional draft. **Prepare for Workbench** retains
 that context and its evidence references for your principal on the paired runtime. An offline draft is never queued. If the
-response is lost, **Refresh handoffs** checks for the original task. After going Back or restarting Remote, composing for
+response is lost, **Refresh handoffs** checks for the original task. A matching original opens Handoffs at its heading.
+An unconfirmed check keeps the form and explains the observed state. After going Back or restarting Remote, composing for
 the same subject restores the original task, draft and request identity. **Check original preparation** uses that identity.
 
 In Workbench on the serving runtime's machine, use **Hand-over and resume** as the same principal and open the task from
@@ -169,8 +274,13 @@ before signing. Larger clock differences can also make the connection's TLS cred
 phone can identify a time mismatch, Remote shows an estimate from the available clock and credential information. A refusal
 without usable time information can still show the usual connection or pairing message.
 
-A result or candidate review includes its complete recorded fields, reviews of that exact subject, verification records
-and evidence summaries. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
+A decision review leads with the question or choice, recommendation, alternatives and consequence when supplied. The exact
+target follows with its type, revision, hash, freshness, estate and signer. Its subject names the key and title of the work the
+decision belongs to, including an ask about that work's result. A result or candidate review includes its complete
+recorded fields, reviews of that exact subject, verification records and evidence. Each evidence heading names its file when a
+title is available. Untitled files and repeated titles have distinct numbered headings. The current review and **Original draft material**
+both show each file's full hash and readable contents. Review the answer and stake after the evidence, followed by the estate basis
+and **Proposed record**. Acceptance pins that subject's exact revision and hash; its basis names the displayed reviews of
 the same revision, and its self-attribution follows who authored the subject. An acceptance records your judgment. It does
 not publish a release or establish another external effect.
 
@@ -180,13 +290,48 @@ missing evidence, binary material, desktop document readers and material exceedi
 desktop. Nothing is truncated to make a decision eligible. The runtime still judges every write and the device's current
 authority.
 
-Confirm review of the material and proposed record, then choose **Sign and submit**. Remote reads the subject, material and
+Confirm review of the material and proposed record, then choose **Sign and submit**. Editing the statement or stake,
+refreshing the review or admitting a presence key clears that confirmation and shows the reason beside the checkbox.
+Eligibility, presence-key readiness and
+signing or storage errors appear beside submission. Remote reads the subject, material and
 basis again, asks the runtime to prepare the exact record, checks that it matches what you reviewed, and rechecks the current
 material immediately before the phone's **presence key** signs its digest. The presence key asks for Face ID, Touch ID, a
 fingerprint or the device passcode at that signature; the phone reads the material once more after you confirm, keeps the
 record's identity, and only then sends the signature. A change at either check leaves your words and original material as a
-draft beside the new revision; another review is required. A declined or failed presence prompt signs and sends nothing, and
-your words stay a draft for another review.
+draft beside the new revision. The proposed record uses the new revision for you to review and confirm. A declined or failed
+presence prompt signs and sends nothing, and your words stay a draft for another review.
+From 0.9.5, confirming the review is what the signature belongs to: Remote ties the attempt to the review you confirmed,
+for its account, subject revision, material and inputs, when you choose **Sign and submit**, before it reads anything. That
+review ends for good if Remote goes to the background, the account or view changes, another screen replaces the review, the
+menu opens over it, its section in Attention is collapsed, or its confirmation or one of its inputs changes. Every step until
+the signed record is handed over to be sent checks it: the reads before preparation, the start of the presence prompt,
+accepting the signature, keeping the original and sending it. If the review ends before the signature leaves the phone, Remote
+starts no presence prompt and, on Android, cancels one it started; it discards a signature that completes afterwards and sends
+nothing. An original already kept on the phone for that signature returns to a draft, since it never left; if the phone cannot
+record that, the original stays blocked from resubmission as uncertain, with the storage problem and the instruction to
+reconcile it, and is never shown as refused. The reason appears beside the action and the cleared confirmation, and your words
+or batch choices remain. Only a new confirmation signs again. If the review ends after the signed record has left the phone,
+it stops nothing: Remote shows and keeps the runtime's answer, whether a receipt, a refusal with its reasons, or an uncertain
+outcome to reconcile. The presence prompt itself does not count as leaving the review.
+On iOS, Remote checks the review immediately before it asks the Secure Enclave to sign; that call shows the system prompt and
+waits for your answer, and Remote cannot cancel it. If the review ends between that check and the prompt, or while the prompt is
+showing, the prompt still appears or stays until you answer it. Only its result is discarded, and nothing is sent.
+
+When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
+screen. It identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key.
+The proposed record and each file and related record have their own heading and hash. Evidence files whose titles are the
+same after Unicode normalization have distinct numbered headings. Files keep their original line breaks, and the complete canonical rendering is available.
+Choose **Confirm and sign** to return to the originating review and start the presence check.
+**Back** or **Cancel** discards the preparation and restores the originating signing action and scroll position,
+including from a later approval in a batch.
+The confirmation reset explains that the exact approval was closed before confirmation. Declining the native presence prompt
+has its own reset reason. Returning with Back or Cancel, or declining presence, keeps the choices for unchanged items still
+waiting in the batch, including exclusions and dismissal reasons. Review the current choices and confirm again.
+Opening the menu over the approval ends it: it stays beneath the menu but can no longer be confirmed, and closing the menu
+returns to the originating review with the reason. Choosing a drawer destination also discards the preparation. If you choose
+**Preferences**, Back restores the decision or batch action and scroll position you came from. The next approval review starts
+at the top.
+Signing progress and the outcome appear beside **Sign and submit** on the decision.
 
 Remote prepares these records with the phone's request key and submits them with its separate presence key. From 0.9.5,
 the runtime accepts that second signature only from a device whose presence requirement it recognizes as `required`.
@@ -195,8 +340,7 @@ See [Keys and custody](#keys-and-custody) for what an older pairing or an iPhone
 can use **Add presence key** as described under [Pairing a phone](#pairing-a-phone).
 
 **Defer** acknowledges only the original notice's attention state. It answers or accepts nothing. **Request changes** explains
-the desktop route; this phone flow has no suitable change-request record and sends no substitute. Preparing handoffs for these
-decision drafts remains a later step; the draft stays on this phone.
+the desktop route. Choose **Continue in Workbench** where offered to prepare a task pinned to the exact subject and draft.
 
 ## Answering asks with their recommendations (0.9.4)
 
@@ -204,7 +348,8 @@ From 0.9.4 (OPS-16), an operator answers the asks waiting on them with their rec
 Attention, open **Answer asks with their recommendations** and choose **Read the asks waiting on me**: each ask is listed by its
 exact revision and hash with its recommendation's SHA-256 and recommendation first, then the question and what happens while it
 stays unanswered. Every ask starts selected; clear any you do not answer this way. Choose each decision's stake, read the act as
-it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing.
+it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing. From 0.9.5 the act signs
+the selection and stake you confirmed, which cannot be edited while it signs; clearing the confirmation stops it.
 
 Before the first signature Remote reads the asks again, and the act refuses whole, signing and sending nothing, if any selected
 ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act. Every decision
@@ -226,7 +371,8 @@ one reviewed act** and choose **Read my ready items**: every operator item whose
 signature records, its exact subject and basis, an acceptance's reviews (who reviewed, the outcome, the independence and the exact
 hash reviewed), and an ask's recommendation by hash. An answer or a request starts chosen to sign; an acceptance starts waiting until
 you choose **sign**; choose **wait** to leave an item waiting, or, for a request, **dismiss** with your reason. Read the act as it will be signed, confirm it, then choose **Sign
-the act**. Reading signs nothing.
+the act**. Reading signs nothing. From 0.9.5 the act signs the actions, reasons and stake you confirmed, which cannot be edited
+while it signs; clearing the confirmation stops it.
 
 Before the first signature Remote reads the list again, and the act refuses whole, signing and sending nothing, if any item changed
 or the list changed. Each chosen record is the one the runtime's act would sign, prepared by the runtime and signed by the phone's
@@ -257,6 +403,26 @@ remain in the retained list. A new revision still needs its own words and comple
 
 Draft and submission storage is separate from cached observations. Clearing observations does not delete drafts, change estate
 records or cancel any remote effect. Preserve uncertain originals for reconciliation, including when app storage needs recovery.
+
+## Left for 0.9.6
+
+REMOTE-17 follows up on these parts of Remote in 0.9.5.
+
+- Tapping a notification opens **Attention** at the top. In 0.9.6, Remote will select the item that triggered the notification
+  and bring it into view.
+- If Remote opens a saved decision review while the current one is unavailable, use **Back** to leave it. The follow-up will
+  check that you return to the original item at the same scroll position. If **Next page** or **Previous page** in a readable
+  collection fails, **Back** can take you out of the collection. It will return you to the page you were reading if that page
+  is still available.
+- After you switch accounts in **Preferences**, **Back** can follow the route from the previous account. It will take you to
+  the new account's **Home**. When you confirm an exact approval, Remote already returns to the original review. It will also
+  restore focus and scroll position before the phone asks for your presence.
+- When you open an ask, screen-reader focus starts on the question, so moving forward can skip the recommendation above it.
+  Move back to hear it. In 0.9.6, moving forward through the ask will reach the recommendation.
+- If you leave a decision review after Remote sends the record, the screen can show the runtime's answer and still ask you
+  to confirm again. Remote sends the original only once. The extra line will go away, and a refusal in a batch will show its
+  findings as well as the refusal message.
+- **Sign out of this phone** clears all pairings. In 0.9.6, you will be able to forget one pairing and keep the other accounts.
 
 ## Policy conditions and recurring duties
 
@@ -343,6 +509,9 @@ requirement, and its admission names the request device it pairs with. If the ru
 If the phone cannot make the presence key (an iPhone without a passcode, an Android phone without a secure lock screen) or you
 decline the prompt, the phone pairs with its request key alone. A 0.9.5 runtime offers Remote 0.9.0 through 0.9.4 only a request
 key, even if the phone has a secure lock screen. The connection pins the runtime's identity.
+
+When you sign out from **Add estate** or **Preferences**, Remote returns to first pairing and hides the header Back and
+**Cancel** actions. Android Back stays in first pairing.
 
 From 0.9.5 (FIX-164), Remote pairs on Android. Before, it closed when **Pair** was tapped: .NET's TLS on Android ends the
 process when it is given the local network's list of cipher suites, so an Android phone now offers none, the runtime chooses
@@ -432,6 +601,35 @@ The phone heads are in `src/Vericairn.Mobile.slnx`, not in `Vericairn.slnx`, bec
   `dotnet build src/Vericairn.Remote.iOS/Vericairn.Remote.iOS.csproj` builds for the Apple-silicon simulator.
 - Android: the .NET `android` workload (workload set `10.0.404`), an Android SDK and JDK 17.
   `dotnet build src/Vericairn.Remote.Android/Vericairn.Remote.Android.csproj -p:AndroidSdkDirectory=<sdk> -p:JavaSdkDirectory=<jdk>`.
+
+### iPhone developer build
+
+In Xcode 26.6, use a temporary iOS App project named `RemoteSigning` to let Xcode provision
+`com.vericairn.remote` for the unlocked, trusted iPhone with Developer Mode enabled. Set `IPHONE_UDID` and
+`DEVELOPMENT_TEAM` in your local shell to the device identifier and the operator's Apple Development team.
+Run this from the directory containing `RemoteSigning.xcodeproj`:
+
+```zsh
+xcodebuild -project RemoteSigning.xcodeproj -scheme RemoteSigning -configuration Debug \
+  -sdk iphoneos -destination "platform=iOS,id=${IPHONE_UDID:?}" \
+  -derivedDataPath "$PWD/SigningBuild" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  CODE_SIGN_STYLE=Automatic "DEVELOPMENT_TEAM=${DEVELOPMENT_TEAM:?}" \
+  PRODUCT_BUNDLE_IDENTIFIER=com.vericairn.remote build
+
+remote_profile=$(security cms -D -i "$PWD/SigningBuild/Build/Products/Debug-iphoneos/RemoteSigning.app/embedded.mobileprovision" \
+  | plutil -extract UUID raw -o - -)
+```
+
+From the Remote source root in the same shell, build for the device. The .NET iOS workload uses the development profile
+Xcode selected for that team and bundle identifier. The device restore may update the dependency lock in the build copy.
+
+```zsh
+dotnet build src/Vericairn.Remote.iOS/Vericairn.Remote.iOS.csproj -c Release \
+  -p:RuntimeIdentifier=ios-arm64 -p:RestoreLockedMode=false "-p:CodesignProvision=${remote_profile:?}"
+```
+
+The signed bundle is `artifacts/bin/Vericairn.Remote.iOS/release_ios-arm64/Vericairn.Remote.iOS.app`.
+Keep the temporary signing project, team and provisioning details local.
 
 From 0.9.5 (CI-12), continuous integration builds both heads in the merge queue's full gate, which every change passes
 before it merges, rather than on each pull request: iOS on macOS, Android on Linux. Installing on a real iPhone needs

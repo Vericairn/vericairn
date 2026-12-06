@@ -144,9 +144,18 @@ public sealed record AttentionItem(string Kind, string Subject, string Why, stri
     /// <summary>The acknowledgment's own timestamp, separate from source freshness.</summary>
     public string AttentionDescription => Notice?.AcknowledgedAt is string at ? "acknowledged at " + at : AttentionState;
 
-    /// <summary>The complete Remote card text in reading order.</summary>
-    public string AccessibleName => string.Join('\n', Subject, Why, KindLabel, "State: " + State,
-        AttentionDescription, "Next: " + NextAction, "As of " + AsOf);
+    /// <summary>Whether there is an exact subject to open.</summary>
+    public bool CanOpenSubject => SubjectId is not null;
+
+    /// <summary>Whether this notice has an outstanding acknowledgment.</summary>
+    public bool CanAcknowledge => Notice is { AcknowledgedAt: null };
+
+    /// <summary>The Remote card's summary in reading order, with the next action in its own disclosure.</summary>
+    public string AccessibleName => string.Join('\n', Subject, KindLabel, Why, "State: " + State,
+        AttentionDescription, "As of " + AsOf);
+
+    /// <summary>The exact target, when the next-action text does not already give it.</summary>
+    public string? NextActionSubjectId => SubjectId is string id && !NextAction.Contains(id, StringComparison.Ordinal) ? id : null;
 
     /// <summary>Maps a runtime notice without deriving acknowledgment from work state.</summary>
     public static AttentionItem From(AttentionNotice notice)

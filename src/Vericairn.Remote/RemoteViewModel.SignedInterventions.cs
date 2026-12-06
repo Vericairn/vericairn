@@ -10,7 +10,7 @@ public sealed partial class RemoteViewModel
 {
     private const string InterventionHandoff = " Inspect the current state and prepare a desktop handoff to Workbench if the intervention is still needed.";
 
-    private async Task<RemoteInterventionReceipt?> SendSignedInterventionAsync(RemoteEstate estate, IEstateApi api,
+    private async Task<RemoteInterventionReceipt?> SendSignedInterventionAsync(RemoteSigningReview signing, RemoteEstate estate, IEstateApi api,
         RemoteIntervention review, RemoteInterventionReceipt receipt, bool retry)
     {
         string principal = estate.Connection.Principal;
@@ -27,16 +27,20 @@ public sealed partial class RemoteViewModel
         bool exact = false;
         bool received = false;
         bool storageFailed = false;
+        bool unwithdrawn = false;
+        RemoteInterventionReceipt? durable = null;
+        RemoteInterventionReceipt? unsent = null;
         try
         {
             RuntimeConnection connection = estate.Connection;
-            WriteOutcome written = await WriteWithSigningStatusAsync(connection, request, prepared =>
+            WriteOutcome written = await WriteWithSigningStatusAsync(signing, connection, request, prepared =>
             {
                 exact = PreparedMatches(prepared, request);
                 return exact && Selected == estate && intervention == review;
-            }, prepared =>
+            }, prepared => Selected == estate && intervention == review, prepared =>
             {
                 if (Selected != estate || intervention != review) return false;
+                unsent = receipt;
                 // The presence key has signed. Persist uncertainty before the signed request can leave the phone.
                 var sending = receipt with
                 {
@@ -52,8 +56,21 @@ public sealed partial class RemoteViewModel
                     return false;
                 }
                 receipt = sending;
+                durable = sending;
                 submitted = prepared;
                 return true;
+            }, prepared =>
+            {
+                // The review was revoked after the request was kept and before its signature was handed to the client: it never left.
+                try { connections.SaveIntervention(connection, unsent!); }
+                catch (Exception exception) when (StorageFailure(exception))
+                {
+                    unwithdrawn = true;
+                    return;
+                }
+                receipt = unsent!;
+                durable = null;
+                submitted = null;
             }).ConfigureAwait(true);
 
             if (storageFailed)
@@ -61,6 +78,15 @@ public sealed partial class RemoteViewModel
                 if (Selected == estate) ShowInterventionStorageProblem();
                 return null;
             }
+
+            // Dispatch was stopped, so the runtime never received the request, but its kept receipt could not be returned to unsent: it
+            // stays blocked as uncertain, with the storage problem and the reconcile instruction, never as refused.
+            if (unwithdrawn)
+                return receipt with
+                {
+                    State = "uncertain",
+                    Observation = "The signature was discarded and nothing was sent, but this phone could not record that. The kept request stays blocked; reconcile it before taking further action.",
+                };
 
             if (written.Written is null && written.Problem is { } refusal)
             {
@@ -100,6 +126,15 @@ public sealed partial class RemoteViewModel
                 State = "uncertain",
                 Observation = "The signed intervention's outcome is uncertain. Reconcile this original request before taking further action.",
             };
+        }
+        finally
+        {
+            // Publish the receipt already kept before dispatch even if saving a later observation fails.
+            if (Selected == estate && durable is { } original)
+            {
+                Interventions = [.. Interventions.Where(item => item.Key != original.Key), original];
+                SelectedIntervention = original;
+            }
         }
     }
 

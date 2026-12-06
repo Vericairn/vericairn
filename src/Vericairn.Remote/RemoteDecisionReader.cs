@@ -4,9 +4,11 @@
 using System.Text;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Text;
 using Vericairn.Records.Types;
 
 namespace Vericairn.Remote;
@@ -130,13 +132,13 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
         }
         // Evidence and outputs with hashes require readable bytes, not only a digest or an external location.
         if (Text(value, "hash") is string hash && Text(value, "ask") is null)
-            await EvidenceAsync(hash).ConfigureAwait(false);
+            await EvidenceAsync(hash, Text(value, "title") ?? Text(value, "name") ?? Text(value, "summary") ?? Text(value, "path")).ConfigureAwait(false);
         if (Text(value, "location") is not null && Text(value, "hash") is null)
             reasons.Add("Some material is named only by a location. Inspect that evidence on the desktop.");
         foreach (JsonProperty property in value.EnumerateObject())
         {
             if (property.Name is "sbom" or "notices" && property.Value.ValueKind == JsonValueKind.String)
-                await EvidenceAsync(property.Value.GetString()!).ConfigureAwait(false);
+                await EvidenceAsync(property.Value.GetString()!, property.Name == "sbom" ? "Software bill of materials" : "Notices").ConfigureAwait(false);
             else if (property.Name != "hash") await ReferencesAsync(property.Value).ConfigureAwait(false);
         }
     }
@@ -156,9 +158,13 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
         }
     }
 
-    private async Task EvidenceAsync(string hash)
+    private async Task EvidenceAsync(string hash, string? title)
     {
-        if (evidence.ContainsKey(hash)) return;
+        if (evidence.TryGetValue(hash, out RemoteDecisionEvidence? existing))
+        {
+            if (existing.Title is null && !string.IsNullOrWhiteSpace(title)) evidence[hash] = existing with { Title = title };
+            return;
+        }
         if (bytes >= TextLimit) { reasons.Add("The complete evidence needs the desktop reader."); return; }
         byte[]? content = await api.ObjectGetAsync(hash).ConfigureAwait(false);
         if (content is null || ContentHash.Sha256(content) != hash)
@@ -166,7 +172,7 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
         if (bytes + content.Length > TextLimit || !System.Text.Unicode.Utf8.IsValid(content) || content.Any(b => b < 32 && b is not (9 or 10 or 13)))
         { reasons.Add("Evidence " + hash + " needs a reader unavailable on this phone. Review it on the desktop."); return; }
         bytes += content.Length;
-        evidence.Add(hash, new(hash, Encoding.UTF8.GetString(content)));
+        evidence.Add(hash, new(hash, Encoding.UTF8.GetString(content)) { Title = string.IsNullOrWhiteSpace(title) ? null : title });
     }
 
     private async Task<RecordResponse> RequiredAsync(string id) =>
@@ -224,6 +230,55 @@ internal sealed class RemoteDecisionReader(IEstateApi api)
     internal static string Describe(RemoteDecisionReview review) => string.Join("\n\n", review.Material.Select(r =>
         r.Type + " " + r.Id + "\n" + r.Hash + (r.Current ? "\nCurrent at observation" : "\nHistorical revision") + "\n" + Describe(r.Envelope))) +
         (review.Evidence.Count == 0 ? "" : "\n\nEvidence\n" + string.Join("\n\n", review.Evidence.Select(e => e.Hash + "\n" + e.Text)));
+
+    internal static IReadOnlyList<RemoteReviewMaterial> MaterialCards(RemoteDecisionReview review, bool original)
+    {
+        IEnumerable<RemoteReviewMaterial> records = review.Material
+            .OrderBy(record => record.Id == review.Subject.Id ? 0 : record.Type == "principal" ? 3 : record.Type == "review" ? 2 : 1)
+            .Select(record => new RemoteReviewMaterial((original ? "Original " : "Complete ") + record.Type.Replace('-', ' ') + " record",
+                original ? "Retained revision" : record.Current ? "Current at observation" : "Historical revision", record.Hash,
+                CanonicalJson.SerializePretty(record.Envelope), true));
+        IEnumerable<RemoteReviewMaterial> evidence = EvidenceCards(review.Evidence, original ? "Original evidence" : "Evidence");
+
+        return original
+            ? [.. records, .. evidence]
+            : [.. evidence, .. review.Material.Where(record => record.Type == "review").Select(ReviewSummary), .. records];
+    }
+
+    internal static IEnumerable<RemoteReviewMaterial> EvidenceCards(IReadOnlyList<RemoteDecisionEvidence> evidence, string label)
+    {
+        var files = evidence.Select(file =>
+        {
+            string title = file.Title?.Trim() ?? "";
+            return (File: file, Title: title, Key: UnicodeFolding.Nfc(title));
+        }).ToArray();
+        var titles = files.ToLookup(item => item.Key, StringComparer.OrdinalIgnoreCase);
+        return files.Select((item, index) =>
+        {
+            string heading = item.Title.Length == 0 || titles[item.Key].Count() > 1 ? $"{label} {index + 1}" : label;
+            return new RemoteReviewMaterial(item.Title.Length == 0 ? heading : $"{heading} · {item.Title}",
+                "Verified text", item.File.Hash, item.File.Text, false);
+        });
+    }
+
+    private static RemoteReviewMaterial ReviewSummary(RecordResponse record)
+    {
+        JsonElement body = Body(record);
+        return new("Review and finding", "", record.Hash, "", false)
+        {
+            Fields =
+            [
+                new("Outcome", Describe(Property(body, "outcome"))),
+                new("Independence", Describe(Property(body, "independence"))),
+                new("Summary", Describe(Property(body, "summary"))),
+                .. Rows(body, "findings").Select(finding => new RemoteReviewField(
+                    "Finding · " + Describe(Property(finding, "severity")),
+                    Describe(Property(finding, "summary")) +
+                    (Text(finding, "location") is string location ? "\nLocation: " + location : ""))),
+                new("Review revision", record.Id, true),
+            ],
+        };
+    }
 
     internal static string Describe(JsonElement value) => value.ValueKind switch
     {

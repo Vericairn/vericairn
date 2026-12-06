@@ -78,7 +78,7 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task TheViewCallsTheVoiceOverBridgeForEachSigningPhase()
+    public async Task TheViewCallsTheVoiceOverBridgeForEachSigningPhaseAndTheDecisionOutcome()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
@@ -96,7 +96,7 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
             try
             {
                 await command.ExecuteAsync();
-                Assert.Equal([Preparing, Waiting, Submitting], announcements);
+                Assert.Equal([Preparing, Waiting, Submitting, model.DecisionMessage], announcements);
             }
             finally
             {
@@ -421,7 +421,7 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
         });
     }
 
-    private static async Task<AsyncCommand> PrepareAsync(RemoteViewModel model, RecordEnvelope subject, string path)
+    internal static async Task<AsyncCommand> PrepareAsync(RemoteViewModel model, RecordEnvelope subject, string path)
     {
         switch (path)
         {
@@ -446,7 +446,7 @@ public sealed class RemoteSigningProgressTests(HeadlessFixture fixture)
         }
     }
 
-    private static void SeedIntervention(TestEstate estate)
+    internal static void SeedIntervention(TestEstate estate)
     {
         RecordEnvelope goal = RemoteInspectionSeed.Goal(estate);
         estate.Add("goal-status", estate.OperatorId, """{"status":"active","note":"Activated before the review."}""", goal.Reference);

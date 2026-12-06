@@ -17,6 +17,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="TablerIcons.LICENSE.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Vericairn.Remote.Tests" />
     <InternalsVisibleTo Include="Vericairn.Daemon.Tests" />
   </ItemGroup>
