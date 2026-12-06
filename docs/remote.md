@@ -125,7 +125,8 @@ VoiceOver reads the summary of each Attention, Work and assignment card in one s
 Primary Attention summaries also speak “heading level 2.” The following swipes reach the card's individual actions,
 including **Guide** under Possible todos. Informational Attention rows include their details in the summary.
 **Open work** speaks the work key, title and state. **Open assignment** speaks the work key, contributor and assignment state.
-When those details match, the action also speaks the row's position among the matching descriptions.
+When those details match, including canonically equivalent spellings, the action also speaks the row's position among the
+matching descriptions.
 
 In VoiceOver, each offered answer speaks its group name and radio option label. The bridge exposes each answer as a button
 with its selection state and omits the native radio role and separately named group.

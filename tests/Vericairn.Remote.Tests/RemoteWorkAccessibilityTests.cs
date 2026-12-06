@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Vericairn.Presentation;
 using Vericairn.Records.Tests;
 
 namespace Vericairn.Remote.Tests;
@@ -100,5 +101,47 @@ public sealed class RemoteWorkAccessibilityTests(HeadlessFixture fixture)
                 return peers.Select(peer => peer.GetName()).ToArray();
             }
         });
+    }
+
+    [Fact]
+    public async Task CanonicallyEquivalentWorkTitlesKeepDistinctActionNames()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        // The same key and state, with composed and decomposed spellings of one title.
+        foreach (string title in new[] { "Caf\u00e9 check", "Cafe\u0301 check" })
+            estate.Add("work-order", estate.OperatorId, $$"""{"key":"REMOTE-CAFE","kind":"ordinary","title":"{{title}}","intent":"Check the cafe.","scope":["tests"],"exitQuestion":"Checked?","inputs":[],"deliverables":["evidence"]}""");
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.WorkArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Equal(2, model.Work.Count(work => work.Key == "REMOTE-CAFE"));
+                var peers = view.GetControl<ListBox>("WorkList").GetVisualDescendants().OfType<Button>()
+                    .Where(button => Equals(button.Content, "Open work") && button.CommandParameter is WorkOrderRow { Key: "REMOTE-CAFE" })
+                    .Select(RemotePhoneLayoutTests.Peer).ToArray();
+                Assert.Equal(2, peers.Select(peer => peer.GetAutomationId()).Distinct(StringComparer.Ordinal).Count());
+                string[] names = peers.Select(peer => peer.GetName()).ToArray();
+                Assert.EndsWith(", matching row 1 of 2", names[0], StringComparison.Ordinal);
+                Assert.EndsWith(", matching row 2 of 2", names[1], StringComparison.Ordinal);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void CanonicallyEquivalentAssignmentDescriptionsKeepDistinctActionNames()
+    {
+        AssignmentItem composed = new("REMOTE-CAFE", "Zo\u00eb", "assigned") { Id = "first" };
+        AssignmentItem decomposed = new("REMOTE-CAFE", "Zoe\u0308", "assigned") { Id = "second" };
+        AssignmentItem[] rows = [composed, decomposed];
+        string?[] names = rows.Select(row => (string?)RemoteWorkActionNames.Name.Convert([row, rows], typeof(string), null,
+            System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        Assert.EndsWith(", matching row 1 of 2", names[0], StringComparison.Ordinal);
+        Assert.EndsWith(", matching row 2 of 2", names[1], StringComparison.Ordinal);
     }
 }

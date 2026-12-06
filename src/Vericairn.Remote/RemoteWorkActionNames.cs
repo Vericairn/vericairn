@@ -3,6 +3,7 @@
 
 using Avalonia.Data.Converters;
 using Vericairn.Presentation;
+using Vericairn.Records.Text;
 
 namespace Vericairn.Remote;
 
@@ -25,7 +26,9 @@ internal static class RemoteWorkActionNames
     private static string Distinguish<T>(T row, IReadOnlyList<T> rows, Func<T, string> describe)
     {
         string name = describe(row);
-        T[] matches = rows.Where(candidate => string.Equals(describe(candidate), name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        // Canonically equivalent spellings sound the same, so they match as the same description.
+        string spoken = UnicodeFolding.Nfc(name);
+        T[] matches = rows.Where(candidate => string.Equals(UnicodeFolding.Nfc(describe(candidate)), spoken, StringComparison.OrdinalIgnoreCase)).ToArray();
         int index = Array.IndexOf(matches, row);
         // Use the displayed order within identical descriptions so speech can distinguish the rows without reading record ids.
         return matches.Length > 1 && index >= 0 ? $"{name}, matching row {index + 1} of {matches.Length}" : name;
