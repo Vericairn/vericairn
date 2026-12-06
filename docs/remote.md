@@ -404,6 +404,26 @@ remain in the retained list. A new revision still needs its own words and comple
 Draft and submission storage is separate from cached observations. Clearing observations does not delete drafts, change estate
 records or cancel any remote effect. Preserve uncertain originals for reconciliation, including when app storage needs recovery.
 
+## Left for 0.9.6
+
+REMOTE-17 follows up on these parts of Remote in 0.9.5.
+
+- Tapping a notification opens **Attention** at the top. In 0.9.6, Remote will select the item that triggered the notification
+  and bring it into view.
+- If Remote opens a saved decision review while the current one is unavailable, use **Back** to leave it. The follow-up will
+  check that you return to the original item at the same scroll position. If **Next page** or **Previous page** in a readable
+  collection fails, **Back** can take you out of the collection. It will return you to the page you were reading if that page
+  is still available.
+- After you switch accounts in **Preferences**, **Back** can follow the route from the previous account. It will take you to
+  the new account's **Home**. When you confirm an exact approval, Remote already returns to the original review. It will also
+  restore focus and scroll position before the phone asks for your presence.
+- When you open an ask, screen-reader focus starts on the question, so moving forward can skip the recommendation above it.
+  Move back to hear it. In 0.9.6, moving forward through the ask will reach the recommendation.
+- If you leave a decision review after Remote sends the record, the screen can show the runtime's answer and still ask you
+  to confirm again. Remote sends the original only once. The extra line will go away, and a refusal in a batch will show its
+  findings as well as the refusal message.
+- **Sign out of this phone** clears all pairings. In 0.9.6, you will be able to forget one pairing and keep the other accounts.
+
 ## Policy conditions and recurring duties
 
 Policy attention uses the runtime's existing evaluation: failed checks, information and release blocks, including due duties
