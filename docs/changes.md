@@ -14,29 +14,63 @@ The declaration and the repository's location decide where merges land, so only
 the operator or a principal with the `administer` scope declares, changes or removes
 the declaration or moves the location.
 
+From 0.9.6 (CODE-97), a product can declare up to 16 repositories. Each has a unique
+key of at most 24 characters and a role of `code`, `estate`, `profile`, `site`,
+`tools`, `docs` or `other`. One current product can declare each repository resource
+once. The role describes the repository. The declaration's key selects it.
+
 ```json
 {
   "changes": {
-    "provider": "github-pull-requests",
-    "repository": "<repository-resource-id>",
-    "target": "main",
-    "requiredChecks": [
-      "tests (linux)",
-      "tests (macos)",
-      "tests (windows)"
+    "repositories": [
+      {
+        "key": "estate",
+        "role": "estate",
+        "provider": "github-pull-requests",
+        "repository": "<estate-repository-resource-id>",
+        "target": "main",
+        "requiredChecks": ["check"]
+      },
+      {
+        "key": "code",
+        "role": "code",
+        "provider": "github-pull-requests",
+        "repository": "<product-repository-resource-id>",
+        "target": "main",
+        "requiredChecks": ["tests (linux)", "tests (macos)", "tests (windows)"]
+      }
     ]
   }
 }
 ```
 
-Replace the example check names with the exact check names the host reports,
-including each required platform's job. The runtime never infers requirements
-from whichever checks happen to be present. An empty declaration authorizes no
-merge. The operation pins the product and repository record hashes as well as
-the commit, so its evidence remains intelligible after a declaration changes.
+Use the exact check names the host reports, including each required platform's job.
+An empty `requiredChecks` authorizes no merge. Push, open and merge require
+`--repository <key>` when the product has more than one entry. The only entry
+is selected automatically when the flag is omitted. The operation pins the exact
+product and repository records, head, declaration key and declaration hash.
+Changes to other entries leave that entry's effect identity and dispatch check
+intact. Observations use the original pins.
 
-`operator record` carries the operator's signed record through this checked
-change flow. It writes and commits the record together with every member required
+The list also validates optional `mergeQueue`, `queueChecks`, `settings` and
+`relaxations`. `queueChecks` requires `mergeQueue: required`. A relaxation needs a
+recorded decision and a reason. The runtime continues to apply its existing checks
+while support for those fields is built separately.
+
+### Upgrading an existing declaration
+
+Move the estate's pin to a release with CODE-97 first and run that runtime on each
+machine. `estate upgrade` prepares a request for the operator to sign the product's
+conversion with a chosen key and role. The converted entry preserves the provider,
+repository, target and required check names. The single form remains readable as
+one entry named `default` while the conversion is pending. Until the operator signs
+it, other product revisions are refused. If the upgrade stops after moving the pin,
+rerun it for the installed release to finish recording the request. Previous change records still
+validate against their pinned product revisions. Older runtimes reject the list
+form and refuse change operations on an estate that has recorded the conversion.
+
+`operator record` carries the operator's signed record through the entry whose
+registered clone is the estate root. It writes and commits the record together with every member required
 by the estate's declared generated registers, using the same generators as
 `records new` and the estate check. A decision or release therefore includes its
 declared register member in the head checked by the pull request. The commit
@@ -50,9 +84,16 @@ See [Operator actions](operator-actions.md) for prerequisites and recovery.
 ## Push and open
 
 ```sh
-vericairn changes push --product <product-id> --branch work/change --head <commit> --by <principal-id>
-vericairn changes open --product <product-id> --branch work/change --head <commit> --title "Checked change" --body "Review this change." --by <principal-id>
+vericairn changes push --product <product-id> --repository code --branch work/change --head <commit> --by <principal-id>
+vericairn changes open --product <product-id> --repository code --branch work/change --head <commit> --title "Checked change" --body "Review this change." --by <principal-id>
 ```
+
+For a linked worktree, pass `changes push --worktree <path>` alongside the other push
+arguments. The path must identify a worktree of the registered clone with the
+requested branch checked out at the pinned head. A different Git common directory,
+an unreadable checkout or a branch or head mismatch refuses the push. The runtime
+reads the registered clone's refs and objects, computes its range and scans that
+range as usual. Without the option, the registered clone is the checkout.
 
 The push intent is recorded first. The git adapter reads the remote branch's
 actual head without fetching. For an existing branch, that head must be a known
@@ -420,7 +461,7 @@ the same checks, and its commit ends with the estate's required trailer lines, s
 ## Merge and observe
 
 ```sh
-vericairn changes merge --product <product-id> --pull-request <number> --head <commit> --by <principal-id>
+vericairn changes merge --product <product-id> --repository code --pull-request <number> --head <commit> --by <principal-id>
 vericairn changes observe --operation <operation-id> --by <principal-id>
 ```
 
@@ -588,6 +629,9 @@ is refused; the runtime never chooses a replacement destination.
 The four API routes are `POST /v1/changes/push`, `/open`, `/merge` and `/observe`.
 Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge` and
 `ChangesObserve`, with matching request types and a shared `ChangeResponse`.
-Each has a cancellable `Async` counterpart. An interrupted observation does not
+Each has a cancellable `Async` counterpart. The push, open and merge requests
+accept the optional `repository` key. Push also accepts `worktree`, an absolute
+path to the checkout on the runtime machine. Use `Repository` and `Worktree`
+on the SDK request objects. An interrupted observation does not
 undo an effect; reconcile the original operation before considering a retry.
 The generated API description and CLI reference include this additive surface.
