@@ -302,13 +302,20 @@ draft beside the new revision. The proposed record uses the new revision for you
 presence prompt signs and sends nothing, and your words stay a draft for another review.
 From 0.9.5, confirming the review is what the signature belongs to: Remote ties the attempt to the review you confirmed,
 for its account, subject revision, material and inputs, when you choose **Sign and submit**, before it reads anything. That
-review ends for good if, before the signature leaves the phone, Remote goes to the background, the account or view changes,
-another screen replaces the review, the menu opens over it, its section in Attention is collapsed, or its confirmation or one
-of its inputs changes. Every step checks it: the reads before preparation, the start of the presence prompt, accepting the
-signature, keeping the original and sending it. Once it has ended, Remote starts no presence prompt, cancels one it started,
-discards a signature that completes afterwards, and sends nothing; an original already kept on the phone for that signature
-returns to a draft, since it never left. The reason appears beside the action and the cleared confirmation, and your words or
-batch choices remain. Only a new confirmation signs again. The presence prompt itself does not count as leaving the review.
+review ends for good if Remote goes to the background, the account or view changes, another screen replaces the review, the
+menu opens over it, its section in Attention is collapsed, or its confirmation or one of its inputs changes. Every step until
+the signed record is handed over to be sent checks it: the reads before preparation, the start of the presence prompt,
+accepting the signature, keeping the original and sending it. If the review ends before the signature leaves the phone, Remote
+starts no presence prompt and, on Android, cancels one it started; it discards a signature that completes afterwards and sends
+nothing. An original already kept on the phone for that signature returns to a draft, since it never left; if the phone cannot
+record that, the original stays blocked from resubmission as uncertain, with the storage problem and the instruction to
+reconcile it, and is never shown as refused. The reason appears beside the action and the cleared confirmation, and your words
+or batch choices remain. Only a new confirmation signs again. If the review ends after the signed record has left the phone,
+it stops nothing: Remote shows and keeps the runtime's answer, whether a receipt, a refusal with its reasons, or an uncertain
+outcome to reconcile. The presence prompt itself does not count as leaving the review.
+On iOS, Remote checks the review immediately before it asks the Secure Enclave to sign; that call shows the system prompt and
+waits for your answer, and Remote cannot cancel it. If the review ends between that check and the prompt, or while the prompt is
+showing, the prompt still appears or stays until you answer it. Only its result is discarded, and nothing is sent.
 
 When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
 screen. It identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key.
