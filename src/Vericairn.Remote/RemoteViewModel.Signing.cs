@@ -100,8 +100,9 @@ public sealed partial class RemoteViewModel
     internal void PresentSigningSurface(string? page)
     {
         presentedSurface = page;
+        // The view calls this while it changes page, so the cleared confirmations follow once that change has finished.
         foreach (RemoteSigningReview? review in signingReviews)
-            if (review is not null && !review.Presents(page)) RevokeSigningReview(review, RemoteSigningReview.Left);
+            if (review is not null && !review.Presents(page)) RevokeSigningReview(review, RemoteSigningReview.Left, afterCurrentChange: true);
     }
 
     /// <summary>
@@ -146,10 +147,10 @@ public sealed partial class RemoteViewModel
     private RemoteSigningReview? ConfirmedSigningReview(SigningAction action, string inputs) =>
         signingReviews[(int)action] is { Live: true } review && review.Inputs == inputs && review.Account == SigningAccount() ? review : null;
 
-    private void RevokeSigningReview(RemoteSigningReview? review, string reason)
+    private void RevokeSigningReview(RemoteSigningReview? review, string reason, bool afterCurrentChange = false)
     {
         if (review is null || !review.Revoke(reason)) return;
-        if (Dispatcher.UIThread.CheckAccess()) SigningReviewRevoked(review, reason);
+        if (Dispatcher.UIThread.CheckAccess() && !afterCurrentChange) SigningReviewRevoked(review, reason);
         else Dispatcher.UIThread.Post(() => SigningReviewRevoked(review, reason));
     }
 

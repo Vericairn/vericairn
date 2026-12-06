@@ -278,6 +278,47 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
         });
     }
 
+    // From 0.9.5 (REMOTE-16): a confirmed batch review that another page replaces is revoked once that page has opened, with its
+    // reason beside the cleared confirmation, and Back still restores the original card and offset.
+    [Fact]
+    public async Task OpeningASubjectRevokesAConfirmedBatchAndBackRestoresTheCard()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope subject = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        var clock = new InspectionClock();
+        connections.Service.WorkerOptions = connections.Service.WorkerOptions with { Clock = clock };
+        var attention = connections.Service.AttentionGet(estate.OperatorId);
+        connections.NotificationAttention = attention with
+        {
+            Items = attention.Items.OrderByDescending(item => item.SubjectId == subject.Id).ToList(),
+        };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, clock);
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            await model.ReadActCommand.ExecuteAsync();
+            model.ActReviewed = true;
+            Assert.True(model.ActReviewed);
+            using var screen = new RouteScreen(model);
+            Button OpenSubject() => Assert.Single(screen.Viewport("Attention").GetVisualDescendants().OfType<Button>(), button =>
+                button.IsEffectivelyVisible && Equals(button.Content, "Open subject") && button.CommandParameter is AttentionItem item &&
+                item.SubjectId == subject.Id);
+            Button open = OpenSubject();
+            Assert.True(open.Focus());
+            Vector offset = screen.Reveal("Attention", open);
+            await screen.Invoke(open, () => !model.Busy && screen.Viewport("Decision").IsEffectivelyVisible);
+            screen.AssertEntry("Decision");
+            Assert.False(model.ActReviewed);
+            Assert.Equal("Remote left this review. Review it and confirm again before signing.", model.ActReviewReset);
+            Assert.True(screen.Back());
+            Assert.True(screen.Viewport("Attention").IsEffectivelyVisible);
+            screen.AssertRestored("Attention", OpenSubject(), offset);
+            Assert.False(model.SignActCommand.CanExecute(null));
+            return true;
+        });
+    }
+
     [Theory]
     [InlineData(null, false)]
     [InlineData("Answer asks with their recommendations", false)]
