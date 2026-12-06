@@ -89,7 +89,9 @@ public sealed class OperatorRequestType : IRecordType
             context.Error("operator-request.to", "A request is put to a human operator.");
         if (context.Principal(context.Record.By) is null)
             context.Error("operator-request.author", "The requester must be a known principal.");
-        if (context.Record.Subject?.Type == "migration")
+        if (CheckedChangeUpgrade.IsRequest(context.Record))
+            CheckedChangeUpgrade.ValidateRequest(context, to);
+        else if (context.Record.Subject?.Type == "migration")
             InstructionReviewUpgrade.Validate(context, to);
         else if (context.Record.Subject?.Type == "operation")
         {

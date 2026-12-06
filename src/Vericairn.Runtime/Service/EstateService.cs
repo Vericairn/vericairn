@@ -2062,9 +2062,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // A migration recorded before its manifest moved names the move this upgrade continues.
             RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
             bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat, pending);
+            bool conversionRequestsNeeded = CheckedChangeUpgrade.ReadsList(plan.ToPin) && MissingConversionRequests(model).Length > 0;
+            if (!CheckedChangeUpgrade.ReadsList(plan.ToPin) && (model.OfType("product").Any(product => CheckedChangeUpgrade.IsList(product.Body))
+                || model.OfType("operator-request").Any(record => record.Subject?.Type == "migration" && CheckedChangeUpgrade.IsRequest(record))))
+                return (null, new Problem("refused", $"Release {request.Version} cannot read this estate's checked-change conversion. Choose release {CheckedChangeUpgrade.Version} or later. Nothing changed.", []));
             UpgradeReadability readability = UpgradeReturns.Check(model, plan, EstateUpgrade.ManifestAfter(session.Manifest, plan),
                 [.. dependency is null ? Array.Empty<string>() : ["record:observation/vericairn-release"],
                  .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
+                 .. conversionRequestsNeeded && plan.Release.Type != "release" ? ["record:operator-request/checked-change-conversion"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
                 { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, null) };
@@ -2088,7 +2093,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     return (null, new Problem("refused", $"The manifest is pinned to {plan.ToPin}, and no migration record names that pin: an earlier upgrade stopped after it moved the manifest and before it recorded the move. Inspect the repository's last change to {EstateLayout.ManifestPath}, then record that migration with `vericairn records new migration`, naming its fromPin, toPin {plan.ToPin}, fromFormat, toFormat {plan.ToFormat}, the steps it ran and release {plan.Release.Id}. Nothing changed.", []));
                 }
 
-                // Reapplying the installed target changes nothing, generated members included.
+                if (conversionRequestsNeeded)
+                {
+                    RecordEnvelope? installed = model.OfType("migration").LastOrDefault(migration =>
+                        EstateModel.BodyString(migration, "toPin") == plan.ToPin && EstateModel.BodyString(migration, "release") == plan.Release.Id);
+                    if (installed is null)
+                        return (null, new Problem("refused", "The installed pin has no migration to pin the checked-change conversion request. Resolve the interrupted upgrade before converting the declaration.", []));
+                    EnableUpgradeWrites();
+                    if (RecordConversionRequests(request.By, plan.ToPin, installed) is Problem refusal) return (null, refusal);
+                }
+
+                // Reapplying the installed target leaves generated members as they are.
                 return (response with { Regenerated = [] }, null);
             }
 
@@ -2166,6 +2181,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 // The run that recorded the migration recorded its restore point; finishing it records none.
+                if (RecordConversionRequests(request.By, plan.ToPin, pending) is Problem conversionRefusal) return (null, conversionRefusal);
                 return (response with { Applied = true, Migration = new RecordWritten(pending.ExpectedPath, pending.Id, pending.ComputedHash), Regenerated = [], Return = null }, null);
             }
 
@@ -2333,6 +2349,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     return (null, new Problem("refused", $"Migration {outcome.Written.Id} is recorded, and the manifest could not be replaced: {exception.Message} Rerun the upgrade to finish it; the estate check reports upgrade.incomplete until then.", []));
                 }
 
+                if (RecordConversionRequests(request.By, plan.ToPin, migration.Envelope) is Problem conversionRefusal) return (null, conversionRefusal);
                 return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = ReturnOf(readability, plan, restore) }, outcome.Problem);
             }
             finally
@@ -3181,6 +3198,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refused(unread.Message);
         }
 
+        if (RefuseCheckedChangeRevision(current, draft) is Problem conversion) return (null, conversion);
+
         // From 0.9.2 (MCP-03): under device signing nothing on this machine signs. A record authored without signers is a candidate
         // only, which the store refuses; the one signer allowed is the requesting device's verified signature over its plan.
         if (requestDevice.Value is { Closed: false, Signing: { } signing } requesting)
@@ -3711,6 +3730,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (RecordEnvelope record in records.Select(authored => authored.Envelope))
             {
                 var draft = new RecordDraft(record.Type, record.By, record.Body, record.Subject, record.Supersedes);
+                if (record.Type == "product" && CheckedChangeUpgrade.RefuseStore(current ??= session.Load(), record) is string conversion)
+                    return CheckedChangeConversionProblem(conversion);
                 if (!IsPresenceJudgment(draft)) continue;
                 current ??= session.Load();
                 foreach (string? signer in record.Signatures.Select(signature => signature.Device).DefaultIfEmpty())
