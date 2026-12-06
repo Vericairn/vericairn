@@ -87,6 +87,97 @@ public sealed partial class RemoteSigningInvariantTests
         });
     }
 
+    // The fifteenth review's second finding: dispatch was stopped, but this phone could not return the kept original to unsent. It was
+    // never sent, so it is never recorded as refused by the runtime: it stays blocked from resubmission as uncertain, with the storage
+    // problem and the instruction to reconcile it.
+    [Theory]
+    [InlineData("decision", "background")]
+    [InlineData("decision", "route")]
+    [InlineData("intervention", "background")]
+    [InlineData("intervention", "datacontext")]
+    public async Task AStoppedOriginalThatCannotBeWithdrawnIsNeverRecordedAsRefused(string path, string trigger)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope subject = RemoteDecisionSeed.Ask(estate);
+        if (path == "intervention") RemoteSigningProgressTests.SeedIntervention(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, CannotWithdrawDecision = true };
+        var gate = new SigningGate(TestContext.Current.CancellationToken);
+        int dispatched = 0;
+        connections.DispatchSignedIntervention = submit =>
+        {
+            Interlocked.Increment(ref dispatched);
+            return submit();
+        };
+        int paused = 0;
+        int kept = 0;
+        connections.BeforeSavingDecision = draft =>
+        {
+            if (draft.Attempted && !Dispatcher.UIThread.CheckAccess() && Interlocked.Exchange(ref paused, 1) == 0) gate.Pause();
+        };
+        connections.BeforeSavingIntervention = receipt =>
+        {
+            if (receipt.Record is not null && !Dispatcher.UIThread.CheckAccess() && Interlocked.Exchange(ref paused, 1) == 0)
+            {
+                Interlocked.Exchange(ref kept, 1);
+                gate.Pause();
+            }
+            // Returning the kept request to unsent fails as app storage does.
+            else if (receipt.Record is null && Volatile.Read(ref kept) == 1) throw new IOException("App storage is unavailable.");
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            RuntimeConnection account = model.Selected!.Connection;
+            AsyncCommand command = await RemoteSigningProgressTests.PrepareAsync(model, subject, path);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            RemoteApp.TrackPhoneModel(model);
+            Task signing = command.ExecuteAsync();
+            try
+            {
+                Task entered = await Task.WhenAny(gate.Entered, signing).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Assert.Same(gate.Entered, entered);
+                Leave(trigger, model, view, connections);
+                Dispatcher.UIThread.RunJobs();
+            }
+            finally
+            {
+                gate.Release();
+                await signing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                window.Close();
+            }
+
+            Assert.Equal(0, connections.SignedWrites);
+            Assert.Equal(0, Volatile.Read(ref dispatched));
+            const string unrecorded = "nothing was sent, but this phone could not record that";
+            if (path == "decision")
+            {
+                RemoteDecisionDraft original = Assert.Single(connections.LoadDecisions(account));
+                Assert.True(original.Attempted);
+                Assert.Equal("uncertain", original.State);
+                Assert.Null(original.Problem);
+                Assert.Contains(unrecorded, original.Message, StringComparison.Ordinal);
+                Assert.Contains("reconcile", original.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain("Rejected", original.Message, StringComparison.Ordinal);
+                if (trigger == "background")
+                {
+                    Assert.Equal("uncertain", model.Decision!.State);
+                    Assert.Contains(unrecorded, model.DecisionMessage, StringComparison.Ordinal);
+                    Assert.False(model.SubmitDecisionCommand.CanExecute(null));
+                }
+            }
+            else
+            {
+                RemoteInterventionReceipt original = Assert.Single(connections.LoadInterventions(account));
+                Assert.NotNull(original.Record);
+                Assert.Equal("uncertain", original.State);
+                Assert.Contains(unrecorded, original.Observation, StringComparison.Ordinal);
+                Assert.Contains("reconcile", original.Observation, StringComparison.Ordinal);
+            }
+            return true;
+        });
+    }
+
     // Finding 4: only the exact original kept for a signature that never left the phone returns to its draft.
     [Fact]
     public async Task AppStorageWithdrawsOnlyTheExactUndispatchedOriginal()

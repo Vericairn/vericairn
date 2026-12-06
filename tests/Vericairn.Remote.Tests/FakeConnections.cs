@@ -514,9 +514,12 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         }
     }
 
+    /// <summary>App storage refuses to withdraw a kept original, while it still keeps drafts and originals.</summary>
+    public bool CannotWithdrawDecision { get; set; }
+
     public void WithdrawDecision(RuntimeConnection connection, RemoteDecisionDraft draft, RecordPrepared undispatched)
     {
-        if (CannotKeepDecision) throw new IOException("App storage is unavailable.");
+        if (CannotKeepDecision || CannotWithdrawDecision) throw new IOException("App storage is unavailable.");
         lock (decisions)
         {
             if (!decisions.TryGetValue(connection.Id, out var saved) || !saved.TryGetValue(draft.Key, out var previous) ||

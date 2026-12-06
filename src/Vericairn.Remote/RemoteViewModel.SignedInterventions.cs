@@ -27,6 +27,7 @@ public sealed partial class RemoteViewModel
         bool exact = false;
         bool received = false;
         bool storageFailed = false;
+        bool unwithdrawn = false;
         RemoteInterventionReceipt? durable = null;
         RemoteInterventionReceipt? unsent = null;
         try
@@ -62,7 +63,11 @@ public sealed partial class RemoteViewModel
             {
                 // The review was revoked after the request was kept and before its signature was handed to the client: it never left.
                 try { connections.SaveIntervention(connection, unsent!); }
-                catch (Exception exception) when (StorageFailure(exception)) { return; }
+                catch (Exception exception) when (StorageFailure(exception))
+                {
+                    unwithdrawn = true;
+                    return;
+                }
                 receipt = unsent!;
                 durable = null;
                 submitted = null;
@@ -73,6 +78,15 @@ public sealed partial class RemoteViewModel
                 if (Selected == estate) ShowInterventionStorageProblem();
                 return null;
             }
+
+            // Dispatch was stopped, so the runtime never received the request, but its kept receipt could not be returned to unsent: it
+            // stays blocked as uncertain, with the storage problem and the reconcile instruction, never as refused.
+            if (unwithdrawn)
+                return receipt with
+                {
+                    State = "uncertain",
+                    Observation = "The signature was discarded and nothing was sent, but this phone could not record that. The kept request stays blocked; reconcile it before taking further action.",
+                };
 
             if (written.Written is null && written.Problem is { } refusal)
             {

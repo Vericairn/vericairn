@@ -544,6 +544,7 @@ public sealed partial class RemoteViewModel
         RemoteDecisionDraft retained = original;
         RemoteDecisionReview? changed = null;
         string? signingTimeProblem = null;
+        bool unwithdrawn = false;
         string confirmationReset = "Signing stopped before submission. Review the retained draft and confirm again.";
         // From 0.9.5 (REMOTE-16): the attempt is bound to the review instance confirmed on screen, captured before any read.
         RemoteSigningReview? signing = ConfirmedSigningReview(SigningAction.Decision, DecisionInputs(original));
@@ -618,6 +619,7 @@ public sealed partial class RemoteViewModel
                 }
                 catch (Exception exception) when (StorageFailure(exception))
                 {
+                    unwithdrawn = true;
                     retained = retained with { Message = "The signature was discarded and nothing was sent, but this phone could not record that. The kept original stays blocked from resubmission; reconcile it." };
                 }
             }).ConfigureAwait(true);
@@ -630,6 +632,10 @@ public sealed partial class RemoteViewModel
                         : "The runtime returned a write receipt with a recovery problem: " + outcome.Problem.Message + " Reconcile the original; never resubmit." };
             else if (signingTimeProblem is not null)
                 retained = retained with { State = "draft", Message = signingTimeProblem };
+            else if (unwithdrawn)
+                // Dispatch was stopped, so the runtime never received this original, but it could not be returned to its draft: it stays
+                // blocked from resubmission as uncertain, with the storage problem and the reconcile instruction, never as refused.
+                retained = retained with { State = "uncertain", Problem = null };
             else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" or CutReviewClosedCode or ReviewLeftCode or ReviewChangedCode } unsigned)
             {
                 retained = retained with { State = "draft", Message = (unsigned.Code == ReviewLeftCode ? unsigned.Message : "Nothing was signed or sent: " + unsigned.Message) +
