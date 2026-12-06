@@ -225,10 +225,71 @@ public sealed class RemoteNotificationRouteTests(HeadlessFixture fixture)
         });
     }
 
+    [Fact]
+    public async Task ATapForAnAccountWithNoCategoriesNeverClosesAnExactApproval()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RenderPreparedCut = RemoteCutReviewSeed.Render,
+        };
+        var clock = new InspectionClock();
+        connections.Service.WorkerOptions = connections.Service.WorkerOptions with { Clock = clock };
+        RuntimeConnection first = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
+        RuntimeConnection legacy = first with { Id = Ulid.NewUlid().Value, Principal = estate.BuilderId };
+        connections.Kept.Add(legacy);
+        connections.SaveNotificationPreferences(legacy, new("Private", []));
+        var tap = new RemoteNotificationTap(EventKey, Guid.NewGuid().ToString("N"));
+        connections.RememberPhoneNotification(legacy, tap, []);
+        connections.EventToRetrieve = new(EventVocabulary.Format, EventKey, "cursor", "ask", "raised", At,
+            new(ask.Type, ask.Id, ask.ComputedHash), [], legacy.Principal, "decision-needed");
+
+        await fixture.UiAsync(async () =>
+        {
+            var model = new RemoteViewModel(connections, clock);
+            await model.RefreshCommand.ExecuteAsync();
+            RemoteApp.TrackPhoneModel(model);
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                model.SelectedArea = RemoteViewModel.AttentionArea;
+                await RemoteDecisionSeed.Open(model, ask);
+                RemoteDecisionSeed.Ready(model, "Keep the exact approval open.");
+                Task signing = model.SubmitDecisionCommand.ExecuteAsync();
+                await ReachedAsync(model, () => model.HasCutReview || !model.Busy);
+                Assert.True(model.HasCutReview, model.DecisionMessage);
+
+                RemoteApp.OpenNotification(tap);
+                Settle(window);
+                Assert.True(model.HasCutReview);
+                Assert.True(view.GetControl<ScrollViewer>("CutReviewScroll").IsEffectivelyVisible);
+                Assert.Equal(first.Id, model.Selected!.Connection.Id);
+
+                await model.CancelCutReviewCommand.ExecuteAsync();
+                await signing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Settle(window);
+                Assert.Empty(connections.NotificationReads);
+                Assert.Equal(first.Id, model.Selected!.Connection.Id);
+                Assert.True(view.GetControl<ScrollViewer>("DecisionScroll").IsEffectivelyVisible);
+                return true;
+            }
+            finally
+            {
+                model.CancelCutReview();
+                model.Selected = null;
+                window.Close();
+            }
+        });
+    }
+
     [Theory]
     [InlineData("invalid-id")]
     [InlineData("unrecognized")]
     [InlineData("other-account-off")]
+    [InlineData("other-account-no-categories")]
+    [InlineData("selected-account-no-categories")]
     public async Task IgnoredPhoneTapKeepsTheExistingScreenAndFocus(string ignored)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -237,9 +298,12 @@ public sealed class RemoteNotificationRouteTests(HeadlessFixture fixture)
         RuntimeConnection account = await connections.PairAsync("192.168.1.20:7443", "code", "Phone", CancellationToken.None);
         RuntimeConnection other = account with { Id = Ulid.NewUlid().Value, Principal = estate.BuilderId };
         connections.Kept.Add(other);
-        connections.SaveNotificationPreferences(account, new("Private", ["decision-needed"]));
+        // An earlier client could save Private with no categories, which delivers nothing.
+        connections.SaveNotificationPreferences(account, new("Private", ignored == "selected-account-no-categories" ? [] : ["decision-needed"]));
+        if (ignored == "other-account-no-categories") connections.SaveNotificationPreferences(other, new("Private", []));
         var tap = new RemoteNotificationTap(EventKey, Guid.NewGuid().ToString("N"));
-        if (ignored == "other-account-off") connections.RememberPhoneNotification(other, tap, []);
+        if (ignored is "other-account-off" or "other-account-no-categories") connections.RememberPhoneNotification(other, tap, []);
+        if (ignored == "selected-account-no-categories") connections.RememberPhoneNotification(account, tap, []);
         if (ignored == "invalid-id")
         {
             tap = tap with { Id = "invalid" };

@@ -326,7 +326,9 @@ public sealed partial class RemoteViewModel
         return Task.CompletedTask;
     }
 
-    private bool NotificationDeliveryRequested => notificationPreferences.Privacy != "Off" && notificationPreferences.Categories.Count > 0;
+    private bool NotificationDeliveryRequested => DeliveryRequested(notificationPreferences);
+
+    private static bool DeliveryRequested(RemoteNotificationPreferences preferences) => preferences.Privacy != "Off" && preferences.Categories.Count > 0;
 
     private void StartNotifications(RemoteEstate estate, AttentionResponse? observed)
     {
@@ -970,7 +972,8 @@ public sealed partial class RemoteViewModel
             if (recipient is null) return null;
             RemoteNotificationPreferences preferences = recipient == Selected
                 ? notificationPreferences : connections.LoadNotificationPreferences(recipient.Connection);
-            return preferences.Privacy == "Off" ? null : recipient;
+            // A saved Private preference without categories, valid for earlier clients, delivers nothing.
+            return DeliveryRequested(preferences) ? recipient : null;
         }
         catch (Exception exception) when (StorageFailure(exception))
         {
