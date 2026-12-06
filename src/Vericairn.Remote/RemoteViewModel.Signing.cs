@@ -29,6 +29,7 @@ public sealed partial class RemoteViewModel
     private string signingStatus = string.Empty;
     private string cutReviewText = string.Empty;
     private TaskCompletionSource<bool>? cutReview;
+    private TaskCompletionSource? cutReviewHandoff;
     private RemoteSigningReview? cutReviewSigning;
     private int cutReviewEpoch;
     private readonly RemoteSigningReview?[] signingReviews = new RemoteSigningReview?[4];
@@ -64,7 +65,7 @@ public sealed partial class RemoteViewModel
 
     private void InitializeCutReviewCommands()
     {
-        ConfirmCutReviewCommand = Command(() => EndCutReview(true), () => HasCutReview);
+        ConfirmCutReviewCommand = Command(() => EndCutReview(true), () => HasCutReview && cutReview is not null && cutReviewSigning?.Live == true);
         CancelCutReviewCommand = Command(() => EndCutReview(false), () => HasCutReview);
     }
 
@@ -131,6 +132,18 @@ public sealed partial class RemoteViewModel
     // A revoked review's confirmation is cleared with its reason, so nothing regains eligibility without a new confirmation.
     private void SigningReviewRevoked(RemoteSigningReview review, string reason)
     {
+        if (ReferenceEquals(cutReviewSigning, review))
+        {
+            // Its exact approval can no longer be confirmed: the attempt waiting for it stops now, and the approval leaves the screen
+            // once the change that revoked it has finished.
+            cutReview?.TrySetResult(false);
+            cutReview = null;
+            ConfirmCutReviewCommand.NotifyCanExecuteChanged();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(cutReviewSigning, review)) CancelCutReview();
+            });
+        }
         if (reason == RemoteSigningReview.Changed || !ReferenceEquals(signingReviews[review.Kind], review)) return;
         const string reset = "Remote left this review. Review it and confirm again before signing.";
         switch ((SigningAction)review.Kind)
@@ -158,8 +171,10 @@ public sealed partial class RemoteViewModel
     private Task EndCutReview(bool confirmed)
     {
         TaskCompletionSource<bool>? pending = cutReview;
+        TaskCompletionSource? handoff = cutReviewHandoff;
         RemoteSigningReview? signing = cutReviewSigning;
         cutReview = null;
+        cutReviewHandoff = null;
         cutReviewSigning = null;
         // Confirming moves the review back to its originating page, as one of its steps, before that page returns. Closing the
         // approval revokes the review.
@@ -171,7 +186,8 @@ public sealed partial class RemoteViewModel
         CutReviewMaterials = [];
         Raise(nameof(CutReviewMaterials));
         pending?.TrySetResult(proceed);
-        return Task.CompletedTask;
+        // Confirm and sign lasts until its signature is handed to the client or the attempt stops.
+        return proceed && handoff is not null ? handoff.Task : Task.CompletedTask;
     }
 
     private static CutReviewContent? ReadableCutRendering(RuntimeConnection connection, RecordPrepared prepared)
@@ -269,8 +285,9 @@ public sealed partial class RemoteViewModel
         Problem? cutProblem = null;
         bool signed = false;
         int epoch = cutReviewEpoch;
-        var awaitingReview = new TaskCompletionSource<(CutReviewContent Content, TaskCompletionSource<bool> Confirmation)>(
+        var awaitingReview = new TaskCompletionSource<(CutReviewContent Content, TaskCompletionSource<bool> Confirmation, TaskCompletionSource Handoff)>(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource? handoff = null;
         // Queue progress ahead of UI continuations so signing can proceed even when the dispatcher is idle.
         // Yield on completion as well so a fast write cannot clear the status before its queued phases run.
         // The review is bound to the signing flow so a presence key store can tie its native prompt to it.
@@ -290,7 +307,8 @@ public sealed partial class RemoteViewModel
                     }
 
                     var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    awaitingReview.SetResult((content, confirmation));
+                    handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    awaitingReview.SetResult((content, confirmation, handoff));
                     if (!confirmation.Task.GetAwaiter().GetResult() || !review(prepared)) return false;
                 }
                 // Starting native presence: the last step before the key store is asked to sign.
@@ -301,22 +319,26 @@ public sealed partial class RemoteViewModel
                 signed = true;
                 if (!signing.Step(() => true) || !beforeSend(prepared)) return false;
                 // Retention keeps the original only while the review is live; without retention, dispatch follows the reads directly.
-                return signing.Step(() =>
+                bool dispatch = signing.Step(() =>
                 {
                     if (keep is not null && !keep(prepared)) return false;
                     Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send);
                     return true;
                 });
+                handoff?.TrySetResult();
+                return dispatch;
             }));
         }
+        _ = written.ContinueWith(_ => handoff?.TrySetResult(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         if (await Task.WhenAny(written, awaitingReview.Task).ConfigureAwait(true) == awaitingReview.Task)
         {
-            (CutReviewContent content, TaskCompletionSource<bool> confirmation) = await awaitingReview.Task.ConfigureAwait(true);
+            (CutReviewContent content, TaskCompletionSource<bool> confirmation, TaskCompletionSource recordHandoff) = await awaitingReview.Task.ConfigureAwait(true);
             // Publishing the exact approval is a step of the review: a review revoked while the record was prepared shows nothing.
             if (epoch == cutReviewEpoch && Selected is { Current: true } estate && estate.Connection == connection &&
                 signing.Step(() => signing.ShowExact(RemoteSigningReview.Digest(content.CanonicalText))))
             {
                 cutReview = confirmation;
+                cutReviewHandoff = recordHandoff;
                 cutReviewSigning = signing;
                 SigningStatus = string.Empty;
                 CutReviewDestination =

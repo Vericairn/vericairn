@@ -100,12 +100,14 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
             }
 
             Task signing = command.ExecuteAsync();
+            Task confirmed = Task.CompletedTask;
             try
             {
                 if (path == "exact")
                 {
                     await WaitUntilAsync(model, () => model.HasCutReview, signing, cancellation);
-                    await model.ConfirmCutReviewCommand.ExecuteAsync();
+                    // Confirm and sign lasts until the signature is handed to the client or the attempt stops.
+                    confirmed = model.ConfirmCutReviewCommand.ExecuteAsync();
                 }
                 Task entered = await Task.WhenAny(gate.Entered, signing).WaitAsync(TestTiming.HangTimeout, cancellation);
                 Assert.Same(gate.Entered, entered);
@@ -140,6 +142,7 @@ public sealed class RemoteLateSignatureTests(HeadlessFixture fixture)
             {
                 gate.Release();
                 await signing.WaitAsync(TestTiming.HangTimeout, cancellation);
+                await confirmed.WaitAsync(TestTiming.HangTimeout, cancellation);
                 window.Close();
             }
 
