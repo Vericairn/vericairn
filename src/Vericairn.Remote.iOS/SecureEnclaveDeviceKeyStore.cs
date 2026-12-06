@@ -78,9 +78,17 @@ public sealed class SecureEnclaveDeviceKeyStore : IAppDeviceKeyStore
         if (presence && NSThread.IsMain) throw new InvalidOperationException("A presence key does not sign on the interface's thread.");
         using SecKey key = Find(deviceId) ?? throw new InvalidOperationException($"This device holds no key for device {deviceId}.");
         using NSData data = NSData.FromArray(digest.ToArray());
+        // From 0.9.5 (REMOTE-16): a presence prompt starts only as a step of the signing review that asked for it, and its answer
+        // completes the signature only while that review is live. The system call blocks for the prompt, so it runs just after the
+        // start step rather than inside it; iOS cancels its own prompt when Remote leaves the foreground, and a revocation while the
+        // prompt is up discards what it returns.
+        using var nativePresence = new RemoteNativePresence(static () => { });
+        if (presence && !nativePresence.TryStart(static () => { })) throw new InvalidOperationException(RemoteNativePresence.StoppedMessage);
         using NSData signature = key.CreateSignature(SecKeyAlgorithm.EcdsaSignatureDigestX962Sha256, data, out NSError? error)
             ?? throw new InvalidOperationException($"The Secure Enclave did not sign: {error?.LocalizedDescription ?? "no reason given"}.");
-        return PhoneKeyEncoding.P1363FromDer(signature.ToArray());
+        byte[] signed = PhoneKeyEncoding.P1363FromDer(signature.ToArray());
+        if (presence && !nativePresence.TryComplete(static () => { })) throw new InvalidOperationException(RemoteNativePresence.StoppedMessage);
+        return signed;
     }
 
     /// <inheritdoc />
