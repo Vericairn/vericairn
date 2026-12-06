@@ -32,6 +32,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The brand's faces, which Workbench embeds: the headless session measures every text role with them on every platform. -->
+    <AvaloniaResource Include="../../src/Vericairn.Workbench/Assets/Fonts/*.ttf" Link="Fonts/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Vericairn.Remote/Vericairn.Remote.csproj" />
     <ProjectReference Include="../../src/Vericairn.Runtime/Vericairn.Runtime.csproj" />
   </ItemGroup>

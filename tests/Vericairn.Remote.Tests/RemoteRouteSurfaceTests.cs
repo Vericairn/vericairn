@@ -607,10 +607,18 @@ public sealed class RemoteRouteSurfaceTests(HeadlessFixture fixture)
             await screen.Invoke(recover, () => unobserved ? model.HandoffRefreshMessage.Contains("uncertain", StringComparison.Ordinal) : model.IsHandoffsArea);
             if (unobserved)
             {
-                Assert.True(screen.Viewport("HandoffForm").IsEffectivelyVisible);
+                ScrollViewer form = screen.Viewport("HandoffForm");
+                Assert.True(form.IsEffectivelyVisible);
                 Assert.Same(recover, screen.Window.FocusManager!.GetFocusedElement());
                 Assert.Same(recover, screen.Focused);
-                Assert.Equal(offset, screen.Viewport("HandoffForm").Offset);
+                // The refresh replaces the preparation's outcome above the action with its own below it, so the form can end
+                // shorter: the viewport stays where it was, or rests at the new end, and never moves to show anything else.
+                Assert.Equal(new Vector(0, Math.Min(offset.Y, form.Extent.Height - form.Viewport.Height)), form.Offset);
+                TextBlock outcome = screen.View.GetControl<TextBlock>("HandoffFormRefreshOutcome");
+                Assert.Contains("uncertain", outcome.Text, StringComparison.Ordinal);
+                Assert.InRange(outcome.TranslatePoint(default, recover)!.Value.Y - recover.Bounds.Height, 0, 9);
+                AssertInViewport(recover, form);
+                AssertInViewport(outcome, form);
                 Assert.Equal(original.RequestId, Assert.Single(connections.LoadPendingHandoffs(connection)).RequestId);
                 Assert.Equal(1, sends);
                 return true;
