@@ -36,6 +36,7 @@ public partial class RemoteView : UserControl
                 model.NotificationFeedFailed -= NotifyFeedFailure;
                 model.PhoneNoticeAttentionOpened -= FocusPhoneNoticeAttention;
                 model.WorkDetailAccountChanged -= OpenWorkForSelectedAccount;
+                model.LeaveSigningReview();
                 model.CancelCutReview();
             }
             model = DataContext as RemoteViewModel;

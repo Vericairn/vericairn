@@ -146,6 +146,8 @@ public partial class RemoteView
 
         restoreCompanionViewport = null;
         handoffRefreshOrigin = null;
+        // A signature belongs to the review on screen. Any other route discards one still in flight.
+        model?.LeaveSigningReview();
 
         bool leavingCutReview = page == Page.CutReview;
         bool restoreApprovalOrigin = leavingCutReview || page == Page.ApprovalPreferences && next != Page.ApprovalNoticeAttention;

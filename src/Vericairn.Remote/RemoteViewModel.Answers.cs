@@ -251,7 +251,7 @@ public sealed partial class RemoteViewModel
         }
     }
 
-    private static bool RetainUnsignedBatchChoices(Problem? problem) => problem?.Code is CutReviewClosedCode or "not-signed" or "presence-required";
+    private static bool RetainUnsignedBatchChoices(Problem? problem) => problem?.Code is CutReviewClosedCode or ReviewLeftCode or "not-signed" or "presence-required";
 
     private static bool Unchanged(OperatorAnswerCandidatesResponse current, OperatorAnswerItem shown) =>
         current.Ok && current.Items.SingleOrDefault(i => i.Ask.Id == shown.Ask.Id) is { } now && SameAnswerItem(now, shown);

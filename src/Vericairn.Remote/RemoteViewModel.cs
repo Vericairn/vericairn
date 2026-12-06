@@ -155,6 +155,7 @@ public sealed partial class RemoteViewModel : Observable
         {
             bool switchingWorkDetailAccount = !Pairing && IsWorkArea && HasWorkDetail && value is not null;
             if (!Set(ref selected, value)) return;
+            LeaveSigningReview();
             DiscardApprovalPreferencesOrigin();
             CancelCutReview();
             ObserveClient(value?.Client);

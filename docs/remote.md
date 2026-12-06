@@ -291,6 +291,10 @@ fingerprint or the device passcode at that signature; the phone reads the materi
 record's identity, and only then sends the signature. A change at either check leaves your words and original material as a
 draft beside the new revision. The proposed record uses the new revision for you to review and confirm. A declined or failed
 presence prompt signs and sends nothing, and your words stay a draft for another review.
+If Remote goes to the background, the account changes or another screen replaces the review before the signature leaves the
+phone, Remote starts no presence prompt and discards a signature that completes afterwards. Nothing is sent. The reason
+appears beside the confirmation, and your words or batch choices remain for another review. The presence prompt itself does
+not count as leaving the review.
 
 When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
 screen. It identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key.

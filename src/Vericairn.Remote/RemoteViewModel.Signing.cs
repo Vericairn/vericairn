@@ -18,6 +18,9 @@ public sealed partial class RemoteViewModel
     private const int CutReviewByteLimit = 256 * 1024;
     private const string CutReviewClosedCode = "approval-review-closed";
     private const string CutReviewClosedMessage = "The exact approval was closed before confirmation.";
+    private const string ReviewLeftCode = "review-left";
+    private const string ReviewLeftBeforePresence = "Remote left this review before asking for your presence. Nothing was signed or sent.";
+    private const string ReviewLeftAfterSignature = "Remote left this review before the signature could leave the phone. The signature was discarded and nothing was sent.";
     private enum SigningAction { Decision, Intervention, Answers, Act }
     private sealed record CutReviewContent(string CanonicalText, IReadOnlyList<RemoteReviewMaterial> Items);
     private SigningAction signingAction;
@@ -25,6 +28,8 @@ public sealed partial class RemoteViewModel
     private string cutReviewText = string.Empty;
     private TaskCompletionSource<bool>? cutReview;
     private int cutReviewEpoch;
+    private int presentationEpoch;
+    private int signingPresentation;
 
     /// <summary>The exact canonical material from the writing runtime, shown before asking the presence key to sign.</summary>
     public string CutReviewText
@@ -66,6 +71,22 @@ public sealed partial class RemoteViewModel
         _ = EndCutReview(false);
     }
 
+    /// <summary>
+    /// Discards a presence signature in flight: the review that started it is no longer the one on screen in the foreground, because
+    /// the operating system moved Remote to the background, the view stopped showing this model, the account changed or another
+    /// route replaced the review. No presence prompt starts afterwards, and a signature that completes is never kept or sent. Safe
+    /// to call from any thread.
+    /// </summary>
+    internal void LeaveSigningReview() => Interlocked.Increment(ref presentationEpoch);
+
+    /// <summary>
+    /// The operating system moved Remote to the background. The app's own native presence prompt over Remote is not a background
+    /// transition and never calls this.
+    /// </summary>
+    internal void ObserveAppBackground() => LeaveSigningReview();
+
+    private bool SigningReviewPresented() => Volatile.Read(ref presentationEpoch) == Volatile.Read(ref signingPresentation);
+
     private Task EndCutReview(bool confirmed)
     {
         TaskCompletionSource<bool>? pending = cutReview;
@@ -75,6 +96,8 @@ public sealed partial class RemoteViewModel
         Raise(nameof(CutReviewDestination));
         CutReviewMaterials = [];
         Raise(nameof(CutReviewMaterials));
+        // Confirmation restored the origin screen above. The signature belongs to that screen from here.
+        if (confirmed && pending is not null) Volatile.Write(ref signingPresentation, Volatile.Read(ref presentationEpoch));
         pending?.TrySetResult(confirmed);
         return Task.CompletedTask;
     }
@@ -160,11 +183,18 @@ public sealed partial class RemoteViewModel
         }
     }, canExecute);
 
+    /// <summary>
+    /// Prepares, shows, signs and sends one record. <paramref name="beforeSend"/> checks currentness after the signature, and
+    /// <paramref name="keep"/> then durably keeps the original before it leaves. Presence starts and a signature is kept and sent only
+    /// while the review that started it is still the one on screen in the foreground.
+    /// </summary>
     private async Task<WriteOutcome> WriteWithSigningStatusAsync(RuntimeConnection connection, NewRecordRequest request,
-        Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend)
+        Func<RecordPrepared, bool> review, Func<RecordPrepared, bool> beforeSend, Func<RecordPrepared, bool>? keep = null)
     {
         SigningStatus = PreparingSignature;
+        Volatile.Write(ref signingPresentation, Volatile.Read(ref presentationEpoch));
         Problem? cutProblem = null;
+        Problem? leftProblem = null;
         int epoch = cutReviewEpoch;
         var awaitingReview = new TaskCompletionSource<(CutReviewContent Content, TaskCompletionSource<bool> Confirmation)>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -190,11 +220,21 @@ public sealed partial class RemoteViewModel
                 }
                 if (!review(prepared)) return false;
             }
+            if (!SigningReviewPresented())
+            {
+                leftProblem = new(ReviewLeftCode, ReviewLeftBeforePresence, []);
+                return false;
+            }
             Dispatcher.UIThread.Post(() => SigningStatus = "Waiting for your presence…", DispatcherPriority.Send);
             return true;
         }, prepared =>
         {
-            if (!beforeSend(prepared)) return false;
+            // The presence prompt can take a while, and the currentness checks after it read the runtime. Check the screen before
+            // them and again immediately before the original is kept and can leave.
+            if (!SigningReviewPresented()) return DiscardSignature();
+            bool current = beforeSend(prepared);
+            if (!SigningReviewPresented()) return DiscardSignature();
+            if (!current || keep is not null && !keep(prepared)) return false;
             Dispatcher.UIThread.Post(() => SigningStatus = "Submitting…", DispatcherPriority.Send);
             return true;
         }));
@@ -224,6 +264,13 @@ public sealed partial class RemoteViewModel
         }
 
         WriteOutcome outcome = await signing.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding);
+        if (leftProblem is not null && outcome.Written is null) return WriteOutcome.Fail(leftProblem);
         return cutProblem is null ? outcome : WriteOutcome.Fail(cutProblem);
+
+        bool DiscardSignature()
+        {
+            leftProblem = new(ReviewLeftCode, ReviewLeftAfterSignature, []);
+            return false;
+        }
     }
 }

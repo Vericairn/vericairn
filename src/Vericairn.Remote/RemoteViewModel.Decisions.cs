@@ -482,9 +482,12 @@ public sealed partial class RemoteViewModel
     private const string StakeChangeReviewMessage = "Changing the stake changed the proposed record. Review it and confirm again before signing.";
     private const string BatchPresenceReviewMessage = "Presence was not confirmed. Review the current choices and confirm again before signing.";
 
+    private const string ReviewLeftConfirmationReset = "Signing stopped because Remote left the review.";
+
     private static string BatchReviewResetAfter(Problem? problem, string fallback) => problem?.Code switch
     {
         CutReviewClosedCode => CutReviewClosedMessage + " Review the current choices and confirm again before signing.",
+        ReviewLeftCode => ReviewLeftConfirmationReset + " Review the current choices and confirm again before signing.",
         "not-signed" or "presence-required" => BatchPresenceReviewMessage,
         _ => fallback,
     };
@@ -556,6 +559,9 @@ public sealed partial class RemoteViewModel
                     signingTimeProblem = RuntimeClockMovedDuringSigning;
                     return false;
                 }
+                return epoch == Volatile.Read(ref decisionEpoch);
+            }, prepared =>
+            {
                 if (epoch != Volatile.Read(ref decisionEpoch)) return false;
                 RemoteDecisionDraft pending = retained with { Request = request, Prepared = prepared, State = "uncertain", Message = "Submission may be in flight. Reconcile the original record; never send it again." };
                 connections.SaveDecision(estate.Connection, pending);
@@ -571,12 +577,14 @@ public sealed partial class RemoteViewModel
                         : "The runtime returned a write receipt with a recovery problem: " + outcome.Problem.Message + " Reconcile the original; never resubmit." };
             else if (signingTimeProblem is not null)
                 retained = retained with { State = "draft", Message = signingTimeProblem };
-            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" or CutReviewClosedCode } unsigned)
+            else if (changed is null && !retained.Attempted && outcome.Problem is { Code: "not-signed" or "presence-required" or "declined" or CutReviewClosedCode or ReviewLeftCode } unsigned)
             {
-                retained = retained with { State = "draft", Message = "Nothing was signed or sent: " + unsigned.Message + " Your words remain a draft; review them again before signing." };
+                retained = retained with { State = "draft", Message = (unsigned.Code == ReviewLeftCode ? unsigned.Message : "Nothing was signed or sent: " + unsigned.Message) +
+                    " Your words remain a draft; review them again before signing." };
                 confirmationReset = unsigned.Code switch
                 {
                     CutReviewClosedCode => CutReviewClosedMessage + " Review the retained draft and confirm again before signing.",
+                    ReviewLeftCode => ReviewLeftConfirmationReset + " Review the retained draft and confirm again before signing.",
                     "not-signed" or "presence-required" => "Presence was not confirmed. Review the retained draft and confirm again before signing.",
                     _ => confirmationReset,
                 };

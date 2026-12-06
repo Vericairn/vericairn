@@ -368,7 +368,11 @@ public sealed partial class RemoteViewModel
     internal void SetNotificationForeground(bool foreground)
     {
         notificationForeground = foreground;
-        if (!foreground) StopNotifications();
+        if (!foreground)
+        {
+            ObserveAppBackground();
+            StopNotifications();
+        }
         else
         {
             if (NotificationDeliveryRequested) presenter?.RequestPermissionOnLaunch();

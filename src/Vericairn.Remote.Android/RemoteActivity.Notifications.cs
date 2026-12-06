@@ -16,6 +16,10 @@ public sealed partial class RemoteActivity
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The system presence prompt is an overlay that leaves this activity started, so stopping is an actual background transition:
+    /// it discards a presence signature in flight as well as pausing notifications.
+    /// </remarks>
     protected override void OnStop()
     {
         RemoteApp.SetNotificationForeground(false);

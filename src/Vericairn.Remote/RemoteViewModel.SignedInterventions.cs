@@ -35,7 +35,7 @@ public sealed partial class RemoteViewModel
             {
                 exact = PreparedMatches(prepared, request);
                 return exact && Selected == estate && intervention == review;
-            }, prepared =>
+            }, prepared => Selected == estate && intervention == review, prepared =>
             {
                 if (Selected != estate || intervention != review) return false;
                 // The presence key has signed. Persist uncertainty before the signed request can leave the phone.

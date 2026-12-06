@@ -18,6 +18,7 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
     private NSObject? clockChanges;
     private NSObject? textSizeChanges;
     private NSObject? foregroundChanges;
+    private NSObject? backgroundChanges;
     private IDisposable? nativePickerOpening;
 
     /// <inheritdoc />
@@ -32,6 +33,8 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
             notifications.RefreshPermission();
             RemoteApp.SetNotificationForeground(true);
         });
+        // Face ID and the passcode prompt only make Remote inactive. Entering the background discards a signature in flight.
+        backgroundChanges ??= UIApplication.Notifications.ObserveDidEnterBackground(static (_, _) => RemoteApp.ObserveAppBackground());
         RemoteApp.Connections = () => new LocalNetworkConnections(Home(), Keys(), PresenceKeys());
         RemoteApp.FocusAccessibilityElement = FocusAccessibilityElement;
         nativePickerOpening ??= ObserveNativePickerOpening();
@@ -55,6 +58,7 @@ public partial class RemoteIosApplication : AvaloniaAppDelegate<RemoteApp>
             clockChanges?.Dispose();
             textSizeChanges?.Dispose();
             foregroundChanges?.Dispose();
+            backgroundChanges?.Dispose();
             nativePickerOpening?.Dispose();
         }
         base.Dispose(disposing);
