@@ -10,7 +10,7 @@
 >
 > Readable companions gives the catalog, collection and item distinct headings. Back rechecks access and restores the originating collection or exact item selection, action and scroll position when it is still available.
 >
-> Choosing a destination in the drawer starts at its heading. Back from Preferences restores the menu button and the previous screen's scroll position. In Work details, switching accounts opens the selected account’s Work list or its retained Work detail at the heading and top. Back from that detail leads to the selected account’s Work list. Successful pairing opens Home for the paired account. On Android, Back dismisses the keyboard before it leaves the form.
+> Choosing a destination in the drawer starts at its heading. Back from Preferences restores the menu button and the previous screen's scroll position. In Work details, switching accounts opens the selected account’s Work list or its retained Work detail at the heading and top. Switching from the Work list to an account with a retained Work detail opens that detail the same way. Back from that detail leads to the selected account’s Work list at its heading and top. Successful pairing opens Home for the paired account. On Android, Back dismisses the keyboard before it leaves the form.
 >
 > In a decision review, its original draft material and exact approval, each evidence file's heading includes its title when supplied. Unnamed files and repeated titles have distinct numbered headings, including canonically equivalent spellings. Each file retains its own hash and full readable contents.
 >

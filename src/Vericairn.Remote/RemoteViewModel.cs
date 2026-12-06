@@ -153,7 +153,9 @@ public sealed partial class RemoteViewModel : Observable
         get => selected;
         set
         {
-            bool switchingWorkDetailAccount = !Pairing && IsWorkArea && HasWorkDetail && value is not null;
+            // Work details belong to one account. Leaving them, or arriving at the selected account's retained details from its
+            // Work list, starts the selected account's Work at its heading with no other account's return route.
+            bool leavingWorkDetail = !Pairing && IsWorkArea && HasWorkDetail && value is not null;
             if (!Set(ref selected, value)) return;
             LeaveSigningReview();
             DiscardApprovalPreferencesOrigin();
@@ -190,7 +192,7 @@ public sealed partial class RemoteViewModel : Observable
             DetailMessage = string.Empty;
             Show(value);
             RefreshCommand.NotifyCanExecuteChanged();
-            if (switchingWorkDetailAccount) WorkDetailAccountChanged?.Invoke(this, EventArgs.Empty);
+            if (leavingWorkDetail || !Pairing && IsWorkArea && HasWorkDetail) WorkDetailAccountChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
