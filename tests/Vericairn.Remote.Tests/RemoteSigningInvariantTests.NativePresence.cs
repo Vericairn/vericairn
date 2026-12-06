@@ -74,6 +74,52 @@ public sealed partial class RemoteSigningInvariantTests
         });
     }
 
+    // A revocation replaces the outcome only when it stopped a step. Cancelling a started prompt is such a stop, also when the system
+    // never answers the cancelled prompt, as Android's does not.
+    [Fact]
+    public async Task ACancelledNativePromptKeepsTheReasonTheReviewEnded()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope subject = RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        var prompt = new QueuedPresenceStandIn(connections.PresenceKeys);
+        connections.PresenceSigner = prompt;
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            AsyncCommand command = await RemoteSigningProgressTests.PrepareAsync(model, subject, "decision");
+            (Window window, RemoteView _) = RemoteFixtures.Show(model);
+            RemoteApp.TrackPhoneModel(model);
+            int signatures = connections.PresenceKeys.Signatures;
+            Task signing = command.ExecuteAsync();
+            try
+            {
+                Task queued = await Task.WhenAny(prompt.Queued, signing).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Assert.Same(prompt.Queued, queued);
+                prompt.RunQueued();
+                // The activity stops while the prompt is showing; the cancelled prompt is never answered.
+                RemoteApp.SetNotificationForeground(false);
+                prompt.RunQueued();
+                await signing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                prompt.Abandon();
+                await signing.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                window.Close();
+            }
+
+            Assert.Equal(1, prompt.Started);
+            Assert.Equal(1, prompt.Cancelled);
+            Assert.Equal(signatures, connections.PresenceKeys.Signatures);
+            Assert.Equal(0, connections.SignedWrites);
+            Assert.Equal("draft", model.Decision!.State);
+            Assert.Contains("while it was asking for your presence", model.DecisionMessage, StringComparison.Ordinal);
+            return true;
+        });
+    }
+
     /// <summary>
     /// Stands in for Android's presence store: the signing thread queues the system prompt to the main thread and waits, and the
     /// system's answer arrives on the main thread too. The test runs that main-thread queue, so it can stop the activity first.
