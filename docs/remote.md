@@ -272,7 +272,8 @@ phone can identify a time mismatch, Remote shows an estimate from the available 
 without usable time information can still show the usual connection or pairing message.
 
 A decision review leads with the question or choice, recommendation, alternatives and consequence when supplied. The exact
-target follows with its type, revision, hash, freshness, estate and signer. A result or candidate review includes its complete
+target follows with its type, revision, hash, freshness, estate and signer. Its subject names the key and title of the work the
+decision belongs to, including an ask about that work's result. A result or candidate review includes its complete
 recorded fields, reviews of that exact subject, verification records and evidence. Each evidence heading names its file when a
 title is available. Untitled files and repeated titles have distinct numbered headings. The current review and **Original draft material**
 both show each file's full hash and readable contents. Review the answer and stake after the evidence, followed by the estate basis

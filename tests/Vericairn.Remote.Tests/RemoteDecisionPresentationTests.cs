@@ -20,6 +20,40 @@ public sealed class RemoteDecisionPresentationTests(HeadlessFixture fixture)
     private static readonly string[] Options = ["Change the limit.", "Keep the limit."];
 
     [Theory]
+    [InlineData("work-order")]
+    [InlineData("result")]
+    public async Task TheExactSubjectCardNamesTheWorkKeyAndTitle(string linked)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope ask = linked == "result"
+            ? estate.Add("ask", estate.BuilderId, JsonSerializer.Serialize(new
+            {
+                to = estate.OperatorId, question = "Which limit should apply?", recommendation = "Keep the limit.",
+                consequence = "The work waits for this answer.", options = Options, state = "open",
+            }), RemoteDecisionSeed.Result(estate).Reference)
+            : RemoteDecisionSeed.Ask(estate);
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                await RemoteDecisionSeed.Open(model, ask);
+                RemotePhoneLayoutTests.Settle(window);
+                // The approved card names the work the ask belongs to, even when the ask is about that work's result.
+                Assert.Equal(
+                    [("Subject", "REMOTE-TEST · Shown on the phone"), ("Ask revision", ask.Id), ("Hash", ask.ComputedHash)],
+                    model.DecisionSubjectFields.Take(3).Select(field => (field.Label, field.Value)));
+                Assert.Single(view.GetControl<ScrollViewer>("DecisionScroll").GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    text => text.IsEffectivelyVisible && text.Text == "REMOTE-TEST · Shown on the phone");
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ReviewEntryFocusStartsAtTheFirstReviewMaterial(bool isAsk)

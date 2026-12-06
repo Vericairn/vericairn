@@ -95,9 +95,16 @@ public sealed partial class RemoteViewModel
             string type = subject.Type.Replace('-', ' ');
             string revisionLabel = char.ToUpperInvariant(type[0]) + type[1..] + " revision";
             string title = SubjectTitle(subject);
-            if (RemoteDecisionReader.Text(RemoteDecisionReader.Property(subject.Envelope, "subject"), "id") is string related &&
-                review.Material.FirstOrDefault(record => record.Id == related) is { } relatedRecord)
-                title = SubjectTitle(relatedRecord);
+            // Name the work the decision belongs to, following the subject's chain (a result's attempt and assignment) through the
+            // reviewed material. Without linked work, the immediately linked record names it.
+            var seen = new HashSet<string>(StringComparer.Ordinal) { subject.Id };
+            for (RecordResponse? link = LinkedMaterial(review, subject); link is not null && seen.Add(link.Id); link = LinkedMaterial(review, link))
+            {
+                if (seen.Count == 2) title = SubjectTitle(link);
+                if (link.Type != "work-order") continue;
+                title = SubjectTitle(link);
+                break;
+            }
             return
             [
                 new("Subject", title),
@@ -120,6 +127,10 @@ public sealed partial class RemoteViewModel
     /// <summary>The original revision, when and as it was observed.</summary>
     public string OriginalDecisionIdentity => decision is { Original: { } original }
         ? $"Original target {original.Subject.Type} {original.Subject.Id}\n{original.Subject.Hash}\nObserved {original.AsOf}" : "";
+
+    private static RecordResponse? LinkedMaterial(RemoteDecisionReview review, RecordResponse record) =>
+        RemoteDecisionReader.Text(RemoteDecisionReader.Property(record.Envelope, "subject"), "id") is string id
+            ? review.Material.FirstOrDefault(material => material.Id == id) : null;
 
     private static string SubjectTitle(RecordResponse record)
     {
