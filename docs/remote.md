@@ -300,10 +300,15 @@ fingerprint or the device passcode at that signature; the phone reads the materi
 record's identity, and only then sends the signature. A change at either check leaves your words and original material as a
 draft beside the new revision. The proposed record uses the new revision for you to review and confirm. A declined or failed
 presence prompt signs and sends nothing, and your words stay a draft for another review.
-If Remote goes to the background, the account changes or another screen replaces the review before the signature leaves the
-phone, Remote starts no presence prompt and discards a signature that completes afterwards. Nothing is sent. The reason
-appears beside the confirmation, and your words or batch choices remain for another review. The presence prompt itself does
-not count as leaving the review.
+From 0.9.5, confirming the review is what the signature belongs to: Remote ties the attempt to the review you confirmed,
+for its account, subject revision, material and inputs, when you choose **Sign and submit**, before it reads anything. That
+review ends for good if, before the signature leaves the phone, Remote goes to the background, the account or view changes,
+another screen replaces the review, the menu opens over it, its section in Attention is collapsed, or its confirmation or one
+of its inputs changes. Every step checks it: the reads before preparation, the start of the presence prompt, accepting the
+signature, keeping the original and sending it. Once it has ended, Remote starts no presence prompt, cancels one it started,
+discards a signature that completes afterwards, and sends nothing; an original already kept on the phone for that signature
+returns to a draft, since it never left. The reason appears beside the action and the cleared confirmation, and your words or
+batch choices remain. Only a new confirmation signs again. The presence prompt itself does not count as leaving the review.
 
 When the runtime prepares a decision with an exact approval rendering, Remote opens **Review the exact approval** as a separate
 screen. It identifies the pinned estate and runtime fingerprint, acting account, phone device and presence key.
@@ -315,8 +320,10 @@ including from a later approval in a batch.
 The confirmation reset explains that the exact approval was closed before confirmation. Declining the native presence prompt
 has its own reset reason. Returning with Back or Cancel, or declining presence, keeps the choices for unchanged items still
 waiting in the batch, including exclusions and dismissal reasons. Review the current choices and confirm again.
-Choosing a drawer destination also discards the preparation. If you choose **Preferences**, Back restores the
-decision or batch action and scroll position you came from. The next approval review starts at the top.
+Opening the menu over the approval ends it: it stays beneath the menu but can no longer be confirmed, and closing the menu
+returns to the originating review with the reason. Choosing a drawer destination also discards the preparation. If you choose
+**Preferences**, Back restores the decision or batch action and scroll position you came from. The next approval review starts
+at the top.
 Signing progress and the outcome appear beside **Sign and submit** on the decision.
 
 Remote prepares these records with the phone's request key and submits them with its separate presence key. From 0.9.5,
@@ -334,7 +341,8 @@ From 0.9.4 (OPS-16), an operator answers the asks waiting on them with their rec
 Attention, open **Answer asks with their recommendations** and choose **Read the asks waiting on me**: each ask is listed by its
 exact revision and hash with its recommendation's SHA-256 and recommendation first, then the question and what happens while it
 stays unanswered. Every ask starts selected; clear any you do not answer this way. Choose each decision's stake, read the act as
-it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing.
+it will be signed, confirm that you reviewed it, then choose **Sign the act**. Reading answers nothing. From 0.9.5 the act signs
+the selection and stake you confirmed, which cannot be edited while it signs; clearing the confirmation stops it.
 
 Before the first signature Remote reads the asks again, and the act refuses whole, signing and sending nothing, if any selected
 ask or recommendation changed or no longer waits on you. Each ask then gets its own decision naming the act. Every decision
@@ -356,7 +364,8 @@ one reviewed act** and choose **Read my ready items**: every operator item whose
 signature records, its exact subject and basis, an acceptance's reviews (who reviewed, the outcome, the independence and the exact
 hash reviewed), and an ask's recommendation by hash. An answer or a request starts chosen to sign; an acceptance starts waiting until
 you choose **sign**; choose **wait** to leave an item waiting, or, for a request, **dismiss** with your reason. Read the act as it will be signed, confirm it, then choose **Sign
-the act**. Reading signs nothing.
+the act**. Reading signs nothing. From 0.9.5 the act signs the actions, reasons and stake you confirmed, which cannot be edited
+while it signs; clearing the confirmation stops it.
 
 Before the first signature Remote reads the list again, and the act refuses whole, signing and sending nothing, if any item changed
 or the list changed. Each chosen record is the one the runtime's act would sign, prepared by the runtime and signed by the phone's
