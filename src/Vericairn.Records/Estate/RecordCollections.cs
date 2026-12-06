@@ -23,9 +23,7 @@ public static class RecordCollections
         Add("assignment", "brief.sources", "brief.permittedChanges", "brief.prohibitedEffects", "brief.workspace", "brief.limits", "brief.expectedOutputs", "brief.reviewCriteria");
         foreach (string type in new[] { "assignment", "decision", "operation" })
             Add(type, "promptUse.definition.placeholders", "promptUse.definition.tags", "promptUse.definition.roles", "promptUse.values");
-        Add("product", "changes.requiredChecks", "changes.repositories", "changes.repositories[].requiredChecks",
-            "changes.repositories[].queueChecks", "changes.repositories[].settings.guard.exemptBranches", "changes.repositories[].relaxations",
-            "release.artifacts", "release.artifacts[].platforms");
+        Add("product", "changes.requiredChecks", "release.artifacts", "release.artifacts[].platforms");
         Add("release", "recordFormat.reads");
         Add("observation", "facts");
         Add("review", "conditions[].read");
