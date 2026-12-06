@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
+using Vericairn.Sdk;
 
 namespace Vericairn.Remote.Tests;
 
@@ -162,6 +163,77 @@ public sealed class RemoteCompanionViewTests(HeadlessFixture fixture)
                     RemotePhoneLayoutTests.Settle(window);
                 }
                 finally { model.PropertyChanged -= Observe; }
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AResumeRecheckThatLosesTheCompanionClosesItsDesktopHandoffForm()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true, WithoutPresenceKey = true };
+        connections.CompanionRenditionUnavailable = request => request.Revision is not null;
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.ProductsArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            Action<Control>? previous = RemoteApp.FocusAccessibilityElement;
+            Control? focused = null;
+            RemoteApp.FocusAccessibilityElement = control => focused = control;
+            try
+            {
+                window.Width = 393;
+                window.Height = 300;
+                await model.OpenCompanionsCommand.ExecuteAsync();
+                model.SelectedCompanionCollection = Assert.Single(model.CompanionCollections, row => row.Name == "Estate records");
+                await model.OpenCompanionCollectionCommand.ExecuteAsync();
+                model.SelectedCompanionItem = model.CompanionItems[^1];
+                await model.OpenCompanionItemCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                var companion = view.GetControl<ScrollViewer>("CompanionScroll");
+                Button compose = FindAction(companion, "Continue in Workbench");
+                compose.BringIntoView();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.IsAssignableFrom<IInvokeProvider>(RemotePhoneLayoutTests.Peer(compose)).Invoke();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.True(model.HasHandoffForm);
+                var form = view.GetControl<ScrollViewer>("HandoffFormScroll");
+                Assert.True(form.IsEffectivelyVisible);
+                model.HandoffReason = "Read the exact item on the desktop.";
+
+                // Returning to the foreground rechecks the connection; the runtime no longer answers.
+                connections.Checks.Enqueue((ConnectionStates.Unavailable, "The paired runtime did not answer."));
+                model.ResumeConnection();
+                RemotePhoneLayoutTests.Settle(window);
+                var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+                {
+                    if (args.PropertyName == nameof(model.Busy) && !model.Busy) idle.TrySetResult();
+                }
+                model.PropertyChanged += Observe;
+                if (model.Busy) await idle.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                model.PropertyChanged -= Observe;
+                RemotePhoneLayoutTests.Settle(window);
+
+                // The form closes without preparing anything and the companion shows why it is unavailable, from its heading.
+                Assert.False(model.HasHandoffForm);
+                Assert.False(form.IsEffectivelyVisible);
+                Assert.True(companion.IsEffectivelyVisible);
+                Assert.Equal(0, companion.Offset.Y);
+                Assert.Equal("The readable companion is unavailable. Refresh to check access and its source.", model.CompanionMessage);
+                TextBlock heading = Assert.IsAssignableFrom<TextBlock>(focused);
+                Assert.Equal(1, AutomationProperties.GetHeadingLevel(heading));
+                Assert.Equal(model.CompanionHeading, heading.Text);
+                Assert.Same(heading, window.FocusManager!.GetFocusedElement());
+                Assert.Equal("Back to Estate records", RemotePhoneLayoutTests.Peer(view.GetControl<Button>("BackButton")).GetName());
+                Assert.Empty(connections.Service.DesktopHandoffs(estate.OperatorId).Handoffs);
+                return true;
+            }
+            finally
+            {
+                RemoteApp.FocusAccessibilityElement = previous;
+                window.Close();
             }
         });
     }

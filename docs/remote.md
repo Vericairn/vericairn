@@ -223,7 +223,9 @@ the collection has been reordered. If the revision is gone, Remote explains that
 
 If the runtime confirms access to the exact item but its rendition is unavailable, choose **Continue in Workbench** to
 prepare a [desktop task](#desktop-tasks) for the pinned revision. Workbench checks access and availability again when you
-open the task in **From Remote**.
+open the task in **From Remote**. If a connection check, such as the one when Remote returns to the foreground, finds the
+companion unavailable while that task form is open, Remote closes the form without preparing a task and shows the
+unavailable explanation from the companion's heading.
 
 When a record collection has no page metadata, Remote still shows its text. If the runtime reports a version older than
 0.9.5, Remote says item navigation requires a newer runtime. Otherwise it says the generator reports no pages.
