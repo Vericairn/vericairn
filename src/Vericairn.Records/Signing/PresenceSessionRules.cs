@@ -891,6 +891,10 @@ internal sealed class PresenceSessionRules
                 if (record.Target(name) is null || !Same(record.TargetValue(name), operation.TargetValue(name))) return "An observation's repository, product, product hash or head is not its operation's.";
             }
 
+            if ((record.TargetValue("declaration") is not null || record.TargetValue("declarationHash") is not null)
+                && (!PresenceSessionProtocol.ValidFixed("declaration", record.Target("declaration"))
+                    || !PresenceSessionProtocol.ValidFixed("declarationHash", record.Target("declarationHash"))))
+                return "An observation's repository declaration must carry both a valid key and hash.";
             foreach (string name in new[] { "declaration", "declarationHash" })
             {
                 if (operation.TargetValue(name) is not null && !Same(record.TargetValue(name), operation.TargetValue(name)))
@@ -907,9 +911,11 @@ internal sealed class PresenceSessionRules
             if (record.Subject is not { } subject || subject.Type != "product" || entry.Fixed.GetValueOrDefault("product") is not string product || subject.Id != product)
                 return "The record's subject does not name the entry's product.";
             if (subject.Hash is string pinned && pinned != entry.Fixed.GetValueOrDefault("productHash")) return "The record's subject pins a product revision the entry does not fix.";
-            if (record.Target("declaration") != entry.Fixed.GetValueOrDefault("declaration")
-                || record.Target("declarationHash") != entry.Fixed.GetValueOrDefault("declarationHash"))
-                return "The record's repository declaration is outside the entry's fixed values.";
+            foreach (string name in new[] { "declaration", "declarationHash" })
+            {
+                if (entry.Fixed.TryGetValue(name, out string? value) ? record.Target(name) != value : record.TargetValue(name) is not null)
+                    return "The record's repository declaration is outside the entry's fixed values.";
+            }
             if (identity != ComposedIdentity(record, entry)) return "The record's identity is not the one the entry's fixed values compose.";
         }
 
