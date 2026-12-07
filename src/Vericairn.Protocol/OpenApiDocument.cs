@@ -1056,6 +1056,13 @@ public static class OpenApiDocument
         backport["additionalProperties"] = false;
         releaseSubmit["properties"]!["backportOf"] = backport;
 
+        JsonObject upgradeRequest = Object(("version", "string"), ("by", "string"), ("check", "boolean"), ("from", "string"),
+            ("clientBuild", "string"), ("line", "string"), ("channel", "string"), ("confirmCheckedChangeInventory", "string"));
+        upgradeRequest["properties"]!["confirmCheckedChangeInventory"]!["description"] = "The digest shown by the checked-change inventory preview, with the same product head choices and declaration removals.";
+        upgradeRequest["properties"]!["excludeCheckedChangeHeads"] = Strings("Revision IDs of proposed product heads that arrived after the pin moved.");
+        upgradeRequest["properties"]!["includeCheckedChangeHeads"] = Strings("Revision IDs of product heads with a later claimed time that were held when the pin moved.");
+        upgradeRequest["properties"]!["removeCheckedChangeDeclarations"] = Strings("Revision IDs of legacy product heads relinquishing a shared repository declaration during recovery.");
+
         JsonObject progressRequest = Object(("attempt", "string"), ("by", "string"), ("phase", "string"), ("note", "string"), ("completed", "boolean"));
         progressRequest["properties"]!["progress"] = ProgressSchemas.Value();
         progressRequest["properties"]!["statusText"] = ProgressSchemas.StatusText();
@@ -1356,7 +1363,7 @@ public static class OpenApiDocument
             ["ReleaseResponse"] = releaseResponse,
             ["ReleaseCheckDetails"] = releaseCheck,
             ["ReleaseObjection"] = Object(("code", "string"), ("location", "string"), ("message", "string"), ("nextAction", "string")),
-            ["UpgradeRequest"] = Object(("version", "string"), ("by", "string"), ("check", "boolean"), ("from", "string"), ("clientBuild", "string"), ("line", "string"), ("channel", "string")),
+            ["UpgradeRequest"] = upgradeRequest,
             ["ExportRequest"] = Object(("output", "string"), ("by", "string")),
             ["McpAuthorizeRequest"] = Required(Object(("principal", "string"), ("by", "string"), ("scope", "string"), ("days", "integer"), ("renew", "string")), "by", "scope"),
             ["McpApprovalIssued"] = Required(Object(("code", "string"), ("endpoint", "string"), ("principal", "string"), ("scope", "string"),

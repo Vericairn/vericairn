@@ -2058,6 +2058,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             repairingInstalledConversion = repairingInstalledConversion && plan.FromPin == plan.ToPin;
+            RecordEnvelope? missingInventory = CheckedChangeUpgrade.MissingInventoryMigration(model);
+            CheckedChangeRecoveryPlan? recoveryPlan = null;
+            if (repairingInstalledConversion && missingInventory is not null)
+            {
+                (recoveryPlan, _, Problem? recoveryProblem) = PlanCheckedChangeRecovery(model, missingInventory, request, compareBases: true);
+                if (recoveryProblem is not null) return (null, recoveryProblem);
+            }
+            else if (request.ConfirmCheckedChangeInventory is not null || request.ExcludeCheckedChangeHeads is { Count: > 0 }
+                || request.IncludeCheckedChangeHeads is { Count: > 0 }
+                || request.RemoveCheckedChangeDeclarations is { Count: > 0 })
+                return (null, CheckedChangeConversionProblem("The installed release has no missing checked-change inventory to recover."));
             if (!repairingInstalledConversion && CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
                 return (null, new Problem("refused", CheckedChangeUpgrade.InventoryRequired, []));
 
@@ -2087,7 +2098,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                  .. conversionRequestsNeeded && plan.Release.Type != "release" ? ["record:operator-request/checked-change-conversion"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
-                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, null) };
+                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, null), CheckedChangeRecovery = recoveryPlan };
             if (request.Check)
             {
                 return (response, null);
@@ -2110,12 +2121,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
                 if (conversionRequestsNeeded)
                 {
-                    RecordEnvelope? installed = model.OfType("migration").LastOrDefault(migration =>
+                    RecordEnvelope? installed = CheckedChangeUpgrade.InventoryMigration(model) ?? model.OfType("migration").LastOrDefault(migration =>
                         EstateModel.BodyString(migration, "toPin") == plan.ToPin && EstateModel.BodyString(migration, "release") == plan.Release.Id);
                     if (installed is null)
                         return (null, new Problem("refused", "The installed pin has no migration to pin the checked-change conversion request. Resolve the interrupted upgrade before converting the declaration.", []));
                     EnableUpgradeWrites();
-                    if (RecordConversionRequests(request.By, plan.ToPin, installed) is Problem refusal) return (null, refusal);
+                    if (RecordConversionRequests(request, plan.ToPin, installed) is Problem refusal) return (null, refusal);
                 }
 
                 // Reapplying the installed target leaves generated members as they are.
@@ -2196,7 +2207,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 // The run that recorded the migration recorded its restore point; finishing it records none.
-                if (RecordConversionRequests(request.By, plan.ToPin, pending) is Problem conversionRefusal) return (null, conversionRefusal);
+                if (RecordConversionRequests(request, plan.ToPin, pending) is Problem conversionRefusal) return (null, conversionRefusal);
                 return (response with { Applied = true, Migration = new RecordWritten(pending.ExpectedPath, pending.Id, pending.ComputedHash), Regenerated = [], Return = null }, null);
             }
 
@@ -2251,7 +2262,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             using JsonDocument body = JsonDocument.Parse(EstateUpgrade.MigrationBody(plan, changes).ToJsonString());
             var migrationDraft = new RecordDraft("migration", request.By, body.RootElement,
                 Subject: VericairnReleaseObservation.Is(plan.Release) ? plan.Release.Reference : null, Format: Math.Min(plan.ToFormat, RecordFormats.Current));
-            (AuthoredRecord? migration, Problem? migrationRefusal) = AuthorLocked(migrationDraft, model);
+            (AuthoredRecord? migration, Problem? migrationRefusal) = AuthorLocked(migrationDraft, model, permitCheckedChangeInventory: true);
             if (migration is null)
             {
                 UpgradeReturns.Discard(restore.Directory);
@@ -2285,7 +2296,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                         : CheckpointLocked(LoadWith(proposed), "upgrade", request.By);
                     string? skipped = CheckpointSkip(checkpointProblem);
                     upgradePrepared = checkpoint;
-                    if (checkpoint is not null && JudgeProposedLocked([.. proposed, checkpoint.Record]) is Problem refusedCheckpoint)
+                    if (checkpoint is not null && JudgeProposedLocked([.. proposed, checkpoint.Record], permitCheckedChangeInventory: true) is Problem refusedCheckpoint)
                     {
                         skipped = "The history checkpoint was refused, so the upgrade was written without it: " + Describe(refusedCheckpoint);
                         checkpoint = null;
@@ -2295,7 +2306,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     upgradeCheckpoint = checkpoint is null ? skipped is null ? null : new TriggeredCheckpoint("upgrade", null, skipped) : new TriggeredCheckpoint("upgrade", null, null);
                 }
 
-                if (JudgeProposedLocked(proposed) is Problem rejected) return (null, rejected);
+                if (JudgeProposedLocked(proposed, permitCheckedChangeInventory: true) is Problem rejected) return (null, rejected);
                 DocumentChangePlan generated = PrepareDocuments(model, proposed);
                 if (generated.Status != DocumentGenerationStatus.Success)
                     return (null, new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));
@@ -2330,7 +2341,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 // The migration record comes before the manifest: a run that stops between them leaves a record that says what to finish,
                 // never a moved manifest with nothing recording the move.
                 (IReadOnlyList<RecordWritten> written, Problem? storageProblem) = StoreTogetherLocked(proposed, "Pin a published Vericairn release and record its migration.", null, null,
-                    regenerated.IsEmpty ? null : [.. regenerated.Select(m => m.Change)]);
+                    regenerated.IsEmpty ? null : [.. regenerated.Select(m => m.Change)], permitCheckedChangeInventory: true);
                 RecordWritten? stored = written.FirstOrDefault(r => r.Id == migration.Envelope.Id);
                 if (upgradeCheckpoint is { Skipped: null } && proposed[^1].Envelope.Type == "history-checkpoint")
                 {
@@ -2365,7 +2376,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     return (null, new Problem("refused", $"Migration {outcome.Written.Id} is recorded, and the manifest could not be replaced: {exception.Message} Rerun the upgrade to finish it; the estate check reports upgrade.incomplete until then.", []));
                 }
 
-                if (RecordConversionRequests(request.By, plan.ToPin, migration.Envelope) is Problem conversionRefusal) return (null, conversionRefusal);
+                if (RecordConversionRequests(request, plan.ToPin, migration.Envelope) is Problem conversionRefusal) return (null, conversionRefusal);
                 return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = ReturnOf(readability, plan, restore) }, outcome.Problem);
             }
             finally
@@ -3199,11 +3210,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Signs a record for its author, in the estate's format, without storing it; or says why it cannot be. Caller holds the gate.</summary>
-    private (AuthoredRecord? Record, Problem? Problem) AuthorLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null, bool scanContent = false) =>
-        AuthorCheckedLocked(draft, current, signers, scanContent);
+    private (AuthoredRecord? Record, Problem? Problem) AuthorLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null, bool scanContent = false,
+        bool permitCheckedChangeInventory = false) => AuthorCheckedLocked(draft, current, signers, scanContent, permitCheckedChangeInventory: permitCheckedChangeInventory);
 
     private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
-        bool batchReconciliation = false)
+        bool batchReconciliation = false, bool permitCheckedChangeInventory = false)
     {
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
@@ -3214,7 +3225,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refused(unread.Message);
         }
 
-        if (RefuseCheckedChangeRevision(current, draft) is Problem conversion) return (null, conversion);
+        if (RefuseCheckedChangeRevision(current, draft, permitCheckedChangeInventory) is Problem conversion) return (null, conversion);
 
         // From 0.9.2 (MCP-03): under device signing nothing on this machine signs. A record authored without signers is a candidate
         // only, which the store refuses; the one signer allowed is the requesting device's verified signature over its plan.
@@ -3469,11 +3480,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         => StoreTogetherLocked(records, purpose, workOrder, null);
 
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherLocked(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
-        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs = null) =>
-        UnderWriteLock(() => StoreTogetherUnderLock(records, purpose, workOrder, precondition, additionalOutputs), problem => ((IReadOnlyList<RecordWritten>)[], (Problem?)problem));
+        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs = null, bool permitCheckedChangeInventory = false) =>
+        UnderWriteLock(() => StoreTogetherUnderLock(records, purpose, workOrder, precondition, additionalOutputs, permitCheckedChangeInventory: permitCheckedChangeInventory), problem => ((IReadOnlyList<RecordWritten>)[], (Problem?)problem));
 
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
-        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false)
+        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false)
     {
         EstateModel current = session.Load();
         if (RequestDeviceRefusal(current) is Problem denied)
@@ -3488,7 +3499,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return ([], listed);
         }
 
-        if (JudgeProposedLocked(records, permitCheckedChangeForks) is Problem rejected)
+        if (JudgeProposedLocked(records, permitCheckedChangeForks, permitCheckedChangeInventory) is Problem rejected)
         {
             return ([], rejected);
         }
@@ -3636,6 +3647,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         FindingList findings = UnreadableBatches(read);
         foreach (BatchJournal journal in read.Journals)
         {
+            if (RecoveryBatchCompleted(model, journal) && (!journal.HasOutputs || GeneratedOutputStore.Complete(session.Root, journal)))
+            {
+                journal.Close();
+                continue;
+            }
             if (journal.HasOutputs)
             {
                 if (GeneratedOutputStore.Recover(session, journal, model)) continue;
@@ -3722,7 +3738,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// proposed model and its content are judged under the caller's instance gate, which stays held until commit; this is not a
     /// transaction with other service instances or processes, nor a snapshot of externally edited files.
     /// </summary>
-    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false)
+    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false)
     {
         // Every store judges its records here first: under device signing only the requesting device's signed record passes.
         if (DeviceSignedStoreRefusal(records) is Problem unsigned)
@@ -3743,15 +3759,19 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             BeforeValidatingRecords?.Invoke(records);
             EstateModel? current = null;
+            var recoveryRemovals = new List<RecordEnvelope>();
             foreach (RecordEnvelope record in records.Select(authored => authored.Envelope))
             {
                 var draft = new RecordDraft(record.Type, record.By, record.Body, record.Subject, record.Supersedes);
-                if (record.Type is "product" or "operation")
+                if (record.Type is "product" or "operation" or "migration" or "operator-request" or "reconciliation")
                 {
                     current ??= session.Load();
-                    if (record.Type == "product" && CheckedChangeUpgrade.RefuseStore(current, record) is string conversion)
+                    if (record.Type == "product" && permitCheckedChangeInventory && IsRecoveryRemovalDraft(current, draft))
+                        recoveryRemovals.Add(record);
+                    else if (record.Type == "product" && CheckedChangeUpgrade.RefuseStore(current, record) is string conversion)
                         return CheckedChangeConversionProblem(conversion);
-                    if (record.Type == "operation" && RefuseCheckedChangeRevision(current, draft) is Problem frozen)
+                    if (record.Type != "product" && !(record.Type == "operator-request" && permitCheckedChangeInventory)
+                        && RefuseCheckedChangeRevision(current, draft, permitCheckedChangeInventory) is Problem frozen)
                         return frozen;
                 }
                 if (!IsPresenceJudgment(draft)) continue;
@@ -3763,6 +3783,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
             }
             EstateModel proposed = LoadWith(records);
+            if (recoveryRemovals.Any(removal => !CheckedChangeUpgrade.IsRecoveryRemovalRevision(proposed, removal)))
+                return CheckedChangeConversionProblem("A legacy declaration removal requires the signed inventory recovery that pins it.");
             foreach (RecordEnvelope checkpoint in records.Select(record => record.Envelope)
                 .Where(record => record.Type == "history-checkpoint" && HistoryCheckpointType.HasGitRemovals(record.Body)))
             {

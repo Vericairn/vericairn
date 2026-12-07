@@ -82,25 +82,48 @@ that exact product revision, including when revisions arrive through the estate
 repository.
 
 If an older command line moved the pin without recording the product inventory,
-earlier product revisions still validate. Checked change operations and new product
-revisions wait for the inventory. As the root operator, rerun the upgrade with the
-installed release's command line to record the missing inventory and prepare the
-conversion requests.
+earlier product revisions still validate. The estate stays frozen for product writes,
+conversion requests and checked change operations, including `changes observe`, until
+the root operator signs the inventory recovery with an admitted device.
+
+Preview recovery with the installed release's command line. If the machine that moved
+the pin is gone, use any machine holding the estate and an admitted device for the root
+operator.
 
 ```sh
-vericairn estate upgrade --to <installed-version> --by <operator-id>
+vericairn estate upgrade --to <installed-version> --check
 ```
 
-The rerun uses the clean estate commit named by the migration to determine which
-product revisions preceded it. If the migration records no clean commit, run the
-rerun on the machine that moved the pin so it can read the upgrade's retained
-live-store export. If the upgrade recorded the inventory and stopped before recording
-the requests, use the same command as the author who signed that inventory.
+The preview uses supersession in the held records to propose each product's head at the
+pin move. It lists the product, the exact revision and its declaration. It flags
+differences against the pre-upgrade clean commit or live-store export when available.
+An older migration records no inventory, so the root operator must check the proposed
+heads. If a stray successor arrived after the move and appears in the list, add
+`--exclude-checked-change-head <revision-id>` to leave it out. The preview then shows
+the preceding head. The preview marks a held head with a later claimed time as
+`after-pin`. If you know the estate held that revision when the pin moved, add
+`--include-checked-change-head <revision-id>`.
+
+If legacy products declare the same repository, the preview names the products and the
+repository. Choose one owner and pass `--remove-checked-change-declaration <revision-id>`
+for each other product. Use the same choices to preview again and sign the resulting
+inventory. The digest printed by the preview binds the revisions and the choices.
+
+```sh
+vericairn estate upgrade --to <installed-version> --by <root-operator-id> \
+  --confirm-checked-change-inventory <preview-digest>
+```
+
+Repeat the options for product heads and declaration removals from the preview on the signing command.
+The root operator signs any declaration removals as part of recovery. The recovery
+records the inventory and prepares conversion requests for the remaining legacy
+declarations.
 
 If a machine still using 0.9.5 sends a stray successor of the legacy product revision,
 the estate check flags it. If the conversion is still pending, the root operator first
 signs it using the request. Then the root operator signs a reconciliation about the
-legacy revision that keeps the conversion and withdraws the stray revision.
+legacy revision that keeps the conversion and withdraws the stray revision. For a
+declaration removed during recovery, keep the signed removal revision.
 
 ```sh
 vericairn records new reconciliation --by <operator-id> --subject product:<legacy-id>:<legacy-hash> --body reconciliation.json
@@ -114,11 +137,12 @@ vericairn records new reconciliation --by <operator-id> --subject product:<legac
 }
 ```
 
-The withdrawn revision remains in the record history and no longer counts in the
-estate. Run `vericairn estate check` before resuming product revisions. Previous
-change records still validate against their pinned product revisions. Older runtimes
-reject the list form and refuse change operations on an estate that has recorded the
-conversion.
+The stray and its descendants remain in the record history. They stop counting as
+product revisions and cannot form the basis of a new product revision or checked change.
+An honest change operation already recorded against the stray still validates against
+its exact pinned revision. Run `vericairn estate check` before resuming product revisions.
+Older runtimes reject the list form and refuse change operations on an estate that has
+recorded the conversion.
 
 `operator record` carries the operator's signed record through the entry whose
 registered clone is the estate root. It writes and commits the record together with every member required

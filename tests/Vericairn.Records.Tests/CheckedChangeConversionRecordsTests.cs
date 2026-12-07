@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -10,7 +11,7 @@ using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Tests;
 
-public sealed class CheckedChangeConversionRecordsTests
+public sealed partial class CheckedChangeConversionRecordsTests
 {
     [Theory]
     [InlineData("builder-edit", false)]
@@ -131,6 +132,139 @@ public sealed class CheckedChangeConversionRecordsTests
             model.Findings.Where(finding => finding.Severity == Severity.Error && finding.Code == CheckedChangeUpgrade.RefusalCode)
                 .Select(finding => finding.Location).Order(StringComparer.Ordinal));
         Assert.All(model.Findings.Where(finding => finding.Severity == Severity.Error), finding => Assert.Equal(CheckedChangeUpgrade.RefusalCode, finding.Code));
+    }
+
+    [Theory]
+    [InlineData("builder", false, true, false)]
+    [InlineData("local-engineering", false, true, false)]
+    [InlineData("administer", false, true, false)]
+    [InlineData("operator", false, true, false)]
+    [InlineData("local-engineering", false, false, false)]
+    [InlineData("local-engineering", true, true, false)]
+    [InlineData("local-engineering", true, true, true)]
+    public void AnAdditionalListEnablingMigrationCanNeitherUnfreezeNorReplaceTheInventory(string kind, bool recovered, bool withInventory, bool backdated)
+    {
+        using var f = new ConversionEstate(inventory: false);
+        if (recovered) f.Recover();
+        EstateModel before = f.Estate.Load();
+        RecordEnvelope accepted = CheckedChangeUpgrade.InventoryMigration(before)!;
+        (string by, StoreSigner signer) = f.OtherAuthor(kind);
+        JsonObject body = Copy(f.Migration.Body);
+        if (withInventory)
+        {
+            body["changes"] = new JsonArray([.. CheckedChangeUpgrade.MigrationProductPins(before, "release 0.9.5", "release 0.9.6")
+                .Select(pin => (JsonNode)pin)]);
+        }
+
+        if (backdated) f.Estate.SetClock(f.Migration.AtTime.AddSeconds(-5));
+        RecordEnvelope extra = f.Estate.Add("migration", by, body.ToJsonString(), signer: signer);
+        EstateModel model = f.Estate.Load();
+        Assert.True(SignatureChecks.IsAuthentic(model, extra));
+        Assert.Contains(model.Findings, finding => finding is { Severity: Severity.Error, Code: CheckedChangeUpgrade.RefusalCode }
+            && finding.Location == extra.ExpectedPath);
+        Assert.DoesNotContain(model.Findings, finding => finding.Severity == Severity.Error && finding.Location == accepted.ExpectedPath);
+        Assert.Equal(accepted.Id, CheckedChangeUpgrade.InventoryMigration(model)?.Id);
+        Assert.Equal(recovered ? null : f.Migration.Id, CheckedChangeUpgrade.MissingInventoryMigration(model)?.Id);
+    }
+
+    [Theory]
+    [InlineData("builder")]
+    [InlineData("local-engineering")]
+    [InlineData("administer")]
+    [InlineData("operator")]
+    public void OnlyTheRootOperatorCanSignARecoveredInventory(string kind)
+    {
+        using var f = new ConversionEstate(inventory: false);
+        (string by, StoreSigner signer) = f.OtherAuthor(kind);
+        RecordEnvelope attempt = f.WriteRecovery(by, signer);
+        EstateModel model = f.Estate.Load();
+        Assert.True(SignatureChecks.IsAuthentic(model, attempt));
+        Assert.Contains(model.Findings, finding => finding is { Severity: Severity.Error, Code: CheckedChangeUpgrade.RefusalCode }
+            && finding.Location == attempt.ExpectedPath);
+        Assert.Equal(f.Migration.Id, CheckedChangeUpgrade.MissingInventoryMigration(model)?.Id);
+    }
+
+    [Fact]
+    public void TheSecondRootRecoveryCannotDisplaceTheFirst()
+    {
+        using var f = new ConversionEstate(inventory: false);
+        RecordEnvelope accepted = f.Recover();
+        RecordEnvelope extra = f.WriteRecovery(f.Estate.OperatorId, f.OperatorSigner);
+        EstateModel model = f.Estate.Load();
+        AssertOnlyError(model, extra, CheckedChangeUpgrade.RefusalCode);
+        Assert.Equal(accepted.Id, CheckedChangeUpgrade.InventoryMigration(model)?.Id);
+        Assert.Null(CheckedChangeUpgrade.MissingInventoryMigration(model));
+    }
+
+    [Fact]
+    public void RecoveryRequiresTheExactHeldRevisionHash()
+    {
+        using var f = new ConversionEstate(inventory: false);
+        JsonObject alternate = Copy(f.Previous.Body);
+        alternate["summary"] = "A different summary under the same identifier.";
+        RecordEnvelope product = RecordAuthor.Create(new RecordDraft("product", f.Previous.By, JsonSerializer.SerializeToElement(alternate),
+            Supersedes: f.Previous.Supersedes, Id: f.Previous.Id, At: f.Previous.AtTime, Format: f.Previous.Format)).Envelope;
+        Assert.NotEqual(f.Previous.ComputedHash, product.ComputedHash);
+        RecordEnvelope recovery = f.Estate.Add("migration", f.Estate.OperatorId,
+            CheckedChangeUpgrade.RecoveryBody(f.Migration, [product]).GetRawText(), signer: f.OperatorSigner);
+        EstateModel model = f.Estate.Load();
+        AssertOnlyError(model, recovery, CheckedChangeUpgrade.RefusalCode);
+        Assert.Equal(f.Migration.Id, CheckedChangeUpgrade.MissingInventoryMigration(model)?.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABranchWithdrawnBeforeThePinMoveNeedsNoConversionAndCannotReturn(bool inventory)
+    {
+        using var f = new ConversionEstate(inventory, fork: true);
+        RecordEnvelope withdrawn = f.Withdrawn!;
+        if (!inventory)
+        {
+            RecordEnvelope head = Assert.Single(CheckedChangeUpgrade.RecoveryCandidates(f.Estate.Load(), f.Migration));
+            Assert.Equal(f.Previous.Id, head.Id);
+            f.Recover();
+        }
+
+        EstateModel model = f.Estate.Load();
+        AssertValid(model);
+        Assert.Equal(f.Previous.Id, Assert.Single(CheckedChangeUpgrade.PendingConversions(model)).Id);
+        Assert.False(CheckedChangeUpgrade.IsPinnedLegacyHead(model, withdrawn));
+
+        f.Request();
+        RecordEnvelope conversion = f.Convert(f.Previous);
+        model = f.Estate.Load();
+        AssertValid(model);
+        Assert.Empty(CheckedChangeUpgrade.PendingConversions(model));
+        Assert.NotNull(CheckedChangeUpgrade.RefuseWrite(model, f.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(Converted(withdrawn)), withdrawn.Id));
+
+        RecordEnvelope late = f.Convert(withdrawn);
+        model = f.Estate.Load();
+        Assert.False(model.Counts(late));
+        Assert.Equal(conversion.Id, Assert.Single(model.Current("product")).Id);
+        AssertValid(model);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TwoCurrentConversionsOfOneRepositoryRaiseTheRepositoryFinding(bool separateLines)
+    {
+        using var f = new ConversionEstate(sharedRepository: separateLines);
+        RecordEnvelope other = separateLines ? f.SharedProduct! : f.Previous;
+        f.Request();
+        if (separateLines) f.Request(other);
+        RecordEnvelope first = f.Convert(f.Previous);
+        RecordEnvelope second = f.Convert(other);
+
+        EstateModel model = f.Estate.Load();
+        foreach (RecordEnvelope product in new[] { first, second })
+        {
+            Assert.True(model.IsCurrent(product));
+            Assert.Contains(model.Findings, finding => finding is { Severity: Severity.Error, Code: "product.changes-repository" }
+                && finding.Location.StartsWith(product.ExpectedPath, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
@@ -268,21 +402,20 @@ public sealed class CheckedChangeConversionRecordsTests
     {
         private readonly EstateLineFixture line = new();
         private readonly RecordEnvelope[] preUpgradeProducts;
+        private readonly RecordEnvelope administrationDecision;
         private RecordEnvelope? recovered;
 
-        internal ConversionEstate(bool inventory = true, bool droppedChanges = false)
+        internal ConversionEstate(bool inventory = true, bool droppedChanges = false, bool fork = false, bool sharedRepository = false)
         {
             line.Follow(version: "0.9.5");
             OperatorSigner = Estate.AdmitFileSigner();
             BuilderSigner = Estate.AdmitFileSigner(Estate.BuilderId, OperatorSigner);
             Administrator = Estate.Add("principal", Estate.OperatorId, """{"kind":"human","name":"Test Administrator","roles":["builder"]}""");
             AdministratorSigner = Estate.AdmitFileSigner(Administrator.Id, OperatorSigner);
-            RecordEnvelope decision = Estate.Add("decision", Estate.OperatorId, $$"""
+            administrationDecision = Estate.Add("decision", Estate.OperatorId, $$"""
                 {"title":"Administration","statement":"Grant administration.","summary":"Test grant.","synthesis":"A bounded grant.","effects":["Administer the estate."],"affects":[],"decidedBy":"{{Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":["publication"]}
                 """);
-            Estate.Add("authority", Estate.OperatorId, $$"""
-                {"grantee":"{{Administrator.Id}}","scope":["administer"],"reserved":["publication"],"conditions":[],"basis":"{{decision.Id}}"}
-                """, signer: OperatorSigner);
+            Grant(Administrator.Id, Scopes.Administer);
 
             RecordEnvelope code = Repository("Example/code");
             Tools = Repository("Example/tools");
@@ -295,6 +428,23 @@ public sealed class CheckedChangeConversionRecordsTests
             RecordEnvelope legacy = line.Releases.ReviseProduct(body);
             body["summary"] = "An edit accepted before upgrading.";
             Previous = Estate.Add("product", Estate.BuilderId, body.ToJsonString(), supersedes: legacy.Id, signer: BuilderSigner);
+            if (fork)
+            {
+                JsonObject other = Copy(Previous.Body);
+                other["summary"] = "A fork withdrawn before the upgrade.";
+                Withdrawn = Estate.Add("product", Estate.BuilderId, other.ToJsonString(), supersedes: legacy.Id, signer: BuilderSigner);
+                Estate.Add("reconciliation", Estate.OperatorId, JsonSerializer.Serialize(new
+                {
+                    kept = Previous.Id, withdrawn = new[] { Withdrawn.Id }, note = "Keep the selected product revision before upgrading.",
+                }), legacy.Reference, signer: OperatorSigner);
+            }
+            if (sharedRepository)
+            {
+                JsonObject shared = Copy(Previous.Body);
+                shared["name"] = "Other product";
+                shared["slug"] = "other-product";
+                SharedProduct = Estate.Add("product", Estate.OperatorId, shared.ToJsonString(), signer: OperatorSigner);
+            }
             if (droppedChanges)
             {
                 body["name"] = "Older product";
@@ -305,7 +455,7 @@ public sealed class CheckedChangeConversionRecordsTests
                 Estate.Add("product", Estate.OperatorId, body.ToJsonString(), supersedes: older.Id, signer: OperatorSigner);
             }
             AssertValid(Estate.Load());
-            preUpgradeProducts = [.. Estate.Load().OfType("product")];
+            preUpgradeProducts = [.. Estate.Load().Current("product")];
             Release = line.Publish("0.9.6");
             Estate.SetClock(Estate.Clock.AddSeconds(10));
             string[] changes = inventory ? [.. CheckedChangeUpgrade.MigrationProductPins(Estate.Load(), "release 0.9.5", "release 0.9.6")] : [];
@@ -324,15 +474,38 @@ public sealed class CheckedChangeConversionRecordsTests
         internal RecordEnvelope Administrator { get; }
         internal RecordEnvelope Tools { get; }
         internal RecordEnvelope Previous { get; }
+        internal RecordEnvelope? SharedProduct { get; }
+        internal RecordEnvelope? Withdrawn { get; }
         internal RecordEnvelope Release { get; }
         internal RecordEnvelope Migration { get; }
 
-        internal void Recover()
+        internal RecordEnvelope Recover() => recovered = WriteRecovery(Estate.OperatorId, OperatorSigner);
+
+        internal RecordEnvelope WriteRecovery(string by, StoreSigner signer)
         {
             Estate.SetClock(Estate.Clock.AddSeconds(5));
-            recovered = Estate.Add("migration", Estate.OperatorId, CheckedChangeUpgrade.RecoveryBody(Migration, preUpgradeProducts).GetRawText(),
-                signer: OperatorSigner);
+            return Estate.Add("migration", by, CheckedChangeUpgrade.RecoveryBody(Migration, preUpgradeProducts).GetRawText(), signer: signer);
         }
+
+        internal RecordEnvelope Convert(RecordEnvelope product) => Estate.Add("product", Estate.OperatorId,
+            Converted(product).ToJsonString(), supersedes: product.Id, signer: OperatorSigner);
+
+        internal (string By, StoreSigner Signer) OtherAuthor(string kind)
+        {
+            if (kind == "administer") return (Administrator.Id, AdministratorSigner);
+            if (kind == "operator")
+            {
+                RecordEnvelope other = Estate.Add("principal", Estate.OperatorId,
+                    """{"kind":"human","name":"Another Operator","roles":["operator"]}""", signer: OperatorSigner);
+                return (other.Id, Estate.AdmitFileSigner(other.Id, OperatorSigner));
+            }
+            if (kind == "local-engineering") Grant(Estate.BuilderId, Scopes.LocalEngineering);
+            return (Estate.BuilderId, BuilderSigner);
+        }
+
+        private void Grant(string to, string scope) => Estate.Add("authority", Estate.OperatorId, $$"""
+            {"grantee":"{{to}}","scope":["{{scope}}"],"reserved":["publication"],"conditions":[],"basis":"{{administrationDecision.Id}}"}
+            """, signer: OperatorSigner);
 
         internal void Request(RecordEnvelope? product = null)
         {

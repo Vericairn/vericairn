@@ -12,10 +12,18 @@
 > command line and remove the duplicate declarations while the estate still uses
 > the older pin. Stop product revisions on every machine before moving the pin.
 > If an older command line moved the pin without recording the product inventory,
-> rerun the upgrade with the installed release to record it and prepare the
-> conversion requests. If a stray successor of the legacy product arrives, the
-> root operator reconciles it by keeping the signed conversion and withdrawing
-> the stray revision. See [Checked repository changes](changes.md#upgrading-an-existing-declaration).
+> product writes, conversion requests and checked change operations including
+> `changes observe` wait for recovery. Run `estate upgrade --to <installed-version> --check`
+> with the installed release to review the candidate inventory from the held records.
+> The root operator confirms the preview digest with
+> `--confirm-checked-change-inventory` and signs on any machine holding the estate
+> and their admitted device. When legacy products share a repository, the root
+> operator signs any removals of extra declarations as part of recovery.
+> A root operator reconciliation can keep the signed conversion and withdraw a
+> stray successor. An honest change already recorded against the stray still
+> validates against that exact revision. The stray cannot support a new product
+> revision or checked change.
+> See [Checked repository changes](changes.md#upgrading-an-existing-declaration).
 
 ## docs/api-v1.md
 
@@ -27,6 +35,19 @@
 > registered clone. The .NET SDK exposes these fields on the same request types.
 > A remote worktree checkout refusal uses one message for unreadable checkouts,
 > different clones and mismatches at the requested branch or head.
+
+### In the estate upgrade API, after the paragraph beginning "From 0.9.4 (FIX-145), `UpgradeRequest` adds `oneWay`"
+
+> From 0.9.6, `POST /v1/estate/upgrade` can recover a missing checked-change
+> inventory for the installed release. Preview with `check: true`. Use the
+> optional revision ID lists `excludeCheckedChangeHeads` for late successors,
+> `includeCheckedChangeHeads` for heads held at the pin move with a later claimed
+> time, and `removeCheckedChangeDeclarations` for products relinquishing a shared
+> repository. The optional response `checkedChangeRecovery` gives the proposed
+> products and their revisions, hashes, declarations and dispositions, plus
+> `basisDifferences`, `conflicts` and a `confirmation` digest. To apply, carry
+> the same choices and set `confirmCheckedChangeInventory` to that digest.
+> The root operator signs with an admitted device.
 
 ## docs/api-compatibility-0.9.6.md
 
@@ -41,9 +62,14 @@
 > refuse changes once it is recorded. Move the pin before signing the conversion.
 > The signed migration pins the product revisions it carries forward. When a
 > migration from an earlier command line lacks that inventory, earlier product
-> revisions still validate and checked change operations and new product revisions
-> wait for an upgrade rerun to record it. Estate validation requires the operator's
-> signed conversion to follow the request for the exact legacy revision. A root
-> operator reconciliation can keep the conversion and withdraw a stray successor
-> of that revision. Existing single-form re-push identities remain usable for
-> observation and retry reconciliation.
+> revisions still validate. Product writes, conversion requests and all checked
+> change operations wait for the root operator's signed recovery of that same
+> migration. `UpgradeResponse` adds the optional `checkedChangeRecovery` proposal.
+> `UpgradeRequest` adds the optional `excludeCheckedChangeHeads`, `includeCheckedChangeHeads`,
+> `removeCheckedChangeDeclarations` and `confirmCheckedChangeInventory` fields.
+> The recovery pins exact revisions from the held records. Estate
+> validation requires the operator's signed conversion to follow the request for
+> the exact legacy revision. A root operator reconciliation can keep the
+> conversion and withdraw a stray successor of that revision. Honest historical
+> operations against the withdrawn revision still validate. Existing single-form
+> re-push identities remain usable for observation and retry reconciliation.

@@ -262,7 +262,8 @@ public static class EstateLoader
         }
 
         var (conversionReconciliations, withdrawnProducts) = CheckedChangeUpgrade.ReconciledProducts(model);
-        if (conversionReconciliations.Count > 0)
+        withdrawnProducts.UnionWith(CheckedChangeUpgrade.ProductsWithdrawnBeforeUpgrade(model));
+        if (conversionReconciliations.Count > 0 || withdrawnProducts.Count > 0)
         {
             excluded = new HashSet<string>(excluded.Concat(withdrawnProducts), StringComparer.Ordinal);
             countingSupersession = new FindingList();
@@ -562,6 +563,7 @@ public static class EstateLoader
         excluded.UnionWith(Types.PolicyAuthority.RemovedBeforeHistory(reading).Keys);
         excluded.UnionWith(Types.DispatchAuthority.Withheld(reading));
         excluded.UnionWith(CheckedChangeUpgrade.ReconciledProducts(reading).Products);
+        excluded.UnionWith(CheckedChangeUpgrade.ProductsWithdrawnBeforeUpgrade(reading));
         return excluded;
     }
 

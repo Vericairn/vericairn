@@ -256,35 +256,53 @@ public sealed class EstateModel
     internal bool AnotherCurrentOperationUses(string identity, RecordEnvelope record) => AnotherCurrentUses(ref currentOperationIdentities, "operation", "identity", identity, record);
 
     private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> CurrentProductRepositories() =>
-        LazyInitializer.EnsureInitialized(ref currentProductRepositories, () => Current("product")
+        LazyInitializer.EnsureInitialized(ref currentProductRepositories, () => ProductRepositories(Current("product")));
+
+    private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> ProductRepositories(IEnumerable<RecordEnvelope> products) =>
+        products
             .SelectMany(product => (ProductChanges.Read(product.Body) ?? []).Select(entry => (Product: product, Entry: entry)))
             .Where(item => ById.TryGetValue(item.Entry.Repository, out RecordEnvelope? resource) && resource.Type == "resource")
             .SelectMany(item => ProductChanges.RepositoryKeys(this, ById[item.Entry.Repository], item.Entry.Provider)
                 .Select(key => (Key: key, item.Product, Legacy: item.Entry.IsLegacy)))
-            .ToLookup(item => item.Key, item => (item.Product, item.Legacy)));
+            .ToLookup(item => item.Key, item => (item.Product, item.Legacy));
 
     internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, string provider, RecordEnvelope product, bool legacy)
     {
         // The older release allowed shared legacy declarations. Keep the estate readable so the operator can repair them before upgrading.
         bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe()) && CheckedChangeUpgrade.MissingInventoryMigration(this) is null;
         var uses = CurrentProductRepositories();
-        string identity = Chain(product)[0];
         return ProductChanges.RepositoryKeys(this, repository, provider).Any(key => uses[key].Any(other => other.Product.Id != product.Id
-            && (!legacy || !other.Legacy || enforceBetweenLegacyProducts) && Chain(other.Product)[0] != identity));
+            && (!legacy || !other.Legacy || enforceBetweenLegacyProducts) && !IsConversionFork(product, legacy, other.Product, other.Legacy)));
     }
+
+    private bool IsConversionFork(RecordEnvelope product, bool legacy, RecordEnvelope other, bool otherLegacy) =>
+        legacy != otherLegacy && (legacy ? CheckedChangeUpgrade.IsConversionForkPair(this, product, other)
+            : CheckedChangeUpgrade.IsConversionForkPair(this, other, product));
 
     internal (string Repository, RecordEnvelope[] Products)? CheckedRepositoryConflict()
     {
-        // When both keys find the same conflict, display the remote location instead of the resource ID.
-        foreach (var group in CurrentProductRepositories().OrderBy(group => group.Key.Kind == "resource"))
+        foreach (var conflict in RepositoryConflicts(CurrentProductRepositories(), allowConversionForks: true)) return conflict;
+        return null;
+    }
+
+    internal IEnumerable<(string Repository, RecordEnvelope[] Products)> CheckedRepositoryConflicts(IEnumerable<RecordEnvelope> products) =>
+        RepositoryConflicts(ProductRepositories(products), allowConversionForks: false);
+
+    private IEnumerable<(string Repository, RecordEnvelope[] Products)> RepositoryConflicts(
+        ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> repositories, bool allowConversionForks)
+    {
+        // Remote aliases may also share a resource ID. Display the remote first and only report each set of products once.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in repositories.OrderBy(group => group.Key.Kind == "resource"))
         {
-            RecordEnvelope[] products = [.. group.Select(item => item.Product).DistinctBy(product => Chain(product)[0])];
-            if (products.Length < 2) continue;
+            RecordEnvelope[] products = [.. group.Where(item => group.Any(other => other.Product.Id != item.Product.Id
+                && (!allowConversionForks || !IsConversionFork(item.Product, item.Legacy, other.Product, other.Legacy))))
+                .Select(item => item.Product).DistinctBy(product => product.Id).OrderBy(product => product.Id, StringComparer.Ordinal)];
+            if (products.Length < 2 || !seen.Add(string.Join(',', products.Select(product => product.Id)))) continue;
             string repository = group.Key.Kind == "resource" && ById.TryGetValue(group.Key.Location, out RecordEnvelope? resource)
                 ? $"{BodyString(resource, "name")} ({resource.Id})" : group.Key.Location;
-            return (repository, products);
+            yield return (repository, products);
         }
-        return null;
     }
 
     private bool AnotherCurrentUses(ref Dictionary<string, CurrentUse>? map, string type, string field, string value, RecordEnvelope record)

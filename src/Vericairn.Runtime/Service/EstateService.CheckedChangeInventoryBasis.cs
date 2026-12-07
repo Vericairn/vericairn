@@ -16,17 +16,17 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    // The migration already signs the restore inventory and, for a clean clone, the exact tree from before the pin moved.
-    // Read that basis without restoring the estate or accepting any of the current record files in its place.
-    private IReadOnlyList<RecordFile>? CheckedChangeInventoryBasis(RecordEnvelope migration)
+    // Old local snapshots are optional comparisons. Only held records go into the signed inventory.
+    private List<(string Name, IReadOnlyList<RecordFile> Files)> CheckedChangeInventoryBases(RecordEnvelope migration)
     {
+        var comparisons = new List<(string Name, IReadOnlyList<RecordFile> Files)>();
         const string prefix = "restore point ";
         const string commitPrefix = "estate commit ";
         const string cleanSuffix = " and this machine's local state";
         string[] lines = [.. EstateServiceValues.Strings(migration.Body, "changes").Where(change => change.StartsWith(prefix, StringComparison.Ordinal)).Take(2)];
-        if (lines is not [string line]) return null;
+        if (lines is not [string line]) return comparisons;
         string[] parts = line[prefix.Length..].Split([": ", ", inventory ", ", kept on the machine that applied the upgrade; readability by "], 4, StringSplitOptions.None);
-        if (parts is not [string id, string source, string inventory, _] || !Ulid.IsValid(id) || !ContentHash.IsValid(inventory)) return null;
+        if (parts is not [string id, string source, string inventory, _] || !Ulid.IsValid(id) || !ContentHash.IsValid(inventory)) return comparisons;
 
         try
         {
@@ -35,16 +35,68 @@ public sealed partial class EstateService
                 string commit = source[commitPrefix.Length..^cleanSuffix.Length];
                 if (Patterns.Commit.IsMatch(commit)
                     && Providers.Source("git")?.ReadTreeAtCommit(session.Root, commit, [EstateLayout.RecordsDirectory]) is { } files)
-                    return files.Where(file => file.Path.StartsWith(EstateLayout.RecordsDirectory + "/", StringComparison.Ordinal) && file.Path.EndsWith(".json", StringComparison.Ordinal))
-                        .Select(file => new RecordFile(file.Path, file.Bytes)).ToList();
+                    comparisons.Add(("clean commit", files.Where(file => file.Path.StartsWith("records/product/", StringComparison.Ordinal))
+                        .Select(file => new RecordFile(file.Path, file.Bytes)).ToList()));
             }
-
-            return ReadCheckedChangeRestoreExport(migration, id, inventory);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CanonicalJsonException or InvalidOperationException or ProviderRefusedException)
         {
-            return null;
+            // A clone may be missing the commit or unable to read it.
         }
+
+        try
+        {
+            if (ReadCheckedChangeRestoreExport(migration, id, inventory) is { } files)
+                comparisons.Add(("live-store export", files));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CanonicalJsonException or InvalidOperationException)
+        {
+            // A different machine may hold the export, or its bytes may be unreadable.
+        }
+
+        return comparisons;
+    }
+
+    private string[] CheckedChangeBasisDifferences(EstateModel model, RecordEnvelope migration, IReadOnlyList<RecordEnvelope> heldHeads)
+    {
+        var differences = new List<string>();
+        var bases = CheckedChangeInventoryBases(migration);
+        if (bases.Count == 0) return ["The pre-upgrade commit and live-store export are unavailable for comparison."];
+
+        foreach (var (name, files) in bases)
+        {
+            var products = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
+            foreach (RecordFile file in files.Where(file => file.Path.StartsWith("records/product/", StringComparison.Ordinal)))
+            {
+                var findings = new FindingList();
+                RecordEnvelope? product = RecordParser.Parse(file.Bytes, file.Path, findings);
+                if (product is not { Type: "product" } || product.ExpectedPath != file.Path || findings.HasErrors || !products.TryAdd(product.Id, product))
+                {
+                    differences.Add($"A product record in the {name} could not be compared at {file.Path}.");
+                    continue;
+                }
+
+                if (model.ById.GetValueOrDefault(product.Id) is not { } held)
+                    differences.Add($"Product revision {product.Id} from the {name} is missing from the held records.");
+                else if (held.ComputedHash != product.ComputedHash)
+                    differences.Add($"Product revision {product.Id} differs from the held record (basis {product.ComputedHash}, held {held.ComputedHash}). Source: {name}.");
+            }
+
+            var superseded = products.Values.Select(product => product.Supersedes).ToHashSet(StringComparer.Ordinal);
+            var heldIds = heldHeads.Select(head => head.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (RecordEnvelope head in heldHeads)
+            {
+                if (!products.ContainsKey(head.Id))
+                    differences.Add($"Held head {ProductName(head)} ({head.Id}) is absent from the {name}.");
+                else if (superseded.Contains(head.Id))
+                    differences.Add($"Held head {ProductName(head)} ({head.Id}) is not a head in the {name}.");
+            }
+
+            foreach (RecordEnvelope head in products.Values.Where(product => !superseded.Contains(product.Id) && !heldIds.Contains(product.Id)))
+                differences.Add($"Head {ProductName(head)} ({head.Id}) in the {name} is outside the held candidate.");
+        }
+
+        return [.. differences];
     }
 
     private IReadOnlyList<RecordFile>? ReadCheckedChangeRestoreExport(RecordEnvelope migration, string id, string inventory)
