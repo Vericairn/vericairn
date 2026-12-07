@@ -1692,6 +1692,12 @@ final class PresenceSession {
             break
         }
         guard let action = entry.action, let identity = record.field("identity")?.bytes else { return "The record states no identity." }
+        let declaration = record.target("declaration"), declarationHash = record.target("declarationHash")
+        if declaration != nil || declarationHash != nil {
+            guard validFixed("declaration", declaration?.bytes), validFixed("declarationHash", declarationHash?.bytes) else {
+                return "A repository declaration needs a valid key and hash together."
+            }
+        }
         if action == "change-observe" {
             guard let observed = record.target("operation")?.bytes, isUlid(observed) else { return "An observation names no operation." }
             let named: Bool
@@ -1722,7 +1728,7 @@ final class PresenceSession {
                 return "The record's subject does not name the entry's product."
             }
             if let pinned = subject.hash, pinned != entry.fixed["productHash"] { return "The record's subject pins a product revision the entry does not fix." }
-            if record.target("declaration")?.bytes != entry.fixed["declaration"] || record.target("declarationHash")?.bytes != entry.fixed["declarationHash"] {
+            if declaration?.bytes != entry.fixed["declaration"] || declarationHash?.bytes != entry.fixed["declarationHash"] {
                 return "The record's repository declaration is outside the entry's fixed values."
             }
             guard identity == composedIdentity(record, entry) else { return "The record's identity is not the one the entry's fixed values compose." }
