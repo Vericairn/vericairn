@@ -35,7 +35,7 @@ public static class ProductChanges
     public const string DefaultKey = "default";
 
     /// <summary>The repository roles a list entry can name.</summary>
-    public static readonly ImmutableArray<string> Roles = ["code", "estate", "profile", "site", "tools", "docs", "other"];
+    internal static readonly ImmutableArray<string> Roles = ["code", "estate", "profile", "site", "tools", "docs", "other"];
 
     internal const int KeyLength = 24;
     private const int MaximumRepositories = 16;
