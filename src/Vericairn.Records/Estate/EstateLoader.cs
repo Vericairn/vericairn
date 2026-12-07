@@ -245,9 +245,9 @@ public static class EstateLoader
             excluded = new HashSet<string>(excluded.Concat(refused), StringComparer.Ordinal);
         }
 
+        FindingList countingSupersession = supersession;
         if (excluded.Count == 0)
         {
-            foreach (Finding finding in supersession) findings.Add(finding);
             model.ApplyCounting(trust, excluded, supersededBy);
         }
         else
@@ -255,12 +255,22 @@ public static class EstateLoader
             // Divergence is judged among the records that count: a successor that does not count revises nothing, so it neither
             // unseats a record nor makes a reconcile task. A grant or principal revision on top of one that does not count follows the
             // nearest record below it that counts, so its line reads one current record.
-            var countingSupersession = new FindingList();
+            countingSupersession = new FindingList();
             Dictionary<string, string> countingSupersededBy = Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
                 r => trust.AttachedTo(r)?.Id);
-            foreach (Finding finding in supersession.Where(f => f.Code != "reconcile.successors").Concat(countingSupersession.Where(f => f.Code == "reconcile.successors"))) findings.Add(finding);
             model.ApplyCounting(trust, excluded, countingSupersededBy);
         }
+
+        var (conversionReconciliations, withdrawnProducts) = CheckedChangeUpgrade.ReconciledProducts(model);
+        if (conversionReconciliations.Count > 0)
+        {
+            excluded = new HashSet<string>(excluded.Concat(withdrawnProducts), StringComparer.Ordinal);
+            countingSupersession = new FindingList();
+            model.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
+                r => trust.AttachedTo(r)?.Id, conversionReconciliations));
+        }
+
+        foreach (Finding finding in supersession.Where(f => f.Code != "reconcile.successors").Concat(countingSupersession.Where(f => f.Code == "reconcile.successors"))) findings.Add(finding);
 
         // A policy record whose approval or authority its own validation finds missing counts for nothing, so that no policy, exception,
         // writing entry, prompt choice or reconciliation takes effect through an act its author could not perform; nor does a policy
@@ -281,7 +291,8 @@ public static class EstateLoader
             withheld.UnionWith(dispatched);
             withheld.UnionWith(removedBeforeHistory.Keys);
             withheld.UnionWith(withheldInventoryRevisions);
-            model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
+            model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(),
+                r => trust.AttachedTo(r)?.Id, conversionReconciliations));
         }
 
         foreach (RecordEnvelope record in records)
@@ -299,7 +310,16 @@ public static class EstateLoader
                 continue;
             }
 
-            ValidateStoredRecord(model, record, type, findings);
+            if (withdrawnProducts.Contains(record.Id))
+            {
+                var own = new FindingList();
+                ValidateStoredRecord(model, record, type, own);
+                foreach (Finding finding in own.Where(f => f.Code != CheckedChangeUpgrade.RefusalCode)) findings.Add(finding);
+            }
+            else
+            {
+                ValidateStoredRecord(model, record, type, findings);
+            }
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
@@ -541,6 +561,7 @@ public static class EstateLoader
         excluded.UnionWith(Types.PolicyAuthority.Unauthorized(reading));
         excluded.UnionWith(Types.PolicyAuthority.RemovedBeforeHistory(reading).Keys);
         excluded.UnionWith(Types.DispatchAuthority.Withheld(reading));
+        excluded.UnionWith(CheckedChangeUpgrade.ReconciledProducts(reading).Products);
         return excluded;
     }
 
@@ -554,7 +575,7 @@ public static class EstateLoader
     /// supersedes, or the one <paramref name="attachedTo"/> names for it.
     /// </summary>
     private static Dictionary<string, string> Successors(IReadOnlyList<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings,
-        Func<RecordEnvelope, string?>? attachedTo = null)
+        Func<RecordEnvelope, string?>? attachedTo = null, HashSet<string>? ignoredReconciliations = null)
     {
         var supersededBy = new Dictionary<string, string>(StringComparer.Ordinal);
         var successors = new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
@@ -589,7 +610,8 @@ public static class EstateLoader
 
         // Divergent successors (two clones revising the same record) are a reconcile task, settled by a reconciliation record.
         var withdrawnBy = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (RecordEnvelope reconciliation in records.Where(r => r.Type == "reconciliation" && r.Subject is not null))
+        foreach (RecordEnvelope reconciliation in records.Where(r => r.Type == "reconciliation" && r.Subject is not null
+            && ignoredReconciliations?.Contains(r.Id) != true))
         {
             string? kept = EstateModel.BodyString(reconciliation, "kept");
             if (kept is null || !byId.ContainsKey(kept))

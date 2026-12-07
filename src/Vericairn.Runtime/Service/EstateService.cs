@@ -2039,10 +2039,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             EstateModel model = session.Read();
-            if (model.Findings.HasErrors)
-            {
+            bool repairingInstalledConversion = model.Manifest?.Version == request.Version
+                && CheckedChangeUpgrade.ReadsList(model.Manifest.Describe())
+                && (CheckedChangeUpgrade.MissingInventoryMigration(model) is not null || MissingConversionRequests(model).Length > 0);
+            if (model.Findings.Any(finding => finding.Severity == Severity.Error
+                && !(repairingInstalledConversion && CheckedChangeUpgrade.IsConversionForkFinding(model, finding))))
                 return (null, new Problem("invalid", "The estate has errors; resolve them before upgrading.", ToFindings(model.Findings, "not upgraded").Findings));
-            }
 
             UpgradePlan plan;
             AuthoredRecord? dependency = null;
@@ -2055,7 +2057,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, new Problem("refused", exception.Message, []));
             }
 
-            if (CheckedChangeUpgrade.ReadsList(plan.ToPin) && model.CheckedRepositoryConflict() is { } conflict)
+            repairingInstalledConversion = repairingInstalledConversion && plan.FromPin == plan.ToPin;
+            if (!repairingInstalledConversion && CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
+                return (null, new Problem("refused", CheckedChangeUpgrade.InventoryRequired, []));
+
+            if (!repairingInstalledConversion && CheckedChangeUpgrade.ReadsList(plan.ToPin) && model.CheckedRepositoryConflict() is { } conflict)
             {
                 string products = string.Join(", ", conflict.Products.Select(product => $"'{EstateModel.BodyString(product, "name")}' ({product.Id})"));
                 string message = $"Repository '{conflict.Repository}' is declared for checked changes by {products}. "
@@ -2070,7 +2076,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // A migration recorded before its manifest moved names the move this upgrade continues.
             RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
             bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat, pending);
-            bool conversionRequestsNeeded = CheckedChangeUpgrade.ReadsList(plan.ToPin) && MissingConversionRequests(model).Length > 0;
+            bool conversionRequestsNeeded = CheckedChangeUpgrade.ReadsList(plan.ToPin)
+                && (CheckedChangeUpgrade.MissingInventoryMigration(model) is not null || MissingConversionRequests(model).Length > 0);
             if (!CheckedChangeUpgrade.ReadsList(plan.ToPin) && (model.OfType("product").Any(product => CheckedChangeUpgrade.IsList(product.Body))
                 || model.OfType("operator-request").Any(record => record.Subject?.Type == "migration" && CheckedChangeUpgrade.IsRequest(record))))
                 return (null, new Problem("refused", $"Release {request.Version} cannot read this estate's checked-change conversion. Choose release {CheckedChangeUpgrade.Version} or later. Nothing changed.", []));
@@ -3466,7 +3473,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         UnderWriteLock(() => StoreTogetherUnderLock(records, purpose, workOrder, precondition, additionalOutputs), problem => ((IReadOnlyList<RecordWritten>)[], (Problem?)problem));
 
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
-        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs)
+        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false)
     {
         EstateModel current = session.Load();
         if (RequestDeviceRefusal(current) is Problem denied)
@@ -3481,7 +3488,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return ([], listed);
         }
 
-        if (JudgeProposedLocked(records) is Problem rejected)
+        if (JudgeProposedLocked(records, permitCheckedChangeForks) is Problem rejected)
         {
             return ([], rejected);
         }
@@ -3715,7 +3722,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// proposed model and its content are judged under the caller's instance gate, which stays held until commit; this is not a
     /// transaction with other service instances or processes, nor a snapshot of externally edited files.
     /// </summary>
-    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records)
+    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false)
     {
         // Every store judges its records here first: under device signing only the requesting device's signed record passes.
         if (DeviceSignedStoreRefusal(records) is Problem unsigned)
@@ -3739,8 +3746,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (RecordEnvelope record in records.Select(authored => authored.Envelope))
             {
                 var draft = new RecordDraft(record.Type, record.By, record.Body, record.Subject, record.Supersedes);
-                if (record.Type == "product" && CheckedChangeUpgrade.RefuseStore(current ??= session.Load(), record) is string conversion)
-                    return CheckedChangeConversionProblem(conversion);
+                if (record.Type is "product" or "operation")
+                {
+                    current ??= session.Load();
+                    if (record.Type == "product" && CheckedChangeUpgrade.RefuseStore(current, record) is string conversion)
+                        return CheckedChangeConversionProblem(conversion);
+                    if (record.Type == "operation" && RefuseCheckedChangeRevision(current, draft) is Problem frozen)
+                        return frozen;
+                }
                 if (!IsPresenceJudgment(draft)) continue;
                 current ??= session.Load();
                 foreach (string? signer in record.Signatures.Select(signature => signature.Device).DefaultIfEmpty())
@@ -3760,7 +3773,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             if (UnclosedActRefusal(proposed, records, () => LoadWith([])) is Problem unclosed) return unclosed;
-            FindingList relevant = Invalid(proposed, records);
+            FindingList relevant = Invalid(proposed, records, permitCheckedChangeForks);
             AttemptWaits(proposed, records, relevant);
             ConcurrentPathsStart(proposed, records, relevant);
             foreach (AuthoredRecord record in records)
@@ -3847,11 +3860,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         return false;
     }
 
-    private static FindingList Invalid(EstateModel model, IReadOnlyList<AuthoredRecord> records)
+    private static FindingList Invalid(EstateModel model, IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false)
     {
         var relevant = new FindingList();
+        RecordEnvelope? conversionPredecessor = records.Count == 1
+            ? CheckedChangeUpgrade.ConversionRepairPredecessor(model, records[0].Envelope) : null;
         foreach (Finding finding in model.Findings.Where(f => f.Severity == Severity.Error && !InvalidatedByRevocation(model, records, f)))
         {
+            if ((permitCheckedChangeForks || conversionPredecessor is not null)
+                && CheckedChangeUpgrade.IsConversionForkFinding(model, finding, conversionPredecessor)) continue;
             relevant.Add(finding);
         }
 

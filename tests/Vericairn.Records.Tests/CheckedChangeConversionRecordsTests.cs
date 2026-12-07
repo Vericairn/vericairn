@@ -105,15 +105,32 @@ public sealed class CheckedChangeConversionRecordsTests
     }
 
     [Fact]
-    public void AConversionRequestStillWitnessesEarlierHistoryWithoutAMigrationInventory()
+    public void OnlyTheRecoveredInventoryCanWitnessHistoryAndAuthorizeARequest()
     {
-        using var f = new ConversionEstate(inventory: false);
-        f.Request();
+        using var f = new ConversionEstate(inventory: false, droppedChanges: true);
         AssertValid(f.Estate.Load());
+        Assert.Equal(CheckedChangeUpgrade.InventoryRequired, CheckedChangeUpgrade.RefuseWrite(f.Estate.Load(),
+            f.Estate.BuilderId, JsonSerializer.SerializeToElement(ReleaseLineFixture.ProductBody()), null));
+        f.Request();
         f.Estate.SetClock(f.Migration.AtTime.AddSeconds(-5));
         RecordEnvelope edit = f.Estate.Add("product", f.Estate.BuilderId, f.Previous.Body.GetRawText(),
             supersedes: f.Previous.Id, signer: f.BuilderSigner);
-        AssertOnlyError(f.Estate.Load(), edit, "product.changes-conversion");
+        JsonObject unrelated = ReleaseLineFixture.ProductBody();
+        unrelated["name"] = "Late product";
+        unrelated["slug"] = "late-product";
+        RecordEnvelope late = f.Estate.Add("product", f.Estate.BuilderId, unrelated.ToJsonString(), signer: f.BuilderSigner);
+        f.Estate.SetClock(f.Migration.AtTime.AddSeconds(20));
+        f.Request(edit);
+        Assert.False(CheckedChangeUpgrade.Requests(f.Estate.Load(), edit));
+
+        f.Recover();
+        EstateModel model = f.Estate.Load();
+        Assert.True(CheckedChangeUpgrade.Requests(model, f.Previous));
+        Assert.False(CheckedChangeUpgrade.Requests(model, edit));
+        Assert.Equal(new[] { edit.ExpectedPath, late.ExpectedPath }.Order(StringComparer.Ordinal),
+            model.Findings.Where(finding => finding.Severity == Severity.Error && finding.Code == CheckedChangeUpgrade.RefusalCode)
+                .Select(finding => finding.Location).Order(StringComparer.Ordinal));
+        Assert.All(model.Findings.Where(finding => finding.Severity == Severity.Error), finding => Assert.Equal(CheckedChangeUpgrade.RefusalCode, finding.Code));
     }
 
     [Fact]
@@ -136,7 +153,8 @@ public sealed class CheckedChangeConversionRecordsTests
     public void TheSignedConversionAndLaterBuilderEditsKeepEarlierProductsValid(bool inventory)
     {
         using var f = new ConversionEstate(inventory);
-        if (inventory) AssertValid(f.Estate.Load());
+        AssertValid(f.Estate.Load());
+        if (!inventory) f.Recover();
         f.Request();
         AssertValid(f.Estate.Load());
         JsonObject body = Converted(f.Previous);
@@ -148,6 +166,81 @@ public sealed class CheckedChangeConversionRecordsTests
         EstateModel model = f.Estate.Load();
         AssertValid(model);
         Assert.Equal(later.Id, Assert.Single(model.Current("product")).Id);
+    }
+
+    [Fact]
+    public void AProductSuccessorFollowsItsConversionEvenWhenTheClaimedOrderIsReversed()
+    {
+        using var f = new ConversionEstate();
+        f.Request();
+        DateTimeOffset at = f.Estate.Clock.AddSeconds(5);
+        f.Estate.SetClock(at);
+        JsonObject body = Converted(f.Previous);
+        RecordEnvelope conversion = f.Estate.Add("product", f.Estate.OperatorId, body.ToJsonString(), supersedes: f.Previous.Id,
+            id: "01M00000000000000000000002", signer: f.OperatorSigner);
+        body["summary"] = "Builder edit after conversion.";
+        f.Estate.SetClock(at);
+        RecordEnvelope later = f.Estate.Add("product", f.Estate.BuilderId, body.ToJsonString(), supersedes: conversion.Id,
+            id: "01M00000000000000000000001", signer: f.BuilderSigner);
+        Assert.True(GoalRules.Before(later, conversion));
+        EstateModel model = f.Estate.Load();
+        AssertValid(model);
+        Assert.Equal(later.Id, Assert.Single(model.Current("product")).Id);
+    }
+
+    [Theory]
+    [InlineData("operator")]
+    [InlineData("builder")]
+    [InlineData("administrator")]
+    [InlineData("unsigned")]
+    [InlineData("keeps-stray")]
+    public void OnlyTheSignedOperatorReconciliationThatKeepsTheConversionWithdrawsTheStray(string kind)
+    {
+        using var f = new ConversionEstate();
+        f.Request();
+        RecordEnvelope conversion = f.Estate.Add("product", f.Estate.OperatorId, Converted(f.Previous).ToJsonString(),
+            supersedes: f.Previous.Id, signer: f.OperatorSigner);
+        f.Estate.SetClock(f.Migration.AtTime.AddSeconds(-3));
+        JsonObject edit = Copy(f.Previous.Body);
+        edit["summary"] = "An honest edit from another machine still on the earlier pin.";
+        RecordEnvelope stray = f.Estate.Add("product", f.Estate.BuilderId, edit.ToJsonString(), supersedes: f.Previous.Id, signer: f.BuilderSigner);
+        edit["summary"] = "A second edit on the same machine.";
+        RecordEnvelope descendant = f.Estate.Add("product", f.Estate.BuilderId, edit.ToJsonString(), supersedes: stray.Id, signer: f.BuilderSigner);
+        EstateModel before = f.Estate.Load();
+        Assert.True(before.Counts(stray));
+        Assert.Contains(before.Findings, finding => finding is { Severity: Severity.Error, Code: "product.changes-conversion" }
+            && finding.Location == stray.ExpectedPath);
+
+        f.Estate.SetClock(f.Migration.AtTime.AddSeconds(20));
+        string by = kind == "builder" ? f.Estate.BuilderId : kind == "administrator" ? f.Administrator.Id : f.Estate.OperatorId;
+        StoreSigner? signer = kind == "builder" ? f.BuilderSigner : kind == "administrator" ? f.AdministratorSigner
+            : kind == "unsigned" ? null : f.OperatorSigner;
+        RecordEnvelope reconciliation = f.Estate.Add("reconciliation", by, JsonSerializer.Serialize(new
+        {
+            kept = kind == "keeps-stray" ? stray.Id : conversion.Id,
+            withdrawn = new[] { kind == "keeps-stray" ? conversion.Id : stray.Id },
+            note = "Keep one revision after the checked-change upgrade.",
+        }), f.Previous.Reference, signer: signer);
+
+        EstateModel model = f.Estate.Load();
+        if (kind == "operator")
+        {
+            AssertValid(model);
+            Assert.False(model.Counts(stray));
+            Assert.False(model.Counts(descendant));
+            Assert.DoesNotContain(model.OfType("product"), revision => revision.Id == stray.Id || revision.Id == descendant.Id);
+            Assert.Equal(conversion.Id, Assert.Single(model.Current("product")).Id);
+            return;
+        }
+
+        if (kind == "administrator") Assert.True(model.HasScopeAt(by, Scopes.Administer, reconciliation));
+        if (signer is not null) Assert.True(SignatureChecks.IsAuthentic(model, reconciliation));
+        Assert.True(model.Counts(stray));
+        Assert.True(model.Counts(descendant));
+        Assert.Contains(model.Findings, finding => finding is { Severity: Severity.Error, Code: "reconciliation.changes-conversion" }
+            && finding.Location == reconciliation.ExpectedPath);
+        Assert.Contains(model.Findings, finding => finding is { Severity: Severity.Error, Code: "reconcile.successors" }
+            && finding.Location == f.Previous.ExpectedPath);
     }
 
     private static JsonObject Copy(JsonElement body) => JsonNode.Parse(body.GetRawText())!.AsObject();
@@ -174,8 +267,10 @@ public sealed class CheckedChangeConversionRecordsTests
     private sealed class ConversionEstate : IDisposable
     {
         private readonly EstateLineFixture line = new();
+        private readonly RecordEnvelope[] preUpgradeProducts;
+        private RecordEnvelope? recovered;
 
-        internal ConversionEstate(bool inventory = true)
+        internal ConversionEstate(bool inventory = true, bool droppedChanges = false)
         {
             line.Follow(version: "0.9.5");
             OperatorSigner = Estate.AdmitFileSigner();
@@ -200,7 +295,17 @@ public sealed class CheckedChangeConversionRecordsTests
             RecordEnvelope legacy = line.Releases.ReviseProduct(body);
             body["summary"] = "An edit accepted before upgrading.";
             Previous = Estate.Add("product", Estate.BuilderId, body.ToJsonString(), supersedes: legacy.Id, signer: BuilderSigner);
+            if (droppedChanges)
+            {
+                body["name"] = "Older product";
+                body["slug"] = "older-product";
+                body["changes"]!["repository"] = Tools.Id;
+                RecordEnvelope older = Estate.Add("product", Estate.OperatorId, body.ToJsonString(), signer: OperatorSigner);
+                body.Remove("changes");
+                Estate.Add("product", Estate.OperatorId, body.ToJsonString(), supersedes: older.Id, signer: OperatorSigner);
+            }
             AssertValid(Estate.Load());
+            preUpgradeProducts = [.. Estate.Load().OfType("product")];
             Release = line.Publish("0.9.6");
             Estate.SetClock(Estate.Clock.AddSeconds(10));
             string[] changes = inventory ? [.. CheckedChangeUpgrade.MigrationProductPins(Estate.Load(), "release 0.9.5", "release 0.9.6")] : [];
@@ -222,10 +327,17 @@ public sealed class CheckedChangeConversionRecordsTests
         internal RecordEnvelope Release { get; }
         internal RecordEnvelope Migration { get; }
 
-        internal void Request()
+        internal void Recover()
         {
             Estate.SetClock(Estate.Clock.AddSeconds(5));
-            Estate.Add("operator-request", Estate.OperatorId, CheckedChangeUpgrade.RequestBody(Estate.OperatorId, Migration, Previous).GetRawText(),
+            recovered = Estate.Add("migration", Estate.OperatorId, CheckedChangeUpgrade.RecoveryBody(Migration, preUpgradeProducts).GetRawText(),
+                signer: OperatorSigner);
+        }
+
+        internal void Request(RecordEnvelope? product = null)
+        {
+            Estate.SetClock(Estate.Clock.AddSeconds(5));
+            Estate.Add("operator-request", Estate.OperatorId, CheckedChangeUpgrade.RequestBody(Estate.OperatorId, recovered ?? Migration, product ?? Previous).GetRawText(),
                 Release.Reference, signer: OperatorSigner);
         }
 

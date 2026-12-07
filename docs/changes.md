@@ -60,23 +60,65 @@ while support for those fields is built separately.
 
 ### Upgrading an existing declaration
 
-`estate upgrade --to <version> --check` refuses an upgrade to CODE-97 if current
-products share a checked repository. It names the products and the repository.
-While the estate still uses the older pin, revise the other products to remove
-their `changes` declarations and leave one owner, then repeat the preview.
+Run `estate upgrade --to <version> --check` with the destination release's command
+line. The preview refuses if current products share a checked repository and names
+the products and the repository. While the estate still uses the older pin, revise
+the other products to remove their `changes` declarations and leave one owner, then
+repeat the preview.
 
-Use the destination release's binary to move the estate's pin with `estate upgrade`,
-then run that runtime on each machine. The upgrade prepares a request for the
-operator to sign the product's conversion with a chosen key and role. The converted entry preserves the provider,
-repository, target and required check names. The single form remains readable as
-one entry named `default` while the conversion is pending. The signed migration pins
-the product revisions that the estate carries forward. Other product revisions wait
-for the conversion. Estate validation requires the operator's signed conversion to
-follow the request for that exact product revision, including when revisions arrive
-through the estate repository. If the upgrade stops after moving the pin, rerun it for
-the installed release to finish recording the request. Previous change records still
-validate against their pinned product revisions. Older runtimes reject the list form
-and refuse change operations on an estate that has recorded the conversion.
+Before moving the pin, stop product revisions on every machine and sync existing product
+revisions to the machine applying the upgrade. Use the destination release's command line
+to apply the upgrade, then run that release on every machine. Keep other product revisions
+paused until the operator has signed the conversions, resolved any stray revisions, and
+every machine has updated.
+
+The signed migration pins the product revisions that the estate carries forward.
+The upgrade prepares a request for each legacy declaration that needs conversion.
+Follow the request to sign the converted product revision with a chosen key and role.
+Keep the provider, repository, target and required check names. The single form
+remains readable as one entry named `default` while the conversion is pending.
+Estate validation requires the operator's signed conversion to follow the request for
+that exact product revision, including when revisions arrive through the estate
+repository.
+
+If an older command line moved the pin without recording the product inventory,
+earlier product revisions still validate. Checked change operations and new product
+revisions wait for the inventory. As the root operator, rerun the upgrade with the
+installed release's command line to record the missing inventory and prepare the
+conversion requests.
+
+```sh
+vericairn estate upgrade --to <installed-version> --by <operator-id>
+```
+
+The rerun uses the clean estate commit named by the migration to determine which
+product revisions preceded it. If the migration records no clean commit, run the
+rerun on the machine that moved the pin so it can read the upgrade's retained
+live-store export. If the upgrade recorded the inventory and stopped before recording
+the requests, use the same command as the author who signed that inventory.
+
+If a machine still using 0.9.5 sends a stray successor of the legacy product revision,
+the estate check flags it. If the conversion is still pending, the root operator first
+signs it using the request. Then the root operator signs a reconciliation about the
+legacy revision that keeps the conversion and withdraws the stray revision.
+
+```sh
+vericairn records new reconciliation --by <operator-id> --subject product:<legacy-id>:<legacy-hash> --body reconciliation.json
+```
+
+```json
+{
+  "kept": "<conversion-id>",
+  "withdrawn": ["<stray-revision-id>"],
+  "note": "Keep the signed conversion and withdraw the revision from the older runtime."
+}
+```
+
+The withdrawn revision remains in the record history and no longer counts in the
+estate. Run `vericairn estate check` before resuming product revisions. Previous
+change records still validate against their pinned product revisions. Older runtimes
+reject the list form and refuse change operations on an estate that has recorded the
+conversion.
 
 `operator record` carries the operator's signed record through the entry whose
 registered clone is the estate root. It writes and commits the record together with every member required

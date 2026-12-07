@@ -10,7 +10,9 @@ namespace Vericairn.Records.Types;
 
 internal static class ChangeOperationRules
 {
-    internal static bool IsChange(RecordEnvelope record) => EstateModel.BodyString(record, "action") is
+    internal static bool IsChange(RecordEnvelope record) => IsChangeAction(EstateModel.BodyString(record, "action"));
+
+    internal static bool IsChangeAction(string? action) => action is
         "change-push" or "change-open" or "change-merge" or "change-observe";
 
     // An operator, or a holder of repository-write as its grant stood just before the record, read only from grants their authors may

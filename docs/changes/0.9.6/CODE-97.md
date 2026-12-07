@@ -8,9 +8,14 @@
 > `--repository <key>` with push, open and merge when the product declares more
 > than one. `changes push --worktree <path>` uses a verified checkout of the
 > registered clone at the requested branch and head. The upgrade preview names
-> any products sharing a checked repository. Remove the duplicate declarations
-> while the estate still uses the older pin. See [Checked repository
-> changes](changes.md) for the upgrade and operator conversion.
+> any products sharing a checked repository. Run the preview with the destination
+> command line and remove the duplicate declarations while the estate still uses
+> the older pin. Stop product revisions on every machine before moving the pin.
+> If an older command line moved the pin without recording the product inventory,
+> rerun the upgrade with the installed release to record it and prepare the
+> conversion requests. If a stray successor of the legacy product arrives, the
+> root operator reconciles it by keeping the signed conversion and withdrawing
+> the stray revision. See [Checked repository changes](changes.md#upgrading-an-existing-declaration).
 
 ## docs/api-v1.md
 
@@ -34,7 +39,11 @@
 > (`Worktree` in .NET). Existing requests can omit the new fields when the product
 > declares one repository. Readers that predate CODE-97 reject the list form and
 > refuse changes once it is recorded. Move the pin before signing the conversion.
-> The signed migration pins the product revisions it carries forward. Estate
-> validation requires the operator's signed conversion to follow the request for
-> the exact legacy revision. Existing single-form re-push identities
-> remain usable for observation and retry reconciliation.
+> The signed migration pins the product revisions it carries forward. When a
+> migration from an earlier command line lacks that inventory, earlier product
+> revisions still validate and checked change operations and new product revisions
+> wait for an upgrade rerun to record it. Estate validation requires the operator's
+> signed conversion to follow the request for the exact legacy revision. A root
+> operator reconciliation can keep the conversion and withdraw a stray successor
+> of that revision. Existing single-form re-push identities remain usable for
+> observation and retry reconciliation.

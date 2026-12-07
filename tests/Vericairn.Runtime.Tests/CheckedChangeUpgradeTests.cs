@@ -7,12 +7,15 @@ using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub.Releases;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Updates;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Upgrade;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -201,6 +204,188 @@ public sealed class CheckedChangeUpgradeTests
         Assert.False(service.Session.Load().Findings.HasErrors);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void InstalledUpgradeRepairsA095MigrationWithoutAProductInventory(bool dirty, bool strayBeforeRecovery)
+    {
+        TestPrerequisites.RequireGit();
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.5");
+        var signer = f.Estate.AdmitFileSigner();
+        var builderSigner = strayBeforeRecovery ? f.Estate.AdmitFileSigner(f.Estate.BuilderId, signer) : null;
+        Git(f.Estate.Root, "init", "--initial-branch=main");
+        if (dirty) CommitEstate(f, "Estate before declaring checked changes");
+        RecordEnvelope legacy = Declare(f, out _);
+        JsonObject retired = JsonNode.Parse(legacy.Body.GetRawText())!.AsObject();
+        retired["name"] = "Retired declaration";
+        retired["slug"] = "retired-declaration";
+        RecordEnvelope formerDeclaration = f.Estate.Add("product", f.Estate.OperatorId, retired.ToJsonString());
+        retired.Remove("changes");
+        RecordEnvelope retiredProduct = f.Estate.Add("product", f.Estate.OperatorId, retired.ToJsonString(), supersedes: formerDeclaration.Id);
+        RecordEnvelope release = f.Publish("0.9.6");
+
+        if (!dirty) CommitEstate(f, "Estate before moving from 0.9.5");
+        string beforeCommit = Git(f.Estate.Root, "rev-parse", "HEAD");
+        EstateModel original = f.Estate.Load();
+        Assert.False(original.Findings.HasErrors, string.Join('\n', original.Findings));
+        UpgradePlan plan = EstateUpgrade.Plan(original, "0.9.6");
+        RestorePoint restore;
+        using (EstateService older = dirty ? EstateService.Open(f.Estate.Root) : EstateService.OpenForUpgrade(f.Estate.Root))
+        {
+            older.Session.Load();
+            restore = UpgradeReturns.Record(older.Session, plan.FromPin, plan.ToPin, beforeCommit, !dirty, f.Estate.Clock);
+        }
+        // The 0.9.5 writer records the restore point but does not add checked-change product pins.
+        string status = dirty ? " with uncommitted changes beside it" : "";
+        JsonObject migrationBody = EstateUpgrade.MigrationBody(plan,
+            [$"{EstateLayout.ManifestPath} pinned to {plan.ToPin} with the artifact hashes of release {release.Id}",
+             $"restore point {restore.Id}: estate commit {beforeCommit}{status} and this machine's local state, inventory {restore.StateHash}, kept on the machine that applied the upgrade; readability by {plan.FromPin}: Readable"]);
+        RecordEnvelope migration = f.Estate.Add("migration", f.Estate.OperatorId, migrationBody.ToJsonString(), signer: signer);
+        File.WriteAllBytes(f.ManifestPath, EstateUpgrade.ManifestAfter(original.Manifest!, plan));
+        CommitEstate(f, "Record the 0.9.5 migration and move the pin");
+
+        using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
+        service.Providers.Register(new GitCommandAdapter());
+        EstateModel waiting = service.Session.Load();
+        Assert.Equal("0.9.6", waiting.Manifest!.Version);
+        Assert.True(SignatureChecks.IsAuthentic(waiting, migration));
+        Assert.False(waiting.Findings.HasErrors, string.Join('\n', waiting.Findings));
+        Assert.Empty(waiting.OfType("operator-request"));
+
+        retired["summary"] = "A product revision attempted before recovery.";
+        WriteOutcome productWrite = service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(retired),
+            Supersedes: retiredProduct.Id));
+        Assert.Equal("product.changes-conversion", productWrite.Problem?.Code);
+        Assert.Contains("inventory", productWrite.Problem!.Message, StringComparison.OrdinalIgnoreCase);
+        ChangeResponse change = service.ChangesOpen(new(legacy.Id, "work/legacy", beforeCommit,
+            "Legacy change", "Review the legacy change.", f.Estate.OperatorId));
+        Assert.False(change.Ok);
+        Assert.Contains("inventory", change.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(service.Session.Load().OfType("operation"));
+
+        AuthoredRecord? stray = builderSigner is null ? null : StrayRevision(f, legacy, builderSigner, migration.AtTime.AddSeconds(-1));
+        if (stray is not null) RecordAuthor.Write(f.Estate.Root, stray);
+
+        if (dirty)
+        {
+            string export = Path.Combine(restore.StateDirectory, "live.db");
+            byte[] verified = File.ReadAllBytes(export);
+            byte[] modified = (byte[])verified.Clone();
+            modified[^1] ^= 1;
+            File.WriteAllBytes(export, modified);
+            (UpgradeResponse? blocked, Problem? refusal) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false));
+            Assert.Null(blocked);
+            Assert.Contains("pre-upgrade product records are unavailable", refusal?.Message, StringComparison.Ordinal);
+            Assert.Single(service.Session.Load().OfType("migration"));
+            Assert.Empty(service.Session.Load().OfType("operator-request"));
+            File.WriteAllBytes(export, verified);
+        }
+
+        (UpgradeResponse? repaired, Problem? failure) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false));
+        Assert.True(failure is null, failure?.Message);
+        Assert.False(repaired!.Applied);
+        EstateModel requested = service.Session.Load();
+        if (stray is null)
+            Assert.False(requested.Findings.HasErrors, string.Join('\n', requested.Findings));
+        else
+            Assert.Contains(requested.Findings, finding => finding.Code == "product.changes-conversion"
+                && finding.Location == stray.RelativePath);
+        RecordEnvelope inventory = Assert.Single(requested.OfType("migration"), record => record.Id != migration.Id);
+        Assert.True(SignatureChecks.IsAuthentic(requested, inventory));
+        string?[] entries = [.. inventory.Body.GetProperty("changes").EnumerateArray().Select(entry => entry.GetString())];
+        Assert.Contains($"Checked-change inventory for: migration:{migration.Id}:{migration.ComputedHash}", entries);
+        Assert.Contains($"Product before checked-change conversion: product:{legacy.Id}:{legacy.ComputedHash}", entries);
+        Assert.Contains($"Product before checked-change conversion: product:{retiredProduct.Id}:{retiredProduct.ComputedHash}", entries);
+        Assert.Equal(migration.ComputedHash, requested.ById[migration.Id].ComputedHash);
+        RecordEnvelope request = Assert.Single(requested.Current("operator-request"));
+        Assert.Equal(release.Reference, request.Subject);
+        Assert.Contains($"product:{legacy.Id}:{legacy.ComputedHash}", request.Body.GetRawText(), StringComparison.Ordinal);
+        Assert.True(SignatureChecks.IsAuthentic(requested, request));
+
+        WriteOutcome signed = service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(Converted(legacy)),
+            Supersedes: legacy.Id));
+        Assert.True(signed.Written is not null, WriteRefusal(signed));
+        if (stray is not null)
+        {
+            RecordEnvelope kept = service.Session.Load().ById[signed.Written.Id];
+            WriteOutcome reconciled = ReconcileStray(service, f, legacy, kept, stray.Envelope);
+            Assert.True(reconciled.Ok, reconciled.Problem?.Message);
+            Assert.False(service.Session.Load().Counts(stray.Envelope));
+        }
+        EstateModel after = service.Session.Load();
+        Assert.False(after.Findings.HasErrors, string.Join('\n', after.Findings));
+        Assert.True(SignatureChecks.IsAuthentic(after, after.ById[signed.Written.Id]));
+        Assert.All(new[] { migration, formerDeclaration, retiredProduct }, record => Assert.True(after.Counts(record)));
+        Assert.Null(service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem);
+        Assert.Single(service.Session.Load().OfType("operator-request"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OperatorReconciliationWithdrawsA095RevisionThatArrivesFromAnotherMachine(bool beforeConversion)
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.5");
+        var operatorSigner = f.Estate.AdmitFileSigner();
+        var builderSigner = f.Estate.AdmitFileSigner(f.Estate.BuilderId, operatorSigner);
+        RecordEnvelope legacy = Declare(f, out _);
+        f.Publish("0.9.6");
+        AuthoredRecord stray = StrayRevision(f, legacy, builderSigner, f.Estate.Clock.AddSeconds(1));
+
+        using EstateService service = EstateService.Open(f.Estate.Root);
+        Assert.Null(service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem);
+        if (beforeConversion) RecordAuthor.Write(f.Estate.Root, stray);
+        WriteOutcome signed = service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(Converted(legacy)),
+            Supersedes: legacy.Id));
+        Assert.True(signed.Written is not null, WriteRefusal(signed));
+        EstateModel converted = service.Session.Load();
+        RecordEnvelope kept = converted.ById[signed.Written.Id];
+        Assert.True(SignatureChecks.IsAuthentic(converted, kept));
+
+        if (!beforeConversion)
+        {
+            Assert.False(converted.Findings.HasErrors, string.Join('\n', converted.Findings));
+            RecordAuthor.Write(f.Estate.Root, stray);
+        }
+        EstateModel divergent = service.Session.Load();
+        Assert.True(SignatureChecks.IsAuthentic(divergent, stray.Envelope));
+        Assert.Contains(divergent.Findings, finding => finding.Code == "product.changes-conversion"
+            && finding.Location == stray.RelativePath);
+
+        WriteOutcome reconciled = ReconcileStray(service, f, legacy, kept, stray.Envelope);
+        Assert.True(reconciled.Ok, reconciled.Problem?.Message);
+        EstateModel repaired = service.Session.Load();
+        Assert.False(repaired.Findings.HasErrors, string.Join('\n', repaired.Findings));
+        Assert.True(SignatureChecks.IsAuthentic(repaired, repaired.ById[reconciled.Written!.Id]));
+        Assert.Equal(kept.Id, Assert.Single(repaired.Current("product")).Id);
+        Assert.False(repaired.Counts(stray.Envelope));
+        Assert.Contains(stray.Envelope.Id, repaired.ById.Keys);
+    }
+
+    private static string? WriteRefusal(WriteOutcome outcome) => outcome.Problem is { } problem
+        ? string.Join('\n', new[] { problem.Message }.Concat(problem.Findings.Select(finding => $"{finding.Code} {finding.Location}: {finding.Message}")))
+        : null;
+
+    private static AuthoredRecord StrayRevision(EstateLineFixture fixture, RecordEnvelope legacy, IRecordSigner signer, DateTimeOffset at)
+    {
+        JsonObject edit = JsonNode.Parse(legacy.Body.GetRawText())!.AsObject();
+        edit["summary"] = "A product edit from a machine still on 0.9.5.";
+        return RecordAuthor.Create(new RecordDraft("product", fixture.Estate.BuilderId,
+            JsonSerializer.SerializeToElement(edit), Supersedes: legacy.Id, At: at, Format: 3), signer);
+    }
+
+    private static WriteOutcome ReconcileStray(EstateService service, EstateLineFixture fixture, RecordEnvelope legacy, RecordEnvelope kept, RecordEnvelope stray) =>
+        service.NewRecord(new("reconciliation", fixture.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(new
+            {
+                kept = kept.Id,
+                withdrawn = new[] { stray.Id },
+                note = "Keep the checked-change conversion and withdraw the revision from the old pin.",
+            }), $"product:{legacy.Id}:{legacy.ComputedHash}"));
+
     [Fact]
     public void AVerifiedDependencyUsesItsMigrationAsTheRequestSubjectAndReportsTheReadabilityBoundary()
     {
@@ -259,6 +444,12 @@ public sealed class CheckedChangeUpgradeTests
         legacy.Remove("key");
         legacy.Remove("role");
         return legacy;
+    }
+
+    private static void CommitEstate(EstateLineFixture fixture, string message)
+    {
+        Git(fixture.Estate.Root, "add", "--", "records", "estate");
+        Git(fixture.Estate.Root, "commit", "-m", message);
     }
 
     private static string Git(string directory, params string[] arguments)

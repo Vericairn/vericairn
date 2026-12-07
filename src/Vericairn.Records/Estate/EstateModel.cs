@@ -190,11 +190,11 @@ public sealed class EstateModel
         overlapCheckBegan = null;
         recordOverlaps = null;
         workOrdersByCarrier = null;
+        SupersededBy = countingSupersededBy;
         if (excluded.Count == 0) return;
         notCounting = excluded;
         CountingRecords = Records.Where(r => !excluded.Contains(r.Id)).ToList();
         (recordsByType, recordsBySubject, decisionsByAnswer, workOrdersByInput) = Index(CountingRecords);
-        SupersededBy = countingSupersededBy;
     }
 
     /// <summary>Findings from loading and validating records.</summary>
@@ -266,10 +266,11 @@ public sealed class EstateModel
     internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, string provider, RecordEnvelope product, bool legacy)
     {
         // The older release allowed shared legacy declarations. Keep the estate readable so the operator can repair them before upgrading.
-        bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe());
+        bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe()) && CheckedChangeUpgrade.MissingInventoryMigration(this) is null;
         var uses = CurrentProductRepositories();
+        string identity = Chain(product)[0];
         return ProductChanges.RepositoryKeys(this, repository, provider).Any(key => uses[key].Any(other => other.Product.Id != product.Id
-            && (!legacy || !other.Legacy || enforceBetweenLegacyProducts)));
+            && (!legacy || !other.Legacy || enforceBetweenLegacyProducts) && Chain(other.Product)[0] != identity));
     }
 
     internal (string Repository, RecordEnvelope[] Products)? CheckedRepositoryConflict()
@@ -277,7 +278,7 @@ public sealed class EstateModel
         // When both keys find the same conflict, display the remote location instead of the resource ID.
         foreach (var group in CurrentProductRepositories().OrderBy(group => group.Key.Kind == "resource"))
         {
-            RecordEnvelope[] products = [.. group.Select(item => item.Product).DistinctBy(product => product.Id)];
+            RecordEnvelope[] products = [.. group.Select(item => item.Product).DistinctBy(product => Chain(product)[0])];
             if (products.Length < 2) continue;
             string repository = group.Key.Kind == "resource" && ById.TryGetValue(group.Key.Location, out RecordEnvelope? resource)
                 ? $"{BodyString(resource, "name")} ({resource.Id})" : group.Key.Location;
