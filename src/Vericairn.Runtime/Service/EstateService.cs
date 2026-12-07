@@ -2055,6 +2055,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, new Problem("refused", exception.Message, []));
             }
 
+            if (CheckedChangeUpgrade.ReadsList(plan.ToPin) && model.CheckedRepositoryConflict() is { } conflict)
+            {
+                string products = string.Join(", ", conflict.Products.Select(product => $"'{EstateModel.BodyString(product, "name")}' ({product.Id})"));
+                string message = $"Repository '{conflict.Repository}' is declared for checked changes by {products}. "
+                    + "While the estate is still on its current pin, revise the other products to remove their changes declarations, leaving one owner. Then rerun the upgrade.";
+                return (null, new Problem(ProductChanges.RepositoryCode, message, [new("error", ProductChanges.RepositoryCode, "product.changes", message)]));
+            }
+
             // Generated members whose bytes are exactly an earlier generator implementation's output move to the current bytes with the
             // migration; a member that differs in any other way was edited, stays as it is, and the estate check keeps reporting it.
             ImmutableArray<GeneratedMemberUpgrade> regenerated = GeneratedDocumentUpgrade.Prepare(model);
@@ -2225,6 +2233,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 changes.Add($"{EstateLayout.ManifestPath} names admission {firstAuthority}, the root operator's first device admitting itself, as the estate's first authority");
             changes.AddRange(EstateUpgrade.Steps(plan).Select(step => $"{step.Name}: {step.Summary}"));
             if (instructionRequestNeeded) changes.Add("One operator request records the repository instruction-file inventory for human review.");
+            changes.AddRange(CheckedChangeUpgrade.MigrationProductPins(model, plan.FromPin, plan.ToPin));
             changes.AddRange(context.Staged.Keys.Order(StringComparer.Ordinal).Select(relative => $"{relative} written by the migrations"));
             changes.AddRange(regenerated.GroupBy(m => (m.Destination, m.Earlier, m.Current)).OrderBy(g => g.Key.Destination, StringComparer.Ordinal)
                 .ThenBy(g => g.Key.Earlier, StringComparer.Ordinal).Select(g => $"{g.Key.Destination}: {g.Count()} generated member{(g.Count() == 1 ? string.Empty : "s")} rewritten by {g.Key.Current}; each held exactly the bytes {g.Key.Earlier} wrote for the same sources"));

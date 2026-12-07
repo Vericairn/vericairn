@@ -16,8 +16,9 @@ the declaration or moves the location.
 
 From 0.9.6 (CODE-97), a product can declare up to 16 repositories. Each has a unique
 key of at most 24 characters and a role of `code`, `estate`, `profile`, `site`,
-`tools`, `docs` or `other`. One current product can declare each repository resource
-once. The role describes the repository. The declaration's key selects it.
+`tools`, `docs` or `other`. A repository has one declaration across current products.
+This applies to the resource and to the same provider destination registered under
+another resource. The role describes the repository. The declaration's key selects it.
 
 ```json
 {
@@ -59,15 +60,23 @@ while support for those fields is built separately.
 
 ### Upgrading an existing declaration
 
-Move the estate's pin to a release with CODE-97 first and run that runtime on each
-machine. `estate upgrade` prepares a request for the operator to sign the product's
-conversion with a chosen key and role. The converted entry preserves the provider,
+`estate upgrade --to <version> --check` refuses an upgrade to CODE-97 if current
+products share a checked repository. It names the products and the repository.
+While the estate still uses the older pin, revise the other products to remove
+their `changes` declarations and leave one owner, then repeat the preview.
+
+Use the destination release's binary to move the estate's pin with `estate upgrade`,
+then run that runtime on each machine. The upgrade prepares a request for the
+operator to sign the product's conversion with a chosen key and role. The converted entry preserves the provider,
 repository, target and required check names. The single form remains readable as
-one entry named `default` while the conversion is pending. Until the operator signs
-it, other product revisions are refused. If the upgrade stops after moving the pin,
-rerun it for the installed release to finish recording the request. Previous change records still
-validate against their pinned product revisions. Older runtimes reject the list
-form and refuse change operations on an estate that has recorded the conversion.
+one entry named `default` while the conversion is pending. The signed migration pins
+the product revisions that the estate carries forward. Other product revisions wait
+for the conversion. Estate validation requires the operator's signed conversion to
+follow the request for that exact product revision, including when revisions arrive
+through the estate repository. If the upgrade stops after moving the pin, rerun it for
+the installed release to finish recording the request. Previous change records still
+validate against their pinned product revisions. Older runtimes reject the list form
+and refuse change operations on an estate that has recorded the conversion.
 
 `operator record` carries the operator's signed record through the entry whose
 registered clone is the estate root. It writes and commits the record together with every member required
@@ -92,8 +101,10 @@ For a linked worktree, pass `changes push --worktree <path>` alongside the other
 arguments. The path must identify a worktree of the registered clone with the
 requested branch checked out at the pinned head. A different Git common directory,
 an unreadable checkout or a branch or head mismatch refuses the push. The runtime
-reads the registered clone's refs and objects, computes its range and scans that
-range as usual. Without the option, the registered clone is the checkout.
+gives a remote API caller one checkout refusal. The runtime log and local CLI report
+the detailed reason. The runtime reads the registered clone's refs and objects,
+computes its range and scans that range as usual. Without the option, the registered
+clone is the checkout.
 
 The push intent is recorded first. The git adapter reads the remote branch's
 actual head without fetching. For an existing branch, that head must be a known
@@ -600,8 +611,10 @@ still needs `--reconciliation` and fresh checks or a fresh scan.
 A known failure before any effect can be retried with `--reconciliation`,
 describing how the earlier attempt was settled. The retry records a new durable
 claim and reruns the scan or check observation. The old evidence remains in the
-revision chain. A failed prerequisite observation has an uncertain observation
-record and a refused effect; it does not claim that a mutation was sent.
+revision chain. A re-push recorded under the single form in 0.9.5 keeps its
+recorded identity for deduplication and retry reconciliation. A failed prerequisite
+observation has an uncertain observation record and a refused effect. The record
+shows that the operation stopped at the prerequisite observation.
 
 Route writes through one runtime. As with release submission, the service gate
 coordinates one service instance, not independently running writers or repository

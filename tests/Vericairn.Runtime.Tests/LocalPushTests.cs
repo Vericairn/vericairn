@@ -144,6 +144,8 @@ public sealed class LocalPushTests : IDisposable
     {
         (string worktree, _, string head) = StartWorktree();
         using var f = new ChangesFlowTests.Fixture(clone: repository);
+        var log = new List<string>();
+        f.Service.ChangeLog = log.Add;
         f.Provider.Remote = remote;
         f.Service.Providers = new()
         {
@@ -154,7 +156,8 @@ public sealed class LocalPushTests : IDisposable
 
         ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
         Assert.Equal("known-failure", result.Status);
-        Assert.Contains("branch is not checked out", result.Message, StringComparison.Ordinal);
+        Assert.Equal("The worktree is not a checkout of this repository's registered clone at the branch and head.", result.Message);
+        Assert.Equal("The requested branch is not checked out in the worktree.", Assert.Single(log));
         Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
     }
 

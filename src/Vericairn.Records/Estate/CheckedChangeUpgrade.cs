@@ -17,6 +17,7 @@ internal static class CheckedChangeUpgrade
     internal const string Version = "0.9.6";
     internal const string Destination = "product checked-change declaration";
     internal const string RefusalCode = "product.changes-conversion";
+    private const string ProductPinPrefix = "Product before checked-change conversion: ";
 
     internal static bool ReadsList(string? pin) => pin?.StartsWith("release ", StringComparison.Ordinal) == true
         && System.Version.TryParse(pin[8..].Split([' ', '-', '+'], 2)[0], out System.Version? release) && release >= new System.Version(0, 9, 6);
@@ -45,9 +46,46 @@ internal static class CheckedChangeUpgrade
 
         if (!SignatureChecks.IsAuthentic(model, record))
             return "The checked-change conversion requires the operator's admitted-device signature.";
-        return model.OfType("operator-request").Any(request => IsRequest(request) && GoalRules.Before(request, record)
-            && ContentText(request, 1) == Pin(previous) && SignatureChecks.IsAuthentic(model, request))
+        return ValidRequests(model).Any(request => request.Product.Id == previous.Id && GoalRules.Before(request.Request, record))
             ? null : "The signed checked-change conversion must follow the operator request it answers.";
+    }
+
+    // The first upgrade that enables lists records the product history already held, even if writing its requests is interrupted.
+    // Use the existing migration changes field so older readers can still read the migration before the conversions are signed.
+    internal static IEnumerable<string> MigrationProductPins(EstateModel model, string fromPin, string toPin)
+    {
+        if (ReadsList(fromPin) || !ReadsList(toPin)) return [];
+        RecordEnvelope[] products = [.. model.OfType("product")];
+        if (!products.Any(product => IsLegacy(product.Body))) return [];
+        HashSet<string?> predecessors = products.Select(product => product.Supersedes).ToHashSet(StringComparer.Ordinal);
+        return products.Where(product => !predecessors.Contains(product.Id)).Select(product => ProductPinPrefix + Pin(product));
+    }
+
+    private static IEnumerable<string> ProductPins(RecordEnvelope migration) =>
+        migration.Body.TryGetProperty("changes", out JsonElement changes) && changes.ValueKind == JsonValueKind.Array
+            ? changes.EnumerateArray().Where(change => change.ValueKind == JsonValueKind.String)
+                .Select(change => change.GetString()!).Where(change => change.StartsWith(ProductPinPrefix, StringComparison.Ordinal))
+                .Select(change => change[ProductPinPrefix.Length..])
+            : [];
+
+    private static bool EnablesLists(RecordEnvelope migration) =>
+        ReadsList(EstateModel.BodyString(migration, "toPin")) && !ReadsList(EstateModel.BodyString(migration, "fromPin"));
+
+    private static RecordEnvelope? ProductMigration(EstateModel model) =>
+        model.OfType("migration").FirstOrDefault(migration => ProductPins(migration).Any());
+
+    internal static void ValidateMigration(ValidationContext context)
+    {
+        if (context.CheckingBody) return;
+        RecordEnvelope migration = context.Record;
+        string[] pins = [.. ProductPins(migration)];
+        if (pins.Length == 0) return;
+        EstateModel model = context.Model;
+        if (!EnablesLists(migration) || !SignatureChecks.IsAuthentic(model, migration)
+            || pins.Distinct(StringComparer.Ordinal).Count() != pins.Length
+            || pins.Any(pin => ResolvePin(model, pin) is not { Type: "product" })
+            || model.OfType("migration").Any(other => other.Id != migration.Id && ProductPins(other).Any()))
+            context.Error(RefusalCode, "The migration that enables checked-change lists signs one inventory of the exact product revisions it carried forward.");
     }
 
     internal static void ValidateProduct(ValidationContext context)
@@ -61,14 +99,37 @@ internal static class CheckedChangeUpgrade
                 context.Error(RefusalCode, $"Upgrade the estate to {Version} or later before using list-form checked changes.");
             return;
         }
-        if (!model.OfType("migration").Any(migration =>
-            ReadsList(EstateModel.BodyString(migration, "toPin")) && GoalRules.Before(migration, product))) return;
+        RecordEnvelope? previous = context.Find(product.Supersedes);
+        RecordEnvelope? migration = ProductMigration(model);
+        HashSet<string> historical = new(StringComparer.Ordinal);
+        if (migration is not null)
+        {
+            foreach (string pin in ProductPins(migration))
+                if (ResolvePin(model, pin) is { Type: "product" } pinned)
+                    historical.UnionWith(model.Chain(pinned));
+            if (historical.Contains(product.Id)) return;
+        }
+        else
+        {
+            // A request written without a migration inventory still witnesses its exact predecessor and that record's ancestors.
+            // A successor of that predecessor cannot claim that it preceded the migration.
+            var requests = ValidRequests(model).ToArray();
+            if (requests.Any(request => InHistory(request.Product, product))) return;
+            bool convertsLegacy = previous is not null && IsLegacy(previous.Body);
+            if (!convertsLegacy && !requests.Any(request => InHistory(product, request.Product))
+                && !(IsLegacy(product.Body) && model.OfType("migration").Any(EnablesLists))) return;
+        }
 
-        RecordEnvelope[] earlier = [.. model.OfType("product").Where(previous => GoalRules.Before(previous, product))];
-        HashSet<string?> superseded = earlier.Select(previous => previous.Supersedes).ToHashSet(StringComparer.Ordinal);
-        if (RevisionProblem(model, product.By, context.Find(product.Supersedes), product.Body,
-            earlier.Where(previous => !superseded.Contains(previous.Id)), request => GoalRules.Before(request, product), product) is string problem)
+        // Exempt only history established above. The request's time is a lower bound for the conversion, never an exemption.
+        RecordEnvelope[] earlier = [.. model.OfType("product").Where(candidate => historical.Contains(candidate.Id) || GoalRules.Before(candidate, product))];
+        HashSet<string> earlierIds = earlier.Select(candidate => candidate.Id).ToHashSet(StringComparer.Ordinal);
+        if (RevisionProblem(model, product.By, previous, product.Body,
+            earlier.Where(candidate => !model.SupersededBy.TryGetValue(candidate.Id, out string? successor) || !earlierIds.Contains(successor)),
+            request => GoalRules.Before(request, product), product) is string problem)
             context.Error(RefusalCode, problem);
+
+        bool InHistory(RecordEnvelope head, RecordEnvelope ancestor) =>
+            model.Chain(head).Contains(ancestor.Id, StringComparer.Ordinal);
     }
 
     private static string? RevisionProblem(EstateModel model, string author, RecordEnvelope? previous, JsonElement replacement,
@@ -80,10 +141,9 @@ internal static class CheckedChangeUpgrade
         if (previous is { Type: "product" } && IsLegacy(previous.Body))
         {
             bool isOperator = record is null ? model.HasRole(author, Roles.Operator) : model.HasRoleAt(author, Roles.Operator, record);
-            if (!isOperator || !GoalRules.IsPerson(model, author) || !IsConversion(previous.Body, replacement))
+            if (!isOperator || author != model.RootOperator || !GoalRules.IsPerson(model, author) || !IsConversion(previous.Body, replacement))
                 return "The operator must first convert the checked-change declaration, preserving every field beside the new key and role.";
-            if (!model.OfType("operator-request").Any(request => IsRequest(request) && requestInEffect(request)
-                && ContentText(request, 1) == Pin(previous) && SignatureChecks.IsAuthentic(model, request)))
+            if (!ValidRequests(model).Any(request => request.Product.Id == previous.Id && requestInEffect(request.Request)))
                 return "Run estate upgrade for the installed release to prepare the operator request for this exact checked-change declaration.";
             return record is not null && (record.Signatures.Count == 0 || !SignatureChecks.IsAuthentic(model, record))
                 ? "The checked-change conversion requires the operator's admitted-device signature." : null;
@@ -117,7 +177,7 @@ internal static class CheckedChangeUpgrade
         && EstateModel.BodyString(request, "destination") == Destination;
 
     internal static bool Requests(EstateModel model, RecordEnvelope product) => model.Current("operator-request")
-        .Any(request => IsRequest(request) && ContentText(request, 1) == Pin(product) && SignatureChecks.IsAuthentic(model, request));
+        .Any(request => RequestProduct(model, request) is { } pinned && pinned.Id == product.Id);
 
     internal static JsonElement RequestBody(string operatorId, RecordEnvelope migration, RecordEnvelope product) => JsonSerializer.SerializeToElement(new
     {
@@ -140,19 +200,33 @@ internal static class CheckedChangeUpgrade
     {
         EstateModel model = context.Model;
         RecordEnvelope request = context.Record;
-        RecordEnvelope? migration = Pinned(context, request, 0);
-        RecordEnvelope? product = Pinned(context, request, 1);
-        if (migration is not { Type: "migration" } || product is not { Type: "product" } || !IsLegacy(product.Body)
-            || !ReadsList(EstateModel.BodyString(migration, "toPin")) || !GoalRules.Before(migration, request) || !GoalRules.Before(product, request)
-            || request.Subject != Subject(model, migration) || to is null || to != model.RootOperator || request.By != migration.By
-            || request.Supersedes is not null || !ReadsList(model.Manifest?.Describe()) || !SignatureChecks.IsAuthentic(model, request)
-            || CanonicalJson.Serialize(request.Body) != CanonicalJson.Serialize(RequestBody(to, migration, product)))
+        if (to is null || RequestProduct(model, request) is not { } product)
         {
             context.Error("operator-request.changes-conversion", "A conversion request follows the upgrade and pins the exact legacy product, its unchanged draft and the root operator who is asked to sign it.");
             return;
         }
         if (model.OfType("operator-request").Any(other => other.Id != request.Id && IsRequest(other) && ContentText(other, 1) == Pin(product)))
             context.Error("operator-request.changes-conversion", "This checked-change declaration already has a conversion request.");
+    }
+
+    private static IEnumerable<(RecordEnvelope Request, RecordEnvelope Product)> ValidRequests(EstateModel model) =>
+        model.OfType("operator-request").Select(request => (Request: request, Product: RequestProduct(model, request)))
+            .Where(item => item.Product is not null).Select(item => (item.Request, item.Product!));
+
+    private static RecordEnvelope? RequestProduct(EstateModel model, RecordEnvelope request)
+    {
+        if (!IsRequest(request)) return null;
+        string? to = EstateModel.BodyString(request, "to");
+        RecordEnvelope? migration = ResolvePin(model, ContentText(request, 0));
+        RecordEnvelope? product = ResolvePin(model, ContentText(request, 1));
+        if (migration is not { Type: "migration" } || product is not { Type: "product" } || !IsLegacy(product.Body)
+            || !ReadsList(EstateModel.BodyString(migration, "toPin")) || !GoalRules.Before(migration, request) || !GoalRules.Before(product, request)
+            || request.Subject != Subject(model, migration) || to is null || to != model.RootOperator || request.By != migration.By
+            || request.Supersedes is not null || !ReadsList(model.Manifest?.Describe()) || !SignatureChecks.IsAuthentic(model, request)
+            || ProductMigration(model) is { } baseline && !ProductPins(baseline).Contains(Pin(product), StringComparer.Ordinal)
+            || CanonicalJson.Serialize(request.Body) != CanonicalJson.Serialize(RequestBody(to, migration, product)))
+            return null;
+        return product;
     }
 
     private static string Draft(RecordEnvelope product)
@@ -172,7 +246,7 @@ internal static class CheckedChangeUpgrade
         && content[index].ValueKind == JsonValueKind.Object && content[index].TryGetProperty("text", out JsonElement text) && text.ValueKind == JsonValueKind.String
             ? text.GetString() : null;
 
-    private static RecordEnvelope? Pinned(ValidationContext context, RecordEnvelope request, int index) =>
-        ContentText(request, index)?.Split(':', 3) is [_, string id, _] && context.Find(id) is { } record && ContentText(request, index) == Pin(record)
-        && context.Model.Counts(record) ? record : null;
+    private static RecordEnvelope? ResolvePin(EstateModel model, string? pin) =>
+        pin?.Split(':', 3) is [_, string id, _] && model.ById.TryGetValue(id, out RecordEnvelope? record) && pin == Pin(record)
+        && model.Counts(record) ? record : null;
 }

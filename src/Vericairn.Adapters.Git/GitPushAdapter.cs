@@ -363,14 +363,14 @@ public sealed class GitPushAdapter : IPushAdapter
     private void RequireWorktreeCheckout(string directory, string worktree, string reference, string head)
     {
         if (!Path.IsPathFullyQualified(worktree) || !Directory.Exists(worktree))
-            throw new ProviderRefusedException("The worktree path must name a readable, absolute directory.");
+            throw ProviderRefusedException.WorktreeCheckout("The worktree path must name a readable, absolute directory.");
         string checkout = WorktreePath(worktree);
         string top = ReadWorktreePath(checkout, "--show-toplevel", "The worktree root could not be read.");
         if (top != checkout)
-            throw new ProviderRefusedException("The worktree path must name the root of the checkout.");
+            throw ProviderRefusedException.WorktreeCheckout("The worktree path must name the root of the checkout.");
         const string CommonError = "The registered clone's or worktree's Git common directory could not be read.";
         if (ReadWorktreePath(directory, "--git-common-dir", CommonError) != ReadWorktreePath(checkout, "--git-common-dir", CommonError))
-            throw new ProviderRefusedException("The worktree's Git common directory differs from the registered clone's.");
+            throw ProviderRefusedException.WorktreeCheckout("The worktree's Git common directory differs from the registered clone's.");
 
         // A copied .git pointer can resolve to the same common dir and HEAD as a linked worktree. Check the registered clone's
         // own list for this root before trusting the checkout. NUL delimiting keeps spaces and quoted paths unambiguous.
@@ -378,14 +378,14 @@ public sealed class GitPushAdapter : IPushAdapter
         string listedRoot = "worktree " + (OperatingSystem.IsWindows() ? checkout.Replace('\\', '/') : checkout);
         if (list is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }
             || list.StandardOutput.Split('\0').Count(field => field == listedRoot) != 1)
-            throw new ProviderRefusedException("The registered clone does not identify this path as a unique Git worktree.");
+            throw ProviderRefusedException.WorktreeCheckout("The registered clone does not identify this path as a unique Git worktree.");
 
         ProcessResult branch = Invoke(checkout, ["symbolic-ref", "--no-recurse", "--quiet", "HEAD"]);
         if (branch is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 } || branch.StandardOutput.TrimEnd('\r', '\n') != reference)
-            throw new ProviderRefusedException("The requested branch is not checked out in the worktree.");
+            throw ProviderRefusedException.WorktreeCheckout("The requested branch is not checked out in the worktree.");
         ProcessResult current = Invoke(checkout, ["rev-parse", "--verify", "HEAD"]);
         if (current is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 } || current.StandardOutput.TrimEnd('\r', '\n') != head)
-            throw new ProviderRefusedException("The checked-out worktree branch is not at the requested head.");
+            throw ProviderRefusedException.WorktreeCheckout("The checked-out worktree branch is not at the requested head.");
     }
 
     private string ReadWorktreePath(string directory, string argument, string failure)
@@ -393,14 +393,14 @@ public sealed class GitPushAdapter : IPushAdapter
         ProcessResult result = Invoke(directory, ["rev-parse", "--path-format=absolute", argument]);
         string path = PathLine(result.StandardOutput);
         if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 } || !Path.IsPathFullyQualified(path) || !Directory.Exists(path))
-            throw new ProviderRefusedException(failure);
+            throw ProviderRefusedException.WorktreeCheckout(failure);
         return WorktreePath(path);
     }
 
     private static string WorktreePath(string directory)
     {
         try { return WorkspacePaths.Canonical(directory); }
-        catch (ProviderRefusedException exception) { throw new ProviderRefusedException("The worktree or registered clone path could not be resolved.", exception); }
+        catch (ProviderRefusedException exception) { throw ProviderRefusedException.WorktreeCheckout("The worktree or registered clone path could not be resolved.", exception); }
     }
 
     // The clone's shared object store, which the private repository reads for a push. Reading it writes nothing to the clone.

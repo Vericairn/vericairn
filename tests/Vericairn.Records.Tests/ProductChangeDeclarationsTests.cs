@@ -102,6 +102,41 @@ public sealed class ProductChangeDeclarationsTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProviderDestinationCannotBeDeclaredThroughTwoResources(bool otherProduct)
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope alias = fixture.Estate.Add("resource", fixture.Estate.OperatorId, """
+            {"kind":"repository","name":"Widget alias","role":"Documentation","location":{"github":"example/Widget"},"visibility":"private"}
+            """);
+        JsonObject docs = Fixture.Entry(alias, "docs", "docs", "pages", "docs-check");
+        if (otherProduct)
+        {
+            JsonObject body = fixture.ListBody(docs);
+            body["name"] = "Another product";
+            body["slug"] = "another-product";
+            fixture.Estate.Add("product", fixture.Estate.OperatorId, body.ToJsonString());
+        }
+        else fixture.List(Fixture.Entry(fixture.Repository, "code", "code"), docs);
+
+        Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Code == "product.changes-repository");
+    }
+
+    [Fact]
+    public void AResourceMoveDoesNotChangeTheDestinationOfAHistoricalDeclaration()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope docs = fixture.AddRepository("docs");
+        RecordEnvelope list = fixture.List(Fixture.Entry(fixture.Repository, "code", "code"), Fixture.Entry(docs, "docs", "docs"));
+        JsonObject revised = fixture.ListBody(Fixture.Entry(fixture.Repository, "code", "code"));
+        fixture.Estate.Add("product", fixture.Estate.OperatorId, revised.ToJsonString(), supersedes: list.Id);
+        fixture.Estate.Add("resource", fixture.Estate.OperatorId, fixture.Repository.Body.GetRawText(), supersedes: docs.Id);
+
+        Assert.DoesNotContain(fixture.Estate.Load().Findings, finding => finding.Severity == Severity.Error);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("none")]
     [InlineData("required")]
@@ -156,6 +191,7 @@ public sealed class ProductChangeDeclarationsTests
     [InlineData("hash", "operation.change-product")]
     [InlineData("without-hash", "operation.change-product")]
     [InlineData("without-pins", "operation.change-product")]
+    [InlineData("without-pins-first-entry", "operation.change-product")]
     [InlineData("wrong-repository", "operation.change-product")]
     [InlineData("wrong-checks", "operation.change-checks")]
     public void AnOperationMatchesTheNamedEntryInItsPinnedProductRevision(string scenario, string? error)
@@ -165,10 +201,11 @@ public sealed class ProductChangeDeclarationsTests
         JsonObject code = Fixture.Entry(fixture.Repository, "code", "code");
         JsonObject docsEntry = Fixture.Entry(docs, "docs", "docs", "pages", "docs-check");
         RecordEnvelope revision = fixture.List(code, docsEntry);
-        JsonObject body = Fixture.Operation(revision, scenario == "wrong-repository" ? fixture.Repository : docs, "pages", scenario == "wrong-checks" ? "tests" : "docs-check");
+        JsonObject body = scenario == "without-pins-first-entry" ? Fixture.Operation(revision, fixture.Repository, "main", "tests")
+            : Fixture.Operation(revision, scenario == "wrong-repository" ? fixture.Repository : docs, "pages", scenario == "wrong-checks" ? "tests" : "docs-check");
         JsonObject target = body["target"]!.AsObject();
-        if (scenario != "without-pins") target["declaration"] = scenario == "key" ? "code" : "docs";
-        if (scenario is not ("without-pins" or "without-hash")) target["declarationHash"] = Hash(scenario is "hash" or "key" ? code : docsEntry);
+        if (scenario is not ("without-pins" or "without-pins-first-entry")) target["declaration"] = scenario == "key" ? "code" : "docs";
+        if (scenario is not ("without-pins" or "without-pins-first-entry" or "without-hash")) target["declarationHash"] = Hash(scenario is "hash" or "key" ? code : docsEntry);
         fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString());
         EstateModel model = fixture.Estate.Load();
         if (error is null) Assert.DoesNotContain(model.Findings, finding => finding.Severity == Severity.Error);

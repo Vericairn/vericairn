@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Concurrent;
+using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
@@ -18,6 +20,58 @@ public sealed class ChangesApiTests
     private static readonly string Basis = new('c', 40);
 
     public ChangesApiTests() => DaemonTestHome.Ensure();
+
+    [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts(bool overListener)
+    {
+        const string summary = "The worktree is not a checkout of this repository's registered clone at the branch and head.";
+        const string missingDetail = "The worktree path must name a readable, absolute directory.";
+        const string nestedDetail = "The worktree path must name the root of the checkout.";
+        var log = new ConcurrentQueue<string>();
+        TestPrerequisites.RequireGit();
+        await using RemoteApiFixture fixture = await RemoteApiFixture.StartAsync(overListener, log.Enqueue);
+        TestEstate estate = fixture.Estate;
+        EstateService service = fixture.Service;
+        string repository = estate.Add("resource", estate.OperatorId,
+            """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+        string product = estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":[]} }
+            """).Id;
+        string head = EstateGit.Init(estate.Root, service);
+        RepositoryClones.Register(estate.Estate.Id, repository, estate.Root);
+        service.Providers = new() { PushAdapter = new GitPushAdapter(), SecretScanner = new LocalStandIn() };
+        service.Providers.Register(new MemoryPullRequestProvider());
+        using VericairnClient remote = fixture.Phone(estate.OperatorId, "Operator phone");
+        string missing = Path.Combine(estate.Root, "missing");
+        string nested = Directory.CreateDirectory(Path.Combine(estate.Root, "nested")).FullName;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await AssertRefusalAsync(await remote.ChangesPushAsync(new(product, "work/missing", head, estate.OperatorId) { Worktree = missing }, token), summary);
+        await AssertRefusalAsync(await remote.ChangesPushAsync(new(product, "work/nested", head, estate.OperatorId) { Worktree = nested }, token), summary);
+        Assert.Contains(missingDetail, log);
+        Assert.Contains(nestedDetail, log);
+        var local = new ChangesPushRequest(product, "work/local", head, estate.OperatorId) { Worktree = missing };
+        ChangeResponse localRefusal;
+        if (fixture.LocalSocket is { } socket) localRefusal = await socket.ChangesPushAsync(local, token);
+        else
+        {
+            using IDisposable scope = service.ForLocalSocketRequest();
+            localRefusal = service.ChangesPush(local);
+        }
+        await AssertRefusalAsync(localRefusal, missingDetail);
+
+        async Task AssertRefusalAsync(ChangeResponse response, string message)
+        {
+            Assert.False(response.Ok);
+            Assert.Equal("known-failure", response.Status);
+            Assert.Equal(message, response.Message);
+            RecordResponse receipt = Assert.IsType<RecordResponse>(await remote.RecordAsync(response.Operation!.Id, token));
+            Assert.Equal(summary, receipt.Envelope.GetProperty("body").GetProperty("observed").GetProperty("summary").GetString());
+        }
+    }
 
     [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
     [InlineData(false)]

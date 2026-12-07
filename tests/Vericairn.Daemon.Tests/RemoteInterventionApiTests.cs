@@ -130,20 +130,22 @@ internal sealed partial class RemoteApiFixture(TestEstate estate, EstateService 
 
     internal TestEstate Estate { get; } = estate;
     internal EstateService Service { get; } = service;
+    internal VericairnClient? LocalSocket => listener?.Socket;
 
     private string LedgerDirectory => listener is null ? Estate.Root : Path.GetDirectoryName(DaemonHost.EndpointFilePath(Estate.Root))!;
 
-    internal static async Task<RemoteApiFixture> StartAsync(bool overListener)
+    internal static async Task<RemoteApiFixture> StartAsync(bool overListener, Action<string>? log = null)
     {
         DaemonTestHome.Ensure();
         if (overListener)
         {
-            LocalNetworkHarness listener = await LocalNetworkHarness.StartAsync(recordFormat: 3);
+            LocalNetworkHarness listener = await LocalNetworkHarness.StartAsync(recordFormat: 3, log: log);
             return new(listener.Estate, listener.Host.Service, listener);
         }
 
         var estate = new TestEstate(3);
         EstateService service = EstateService.Open(estate.Root);
+        service.ChangeLog = log;
         var f = new RemoteApiFixture(estate, service, null);
         f.Admit(estate.OperatorId, "Fixture authority");
         return f;

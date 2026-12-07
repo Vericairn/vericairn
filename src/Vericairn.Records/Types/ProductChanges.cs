@@ -39,7 +39,7 @@ public static class ProductChanges
 
     internal const int KeyLength = 24;
     private const int MaximumRepositories = 16;
-    private const string RepositoryCode = "product.changes-repository";
+    internal const string RepositoryCode = "product.changes-repository";
     private const string RelaxationCode = "product.changes-relaxation";
 
     /// <summary>Returns all entries, empty when absent, or null when the declaration is malformed or ambiguous.</summary>
@@ -64,6 +64,30 @@ public static class ProductChanges
 
     internal static void Validate(ValidationContext context) => Read(context.Body, context);
 
+    internal readonly record struct RepositoryKey(string Kind, string Provider, string Location);
+
+    internal static IEnumerable<RepositoryKey> RepositoryKeys(EstateModel model, RecordEnvelope resource, string provider)
+    {
+        yield return new("resource", "", model.Latest(resource).Id);
+        if (!resource.Body.TryGetProperty("location", out JsonElement location) || location.ValueKind != JsonValueKind.Object) yield break;
+
+        // Compare the location the declaration actually pins. A later resource revision cannot change a historical destination.
+        bool hasRemote = location.TryGetProperty("github", out _) || location.TryGetProperty("url", out _);
+        foreach (JsonProperty item in location.EnumerateObject())
+        {
+            if (item.Value.ValueKind != JsonValueKind.String
+                || item.Name is not ("github" or "url") && (hasRemote || !item.NameEquals("rootCommit"))) continue;
+            string value = item.Value.GetString()!;
+            string destination = item.Name switch
+            {
+                "github" => value.ToLowerInvariant(),
+                "url" when Uri.TryCreate(value, UriKind.Absolute, out Uri? url) => url.AbsoluteUri,
+                _ => value,
+            };
+            yield return new(item.Name, provider, destination);
+        }
+    }
+
     private static List<ProductChangeDeclaration> Read(BodyReader body, ValidationContext? context)
     {
         BodyReader? changes = body.Nested("changes", false);
@@ -81,9 +105,17 @@ public static class ProductChanges
         var resources = new HashSet<string>(StringComparer.Ordinal);
         foreach (BodyReader repository in repositories)
             if (Entry(repository, context, (keys, resources), legacy: false) is { } entry) entries.Add(entry);
-        if (context is not null && resources.Select(id => context.Find(id)).OfType<RecordEnvelope>()
-            .Select(resource => context.Model.Latest(resource).Id).GroupBy(id => id, StringComparer.Ordinal).Any(group => group.Count() > 1))
-            changes.RelationshipError(RepositoryCode, "repositories", "A product can declare checked changes for a repository only once, even across resource revisions.");
+        if (context is not null)
+        {
+            var destinations = new HashSet<RepositoryKey>();
+            foreach (ProductChangeDeclaration entry in entries)
+                if (context.Find(entry.Repository) is { Type: "resource" } resource
+                    && RepositoryKeys(context.Model, resource, entry.Provider).Any(key => !destinations.Add(key)))
+                {
+                    changes.RelationshipError(RepositoryCode, "repositories", "A product can declare checked changes for a repository only once, including across resource revisions or resources at the same destination.");
+                    break;
+                }
+        }
         return entries;
     }
 
@@ -108,7 +140,8 @@ public static class ProductChanges
         {
             if (EstateModel.BodyString(resource, "kind") != "repository")
                 reader.RelationshipError("product.changes", "repository", "Changes require a repository resource.");
-            else if (context.Model.IsCurrent(context.Record) && context.Model.AnotherCurrentProductDeclaresRepository(resource, context.Record))
+            else if (provider is not null && context.Model.IsCurrent(context.Record)
+                && context.Model.AnotherCurrentProductDeclaresRepository(resource, provider, context.Record, legacy))
                 reader.RelationshipError(RepositoryCode, "repository", "Only one current product can declare checked changes for a repository.");
         }
 

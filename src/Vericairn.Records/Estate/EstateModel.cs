@@ -23,7 +23,7 @@ public sealed class EstateModel
     private AuthorityReplay? authority;
     private Dictionary<string, CurrentUse>? currentWorkOrderKeys;
     private Dictionary<string, CurrentUse>? currentOperationIdentities;
-    private ILookup<string, string>? currentProductRepositories;
+    private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)>? currentProductRepositories;
     private IReadOnlyList<LivingDocuments.State>? livingDocuments;
     private Lazy<RecordEnvelope?>? resultAcceptancesBegan;
     private Lazy<RecordEnvelope?>? overlapCheckBegan;
@@ -255,13 +255,35 @@ public sealed class EstateModel
     /// </summary>
     internal bool AnotherCurrentOperationUses(string identity, RecordEnvelope record) => AnotherCurrentUses(ref currentOperationIdentities, "operation", "identity", identity, record);
 
-    internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, RecordEnvelope product)
+    private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> CurrentProductRepositories() =>
+        LazyInitializer.EnsureInitialized(ref currentProductRepositories, () => Current("product")
+            .SelectMany(product => (ProductChanges.Read(product.Body) ?? []).Select(entry => (Product: product, Entry: entry)))
+            .Where(item => ById.TryGetValue(item.Entry.Repository, out RecordEnvelope? resource) && resource.Type == "resource")
+            .SelectMany(item => ProductChanges.RepositoryKeys(this, ById[item.Entry.Repository], item.Entry.Provider)
+                .Select(key => (Key: key, item.Product, Legacy: item.Entry.IsLegacy)))
+            .ToLookup(item => item.Key, item => (item.Product, item.Legacy)));
+
+    internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, string provider, RecordEnvelope product, bool legacy)
     {
-        ILookup<string, string> uses = LazyInitializer.EnsureInitialized(ref currentProductRepositories, () =>
-            Current("product").SelectMany(p => (ProductChanges.Read(p.Body) ?? []).Select(c => (Repository: c.Repository, Product: p.Id)))
-                .Where(entry => ById.TryGetValue(entry.Repository, out RecordEnvelope? resource) && resource.Type == "resource")
-                .ToLookup(entry => Latest(ById[entry.Repository]).Id, entry => entry.Product, StringComparer.Ordinal));
-        return uses[Latest(repository).Id].Any(id => id != product.Id);
+        // The older release allowed shared legacy declarations. Keep the estate readable so the operator can repair them before upgrading.
+        bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe());
+        var uses = CurrentProductRepositories();
+        return ProductChanges.RepositoryKeys(this, repository, provider).Any(key => uses[key].Any(other => other.Product.Id != product.Id
+            && (!legacy || !other.Legacy || enforceBetweenLegacyProducts)));
+    }
+
+    internal (string Repository, RecordEnvelope[] Products)? CheckedRepositoryConflict()
+    {
+        // When both keys find the same conflict, display the remote location instead of the resource ID.
+        foreach (var group in CurrentProductRepositories().OrderBy(group => group.Key.Kind == "resource"))
+        {
+            RecordEnvelope[] products = [.. group.Select(item => item.Product).DistinctBy(product => product.Id)];
+            if (products.Length < 2) continue;
+            string repository = group.Key.Kind == "resource" && ById.TryGetValue(group.Key.Location, out RecordEnvelope? resource)
+                ? $"{BodyString(resource, "name")} ({resource.Id})" : group.Key.Location;
+            return (repository, products);
+        }
+        return null;
     }
 
     private bool AnotherCurrentUses(ref Dictionary<string, CurrentUse>? map, string type, string field, string value, RecordEnvelope record)

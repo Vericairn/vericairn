@@ -21,6 +21,7 @@ public sealed partial class EstateService
 {
     private static readonly JsonSerializerOptions ChangeJson = new(ProtocolJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HashSet<string> changeEffects = new(StringComparer.Ordinal);
+    internal Action<string>? ChangeLog { get; set; }
 
     private sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, IPullRequestProvider Provider,
         string Destination, ProductChangeDeclaration Declaration)
@@ -109,7 +110,7 @@ public sealed partial class EstateService
             // The dispatch record precedes the push, which runs within its two-minute bound: the session must outlast it (ID-16).
             PresenceEffectAhead();
             if (request.Worktree is not null && ChangeClone(claim.Configuration) != directory)
-                throw new ProviderRefusedException("The registered clone changed before the worktree push.");
+                throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
             adapter.Push(directory, remote, plan, scan, recorded, request.Worktree);
@@ -732,7 +733,7 @@ public sealed partial class EstateService
         if (action != "change-push") return identity;
         RecordEnvelope? prior = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
         return prior is not null && EstateModel.BodyString(prior, "status") == "observed-success" && !PushCoverage.Complete(model, prior, configuration.Target)
-            ? BaseChangeIdentity(configuration, action, name, head, legacyOnly) + ":after:" + prior.Id : identity;
+            ? identity + ":after:" + prior.Id : identity;
     }
 
     private static string BaseChangeIdentity(ChangeConfiguration configuration, string action, string name, string head, bool legacy = false)
@@ -957,8 +958,15 @@ public sealed partial class EstateService
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
         catch (ProviderRefusedException exception)
         {
-            if (claim is null) return ChangeProblem(exception.Message);
-            return TryFinishChange(claim, "known-failure", exception.Message);
+            // The detailed checkout refusal belongs to this machine. The operation receipt can be read by a remote caller too.
+            string summary = exception.SharedSummary ?? exception.Message;
+            string? detail = null;
+            if (exception.SharedSummary is not null)
+            {
+                ChangeLog?.Invoke(exception.Message);
+                if (PresenceProfile is EmbeddedProfile or LocalSocketProfile) detail = exception.Message;
+            }
+            return claim is null ? ChangeProblem(detail ?? summary) : TryFinishChange(claim, "known-failure", summary, detail);
         }
         catch (ProviderUncertainException)
         {
@@ -1339,11 +1347,11 @@ public sealed partial class EstateService
         SaveChange(claim, status);
     }
 
-    private ChangeResponse TryFinishChange(ChangeClaim claim, string status, string summary)
+    private ChangeResponse TryFinishChange(ChangeClaim claim, string status, string summary, string? detail = null)
     {
         // A later observation failure cannot turn an already confirmed effect into a failed effect.
         if (claim.Status == "observed-success") return ChangeAnswer(claim, false, "The effect succeeded; its follow-up observation is incomplete.") with { CheckStatus = "uncertain" };
-        try { FinishChange(claim, status, summary); return ChangeAnswer(claim, false, summary); }
+        try { FinishChange(claim, status, summary); return ChangeAnswer(claim, false, detail ?? summary); }
         catch (Exception exception) when (exception is ChangeWriteException or IOException or UnauthorizedAccessException)
         { return ChangeAnswer(claim, false, "The receipt could not be recorded; reconcile the original identity before any retry.") with { Status = "uncertain" }; }
     }

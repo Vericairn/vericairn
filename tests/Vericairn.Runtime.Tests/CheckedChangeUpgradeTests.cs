@@ -19,6 +19,51 @@ namespace Vericairn.Runtime.Tests;
 [Collection("upgrade")]
 public sealed class CheckedChangeUpgradeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UpgradePreviewNamesDuplicateLegacyDeclarationsBeforeMovingThePin(bool separateResources)
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.5");
+        RecordEnvelope first = Declare(f, out RecordEnvelope repository);
+        JsonObject secondBody = JsonNode.Parse(first.Body.GetRawText())!.AsObject();
+        secondBody["name"] = "Another product";
+        secondBody["slug"] = "another-product";
+        if (separateResources)
+        {
+            RecordEnvelope alias = f.Estate.Add("resource", f.Estate.OperatorId, repository.Body.GetRawText());
+            secondBody["changes"]!["repository"] = alias.Id;
+        }
+        RecordEnvelope second = f.Estate.Add("product", f.Estate.OperatorId, secondBody.ToJsonString());
+        f.Publish("0.9.6");
+        using EstateService service = EstateService.Open(f.Estate.Root);
+
+        EstateModel before = service.Session.Load();
+        Assert.False(before.Findings.HasErrors, string.Join('\n', before.Findings));
+        (UpgradeResponse? preview, Problem? refusal) = service.Upgrade(new("0.9.6", null, true));
+        Assert.Null(preview);
+        Assert.NotNull(refusal);
+        Assert.Equal("product.changes-repository", refusal.Code);
+        Assert.Contains(first.Id, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(second.Id, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(EstateModel.BodyString(first, "name")!, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Another product", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Example/widget", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("remove their changes declarations", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal("product.changes-repository", service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem?.Code);
+        Assert.Equal("0.9.5", service.Session.Load().Manifest!.Version);
+        Assert.Empty(service.Session.Load().OfType("migration"));
+        Assert.Empty(service.Session.Load().OfType("operator-request"));
+
+        secondBody.Remove("changes");
+        WriteOutcome repaired = service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(secondBody), Supersedes: second.Id));
+        Assert.True(repaired.Ok, repaired.Problem?.Message);
+        (UpgradeResponse? ready, Problem? problem) = service.Upgrade(new("0.9.6", null, true));
+        Assert.Null(problem);
+        Assert.False(ready!.Applied);
+    }
+
     [Fact]
     public void UpgradeRequestsAnOperatorConversionAfterMovingThePinAndKeepsBothFormsOperational()
     {
@@ -71,6 +116,10 @@ public sealed class CheckedChangeUpgradeTests
 
         EstateModel waiting = service.Session.Load();
         Assert.Equal(before.Id, Assert.Single(waiting.Current("product")).Id);
+        RecordEnvelope migration = Assert.Single(waiting.OfType("migration"));
+        Assert.True(SignatureChecks.IsAuthentic(waiting, migration));
+        Assert.Contains(migration.Body.GetProperty("changes").EnumerateArray(),
+            item => item.GetString()!.EndsWith($"product:{before.Id}:{before.ComputedHash}", StringComparison.Ordinal));
         RecordEnvelope request = Assert.Single(waiting.Current("operator-request"));
         Assert.Equal(release.Reference, request.Subject);
         Assert.Equal(f.Estate.OperatorId, EstateModel.BodyString(request, "to"));

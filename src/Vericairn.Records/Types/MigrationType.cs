@@ -113,5 +113,6 @@ public sealed class MigrationType : IRecordType
         {
             context.Error("migration.author", "Upgrades are applied by the operator or under the 'local-engineering' scope.");
         }
+        CheckedChangeUpgrade.ValidateMigration(context);
     }
 }
