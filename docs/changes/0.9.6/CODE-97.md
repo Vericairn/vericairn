@@ -12,7 +12,8 @@
 > command line and remove the duplicate declarations while the estate still uses
 > the older pin. The preview refuses an upgrade that would leave the estate invalid.
 > Stop product revisions on every machine before moving the pin. The root operator
-> signs the migration that enables the list form.
+> runs the first upgrade that enables the list form with `--by <root-operator-id>`.
+> Upgrades between releases that both support the list form use the usual upgrade permissions.
 > If an older command line moved the pin without recording the product inventory,
 > product writes, conversion requests and checked change operations including
 > `changes observe` wait for recovery. Run `estate upgrade --to <installed-version> --check`

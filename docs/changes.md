@@ -67,15 +67,17 @@ the repository. While the estate still uses the older pin, revise the other prod
 to remove their `changes` declarations and leave one owner, then repeat the preview.
 
 Before moving the pin, stop product revisions on every machine and sync existing product
-revisions to the machine applying the upgrade. Use the destination release's command line
-to apply the upgrade, then run that release on every machine. Keep other product revisions
-paused until the operator has signed the conversions, resolved any stray revisions, and
-every machine has updated.
+revisions to the machine applying the upgrade. The root operator runs the first upgrade
+to a release that enables checked-change lists. Use the destination release's command line
+to apply the upgrade with `--by <root-operator-id>`, then run that release on every machine.
+Keep other product revisions paused until the operator has signed the conversions, resolved
+any stray revisions, and every machine has updated. Upgrades between releases that both
+support checked-change lists use the usual upgrade permissions.
 
-The root operator signs the migration that enables the list form. Its inventory pins
-the product revisions that the estate carries forward. An older pin move can also be
-authenticated by a root-operator recovery that names its exact digest. The estate
-check flags other copies of the migration even if they claim an earlier time.
+The migration's signed inventory pins the product revisions that the estate carries
+forward. An older pin move can also be authenticated by a root-operator recovery that
+names its exact digest. The estate check flags other copies of the migration even if
+they claim an earlier time.
 The upgrade prepares a request for each legacy declaration that needs conversion.
 Follow the request to sign the converted product revision with a chosen key and role.
 Keep the provider, repository, target and required check names. The single form

@@ -4,9 +4,11 @@
 using System.Diagnostics;
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
@@ -22,6 +24,7 @@ public sealed class UpgradeRuntimeJourneyTests
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
     private const string Product = """{"name":"Example","slug":"example","summary":"A product.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""";
     private const string Pinned = "50.0.0";
+    private const string FirstListRelease = "0.9.6";
 
     internal static string ClientIdentity => typeof(VericairnClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
 
@@ -41,12 +44,12 @@ public sealed class UpgradeRuntimeJourneyTests
         try
         {
             string release = ClientRelease;
-            (string op, string builder) = Publish(root, scratch, release, ClientCommit);
+            (string op, _) = Publish(root, scratch, release, ClientCommit);
             await using DaemonHost older = await DaemonHost.StartAsync(root, cancellationToken: TestContext.Current.CancellationToken);
             older.Service.ReportedVersion = "0.1.0";
             Assert.Equal("0.1.0", CliHarness.Ok("--estate", root, "--json", "runtime", "status").Json.GetProperty("servingRelease").GetString());
 
-            (int code, string output, string error) = await RunBuiltAsync([.. Upgrade(root, release, builder), "--json"]);
+            (int code, string output, string error) = await RunBuiltAsync([.. Upgrade(root, release, op), "--json"]);
             try
             {
                 Assert.True(code == 0, output + error);
@@ -101,11 +104,11 @@ public sealed class UpgradeRuntimeJourneyTests
         string scratch = CliHarness.TempDirectory("upgrade-runtime-other-scratch");
         try
         {
-            (_, string builder) = Publish(root, scratch, Pinned);
+            (string op, _) = Publish(root, scratch, Pinned);
             await using DaemonHost older = await DaemonHost.StartAsync(root, cancellationToken: TestContext.Current.CancellationToken);
             older.Service.ReportedVersion = "0.1.0";
 
-            CliHarness.Outcome upgraded = CliHarness.Run(Upgrade(root, Pinned, builder));
+            CliHarness.Outcome upgraded = CliHarness.Run(Upgrade(root, Pinned, op));
             Assert.True(upgraded.Code == 0, upgraded.Out + upgraded.Err);
             Assert.Contains("upgraded source", upgraded.Out, StringComparison.Ordinal);
             Assert.Contains($"runtime: stopped daemon {Environment.ProcessId} of Vericairn 0.1.0, older than the estate's pin, release {Pinned}", upgraded.Out, StringComparison.Ordinal);
@@ -132,11 +135,11 @@ public sealed class UpgradeRuntimeJourneyTests
         try
         {
             string other = ClientCommit == Commit ? new string('f', 40) : Commit;
-            (_, string builder) = Publish(root, scratch, ClientRelease, other);
+            (string op, _) = Publish(root, scratch, ClientRelease, other);
             await using DaemonHost older = await DaemonHost.StartAsync(root, cancellationToken: TestContext.Current.CancellationToken);
             older.Service.ReportedVersion = "0.1.0";
 
-            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, ClientRelease, builder), "--json"]);
+            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, ClientRelease, op), "--json"]);
             Assert.True(upgraded.Code == 0, upgraded.Out + upgraded.Err);
             JsonElement runtime = upgraded.Json.GetProperty("runtime");
             Assert.Equal("stopped", runtime.GetProperty("outcome").GetString());
@@ -163,7 +166,7 @@ public sealed class UpgradeRuntimeJourneyTests
         TimeSpan wait = DaemonLifecycle.StopWait;
         try
         {
-            (_, string builder) = Publish(root, scratch, Pinned);
+            (string op, _) = Publish(root, scratch, Pinned);
             await using DaemonHost older = await DaemonHost.StartAsync(root, cancellationToken: TestContext.Current.CancellationToken);
             older.Service.ReportedVersion = "0.1.0";
 
@@ -172,7 +175,7 @@ public sealed class UpgradeRuntimeJourneyTests
                 ? (_, _) => throw new ClientRefusedException("Response status code does not indicate success: 403 (Forbidden).", statusCode: HttpStatusCode.Forbidden)
                 : (_, _) => Task.CompletedTask;
             DaemonLifecycle.StopWait = TimeSpan.FromSeconds(1);
-            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, Pinned, builder), "--json"]);
+            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, Pinned, op), "--json"]);
             DaemonLifecycle.AskToStop = ask;
             DaemonLifecycle.StopWait = wait;
 
@@ -231,11 +234,11 @@ public sealed class UpgradeRuntimeJourneyTests
         string scratch = CliHarness.TempDirectory("upgrade-runtime-newer-scratch");
         try
         {
-            (_, string builder) = Publish(root, scratch, Pinned);
+            (string op, _) = Publish(root, scratch, Pinned);
             await using DaemonHost daemon = await DaemonHost.StartAsync(root, cancellationToken: TestContext.Current.CancellationToken);
             daemon.Service.ReportedVersion = serving;
 
-            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, Pinned, builder), "--json"]);
+            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, Pinned, op), "--json"]);
             Assert.True(upgraded.Code == 0, upgraded.Out + upgraded.Err);
             JsonElement runtime = upgraded.Json.GetProperty("runtime");
             Assert.Equal(outcome, runtime.GetProperty("outcome").GetString());
@@ -263,7 +266,7 @@ public sealed class UpgradeRuntimeJourneyTests
                 : $"Serving runtime (this machine): daemon {Environment.ProcessId}, Vericairn 99.0.0; the estate pins release {Pinned}.", estate, StringComparison.Ordinal);
             Assert.Equal(outcome == "kept", estate.Contains("Mismatch: ", StringComparison.Ordinal));
 
-            CliHarness.Outcome text = CliHarness.Run(Upgrade(root, Pinned, builder));
+            CliHarness.Outcome text = CliHarness.Run(Upgrade(root, Pinned, op));
             Assert.Equal(0, text.Code);
             if (outcome == "pinned") Assert.Contains($"runtime: daemon {Environment.ProcessId} serves this estate with Vericairn {Pinned}, the release it pins", text.Out, StringComparison.Ordinal);
             else Assert.DoesNotContain("runtime:", text.Out, StringComparison.Ordinal);
@@ -283,11 +286,11 @@ public sealed class UpgradeRuntimeJourneyTests
         string scratch = CliHarness.TempDirectory("upgrade-runtime-none-scratch");
         try
         {
-            (_, string builder) = Publish(root, scratch, Pinned);
+            (string op, _) = Publish(root, scratch, Pinned);
             JsonElement check = CliHarness.Ok("--estate", root, "--json", "estate", "upgrade", "--to", Pinned, "--check").Json;
             Assert.False(check.TryGetProperty("runtime", out _));
 
-            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, Pinned, builder), "--json"]);
+            CliHarness.Outcome upgraded = CliHarness.Run([.. Upgrade(root, Pinned, op), "--json"]);
             Assert.True(upgraded.Code == 0, upgraded.Out + upgraded.Err);
             JsonElement runtime = upgraded.Json.GetProperty("runtime");
             Assert.Equal("none", runtime.GetProperty("outcome").GetString());
@@ -313,8 +316,8 @@ public sealed class UpgradeRuntimeJourneyTests
         string scratch = CliHarness.TempDirectory("upgrade-runtime-relation-scratch");
         try
         {
-            (_, string builder) = Publish(root, scratch, Pinned);
-            Assert.Equal(0, CliHarness.Run(Upgrade(root, Pinned, builder)).Code);
+            (string op, _) = Publish(root, scratch, Pinned);
+            CliHarness.Ok(Upgrade(root, Pinned, op));
             string estate = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "estate", "manifest.json"))).RootElement.GetProperty("estate").GetString()!;
             var endpoint = new DaemonEndpoint("unix", "socket", 4242, "now", root, ApiVersion.Current);
             ServingRuntime Serving(string release, string? estateId = null, string? at = null) =>
@@ -341,25 +344,81 @@ public sealed class UpgradeRuntimeJourneyTests
         }
     }
 
-    internal static string[] Upgrade(string root, string release, string builder) =>
-        ["--estate", root, "estate", "upgrade", "--to", release, .. release.Contains('-', StringComparison.Ordinal) ? new[] { "--channel", "prerelease" } : [], "--by", builder];
+    [Fact]
+    public void ABuilderCannotApplyTheFirstListEnablingUpgradeAndNothingChanges()
+    {
+        const string legacyRelease = "0.9.5";
+        string root = CliHarness.TempDirectory("upgrade-list-refused");
+        string scratch = CliHarness.TempDirectory("upgrade-list-refused-scratch");
+        try
+        {
+            (_, string builder) = Publish(root, scratch, legacyRelease, nextVersion: FirstListRelease);
+            JsonElement initial = CliHarness.Ok([.. Upgrade(root, legacyRelease, builder), "--json"]).Json;
+            Assert.True(initial.GetProperty("applied").GetBoolean());
+            string points = Path.GetDirectoryName(initial.GetProperty("return").GetProperty("restorePoint").GetProperty("directory").GetString())!;
+            string[] before = Snapshot(root);
+            string[] restorePoints = Directory.GetDirectories(points).Order(StringComparer.Ordinal).ToArray();
+
+            CliHarness.Outcome refused = CliHarness.Run([.. Upgrade(root, FirstListRelease, builder), "--json"]);
+            Assert.Equal(1, refused.Code);
+            Assert.Equal("product.changes-conversion", Assert.Single(refused.Json.GetProperty("findings").EnumerateArray()).GetProperty("Code").GetString());
+            Assert.Contains("The upgrade that enables checked-change lists must be signed by the root operator. Nothing changed.", refused.Err, StringComparison.Ordinal);
+            Assert.False(refused.Json.TryGetProperty("runtime", out _));
+            Assert.Equal(before, Snapshot(root));
+            Assert.Equal(restorePoints, Directory.GetDirectories(points).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            CliHarness.Delete(root, scratch);
+        }
+    }
+
+    [Fact]
+    public void ABuilderCanUpgradeBetweenReleasesThatBothReadCheckedChangeLists()
+    {
+        const string laterRelease = "0.9.7";
+        string root = CliHarness.TempDirectory("upgrade-list-to-list");
+        string scratch = CliHarness.TempDirectory("upgrade-list-to-list-scratch");
+        try
+        {
+            (string op, string builder) = Publish(root, scratch, FirstListRelease, nextVersion: laterRelease);
+            CliHarness.Ok(Upgrade(root, FirstListRelease, op));
+
+            JsonElement upgraded = CliHarness.Ok([.. Upgrade(root, laterRelease, builder), "--json"]).Json;
+            Assert.True(upgraded.GetProperty("applied").GetBoolean());
+            EstateModel model = EstateLoader.Load(root);
+            Assert.Equal($"release {laterRelease}", model.Manifest!.Describe());
+            string? migrationId = upgraded.GetProperty("migration").GetProperty("id").GetString();
+            var migration = Assert.Single(model.OfType("migration"), record => record.Id == migrationId);
+            Assert.Equal(builder, migration.By);
+            Assert.Equal($"release {FirstListRelease}", EstateModel.BodyString(migration, "fromPin"));
+            Assert.Equal($"release {laterRelease}", EstateModel.BodyString(migration, "toPin"));
+            Assert.True(SignatureChecks.IsAuthentic(model, migration));
+        }
+        finally
+        {
+            CliHarness.Delete(root, scratch);
+        }
+    }
+
+    private static string[] Snapshot(string root) => [.. Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+        .Select(path => Path.GetRelativePath(root, path) + " " + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))))
+        .Order(StringComparer.Ordinal)];
+
+    internal static string[] Upgrade(string root, string release, string principal) =>
+        ["--estate", root, "estate", "upgrade", "--to", release, .. release.Contains('-', StringComparison.Ordinal) ? new[] { "--channel", "prerelease" } : [], "--by", principal];
 
     /// <summary>An estate with a published release of the version, ready to upgrade to it, as the self-hosting loop records one.</summary>
-    internal static (string Operator, string Builder) Publish(string root, string scratch, string version, string commit = Commit)
+    internal static (string Operator, string Builder) Publish(string root, string scratch, string version, string commit = Commit, string? nextVersion = null)
     {
         string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Upgrade runtime.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
         string builder = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", CliHarness.WriteJson(scratch, "builder.json", """{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Example","product":"Example Agent"}}""")).Id;
         string decision = CliHarness.Ok("--estate", root, "--json", "records", "new", "decision", "--by", builder, "--body", CliHarness.WriteJson(scratch, "decision.json", $$"""{"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}""")).Id;
         CliHarness.Ok("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", CliHarness.WriteJson(scratch, "authority.json", $$"""{"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}"""));
         string product = CliHarness.Ok("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", CliHarness.WriteJson(scratch, "product.json", Product)).Id;
-        string channel = version.Contains('-', StringComparison.Ordinal) ? "\"channel\":\"prerelease\"," : string.Empty;
-        string candidateBody = $$"""{"version":"{{version}}",{{channel}}"repository":"Example/example","commit":"{{commit}}","status":"candidate","artifacts":[{"name":"vericairn-{{version}}-linux-x64.tar.gz","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"},{"name":"vericairn-{{version}}-osx-arm64.tar.gz","hash":"sha256:{{new string('2', 64)}}","bytes":10,"platform":"osx-arm64"},{"name":"vericairn-{{version}}-win-x64.zip","hash":"sha256:{{new string('3', 64)}}","bytes":10,"platform":"win-x64"},{"name":"SHA256SUMS","hash":"sha256:{{new string('4', 64)}}","bytes":3,"platform":"any"}],"recordFormat":{"reads":[1,2,3],"writes":3},"evidence":[{"summary":"Tests passed on three operating systems."}],"qualified":["linux-x64","osx-arm64","win-x64"],"signing":"unsigned developer build","limitations":["No signing material yet."]}""";
-        CliHarness.Outcome candidate = CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder, "--subject", $"product:{product}", "--body", CliHarness.WriteJson(scratch, "candidate.json", candidateBody));
-        string publishedAt = Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(5));
-        string publishedBody = candidateBody.Replace("\"status\":\"candidate\"", $"\"status\":\"published\",\"publishedAt\":\"{publishedAt}\",\"url\":\"https://example.invalid/releases/{version}\"", StringComparison.Ordinal);
-        CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.Id}:{candidate.Hash}", "--body", CliHarness.WriteJson(scratch, "accept.json", $$"""{"statement":"Accepted release {{version}} from the recorded evidence.","basis":[],"self":false}"""));
-        CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder, "--subject", $"product:{product}", "--supersedes", candidate.Id, "--body", CliHarness.WriteJson(scratch, "published.json", publishedBody));
-        if (Records.Estate.InstructionReviewUpgrade.Applies(null, "release " + version))
+        PublishRelease(version);
+        if (nextVersion is not null) PublishRelease(nextVersion);
+        if (InstructionReviewUpgrade.Applies(null, "release " + (nextVersion ?? version)))
         {
             foreach (string principal in new[] { op, builder })
             {
@@ -370,6 +429,17 @@ public sealed class UpgradeRuntimeJourneyTests
         }
 
         return (op, builder);
+
+        void PublishRelease(string release)
+        {
+            string channel = release.Contains('-', StringComparison.Ordinal) ? "\"channel\":\"prerelease\"," : string.Empty;
+            string candidateBody = $$"""{"version":"{{release}}",{{channel}}"repository":"Example/example","commit":"{{commit}}","status":"candidate","artifacts":[{"name":"vericairn-{{release}}-linux-x64.tar.gz","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"},{"name":"vericairn-{{release}}-osx-arm64.tar.gz","hash":"sha256:{{new string('2', 64)}}","bytes":10,"platform":"osx-arm64"},{"name":"vericairn-{{release}}-win-x64.zip","hash":"sha256:{{new string('3', 64)}}","bytes":10,"platform":"win-x64"},{"name":"SHA256SUMS","hash":"sha256:{{new string('4', 64)}}","bytes":3,"platform":"any"}],"recordFormat":{"reads":[1,2,3],"writes":3},"evidence":[{"summary":"Tests passed on three operating systems."}],"qualified":["linux-x64","osx-arm64","win-x64"],"signing":"unsigned developer build","limitations":["No signing material yet."]}""";
+            CliHarness.Outcome candidate = CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder, "--subject", $"product:{product}", "--body", CliHarness.WriteJson(scratch, "candidate.json", candidateBody));
+            string publishedAt = Records.Model.RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddMinutes(5));
+            string publishedBody = candidateBody.Replace("\"status\":\"candidate\"", $"\"status\":\"published\",\"publishedAt\":\"{publishedAt}\",\"url\":\"https://example.invalid/releases/{release}\"", StringComparison.Ordinal);
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.Id}:{candidate.Hash}", "--body", CliHarness.WriteJson(scratch, "accept.json", $$"""{"statement":"Accepted release {{release}} from the recorded evidence.","basis":[],"self":false}"""));
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder, "--subject", $"product:{product}", "--supersedes", candidate.Id, "--body", CliHarness.WriteJson(scratch, "published.json", publishedBody));
+        }
     }
 
     /// <summary>The built command line as a separate process, as an operator runs it; its output ends when it exits, whatever daemon it starts.</summary>
