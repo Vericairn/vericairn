@@ -75,7 +75,7 @@ public sealed class MigrationType : IRecordType
                 body.Error("migration.anchored", "anchored", "Only the migration that moves the estate to record format 2 anchors admissions.");
             }
 
-            if (context.Record.Signatures.Count == 0)
+            if (context.Record.Signatures.Count == 0 && !context.Model.IsUpgradePreviewDraft(context.Record))
             {
                 body.RelationshipError("migration.anchor-unsigned", "anchored", "A migration that anchors admissions is signed, by the estate's root operator or a principal with the 'administer' scope; unsigned, it anchors nothing.");
             }
@@ -113,5 +113,6 @@ public sealed class MigrationType : IRecordType
         {
             context.Error("migration.author", "Upgrades are applied by the operator or under the 'local-engineering' scope.");
         }
+        CheckedChangeUpgrade.ValidateMigration(context);
     }
 }

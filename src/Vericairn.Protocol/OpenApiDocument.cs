@@ -1056,6 +1056,13 @@ public static class OpenApiDocument
         backport["additionalProperties"] = false;
         releaseSubmit["properties"]!["backportOf"] = backport;
 
+        JsonObject upgradeRequest = Object(("version", "string"), ("by", "string"), ("check", "boolean"), ("from", "string"),
+            ("clientBuild", "string"), ("line", "string"), ("channel", "string"), ("confirmCheckedChangeInventory", "string"));
+        upgradeRequest["properties"]!["confirmCheckedChangeInventory"]!["description"] = "The digest shown by the checked-change inventory preview, with the same product head choices and declaration removals.";
+        upgradeRequest["properties"]!["excludeCheckedChangeHeads"] = Strings("Revision IDs of proposed product heads that arrived after the pin moved.");
+        upgradeRequest["properties"]!["includeCheckedChangeHeads"] = Strings("Revision IDs of product heads with a later claimed time that were held when the pin moved.");
+        upgradeRequest["properties"]!["removeCheckedChangeDeclarations"] = Strings("Revision IDs of legacy product heads relinquishing a shared repository declaration during recovery.");
+
         JsonObject progressRequest = Object(("attempt", "string"), ("by", "string"), ("phase", "string"), ("note", "string"), ("completed", "boolean"));
         progressRequest["properties"]!["progress"] = ProgressSchemas.Value();
         progressRequest["properties"]!["statusText"] = ProgressSchemas.StatusText();
@@ -1272,7 +1279,7 @@ public static class OpenApiDocument
             ["RevocationObserver"] = Required(Object(("kind", "string"), ("identity", "string"), ("evidence", "string"), ("at", "string")),
                 "kind", "identity", "evidence", "at"),
             ["DeviceRecoveryRequest"] = Object(("principal", "string"), ("name", "string"), ("output", "string"), ("passphrase", "string")),
-            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string")),
+            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string")),
             ["OperatorRecordRequest"] = operatorRecordRequest,
             ["OperatorFinishRequest"] = operatorFinishRequest,
             ["OperatorUnfinishedAction"] = unfinishedAction,
@@ -1302,8 +1309,8 @@ public static class OpenApiDocument
             ["OperatorActReceipt"] = actReceipt,
             ["OperatorActResponse"] = actResponse,
             ["OperatorRecordResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("nextStep", "string"), ("record", "object"), ("branch", "string"), ("head", "string"), ("change", "object"), ("problem", "object")),
-            ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string")),
-            ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string")),
+            ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
+            ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
             ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string"), ("resume", "boolean")),
             ["PackagesObserveRequest"] = Object(("by", "string"), ("product", "string"), ("version", "string"), ("operation", "string"), ("reserved", "boolean")),
             ["PackagesUnlistRequest"] = Object(("product", "string"), ("version", "string"), ("package", "string"), ("by", "string"), ("reserved", "boolean")),
@@ -1356,7 +1363,7 @@ public static class OpenApiDocument
             ["ReleaseResponse"] = releaseResponse,
             ["ReleaseCheckDetails"] = releaseCheck,
             ["ReleaseObjection"] = Object(("code", "string"), ("location", "string"), ("message", "string"), ("nextAction", "string")),
-            ["UpgradeRequest"] = Object(("version", "string"), ("by", "string"), ("check", "boolean"), ("from", "string"), ("clientBuild", "string"), ("line", "string"), ("channel", "string")),
+            ["UpgradeRequest"] = upgradeRequest,
             ["ExportRequest"] = Object(("output", "string"), ("by", "string")),
             ["McpAuthorizeRequest"] = Required(Object(("principal", "string"), ("by", "string"), ("scope", "string"), ("days", "integer"), ("renew", "string")), "by", "scope"),
             ["McpApprovalIssued"] = Required(Object(("code", "string"), ("endpoint", "string"), ("principal", "string"), ("scope", "string"),
@@ -1657,12 +1664,12 @@ public static class OpenApiDocument
         ("DELETE", "/v1/presence/{lease}") => "From 0.9.4 (ID-11): release a lease when its session ends, by its holder only; a release is no lapse.",
         ("GET", "/v1/presence") => "From 0.9.4 (ID-11): the sessions this runtime registered, live and lapsed, beside liveness and progress claims as a separate fact; never a lease identity. Reading writes nothing.",
         ("POST", "/v1/presence/prompts") => "From 0.9.3 (FIX-124): read the presence notices of operator actions on this machine after a position, waiting up to 25 seconds for one: each action's announcement of every record it will sign, \"Signature k of n\" with what each prompt signs, any signatures it adds and how many it signed. From 0.9.4 an action's presence session announces its terms before the check, then its nonce, each signature under it, any renewal and its end. Local socket only; writes nothing. Not exposed through MCP.",
-        ("POST", "/v1/changes/push") => "Record intent, scan exactly the commits, then push the pinned head with a remote lease and record its observed outcome. Requires repository-write authority.",
+        ("POST", "/v1/changes/push") => "Select the checked repository, record intent, scan exactly the commits, and push the pinned head with a remote lease. Repository is required for products with multiple entries. Worktree can name a checkout of the registered clone on the runtime machine. Requires repository-write authority.",
         ("GET", "/v1/operator/unfinished") => "Read this clone's unfinished operator action from its local checkpoint and its records: the signed record's id, type and subject, branch, head, pull request and stage, the recorded merge and latest target-run observation, whether its records alone can finish it, and what finishing it needs. Reading signs, observes and writes nothing. Not exposed through MCP.",
         ("POST", "/v1/operator/unfinished") => "Finish this clone's unfinished operator action from its own records: once its merge is recorded, a passing target run at the merge commit, already recorded or observed now under the merge's original identity, completes it and clears the clone's unfinished mark. Nothing is signed, branched, committed, pushed, opened or merged; any other action is refused with what finishing it needs. waitSeconds bounds the wait for pending target checks from 0 to 240 (default 120). Not exposed through MCP.",
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
-        ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push.",
-        ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. A failure raises an operator ask.",
+        ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push. Repository is required for products with multiple entries.",
+        ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. Repository is required for products with multiple entries. A failed target run raises an operator ask.",
         ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, cancel its intent, or resume a stopped intent with a rendered operator approval.",
         ("POST", "/v1/packages/observe") => "Record nuget.org public API state and response digests for a product's packages or an original account-holder intent. An absent version is not found, never unlisted.",
         ("POST", "/v1/packages/unlist") => "Record unlisting intent and return the exact nuget.org step for the account holder. An identical rerun keeps the original intent; no registry write or API key is used.",

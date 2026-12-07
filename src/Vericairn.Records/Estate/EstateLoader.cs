@@ -129,7 +129,8 @@ public static class EstateLoader
     // closings, manifest and output-file findings are rejudged on every load. A judgment and every parse are counted in the context given,
     // and its verifications read that context's signature tables; without one, the process's tables, uncounted.
     internal static EstateModel Load(string root, IReadOnlyList<RecordFile> files, RecordParseCache? cache, byte[]? manifestBytes = null, Func<string, byte[]?>? objects = null, bool judge = true,
-        bool authorityAtRecordTime = false, JudgmentContext? context = null)
+        bool authorityAtRecordTime = false, JudgmentContext? context = null,
+        RecordReference? projectedListMigration = null, RecordReference? projectedUpgradeDependency = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(files);
@@ -214,6 +215,8 @@ public static class EstateLoader
             AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
             AuthorityAtRecordTime = authorityAtRecordTime,
+            ProjectedListMigration = projectedListMigration,
+            ProjectedUpgradeDependency = projectedUpgradeDependency,
             Signatures = signatures,
             UnreadableLines = unreadable,
             UnreadableAtExpectedPaths = unreadable.Count == 0 ? [] : read
@@ -245,9 +248,9 @@ public static class EstateLoader
             excluded = new HashSet<string>(excluded.Concat(refused), StringComparer.Ordinal);
         }
 
+        FindingList countingSupersession = supersession;
         if (excluded.Count == 0)
         {
-            foreach (Finding finding in supersession) findings.Add(finding);
             model.ApplyCounting(trust, excluded, supersededBy);
         }
         else
@@ -255,12 +258,35 @@ public static class EstateLoader
             // Divergence is judged among the records that count: a successor that does not count revises nothing, so it neither
             // unseats a record nor makes a reconcile task. A grant or principal revision on top of one that does not count follows the
             // nearest record below it that counts, so its line reads one current record.
-            var countingSupersession = new FindingList();
+            countingSupersession = new FindingList();
             Dictionary<string, string> countingSupersededBy = Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
                 r => trust.AttachedTo(r)?.Id);
-            foreach (Finding finding in supersession.Where(f => f.Code != "reconcile.successors").Concat(countingSupersession.Where(f => f.Code == "reconcile.successors"))) findings.Add(finding);
             model.ApplyCounting(trust, excluded, countingSupersededBy);
         }
+
+        HashSet<string> refusedMigrations = CheckedChangeUpgrade.WithheldInventoryMigrations(model);
+        if (refusedMigrations.Count > 0)
+        {
+            refusedMigrations.UnionWith(excluded);
+            excluded = refusedMigrations;
+            countingSupersession = new FindingList();
+            model.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
+                r => trust.AttachedTo(r)?.Id));
+        }
+
+        var (conversionReconciliations, withdrawnProducts) = CheckedChangeUpgrade.ReconciledProducts(model);
+        withdrawnProducts.UnionWith(CheckedChangeUpgrade.ProductsWithdrawnBeforeUpgrade(model));
+        if (conversionReconciliations.Count > 0 || withdrawnProducts.Count > 0)
+        {
+            // A withdrawal changes which product is current. The withdrawn revisions still count, so the records that
+            // rely on their exact subjects and declarations remain valid.
+            model.WithdrawnProducts = withdrawnProducts;
+            countingSupersession = new FindingList();
+            model.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
+                r => trust.AttachedTo(r)?.Id, conversionReconciliations, withdrawnProducts));
+        }
+
+        foreach (Finding finding in supersession.Where(f => f.Code != "reconcile.successors").Concat(countingSupersession.Where(f => f.Code == "reconcile.successors"))) findings.Add(finding);
 
         // A policy record whose approval or authority its own validation finds missing counts for nothing, so that no policy, exception,
         // writing entry, prompt choice or reconciliation takes effect through an act its author could not perform; nor does a policy
@@ -281,7 +307,8 @@ public static class EstateLoader
             withheld.UnionWith(dispatched);
             withheld.UnionWith(removedBeforeHistory.Keys);
             withheld.UnionWith(withheldInventoryRevisions);
-            model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
+            model.ApplyCounting(trust, withheld, Successors(records.Where(r => !withheld.Contains(r.Id)).ToList(), byId, new FindingList(),
+                r => trust.AttachedTo(r)?.Id, conversionReconciliations, withdrawnProducts));
         }
 
         foreach (RecordEnvelope record in records)
@@ -326,7 +353,7 @@ public static class EstateLoader
         {
             Updates.VericairnReleaseObservation.ValidatePin(model);
             // An upgrade stopped between its migration record and the manifest is reported, not refused: rerunning it finishes the move.
-            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest, records);
+            RecordEnvelope? pending = UpgradeProgress.Pending(model);
             if (pending is not null)
             {
                 findings.Warning("upgrade.incomplete", pending.ExpectedPath, $"Migration {pending.Id} moves the estate from {model.Manifest.Describe()} to {EstateModel.BodyString(pending, "toPin")}, and the manifest has not moved yet; `vericairn estate upgrade` to that release finishes it.");
@@ -532,12 +559,15 @@ public static class EstateLoader
             AndroidAttestation = model.AndroidAttestation,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
+            ProjectedListMigration = model.ProjectedListMigration,
+            ProjectedUpgradeDependency = model.ProjectedUpgradeDependency,
             Signatures = model.Signatures,
         };
         reading.Manifest = manifest;
         EstateTrust trust = EstateTrust.Build(reading, manifest, reading.ObjectReader, reading.FilePaths);
         var excluded = new HashSet<string>(trust.NotCounting(), StringComparer.Ordinal);
         reading.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, new FindingList(), r => trust.AttachedTo(r)?.Id));
+        excluded.UnionWith(CheckedChangeUpgrade.WithheldInventoryMigrations(reading));
         excluded.UnionWith(Types.PolicyAuthority.Unauthorized(reading));
         excluded.UnionWith(Types.PolicyAuthority.RemovedBeforeHistory(reading).Keys);
         excluded.UnionWith(Types.DispatchAuthority.Withheld(reading));
@@ -554,11 +584,12 @@ public static class EstateLoader
     /// supersedes, or the one <paramref name="attachedTo"/> names for it.
     /// </summary>
     private static Dictionary<string, string> Successors(IReadOnlyList<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings,
-        Func<RecordEnvelope, string?>? attachedTo = null)
+        Func<RecordEnvelope, string?>? attachedTo = null, HashSet<string>? ignoredReconciliations = null,
+        HashSet<string>? withdrawnProducts = null)
     {
         var supersededBy = new Dictionary<string, string>(StringComparer.Ordinal);
         var successors = new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
-        foreach (RecordEnvelope record in records.Where(r => r.Supersedes is not null))
+        foreach (RecordEnvelope record in records.Where(r => r.Supersedes is not null && withdrawnProducts?.Contains(r.Id) != true))
         {
             string previousId = attachedTo?.Invoke(record) ?? record.Supersedes!;
             if (!byId.TryGetValue(previousId, out RecordEnvelope? previous))
@@ -589,7 +620,8 @@ public static class EstateLoader
 
         // Divergent successors (two clones revising the same record) are a reconcile task, settled by a reconciliation record.
         var withdrawnBy = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (RecordEnvelope reconciliation in records.Where(r => r.Type == "reconciliation" && r.Subject is not null))
+        foreach (RecordEnvelope reconciliation in records.Where(r => r.Type == "reconciliation" && r.Subject is not null
+            && ignoredReconciliations?.Contains(r.Id) != true))
         {
             string? kept = EstateModel.BodyString(reconciliation, "kept");
             if (kept is null || !byId.ContainsKey(kept))
@@ -625,6 +657,17 @@ public static class EstateLoader
         foreach ((string withdrawn, string kept) in withdrawnBy)
         {
             supersededBy.TryAdd(withdrawn, kept);
+        }
+
+        // Conversion repairs do not run as ordinary reconciliations, and ordinary reconciliations name only direct
+        // successors. Follow any withdrawn product revision back to the shared predecessor and onto the kept line.
+        if (withdrawnProducts is not null)
+        {
+            foreach (string id in withdrawnProducts)
+            {
+                if (byId[id].Supersedes is { } predecessor)
+                    supersededBy.TryAdd(id, predecessor);
+            }
         }
 
         // Authored-content revision pins retain their recorded predecessor, while their view is a mergeable,

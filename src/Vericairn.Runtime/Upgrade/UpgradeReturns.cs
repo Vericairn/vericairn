@@ -64,6 +64,7 @@ public static class UpgradeReturns
         ("manifest:firstAuthority", "0.9.2", "the manifest's first authority"),
         ("record:history-checkpoint", "0.9.2", "a history checkpoint record"),
         ("record:operator-request/instruction-review", "0.9.5", "an upgrade instruction review request"),
+        ("record:operator-request/checked-change-conversion", CheckedChangeUpgrade.Version, "a checked-change conversion request pinned to a verified dependency's migration"),
     ];
 
     /// <summary>
@@ -104,6 +105,7 @@ public static class UpgradeReturns
                 "record:observation/vericairn-release" => model.Current("observation").Any(VericairnReleaseObservation.Is),
                 "record:history-checkpoint" => model.OfType("history-checkpoint").Any(),
                 "record:operator-request/instruction-review" => model.OfType("operator-request").Any(InstructionReviewUpgrade.IsRequest),
+                "record:operator-request/checked-change-conversion" => model.OfType("operator-request").Any(r => CheckedChangeUpgrade.IsRequest(r) && r.Subject?.Type == "migration"),
                 _ => true,
             };
             if (!held) added.Add(written);

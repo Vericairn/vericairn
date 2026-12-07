@@ -10,7 +10,9 @@ namespace Vericairn.Records.Types;
 
 internal static class ChangeOperationRules
 {
-    internal static bool IsChange(RecordEnvelope record) => EstateModel.BodyString(record, "action") is
+    internal static bool IsChange(RecordEnvelope record) => IsChangeAction(EstateModel.BodyString(record, "action"));
+
+    internal static bool IsChangeAction(string? action) => action is
         "change-push" or "change-open" or "change-merge" or "change-observe";
 
     // An operator, or a holder of repository-write as its grant stood just before the record, read only from grants their authors may
@@ -61,17 +63,15 @@ internal static class ChangeOperationRules
         RecordEnvelope? product = context.Find(productId);
         if (product is not { Type: "product" } || product.ComputedHash != Text(target, "productHash"))
             context.Error("operation.change-product", "A repository operation pins the product declaration by id and hash.");
-        else if (product.Body.TryGetProperty("changes", out JsonElement declaration) && declaration.ValueKind == JsonValueKind.Object)
+        else if (Declaration(product, target) is { } declaration)
         {
-            if (Text(declaration, "repository") != Text(target, "repository") || Text(declaration, "target") != Text(target, "target")
-                || Text(declaration, "provider") != EstateModel.BodyString(context.Record, "provider"))
+            if (declaration.Repository != Text(target, "repository") || declaration.Target != Text(target, "target")
+                || declaration.Provider != EstateModel.BodyString(context.Record, "provider"))
                 context.Error("operation.change-product", "The repository, target and provider must match the pinned declaration.");
-            string[] names = declaration.TryGetProperty("requiredChecks", out JsonElement list) && list.ValueKind == JsonValueKind.Array
-                ? list.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.String).Select(c => c.GetString()!).ToArray() : [];
-            if (required is null || !names.SequenceEqual(required, StringComparer.Ordinal))
+            if (required is null || !declaration.RequiredChecks.SequenceEqual(required, StringComparer.Ordinal))
                 context.Error("operation.change-checks", "Required checks must match the pinned declaration.");
         }
-        else context.Error("operation.change-product", "The product declares no repository changes.");
+        else context.Error("operation.change-product", "The operation must match the named entry and canonical hash in its pinned product revision. Only a single-form declaration admits a historical operation without entry pins.");
 
         RecordEnvelope? repository = context.Find(Text(target, "repository"));
         if (repository is not { Type: "resource" } || repository.ComputedHash != Text(target, "repositoryHash")
@@ -117,6 +117,19 @@ internal static class ChangeOperationRules
                         context.Error("operation.change-evidence-kept", "A dispatched change retains the checks and scan on which it relied.");
             }
         }
+    }
+
+    private static ProductChangeDeclaration? Declaration(RecordEnvelope product, JsonElement target)
+    {
+        IReadOnlyList<ProductChangeDeclaration>? entries = ProductChanges.Read(product.Body);
+        if (entries is null || target.ValueKind != JsonValueKind.Object) return null;
+        bool hasKey = target.TryGetProperty("declaration", out _);
+        bool hasHash = target.TryGetProperty("declarationHash", out _);
+        if (!hasKey && !hasHash) return entries.SingleOrDefault(e => e.IsLegacy);
+        string? key = Text(target, "declaration");
+        string? hash = Text(target, "declarationHash");
+        ProductChangeDeclaration? entry = entries.SingleOrDefault(e => e.Key == key);
+        return entry is not null && entry.Hash == hash ? entry : null;
     }
 
     /// <summary>

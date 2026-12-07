@@ -45,8 +45,10 @@ internal static class ReferenceCoverage
         productRecord = context.Model.Latest(productRecord);
         if (resource.Subject is { Type: "product" } other && other.Id != product) throw new PolicyInputException("The repository is explicitly related to a different product.");
         JsonElement destination = Get(Get(productRecord.Body, "release"), "destination");
+        IReadOnlyList<ProductChangeDeclaration> declarations = ProductChanges.Read(productRecord.Body)
+            ?? throw new PolicyInputException("The checked repository declarations are unavailable.");
         bool related = resource.Subject is { Type: "product" } subject && subject.Id == product ||
-            Text(Get(productRecord.Body, "changes"), "repository") == repositoryId ||
+            declarations.Any(entry => entry.Repository == repositoryId) ||
             Text(destination, "provider") == "github-releases" && Text(Get(destination, "settings"), "repository") is { } named && named == Text(Get(resource.Body, "location"), "github");
         if (EstateModel.BodyString(resource, "kind") != "repository" || !related) throw new PolicyInputException("The reference repository lacks the declared typed product relation.");
         PolicyRepository repository = Repository(context.Basis, repositoryId);

@@ -29,11 +29,10 @@ public sealed class EstateVerifyCommandTests
         try
         {
             string release = UpgradeRuntimeJourneyTests.ClientRelease;
-            (_, string builder) = UpgradeRuntimeJourneyTests.Publish(root, scratch, release, UpgradeRuntimeJourneyTests.ClientCommit);
-            CliHarness.Ok(UpgradeRuntimeJourneyTests.Upgrade(root, release, builder));
+            (string op, string builder) = UpgradeRuntimeJourneyTests.Publish(root, scratch, release, UpgradeRuntimeJourneyTests.ClientCommit);
+            CliHarness.Ok(UpgradeRuntimeJourneyTests.Upgrade(root, release, op));
             using (Vericairn.Runtime.Service.EstateService api = Vericairn.Runtime.Service.EstateService.Open(root))
             {
-                string op = Records.Estate.EstateModel.BodyString(api.Session.Load().CurrentEstate!, "operator")!;
                 foreach (string principal in new[] { op, builder })
                 {
                     Vericairn.Protocol.WriteOutcome created = api.DeviceCreate(new(principal, "Verifying device", "file"));

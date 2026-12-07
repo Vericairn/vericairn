@@ -66,7 +66,11 @@ public sealed class GitPushAdapter : IPushAdapter
     /// recorded head counts only when <c>merge-base --is-ancestor</c> shows, from the real objects, that the remote branch's head and the
     /// new head both descend from it; a recorded head missing from the clone, or any other answer, falls back to the merge base.
     /// </remarks>
-    public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
+    public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded) =>
+        Prepare(directory, remote, branch, target, head, recorded, null);
+
+    /// <inheritdoc />
+    public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
     {
         ArgumentNullException.ThrowIfNull(recorded);
         if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("A push needs an exact head.");
@@ -76,8 +80,10 @@ public sealed class GitPushAdapter : IPushAdapter
         Branch(directory, target);
         if (string.Equals(branch, target, StringComparison.Ordinal))
             throw new ProviderRefusedException("A checked push never updates its target branch; push another branch and merge it through its pull request.");
-        string local = Read(directory, "rev-parse", "--verify", "refs/heads/" + branch + "^{commit}").Trim();
-        if (local != head || Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
+        string reference = "refs/heads/" + branch;
+        if (worktree is not null) RequireWorktreeCheckout(directory, worktree, reference, head);
+        string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
+        if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
             throw new ProviderRefusedException("The local branch or checked-out head moved.");
         string? remoteHead = Observe(directory, remote, branch);
         string targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
@@ -100,13 +106,17 @@ public sealed class GitPushAdapter : IPushAdapter
     public void Push(string directory, string remote, PushPlan plan, SecretScan scan) => Push(directory, remote, plan, scan, []);
 
     /// <inheritdoc />
-    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded)
+    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) =>
+        Push(directory, remote, plan, scan, recorded, null);
+
+    /// <inheritdoc />
+    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
         ArgumentNullException.ThrowIfNull(recorded);
         if (!scan.Passed(plan)) throw new ProviderRefusedException("A push requires a successful scan of exactly its commits.");
-        if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded) != plan)
+        if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree) != plan)
             throw new ProviderRefusedException("The push's remote expectation or scan range moved; prepare and scan again.");
         string objects = Objects(directory);
         ProcessResult result = Remote(remote, objects, ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
@@ -350,13 +360,60 @@ public sealed class GitPushAdapter : IPushAdapter
         return result.StandardOutput;
     }
 
+    private void RequireWorktreeCheckout(string directory, string worktree, string reference, string head)
+    {
+        if (!Path.IsPathFullyQualified(worktree) || !Directory.Exists(worktree))
+            throw ProviderRefusedException.WorktreeCheckout("The worktree path must name a readable, absolute directory.");
+        string checkout = WorktreePath(worktree);
+        string top = ReadWorktreePath(checkout, "--show-toplevel", "The worktree root could not be read.");
+        if (top != checkout)
+            throw ProviderRefusedException.WorktreeCheckout("The worktree path must name the root of the checkout.");
+        const string CommonError = "The registered clone's or worktree's Git common directory could not be read.";
+        if (ReadWorktreePath(directory, "--git-common-dir", CommonError) != ReadWorktreePath(checkout, "--git-common-dir", CommonError))
+            throw ProviderRefusedException.WorktreeCheckout("The worktree's Git common directory differs from the registered clone's.");
+
+        // A copied .git pointer can resolve to the same common dir and HEAD as a linked worktree. Check the registered clone's
+        // own list for this root before trusting the checkout. NUL delimiting keeps spaces and quoted paths unambiguous.
+        ProcessResult list = Invoke(directory, ["worktree", "list", "--porcelain", "-z"]);
+        string listedRoot = "worktree " + (OperatingSystem.IsWindows() ? checkout.Replace('\\', '/') : checkout);
+        if (list is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }
+            || list.StandardOutput.Split('\0').Count(field => field == listedRoot) != 1)
+            throw ProviderRefusedException.WorktreeCheckout("The registered clone does not identify this path as a unique Git worktree.");
+
+        ProcessResult branch = Invoke(checkout, ["symbolic-ref", "--no-recurse", "--quiet", "HEAD"]);
+        if (branch is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 } || branch.StandardOutput.TrimEnd('\r', '\n') != reference)
+            throw ProviderRefusedException.WorktreeCheckout("The requested branch is not checked out in the worktree.");
+        ProcessResult current = Invoke(checkout, ["rev-parse", "--verify", "HEAD"]);
+        if (current is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 } || current.StandardOutput.TrimEnd('\r', '\n') != head)
+            throw ProviderRefusedException.WorktreeCheckout("The checked-out worktree branch is not at the requested head.");
+    }
+
+    private string ReadWorktreePath(string directory, string argument, string failure)
+    {
+        ProcessResult result = Invoke(directory, ["rev-parse", "--path-format=absolute", argument]);
+        string path = PathLine(result.StandardOutput);
+        if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 } || !Path.IsPathFullyQualified(path) || !Directory.Exists(path))
+            throw ProviderRefusedException.WorktreeCheckout(failure);
+        return WorktreePath(path);
+    }
+
+    private static string WorktreePath(string directory)
+    {
+        try { return WorkspacePaths.Canonical(directory); }
+        catch (ProviderRefusedException exception) { throw ProviderRefusedException.WorktreeCheckout("The worktree or registered clone path could not be resolved.", exception); }
+    }
+
     // The clone's shared object store, which the private repository reads for a push. Reading it writes nothing to the clone.
     private string Objects(string directory)
     {
-        string common = Read(directory, "rev-parse", "--path-format=absolute", "--git-common-dir").Trim();
+        string common = PathLine(Read(directory, "rev-parse", "--path-format=absolute", "--git-common-dir"));
         if (!Path.IsPathFullyQualified(common)) throw new ProviderRefusedException("git could not establish the clone's object store.");
         return Path.Combine(common, "objects");
     }
+
+    // Git writes a line terminator after the path. The path itself can end in whitespace.
+    private static string PathLine(string output) => OperatingSystem.IsWindows() && output.EndsWith("\r\n", StringComparison.Ordinal) ? output[..^2]
+        : output.EndsWith('\n') ? output[..^1] : output;
 
     // Local reads in the clone, each with a hardening of its own that is removed when the read ends (Local).
     private ProcessResult Invoke(string directory, string[] arguments, Func<ProcessStartInfo, ProcessResult>? runner = null)

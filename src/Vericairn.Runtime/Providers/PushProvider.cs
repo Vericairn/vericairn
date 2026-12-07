@@ -69,6 +69,22 @@ public interface IPushAdapter
     void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) =>
         throw new ProviderRefusedException("The push adapter cannot take the scan base the records give, which a checked push needs from 0.9.4; nothing was pushed.");
 
+    /// <summary>
+    /// Prepares a push using the registered clone's objects and remote expectation, with the requested branch checked out
+    /// at the exact head in <paramref name="worktree"/> when supplied. An adapter that cannot verify a worktree refuses it.
+    /// </summary>
+    PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree) =>
+        worktree is null ? Prepare(directory, remote, branch, target, head, recorded)
+            : throw new ProviderRefusedException("The push adapter cannot verify a checkout in a worktree of the registered clone; nothing was pushed.");
+
+    /// <summary>Rechecks the exact plan, scan and worktree checkout before pushing from the registered clone's objects.</summary>
+    void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
+    {
+        if (worktree is not null)
+            throw new ProviderRefusedException("The push adapter cannot verify a checkout in a worktree of the registered clone; nothing was pushed.");
+        Push(directory, remote, plan, scan, recorded);
+    }
+
     /// <summary>The remote branch's current head, or null when it does not exist.</summary>
     string? Observe(string directory, string remote, string branch);
 

@@ -23,6 +23,10 @@ internal sealed class EstateUpgradeCommand : Command
         var checkOnlyOption = new Option<bool>("--check") { Description = "Show the plan without changing anything." };
         var oneWayOption = new Option<bool>("--one-way") { Description = "From 0.9.4: confirm a one-way upgrade, after which the previous release cannot read the estate; refused without it. The restore point is recorded either way." };
         var fromOption = new Option<string?>("--from") { Description = "Verify downloaded release responses, SHA256SUMS and platform archive in this directory on the runtime's machine, without network access." };
+        var confirmInventory = new Option<string?>("--confirm-checked-change-inventory") { Description = "Sign the exact checked-change inventory proposal shown by --check." };
+        var excludeHeads = new Option<string[]>("--exclude-checked-change-head") { Description = "A proposed product head that arrived after the pin moved; repeat for each revision to leave out." };
+        var includeHeads = new Option<string[]>("--include-checked-change-head") { Description = "A held product head with a later claimed time that was present when the pin moved; repeat for each revision to include." };
+        var removeDeclarations = new Option<string[]>("--remove-checked-change-declaration") { Description = "A legacy revision relinquishing its shared repository declaration during inventory recovery; repeat for each revision." };
         Options.Add(toVersionOption);
         Options.Add(upgradeByOption);
         Options.Add(checkOnlyOption);
@@ -30,6 +34,11 @@ internal sealed class EstateUpgradeCommand : Command
         Options.Add(lineOption);
         Options.Add(channelOption);
         Options.Add(oneWayOption);
-        SetAction(parseResult => operations.Upgrade(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(toVersionOption)!, parseResult.GetValue(upgradeByOption), parseResult.GetValue(checkOnlyOption), parseResult.GetValue(context.JsonOption), parseResult.GetValue(fromOption), versionText, parseResult.GetValue(lineOption), parseResult.GetValue(channelOption), parseResult.GetValue(oneWayOption)));
+        Options.Add(confirmInventory);
+        Options.Add(excludeHeads);
+        Options.Add(includeHeads);
+        Options.Add(removeDeclarations);
+        SetAction(parseResult => operations.Upgrade(parseResult.GetValue(context.EstateOption)!, parseResult.GetValue(toVersionOption)!, parseResult.GetValue(upgradeByOption), parseResult.GetValue(checkOnlyOption), parseResult.GetValue(context.JsonOption), parseResult.GetValue(fromOption), versionText, parseResult.GetValue(lineOption), parseResult.GetValue(channelOption), parseResult.GetValue(oneWayOption),
+            parseResult.GetValue(confirmInventory), parseResult.GetValue(excludeHeads), parseResult.GetValue(includeHeads), parseResult.GetValue(removeDeclarations)));
     }
 }

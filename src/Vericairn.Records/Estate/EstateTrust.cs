@@ -431,6 +431,7 @@ internal sealed partial class EstateTrust
     /// </summary>
     internal (bool Counts, string? Code, string? Message) Unsigned(RecordEnvelope record)
     {
+        if (model.IsUpgradePreviewDraft(record)) return (true, null, null);
         const string Always = "This record requires an admitted-device signature, including under an optional charter signature policy.";
         if (record.Type == "history-checkpoint")
             return (false, "signature.required", Always + " An unsigned history checkpoint witnesses nothing.");
@@ -1444,13 +1445,14 @@ internal sealed partial class EstateTrust
     {
         var anchored = new HashSet<string>(StringComparer.Ordinal);
         if (Format < 2) return anchored;
-        foreach (RecordEnvelope migration in model.OfType("migration").Where(m => m.Format >= 2 && m.Signatures.Count > 0))
+        foreach (RecordEnvelope migration in model.OfType("migration").Where(m => m.Format >= 2 && (m.Signatures.Count > 0 || model.IsUpgradePreviewDraft(m))))
         {
             if (!migration.Body.TryGetProperty("migrations", out JsonElement steps) || steps.ValueKind != JsonValueKind.Array ||
                 !steps.EnumerateArray().Any(s => s.ValueKind == JsonValueKind.String && s.GetString() == "record-format-2"))
                 continue;
             if (migration.By != RootOperator && !LoadedAdministers(migration.By, migration.AtTime)) continue;
-            if (Verification(migration, Mode.Signatures).HasErrors || !migration.Body.TryGetProperty("anchored", out JsonElement list) || list.ValueKind != JsonValueKind.Array) continue;
+            if ((!model.IsUpgradePreviewDraft(migration) && Verification(migration, Mode.Signatures).HasErrors)
+                || !migration.Body.TryGetProperty("anchored", out JsonElement list) || list.ValueKind != JsonValueKind.Array) continue;
             foreach (JsonElement entry in list.EnumerateArray())
             {
                 if (entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("id", out JsonElement id) && id.ValueKind == JsonValueKind.String &&

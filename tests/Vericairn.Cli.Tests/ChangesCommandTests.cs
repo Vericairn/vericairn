@@ -2,7 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using Vericairn.Adapters.Git;
 using Vericairn.Cli;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
@@ -26,6 +31,27 @@ public sealed class ChangesCommandTests
         Assert.NotEmpty(root.Parse(["changes", action]).Errors);
     }
 
+    [Theory]
+    [InlineData("push", "--branch", "work/change")]
+    [InlineData("open", "--branch", "work/change")]
+    [InlineData("merge", "--pull-request", "1")]
+    public void RepositoryIsAnOptionalKeyAndOnlyPushAcceptsAWorktree(string action, string name, string value)
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command command = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == action);
+        Option<string?> repository = Assert.IsType<Option<string?>>(command.Options.Single(o => o.Name == "--repository"));
+        Assert.False(repository.Required);
+        string[] required = ["changes", action, "--product", "product", name, value, "--head", "commit", "--by", "operator"];
+        if (action == "open") required = [.. required, "--title", "Change", "--body", "Review it."];
+        Assert.Empty(root.Parse(required).Errors);
+        ParseResult selected = root.Parse([.. required, "--repository", "tools"]);
+        Assert.Empty(selected.Errors);
+        Assert.Equal("tools", selected.GetValue(repository));
+        ParseResult worktree = root.Parse([.. required, "--worktree", "linked"]);
+        if (action == "push") Assert.Empty(worktree.Errors);
+        else Assert.NotEmpty(worktree.Errors);
+    }
+
     [Fact]
     public void ObservationKeepsTheOriginalIdentityAndMakesOperatorReconciliationExplicit()
     {
@@ -41,6 +67,33 @@ public sealed class ChangesCommandTests
         Assert.Empty(parsed.Errors);
         Assert.True(parsed.GetValue(resume));
         Assert.DoesNotContain(observe.Options, o => o.Name is "--product" or "--head" or "--provider");
+    }
+
+    [Fact]
+    public void LocalCliReportsTheSpecificCheckoutRefusal()
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate(3);
+        string repository = estate.Add("resource", estate.OperatorId,
+            """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+        string product = estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":[]} }
+            """).Id;
+        ContextJourneyTests.Git(estate.Root, "init", "--initial-branch=main");
+        RepositoryClones.Register(estate.Estate.Id, repository, estate.Root);
+        using EstateService service = EstateService.Open(estate.Root);
+        service.HostsEmbedded = true;
+        service.Providers = new() { PushAdapter = new GitPushAdapter(), SecretScanner = new GitleaksScanner() };
+        service.Providers.Register(new MemoryPullRequestProvider());
+
+        CliHarness.Outcome result = CliHarness.RunWithApi(service, null, "--estate", estate.Root, "--json", "changes", "push",
+            "--product", product, "--branch", "work/change", "--head", new string('a', 40), "--by", estate.OperatorId,
+            "--worktree", Path.Combine(estate.Root, "missing"));
+
+        Assert.Equal(1, result.Code);
+        Assert.Equal("known-failure", result.Json.GetProperty("status").GetString());
+        Assert.Equal("The worktree path must name a readable, absolute directory.", result.Json.GetProperty("message").GetString());
     }
 
     [Fact]

@@ -12,15 +12,34 @@ internal sealed class SqliteReadSnapshot : IDisposable
     private bool disposed;
     internal string Path { get; }
 
-    internal SqliteReadSnapshot(string source)
+    private SqliteReadSnapshot()
     {
         directory = Directory.CreateTempSubdirectory("vericairn-sqlite-read-").FullName;
         Path = System.IO.Path.Combine(directory, "snapshot.db");
+    }
+
+    internal SqliteReadSnapshot(string source) : this()
+    {
         try
         {
             File.Copy(source, Path);
             try { File.Copy(source + "-wal", Path + "-wal"); }
             catch (FileNotFoundException) { }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    // A checked export is standalone; no sidecars from its directory belong in the isolated copy.
+    internal SqliteReadSnapshot(Stream source) : this()
+    {
+        try
+        {
+            using FileStream file = File.Create(Path);
+            source.CopyTo(file);
         }
         catch
         {

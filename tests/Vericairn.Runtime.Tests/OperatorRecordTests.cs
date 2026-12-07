@@ -128,6 +128,27 @@ public sealed class OperatorRecordTests
                 && fact.GetProperty("source").GetString()!.EndsWith(Basis, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OperatorRecordSelectsTheEntryWhoseCloneIsTheEstate(bool explicitProduct)
+    {
+        using var fixture = new Fixture(multipleRepositories: true);
+        OperatorRecordRequest request = explicitProduct ? fixture.Request with { Product = fixture.Product } : fixture.Request;
+
+        OperatorRecordResponse result = fixture.Service.OperatorRecord(request, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Ok, result.Message);
+        RecordEnvelope[] operations = fixture.Service.Session.Load().OfType("operation").ToArray();
+        Assert.NotEmpty(operations);
+        Assert.All(operations, operation =>
+        {
+            JsonElement target = operation.Body.GetProperty("target");
+            Assert.Equal("estate", target.GetProperty("declaration").GetString());
+            Assert.Equal(fixture.Repository, target.GetProperty("repository").GetString());
+        });
+    }
+
     [Fact]
     public void EditedPullRequestTextCannotUseTheOperatorCommitProof()
     {
@@ -1319,12 +1340,24 @@ public sealed class OperatorRecordTests
         internal OperatorRecordRequest Request => new("acceptance", Estate.OperatorId, JsonSerializer.SerializeToElement(new
         { statement = "I accept the pinned evidence.", basis = Array.Empty<string>(), self = true }), $"{Subject.Type}:{Subject.Id}:{Subject.ComputedHash}", WaitSeconds: 0);
 
-        internal Fixture(IReadOnlyList<string>? required = null, bool device = true, bool release = false)
+        internal Fixture(IReadOnlyList<string>? required = null, bool device = true, bool release = false, bool multipleRepositories = false)
         {
             Repository = Estate.Add("resource", Estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+            string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} }""";
+            if (multipleRepositories)
+            {
+                string other = Estate.Add("resource", Estate.OperatorId,
+                    """{"kind":"repository","name":"Widget tools","role":"Source","location":{"github":"Example/tools"},"visibility":"private"}""").Id;
+                declaration = $$"""
+                    {"repositories":[
+                      {"key":"tools","role":"tools","provider":"memory-pull-requests","repository":"{{other}}","target":"main","requiredChecks":[]},
+                      {"key":"estate","role":"estate",{{declaration[1..]}}
+                    ]}
+                    """;
+            }
             RecordEnvelope product = Estate.Add("product", Estate.OperatorId, $$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
-                 "changes":{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} } }
+                 "changes":{{declaration}} }
                 """);
             Product = product.Id;
             Subject = release

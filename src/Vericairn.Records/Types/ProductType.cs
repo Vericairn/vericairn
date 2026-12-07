@@ -122,18 +122,7 @@ public sealed class ProductType : IRecordType
             release.NoOtherKeys();
         }
 
-        BodyReader? changes = body.Since(3, "changes") ? body.Nested("changes", false) : null;
-        if (changes is not null)
-        {
-            changes.Text("provider", true, 100, Patterns.Slug, "a provider id");
-            string? repository = changes.Ulid("repository", true);
-            if (context.RequireReference("changes.repository", repository, "resource") is { } resource
-                && Estate.EstateModel.BodyString(resource, "kind") != "repository")
-                changes.RelationshipError("product.changes", "repository", "Changes require a repository resource.");
-            changes.Text("target", true, 200);
-            changes.StringArray("requiredChecks", true, allowEmpty: true, maxItemLength: 200);
-            changes.NoOtherKeys();
-        }
+        if (body.Since(3, "changes")) ProductChanges.Validate(context);
 
         BodyReader? packages = body.Since(3, "packages") ? body.Nested("packages", false) : null;
         if (packages is not null)
@@ -162,6 +151,7 @@ public sealed class ProductType : IRecordType
         if (body.Since(3, "changes") && Changed(context, "changes") && !context.HasRole(context.Record.By, Roles.Operator) && !context.HasScope(context.Record.By, Scopes.Administer))
             context.Error("product.changes-author", "A product's checked-changes declaration is declared, changed or removed only by the operator or a principal with the 'administer' scope.");
 
+        Estate.CheckedChangeUpgrade.ValidateProduct(context);
         ReleaseLines.ValidateProduct(context);
         SecurityReportRules.Product(context);
         body.NoOtherKeys();

@@ -6,6 +6,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
 
@@ -80,6 +81,91 @@ public sealed class DaemonVersionCommandTests
         Assert.Equal(0, result.Code);
         Assert.Empty(result.Err);
         Assert.Equal("release 0.8.2", result.Json.GetProperty("toPin").GetString());
+    }
+
+    [Fact]
+    public void CheckedChangeRecoveryShowsTheInventoryAndForwardsTheReviewedChoices()
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate();
+        using JsonDocument declaration = JsonDocument.Parse("""{"requiredChecks":["security"]}""");
+        string digest = "sha256:" + new string('d', 64);
+        string productHash = "sha256:" + new string('e', 64);
+        string[] excluded = [estate.BuilderId, estate.Estate.Id];
+        string[] included = [Ulid.NewUlid().Value, Ulid.NewUlid().Value];
+        string[] removed = [estate.OperatorId];
+        string withdrawn = Ulid.NewUlid().Value;
+        string reconciliation = Ulid.NewUlid().Value;
+        const string claimedAt = "2026-10-13T12:00:00Z";
+        var received = new List<UpgradeRequest>();
+        using var client = Client(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/v1/health") return Json(Health() with { Vericairn = ClientRelease });
+            if (path == "/v1/presence/prompts") return Json(new PresencePromptsResponse([], 0));
+            Assert.Equal("/v1/estate/upgrade", path);
+            received.Add(request.Content!.ReadFromJsonAsync<UpgradeRequest>(ProtocolJson.Options).GetAwaiter().GetResult()!);
+            return Json(new UpgradeResponse("release 0.9.6", "release 0.9.6", 3, 3, [], "release", new Dictionary<string, string>(), false, null)
+            {
+                CheckedChangeRecovery = new(digest, [new("Example product", removed[0], productHash, declaration.RootElement, "remove-declaration")],
+                    ["The retained export lacks this held revision."], [])
+                {
+                    Withdrawals = [new("Example product", withdrawn, productHash, reconciliation, productHash, estate.BuilderId, claimedAt)],
+                },
+            });
+        });
+        string[] arguments = ["--estate", estate.Root, "estate", "upgrade", "--to", "0.9.6",
+            "--exclude-checked-change-head", excluded[0], "--exclude-checked-change-head", excluded[1],
+            "--include-checked-change-head", included[0], "--include-checked-change-head", included[1],
+            "--remove-checked-change-declaration", removed[0]];
+
+        CliHarness.Outcome preview = CliHarness.RunWithApi(client, null, [.. arguments, "--check"]);
+        Assert.True(preview.Code == 0, preview.Err);
+        Assert.Contains($"Example product ({removed[0]}, {productHash})", preview.Out, StringComparison.Ordinal);
+        Assert.Contains("[remove-declaration]", preview.Out, StringComparison.Ordinal);
+        Assert.Contains("security", preview.Out, StringComparison.Ordinal);
+        Assert.Contains($"Example product ({withdrawn}, {productHash}) [withdrawn] by {estate.BuilderId}, claimed {claimedAt}, reconciliation {reconciliation} ({productHash})",
+            preview.Out, StringComparison.Ordinal);
+        Assert.Contains("The retained export lacks this held revision.", preview.Out, StringComparison.Ordinal);
+        Assert.Contains($"--confirm-checked-change-inventory {digest}", preview.Out, StringComparison.Ordinal);
+
+        CliHarness.Outcome applied = CliHarness.RunWithApi(client, null,
+            [.. arguments, "--by", estate.OperatorId, "--confirm-checked-change-inventory", digest]);
+        Assert.True(applied.Code == 0, applied.Err);
+        Assert.Contains("Signed checked-change inventory", applied.Out, StringComparison.Ordinal);
+        Assert.Collection(received,
+            previewRequest =>
+            {
+                Assert.True(previewRequest.Check);
+                Assert.Null(previewRequest.ConfirmCheckedChangeInventory);
+            },
+            appliedRequest =>
+            {
+                Assert.False(appliedRequest.Check);
+                Assert.Equal(estate.OperatorId, appliedRequest.By);
+                Assert.Equal(digest, appliedRequest.ConfirmCheckedChangeInventory);
+            });
+        Assert.All(received, request =>
+        {
+            Assert.Equal(excluded, request.ExcludeCheckedChangeHeads);
+            Assert.Equal(included, request.IncludeCheckedChangeHeads);
+            Assert.Equal(removed, request.RemoveCheckedChangeDeclarations);
+        });
+    }
+
+    [Fact]
+    public void OpenApiDescribesTheCheckedChangeRecoveryRequest()
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement properties = document.RootElement.GetProperty("components").GetProperty("schemas")
+            .GetProperty("UpgradeRequest").GetProperty("properties");
+        Assert.Equal("string", properties.GetProperty("confirmCheckedChangeInventory").GetProperty("type").GetString());
+        foreach (string name in new[] { "excludeCheckedChangeHeads", "includeCheckedChangeHeads", "removeCheckedChangeDeclarations" })
+        {
+            JsonElement array = properties.GetProperty(name);
+            Assert.Equal("array", array.GetProperty("type").GetString());
+            Assert.Equal("string", array.GetProperty("items").GetProperty("type").GetString());
+        }
     }
 
     [Fact]

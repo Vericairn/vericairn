@@ -32,7 +32,11 @@ public sealed class ReconciliationType : IRecordType
     ];
 
     /// <inheritdoc />
-    public void Validate(ValidationContext context)
+    public void Validate(ValidationContext context) => Validate(context, checkedChangeConversion: true);
+
+    internal static void ValidateBeforeCheckedChangeUpgrade(ValidationContext context) => Validate(context, checkedChangeConversion: false);
+
+    private static void Validate(ValidationContext context, bool checkedChangeConversion)
     {
         ArgumentNullException.ThrowIfNull(context);
         BodyReader body = context.Body;
@@ -70,6 +74,12 @@ public sealed class ReconciliationType : IRecordType
         else if (policyGrant)
         {
             if (!PolicyAuthority.OperatorAt(context.Model, context.Record)) context.Error("policy.authority", "Only the operator reconciles bounded policy grants and their revocations.");
+        }
+        else if (checkedChangeConversion && subject is { Type: "product" }
+            && CheckedChangeUpgrade.IsConversionReconciliation(context.Model, context.Record, subject))
+        {
+            if (!context.CheckingBody && CheckedChangeUpgrade.ReconciliationProblem(context.Model, context.Record, subject, withdrawn) is string problem)
+                context.Error(CheckedChangeUpgrade.ReconciliationCode, problem);
         }
         else if (occurrence)
         {

@@ -66,6 +66,26 @@ public sealed class ReferenceCoverageSourceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReleaseCandidatePinsItsSecondDeclaredRepositoryForReferenceCoverage(bool advanceClone)
+    {
+        using var f = new Fixture(declaredRepositoryOnly: true);
+        f.Source.Retain("0.8.1");
+        string selected = f.Source.Commit();
+        RecordEnvelope candidate = f.Release("0.8.1", selected);
+        if (advanceClone)
+        {
+            f.Source.Write("src/program.cs", "// Later source at the clone's head\n");
+            Assert.NotEqual(selected, f.Source.Commit());
+        }
+        using var api = EstateService.Open(f.Records.Estate.Root);
+        PolicyResponse preview = api.PolicyEvaluate(release: candidate.Id);
+        Assert.Equal(selected, Assert.Single(preview.Basis.Repositories, r => r.Identity == f.Repository.Id).Revision);
+        AssertCovered(preview, 3, selected);
+    }
+
+    [Theory]
     [InlineData("src/program.cs")]
     [InlineData("tools/generator.cs")]
     [InlineData("Directory.Build.props")]
@@ -199,22 +219,33 @@ public sealed class ReferenceCoverageSourceTests
         internal PolicyFixture Records { get; } = new();
         internal ReferenceRepository Source { get; } = new();
         internal RecordEnvelope Product { get; }
+        internal RecordEnvelope Repository { get; }
         private readonly IPolicyRepositorySource? previous = PolicySources.RepositorySource;
 
-        internal Fixture()
+        internal Fixture(bool declaredRepositoryOnly = false)
         {
             Product = Records.Add("product", new() { ["name"] = "Reference fixture", ["slug"] = "reference", ["summary"] = "A synthetic product.",
                 ["editions"] = new JsonArray(new JsonObject { ["name"] = "Community", ["slug"] = "community", ["summary"] = "Fixture edition." }),
                 ["surfaces"] = new JsonArray(new JsonObject { ["name"] = "CLI", ["slug"] = "cli", ["summary"] = "Fixture interface." }),
                 ["release"] = new JsonObject { ["destination"] = new JsonObject { ["provider"] = "github-releases", ["settings"] = new JsonObject { ["repository"] = "Example/reference" } } } });
-            RecordEnvelope repository = Records.Add("resource", new() { ["kind"] = "repository", ["name"] = "Reference source", ["role"] = "Retain generated references.",
-                ["location"] = new JsonObject { ["github"] = "Example/reference" }, ["visibility"] = "public" }, subject: Product.Reference);
-            RepositoryClones.Register(Records.Estate.Estate.Id, repository.Id, Source.Root);
+            string productIdentity = Product.Id;
+            Repository = Records.Add("resource", new() { ["kind"] = "repository", ["name"] = "Reference source", ["role"] = "Retain generated references.",
+                ["location"] = new JsonObject { ["github"] = declaredRepositoryOnly ? "Example/companion" : "Example/reference" }, ["visibility"] = "public" },
+                subject: declaredRepositoryOnly ? null : Product.Reference);
+            if (declaredRepositoryOnly)
+            {
+                RecordEnvelope code = Records.Add("resource", new() { ["kind"] = "repository", ["name"] = "Release source", ["role"] = "Produce the release.",
+                    ["location"] = new JsonObject { ["github"] = "Example/reference" }, ["visibility"] = "public" });
+                JsonObject product = JsonNode.Parse(Product.Body.GetRawText())!.AsObject();
+                product["changes"] = new JsonObject { ["repositories"] = new JsonArray(Declaration("code", code.Id), Declaration("docs", Repository.Id)) };
+                Product = Records.Add("product", product, supersedes: Product.Id);
+            }
+            RepositoryClones.Register(Records.Estate.Estate.Id, Repository.Id, Source.Root);
             PolicySources.RepositorySource = new GitPolicySource();
             PolicySources.Register(ReferenceCoverage.Registration(PolicySources.Digest(typeof(ReferenceCoverage).Assembly)));
             JsonObject body = Records.PolicyBody("register-coverage", duty: false);
             body["rules"] = new JsonArray(new JsonObject { ["key"] = "coverage", ["kind"] = ReferenceCoverage.Kind, ["version"] = 1,
-                ["parameters"] = new JsonObject { ["product"] = Product.Id, ["repository"] = repository.Id, ["referenceManifest"] = "reference-inventory.json",
+                ["parameters"] = new JsonObject { ["product"] = productIdentity, ["repository"] = Repository.Id, ["referenceManifest"] = "reference-inventory.json",
                     ["registerRepository"] = Records.Estate.Estate.Id, ["registerPath"] = "design/vocabulary.md", ["categories"] = new JsonArray("command", "record-type", "api-operation") } });
             Records.Policy(body);
             Records.Estate.SetClock(Records.Estate.Clock.AddHours(2));
@@ -232,6 +263,11 @@ public sealed class ReferenceCoverageSourceTests
                 | api-operation | `GET /v1/status` | Runtime |
                 """ + "\n");
         }
+
+        private static JsonObject Declaration(string key, string resource) => new()
+        {
+            ["key"] = key, ["role"] = key, ["provider"] = "github-pull-requests", ["repository"] = resource, ["target"] = "main", ["requiredChecks"] = new JsonArray("tests"),
+        };
 
         internal void Pin(string version)
         {

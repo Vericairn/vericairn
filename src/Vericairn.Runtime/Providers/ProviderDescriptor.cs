@@ -39,6 +39,13 @@ public sealed class ProviderRefusedException : Exception
     // Qualification normally withholds provider errors because a subprocess can include credentials in them.
     internal bool SafeForQualification { get; init; }
 
+    internal string? SharedSummary { get; }
+
+    internal static ProviderRefusedException WorktreeCheckout(string detail, Exception? cause = null) => new(detail, cause,
+        "The worktree is not a checkout of this repository's registered clone at the branch and head.");
+
+    private ProviderRefusedException(string detail, Exception? cause, string sharedSummary) : base(detail, cause) => SharedSummary = sharedSummary;
+
     /// <summary>Creates the exception.</summary>
     public ProviderRefusedException()
     {

@@ -389,12 +389,20 @@ internal sealed class EstateOperations(CommandContext context)
         }
     }
 
-    public int Upgrade(string root, string version, string? by, bool check, bool json, string? from = null, string? buildIdentity = null, string? line = null, string? channel = null, bool oneWay = false)
+    public int Upgrade(string root, string version, string? by, bool check, bool json, string? from = null, string? buildIdentity = null, string? line = null, string? channel = null, bool oneWay = false,
+        string? confirmInventory = null, IReadOnlyList<string>? excludeHeads = null, IReadOnlyList<string>? includeHeads = null, IReadOnlyList<string>? removeDeclarations = null)
     {
         UpgradeResponse? upgraded = null;
         int code = context.WithApi(root, api =>
         {
-            (UpgradeResponse? plan, Problem? problem) = api.Upgrade(new UpgradeRequest(version, by, check) { From = from is null ? null : Path.GetFullPath(from), ClientBuild = buildIdentity ?? VersionText(), Line = line, Channel = channel, OneWay = oneWay });
+            (UpgradeResponse? plan, Problem? problem) = api.Upgrade(new UpgradeRequest(version, by, check)
+            {
+                From = from is null ? null : Path.GetFullPath(from), ClientBuild = buildIdentity ?? VersionText(), Line = line, Channel = channel, OneWay = oneWay,
+                ConfirmCheckedChangeInventory = confirmInventory,
+                ExcludeCheckedChangeHeads = excludeHeads is { Count: > 0 } ? excludeHeads : null,
+                IncludeCheckedChangeHeads = includeHeads is { Count: > 0 } ? includeHeads : null,
+                RemoveCheckedChangeDeclarations = removeDeclarations is { Count: > 0 } ? removeDeclarations : null,
+            });
             if (plan is null)
             {
                 if (problem is not null && problem.Findings.Count > 0)
@@ -437,6 +445,19 @@ internal sealed class EstateOperations(CommandContext context)
             if (plan.Migration is not null)
             {
                 context.Output.WriteLine($"{plan.Migration.Path}  {plan.Migration.Id}  {plan.Migration.Hash}");
+            }
+
+            if (plan.CheckedChangeRecovery is { } recovery)
+            {
+                context.Output.WriteLine(check ? "Proposed checked-change inventory from held records" : "Signed checked-change inventory from held records");
+                foreach (CheckedChangeRecoveryProduct product in recovery.Products)
+                    context.Output.WriteLine($"  {product.Name} ({product.Revision}, {product.Hash}) [{product.Disposition}] {product.Declaration?.GetRawText() ?? "no declaration"}");
+                foreach (CheckedChangeRecoveryWithdrawal withdrawal in recovery.Withdrawals)
+                    context.Output.WriteLine($"  {withdrawal.Name} ({withdrawal.Revision}, {withdrawal.Hash}) [withdrawn] by {withdrawal.By}, claimed {withdrawal.ClaimedAt}, reconciliation {withdrawal.Reconciliation} ({withdrawal.ReconciliationHash})");
+                foreach (string difference in recovery.BasisDifferences) context.Output.WriteLine("  " + difference);
+                foreach (string conflict in recovery.Conflicts) context.Output.WriteLine("  " + conflict);
+                if (check && recovery.Conflicts.Count == 0)
+                    context.Output.WriteLine($"To sign as the root operator, rerun with the same choices, --by and --confirm-checked-change-inventory {recovery.Confirmation}.");
             }
 
             context.ReportCheckpoint(plan.Checkpoint);

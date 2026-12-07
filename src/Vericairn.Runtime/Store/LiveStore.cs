@@ -3,6 +3,7 @@
 
 using Microsoft.Data.Sqlite;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
 
 namespace Vericairn.Runtime.Store;
@@ -35,6 +36,9 @@ public sealed class LiveStore : IDisposable
     public LiveStore(string databasePath) : this(databasePath, false) { }
 
     internal LiveStore(string databasePath, bool readOnly, bool transient = false, string? profile = null)
+        : this(databasePath, readOnly, transient, profile, null) { }
+
+    private LiveStore(string databasePath, bool readOnly, bool transient, string? profile, SqliteReadSnapshot? verifiedExport)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         Path = System.IO.Path.GetFullPath(databasePath);
@@ -47,7 +51,7 @@ public sealed class LiveStore : IDisposable
             OwnerOnlyState.PrepareDatabase(Path);
         }
 
-        readSnapshot = readOnly && !transient ? new SqliteReadSnapshot(Path) : null;
+        readSnapshot = readOnly && !transient ? verifiedExport ?? new SqliteReadSnapshot(Path) : null;
         connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = transient ? ":memory:" : readSnapshot?.Path ?? Path, Mode = transient ? SqliteOpenMode.Memory : readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString());
         try
         {
@@ -68,6 +72,15 @@ public sealed class LiveStore : IDisposable
 
     /// <summary>Database file path.</summary>
     public string Path { get; }
+
+    internal static IReadOnlyList<RecordFile>? ReadVerifiedExport(FileStream export, long length, string digest)
+    {
+        if (export.Length != length) return null;
+        using var snapshot = new SqliteReadSnapshot(export);
+        if (new FileInfo(snapshot.Path).Length != length || ContentHash.Sha256File(snapshot.Path) != digest) return null;
+        using var store = new LiveStore(snapshot.Path, readOnly: true, transient: false, profile: null, verifiedExport: snapshot);
+        return store.Files();
+    }
 
     /// <summary>A metadata value, or null.</summary>
     public string? Meta(string key) => Guard(() => ReadMeta(key, null));

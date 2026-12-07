@@ -108,7 +108,7 @@ internal static partial class CommitMessages
         if (!level && !trailer) return "A commit-messages rule sets blockedTerms, trailer or both.";
         if (level && (value.ValueKind != JsonValueKind.String || value.GetString() is not (Refuse or Warn)))
             return "blockedTerms is refuse or warn.";
-        if (trailer && (line.ValueKind != JsonValueKind.String || line.GetString()!.Length > MaximumTrailer || !TrailerLine().IsMatch(line.GetString()!)))
+        if (trailer && (line.ValueKind != JsonValueKind.String || !IsTrailerLine(line.GetString()!)))
             return $"trailer is one exact trailer line of at most {MaximumTrailer} characters, a token, a colon, a space and its value, such as \"Signed-off-by: A Person <person@example.org>\".";
         return null;
     }
@@ -182,6 +182,8 @@ internal static partial class CommitMessages
                 && version.TryGetInt64(out long v) && v == 1 && rule.TryGetProperty("parameters", out JsonElement parameters)) yield return parameters;
         }
     }
+
+    internal static bool IsTrailerLine(string line) => line.Length <= MaximumTrailer && TrailerLine().IsMatch(line);
 
     // A token of letters, digits and hyphens, a colon, one space and a value without control characters or surrounding whitespace.
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9-]*: [^\s\p{Cc}](?:[^\p{Cc}]*[^\s\p{Cc}])?$")]

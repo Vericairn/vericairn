@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Estate;
 
@@ -22,6 +23,7 @@ public sealed class EstateModel
     private AuthorityReplay? authority;
     private Dictionary<string, CurrentUse>? currentWorkOrderKeys;
     private Dictionary<string, CurrentUse>? currentOperationIdentities;
+    private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)>? currentProductRepositories;
     private IReadOnlyList<LivingDocuments.State>? livingDocuments;
     private Lazy<RecordEnvelope?>? resultAcceptancesBegan;
     private Lazy<RecordEnvelope?>? overlapCheckBegan;
@@ -182,16 +184,17 @@ public sealed class EstateModel
         authority = null;
         currentWorkOrderKeys = null;
         currentOperationIdentities = null;
+        currentProductRepositories = null;
         livingDocuments = null;
         resultAcceptancesBegan = null;
         overlapCheckBegan = null;
         recordOverlaps = null;
         workOrdersByCarrier = null;
+        SupersededBy = countingSupersededBy;
         if (excluded.Count == 0) return;
         notCounting = excluded;
         CountingRecords = Records.Where(r => !excluded.Contains(r.Id)).ToList();
         (recordsByType, recordsBySubject, decisionsByAnswer, workOrdersByInput) = Index(CountingRecords);
-        SupersededBy = countingSupersededBy;
     }
 
     /// <summary>Findings from loading and validating records.</summary>
@@ -217,6 +220,19 @@ public sealed class EstateModel
     }
 
     private EstateManifest? manifest;
+
+    // Exact unsigned drafts in an isolated upgrade preview, read as the records a successful apply would sign.
+    // This basis is never set in a model of the live estate.
+    internal RecordReference? ProjectedListMigration { get; init; }
+    internal RecordReference? ProjectedUpgradeDependency { get; init; }
+
+    internal bool IsUpgradePreviewDraft(RecordEnvelope record) =>
+        (ProjectedListMigration is not null || ProjectedUpgradeDependency is not null)
+        && (record.Reference == ProjectedListMigration || record.Reference == ProjectedUpgradeDependency);
+
+    internal IReadOnlySet<string> WithdrawnProducts { get; set; } = new HashSet<string>(StringComparer.Ordinal);
+
+    internal bool IsWithdrawnProduct(RecordEnvelope product) => WithdrawnProducts.Contains(product.Id);
 
     /// <summary>True when the record counts and no later counting record supersedes it.</summary>
     public bool IsCurrent(RecordEnvelope record) => record is not null && !notCounting.Contains(record.Id) && !SupersededBy.ContainsKey(record.Id);
@@ -251,6 +267,61 @@ public sealed class EstateModel
     /// map of the current operations' identities built in one pass, as <see cref="AnotherCurrentWorkOrderUses"/> reads keys.
     /// </summary>
     internal bool AnotherCurrentOperationUses(string identity, RecordEnvelope record) => AnotherCurrentUses(ref currentOperationIdentities, "operation", "identity", identity, record);
+
+    private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> CurrentProductRepositories() =>
+        LazyInitializer.EnsureInitialized(ref currentProductRepositories, () => ProductRepositories(Current("product")));
+
+    private ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> ProductRepositories(IEnumerable<RecordEnvelope> products) =>
+        products
+            .SelectMany(product => (ProductChanges.Read(product.Body) ?? []).Select(entry => (Product: product, Entry: entry)))
+            .Where(item => ById.TryGetValue(item.Entry.Repository, out RecordEnvelope? resource) && resource.Type == "resource")
+            .SelectMany(item => ProductChanges.RepositoryKeys(this, ById[item.Entry.Repository], item.Entry.Provider)
+                .Select(key => (Key: key, item.Product, Legacy: item.Entry.IsLegacy)))
+            .ToLookup(item => item.Key, item => (item.Product, item.Legacy));
+
+    internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, string provider, RecordEnvelope product, bool legacy)
+    {
+        // The older release allowed shared legacy declarations. Keep the estate readable so the operator can repair them before upgrading.
+        bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe()) && CheckedChangeUpgrade.InventoryRecoveryCandidate(this) is null;
+        var uses = CurrentProductRepositories();
+        return ProductChanges.RepositoryKeys(this, repository, provider).Any(key => uses[key].Any(other => other.Product.Id != product.Id
+            && (!legacy || !other.Legacy || enforceBetweenLegacyProducts) && !IsConversionFork(product, legacy, other.Product, other.Legacy)));
+    }
+
+    private bool IsConversionFork(RecordEnvelope product, bool legacy, RecordEnvelope other, bool otherLegacy) =>
+        (legacy && CheckedChangeUpgrade.IsAncestorConversionForkPair(this, product, other))
+        || (otherLegacy && CheckedChangeUpgrade.IsAncestorConversionForkPair(this, other, product))
+        || (legacy != otherLegacy && (legacy ? CheckedChangeUpgrade.IsConversionForkPair(this, product, other)
+            : CheckedChangeUpgrade.IsConversionForkPair(this, other, product)));
+
+    internal (string Repository, RecordEnvelope[] Products)? CheckedRepositoryConflict(IEnumerable<RecordEnvelope>? productHeads = null)
+    {
+        var conflicts = productHeads is null
+            ? RepositoryConflicts(CurrentProductRepositories(), allowConversionForks: true)
+            : CheckedRepositoryConflicts(productHeads);
+        foreach (var conflict in conflicts) return conflict;
+        return null;
+    }
+
+    internal IEnumerable<(string Repository, RecordEnvelope[] Products)> CheckedRepositoryConflicts(IEnumerable<RecordEnvelope> products) =>
+        RepositoryConflicts(ProductRepositories(products), allowConversionForks: false);
+
+    private IEnumerable<(string Repository, RecordEnvelope[] Products)> RepositoryConflicts(
+        ILookup<ProductChanges.RepositoryKey, (RecordEnvelope Product, bool Legacy)> repositories, bool allowConversionForks)
+    {
+        // Remote aliases may also share a resource ID. Display the remote first and only report each set of products once.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in repositories.OrderBy(group => group.Key.Kind == "resource"))
+        {
+            RecordEnvelope[] products = [.. group.Where(item => group.Any(other => other.Product.Id != item.Product.Id
+                && (!allowConversionForks || !IsConversionFork(item.Product, item.Legacy, other.Product, other.Legacy))))
+                .Select(item => item.Product).DistinctBy(product => product.Id).OrderBy(product => product.Id, StringComparer.Ordinal)];
+            if (products.Length < 2 || !seen.Add(string.Join(',', products.Select(product => product.Id)))) continue;
+            string repository = group.Key.Kind == "resource" && ById.TryGetValue(group.Key.Location, out RecordEnvelope? resource)
+                ? $"{BodyString(resource, "name")} ({resource.Id})" : group.Key.Location;
+            yield return (repository, products);
+        }
+    }
 
     private bool AnotherCurrentUses(ref Dictionary<string, CurrentUse>? map, string type, string field, string value, RecordEnvelope record)
     {

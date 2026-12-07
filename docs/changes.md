@@ -14,29 +14,148 @@ The declaration and the repository's location decide where merges land, so only
 the operator or a principal with the `administer` scope declares, changes or removes
 the declaration or moves the location.
 
+From 0.9.6 (CODE-97), a product can declare up to 16 repositories. Each has a unique
+key of at most 24 characters and a role of `code`, `estate`, `profile`, `site`,
+`tools`, `docs` or `other`. A repository has one declaration across current products.
+This applies to the resource and to the same provider destination registered under
+another resource. The role describes the repository. The declaration's key selects it.
+
 ```json
 {
   "changes": {
-    "provider": "github-pull-requests",
-    "repository": "<repository-resource-id>",
-    "target": "main",
-    "requiredChecks": [
-      "tests (linux)",
-      "tests (macos)",
-      "tests (windows)"
+    "repositories": [
+      {
+        "key": "estate",
+        "role": "estate",
+        "provider": "github-pull-requests",
+        "repository": "<estate-repository-resource-id>",
+        "target": "main",
+        "requiredChecks": ["check"]
+      },
+      {
+        "key": "code",
+        "role": "code",
+        "provider": "github-pull-requests",
+        "repository": "<product-repository-resource-id>",
+        "target": "main",
+        "requiredChecks": ["tests (linux)", "tests (macos)", "tests (windows)"]
+      }
     ]
   }
 }
 ```
 
-Replace the example check names with the exact check names the host reports,
-including each required platform's job. The runtime never infers requirements
-from whichever checks happen to be present. An empty declaration authorizes no
-merge. The operation pins the product and repository record hashes as well as
-the commit, so its evidence remains intelligible after a declaration changes.
+Use the exact check names the host reports, including each required platform's job.
+An empty `requiredChecks` authorizes no merge. Push, open and merge require
+`--repository <key>` when the product has more than one entry. The only entry
+is selected automatically when the flag is omitted. The operation pins the exact
+product and repository records, head, declaration key and declaration hash.
+Changes to other entries leave that entry's effect identity and dispatch check
+intact. Observations use the original pins.
 
-`operator record` carries the operator's signed record through this checked
-change flow. It writes and commits the record together with every member required
+The list also validates optional `mergeQueue`, `queueChecks`, `settings` and
+`relaxations`. `queueChecks` requires `mergeQueue: required`. A relaxation needs a
+recorded decision and a reason. The runtime continues to apply its existing checks
+while support for those fields is built separately.
+
+### Upgrading an existing declaration
+
+Run `estate upgrade --to <version> --check` with the destination release's command
+line. The preview refuses before the pin moves if the upgrade would leave the estate
+invalid. If current products share a checked repository, it names the products and
+the repository. While the estate still uses the older pin, revise the other products
+to remove their `changes` declarations and leave one owner, then repeat the preview.
+
+Before moving the pin, stop product revisions on every machine and sync existing product
+revisions to the machine applying the upgrade. The root operator runs the first upgrade
+to a release that enables checked-change lists. Use the destination release's command line
+to apply the upgrade with `--by <root-operator-id>`, then run that release on every machine.
+Keep other product revisions paused until the operator has signed the conversions, resolved
+any stray revisions, and every machine has updated. Upgrades between releases that both
+support checked-change lists use the usual upgrade permissions.
+
+The migration's signed inventory pins the product revisions that the estate carries
+forward. An older pin move can also be authenticated by a root-operator recovery that
+names its exact digest. The estate check flags other copies of the migration even if
+they claim an earlier time.
+The upgrade prepares a request for each legacy declaration that needs conversion.
+Follow the request to sign the converted product revision with a chosen key and role.
+Keep the provider, repository, target and required check names. The single form
+remains readable as one entry named `default` while the conversion is pending.
+Estate validation requires the operator's signed conversion to follow the request for
+that exact product revision, including when revisions arrive through the estate
+repository.
+
+If an older command line moved the pin without recording the product inventory,
+earlier product revisions still validate. The estate stays frozen for product writes,
+conversion requests and checked change operations, including `changes observe`, until
+the root operator signs the inventory recovery with an admitted device.
+
+Preview recovery with the installed release's command line. If the machine that moved
+the pin is gone, use any machine holding the estate and an admitted device for the root
+operator.
+
+```sh
+vericairn estate upgrade --to <installed-version> --check
+```
+
+The preview uses supersession in the held records to propose each product's head at the
+pin move. It lists the product, the exact revision and its declaration. It also lists
+each branch excluded as withdrawn, with the exact reconciliation, its author and its
+claimed time. It flags differences against the pre-upgrade clean commit or live-store
+export when available. An older migration records no inventory, so the root operator
+must check the proposed heads and withdrawals. If a stray successor arrived after the
+move and appears in the list, add `--exclude-checked-change-head <revision-id>` to leave
+it out. The preview then shows
+the preceding head. The preview marks a held head with a later claimed time as
+`after-pin`. If you know the estate held that revision when the pin moved, add
+`--include-checked-change-head <revision-id>`.
+
+If legacy products declare the same repository, the preview names the products and the
+repository. Choose one owner and pass `--remove-checked-change-declaration <revision-id>`
+for each other product. Use the same choices to preview again and sign the resulting
+inventory. The digest printed by the preview binds the migration, revisions, choices
+and displayed withdrawals.
+
+```sh
+vericairn estate upgrade --to <installed-version> --by <root-operator-id> \
+  --confirm-checked-change-inventory <preview-digest>
+```
+
+Repeat the options for product heads and declaration removals from the preview on the signing command.
+The root operator signs any declaration removals as part of recovery. The recovery
+records the inventory and prepares conversion requests for the remaining legacy
+declarations.
+
+If a machine still using 0.9.5 sends a stray successor of the legacy product revision
+or forks an earlier revision in its line, the estate check flags the divergence. Finish
+any pending inventory recovery, then sign the conversion using the request. The root
+operator signs a reconciliation whose subject is the stray's immediate predecessor.
+If the stray forks the pinned legacy head, keep the signed conversion or the signed
+declaration removal. If the stray forks an earlier revision, keep the direct successor
+that leads to the pinned head and its signed conversion or removal.
+
+```sh
+vericairn records new reconciliation --by <operator-id> --subject product:<legacy-id>:<legacy-hash> --body reconciliation.json
+```
+
+```json
+{
+  "kept": "<kept-successor-id>",
+  "withdrawn": ["<stray-revision-id>"],
+  "note": "Keep the signed conversion and withdraw the revision from the older runtime."
+}
+```
+
+Withdrawn branches and their descendants count as historical product revisions and
+stay out of the current heads. A new product revision or checked change cannot use
+them as its basis. Existing operations still validate against the exact product
+revision they pin. Run `vericairn estate check` before resuming product revisions.
+Older runtimes reject the list form and refuse change operations on an estate that has
+recorded the conversion.
+
+`operator record` carries the operator's signed record through the entry whose
+registered clone is the estate root. It writes and commits the record together with every member required
 by the estate's declared generated registers, using the same generators as
 `records new` and the estate check. A decision or release therefore includes its
 declared register member in the head checked by the pull request. The commit
@@ -50,9 +169,18 @@ See [Operator actions](operator-actions.md) for prerequisites and recovery.
 ## Push and open
 
 ```sh
-vericairn changes push --product <product-id> --branch work/change --head <commit> --by <principal-id>
-vericairn changes open --product <product-id> --branch work/change --head <commit> --title "Checked change" --body "Review this change." --by <principal-id>
+vericairn changes push --product <product-id> --repository code --branch work/change --head <commit> --by <principal-id>
+vericairn changes open --product <product-id> --repository code --branch work/change --head <commit> --title "Checked change" --body "Review this change." --by <principal-id>
 ```
+
+For a linked worktree, pass `changes push --worktree <path>` alongside the other push
+arguments. The path must identify a worktree of the registered clone with the
+requested branch checked out at the pinned head. A different Git common directory,
+an unreadable checkout or a branch or head mismatch refuses the push. The runtime
+gives a remote API caller one checkout refusal. The runtime log and local CLI report
+the detailed reason. The runtime reads the registered clone's refs and objects,
+computes its range and scans that range as usual. Without the option, the registered
+clone is the checkout.
 
 The push intent is recorded first. The git adapter reads the remote branch's
 actual head without fetching. For an existing branch, that head must be a known
@@ -420,7 +548,7 @@ the same checks, and its commit ends with the estate's required trailer lines, s
 ## Merge and observe
 
 ```sh
-vericairn changes merge --product <product-id> --pull-request <number> --head <commit> --by <principal-id>
+vericairn changes merge --product <product-id> --repository code --pull-request <number> --head <commit> --by <principal-id>
 vericairn changes observe --operation <operation-id> --by <principal-id>
 ```
 
@@ -559,8 +687,10 @@ still needs `--reconciliation` and fresh checks or a fresh scan.
 A known failure before any effect can be retried with `--reconciliation`,
 describing how the earlier attempt was settled. The retry records a new durable
 claim and reruns the scan or check observation. The old evidence remains in the
-revision chain. A failed prerequisite observation has an uncertain observation
-record and a refused effect; it does not claim that a mutation was sent.
+revision chain. A re-push recorded under the single form in 0.9.5 keeps its
+recorded identity for deduplication and retry reconciliation. A failed prerequisite
+observation has an uncertain observation record and a refused effect. The record
+shows that the operation stopped at the prerequisite observation.
 
 Route writes through one runtime. As with release submission, the service gate
 coordinates one service instance, not independently running writers or repository
@@ -588,6 +718,9 @@ is refused; the runtime never chooses a replacement destination.
 The four API routes are `POST /v1/changes/push`, `/open`, `/merge` and `/observe`.
 Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge` and
 `ChangesObserve`, with matching request types and a shared `ChangeResponse`.
-Each has a cancellable `Async` counterpart. An interrupted observation does not
+Each has a cancellable `Async` counterpart. The push, open and merge requests
+accept the optional `repository` key. Push also accepts `worktree`, an absolute
+path to the checkout on the runtime machine. Use `Repository` and `Worktree`
+on the SDK request objects. An interrupted observation does not
 undo an effect; reconcile the original operation before considering a retry.
 The generated API description and CLI reference include this additive surface.

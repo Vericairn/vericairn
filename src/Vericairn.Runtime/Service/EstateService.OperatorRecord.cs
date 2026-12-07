@@ -189,7 +189,7 @@ public sealed partial class EstateService
                 }
                 if (checkpoint.Completed is ChangeResponse completed)
                 {
-                    if (written is null || !OperatorCompletionRecorded(checkpoint, completed, ChangeConfigurationFor(checkpoint.Product, currentDeclaration: false)))
+                    if (written is null || !OperatorCompletionRecorded(checkpoint, completed))
                         throw new ProviderRefusedException("The completed action's recorded evidence is unavailable; restore it before resuming.");
                     adapter.Verify(Root, checkpoint.Head!, checkpoint.Basis.Head, OperatorRecordFiles(written).Files, checkpoint.CarriedFiles);
                     if (session.Live.Meta(OperatorActive) == identity) session.Live.SetMeta(OperatorActive, string.Empty);
@@ -291,12 +291,12 @@ public sealed partial class EstateService
 
             stage = "push";
             Guard();
-            change = Step("change-push", checkpoint.Branch, reconciliation => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation), null, operatorCommit));
+            change = Step("change-push", checkpoint.Branch, reconciliation => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, null, operatorCommit));
             if (!change.Ok) return Stopped(change);
             stage = "open";
             Guard();
             change = Step("change-open", checkpoint.Branch, reconciliation => ChangesOpen(new(checkpoint.Product, checkpoint.Branch, head,
-                operatorCommit.Title, operatorCommit.Body, request.By, reconciliation), null, operatorCommit));
+                operatorCommit.Title, operatorCommit.Body, request.By, reconciliation) { Repository = configuration.Declaration.Key }, null, operatorCommit));
             if (!change.Ok || change.PullRequest is null) return Stopped(change);
             string pullRequest = change.PullRequest;
             RecordWritten opening = change.Operation!;
@@ -342,7 +342,7 @@ public sealed partial class EstateService
                 }
                 stage = "merge";
                 Guard();
-                change = Step("change-merge", pullRequest, reconciliation => ChangesMerge(new(checkpoint.Product, pullRequest, head, request.By, reconciliation), null, operatorCommit));
+                change = Step("change-merge", pullRequest, reconciliation => ChangesMerge(new(checkpoint.Product, pullRequest, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, null, operatorCommit));
             }
             // Where the target branch requires a merge queue, the merge waits there; its place is observed again until the queue settles it,
             // as is a queued merge whose outcome is not yet confirmed, such as one just out of the queue whose pull request does not yet
@@ -601,7 +601,7 @@ public sealed partial class EstateService
             if (!progress.Finishable) return Answer(false, "refused", OperatorDescription(progress) + ".", OperatorNextStep(progress));
             if (progress.By != by)
                 return Answer(false, "refused", OperatorDescription(progress) + $"; it is {progress.By}'s action, and only that operator finishes it.", OperatorNextStep(progress));
-            configuration = ChangeConfigurationFor(checkpoint.Product, currentDeclaration: false);
+            configuration = ChangeConfigurationForOperation(session.Load(), progress.Merge!);
             if (configuration.Product.ComputedHash != checkpoint.ProductHash || configuration.Repository.ComputedHash != checkpoint.RepositoryHash)
                 return Answer(false, "refused", OperatorDescription(progress) + "; its recorded product or repository declaration is unavailable.", "Restore the declaration it was merged under, then finish it again.");
         }
@@ -632,7 +632,7 @@ public sealed partial class EstateService
         }
         lock (gate)
         {
-            if (!OperatorCompletionRecorded(checkpoint, change, configuration))
+            if (!OperatorCompletionRecorded(checkpoint, change))
                 return Answer(false, "stopped", "The finishing evidence is incomplete; the action is retained as it was.", OperatorNextStep(progress), change);
             SaveOperatorCheckpoint(identity, checkpoint with { Completed = change });
             if (session.Live.Meta(OperatorActive) == identity) session.Live.SetMeta(OperatorActive, string.Empty);
@@ -817,17 +817,16 @@ public sealed partial class EstateService
 
     private ChangeConfiguration OperatorConfiguration(string? product)
     {
-        if (product is null)
-        {
-            string[] candidates = session.Load().Current("product").Where(p => p.Body.TryGetProperty("changes", out JsonElement c)
-                && RepositoryClones.Find(session.Manifest.Estate, ChangeText(c, "repository")!) is string clone && SameOperatorRoot(clone))
-                .Select(p => p.Id).ToArray();
-            if (candidates.Length != 1) throw new ProviderRefusedException("Register the estate repository clone with one product changes declaration, or select that product with --product.");
-            product = candidates[0];
-        }
-        ChangeConfiguration configuration = ChangeConfigurationFor(product, currentDeclaration: true);
-        if (!SameOperatorRoot(ChangeClone(configuration))) throw new ProviderRefusedException("The product's registered clone must be this estate repository.");
-        return configuration;
+        EstateModel model = session.Load();
+        var candidates = (from record in model.Current("product")
+                          where product is null || record.Id == product
+                          from declaration in ProductChanges.Read(record.Body) ?? []
+                          let clone = RepositoryClones.Find(session.Manifest.Estate, declaration.Repository)
+                          where clone is not null && SameOperatorRoot(clone)
+                          select (Product: record.Id, declaration.Key)).ToArray();
+        if (candidates.Length != 1)
+            throw new ProviderRefusedException("Exactly one checked-change declaration must have this estate repository as its registered clone.");
+        return ChangeConfigurationFor(model, candidates[0].Product, candidates[0].Key, currentDeclaration: true);
     }
 
     private bool SameOperatorRoot(string clone) => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(clone)),
@@ -835,7 +834,7 @@ public sealed partial class EstateService
 
     private void SaveOperatorCheckpoint(string identity, OperatorCheckpoint checkpoint) => session.Live.SetMeta(identity, JsonSerializer.Serialize(checkpoint, ProtocolJson.Options));
 
-    private bool OperatorCompletionRecorded(OperatorCheckpoint checkpoint, ChangeResponse completed, ChangeConfiguration configuration)
+    private bool OperatorCompletionRecorded(OperatorCheckpoint checkpoint, ChangeResponse completed)
     {
         EstateModel model = session.Load();
         if (completed.Operation is null || completed.Observation is null || completed.Head != checkpoint.Head || completed.CheckStatus != "passed"
@@ -843,6 +842,7 @@ public sealed partial class EstateService
             || EstateModel.BodyString(merge, "action") != "change-merge" || EstateModel.BodyString(merge, "status") != "observed-success"
             || !model.ById.TryGetValue(completed.Observation.Id, out RecordEnvelope? observation) || observation.ComputedHash != completed.Observation.Hash
             || EstateModel.BodyString(observation, "action") != "change-observe" || EstateModel.BodyString(observation, "status") != "observed-success") return false;
+        ChangeConfiguration configuration = ChangeConfigurationForOperation(model, merge);
         JsonElement merged = merge.Body.GetProperty("target");
         JsonElement observed = observation.Body.GetProperty("target");
         return ChangeText(merged, "head") == checkpoint.Head && ChangeText(merged, "branch") == checkpoint.Branch

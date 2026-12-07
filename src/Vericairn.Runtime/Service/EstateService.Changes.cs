@@ -21,9 +21,14 @@ public sealed partial class EstateService
 {
     private static readonly JsonSerializerOptions ChangeJson = new(ProtocolJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HashSet<string> changeEffects = new(StringComparer.Ordinal);
+    internal Action<string>? ChangeLog { get; set; }
 
     private sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, IPullRequestProvider Provider,
-        string Destination, string Target, IReadOnlyList<string> Required);
+        string Destination, ProductChangeDeclaration Declaration)
+    {
+        internal string Target => Declaration.Target;
+        internal IReadOnlyList<string> Required => Declaration.RequiredChecks;
+    }
 
     private sealed class ChangeClaim(ChangeConfiguration configuration, string by, JsonObject body, RecordWritten written)
     {
@@ -65,8 +70,8 @@ public sealed partial class EstateService
     {
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
-            ChangeSession("changes push", request.Product, request.Head, new("change-push", request.Branch, null, null, 3, [("push-head", 3, true)])));
-        return ChangeEffect(request.Product, request.By, "change-push", request.Branch, request.Head, request.Reconciliation, claim =>
+            ChangeSession("changes push", request.Product, request.Repository, request.Head, stoppedOperation, new("change-push", request.Branch, null, null, 3, [("push-head", 3, true)])));
+        ChangeResponse response = ChangeEffect(request.Product, request.Repository, request.By, "change-push", request.Branch, request.Head, request.Reconciliation, claim =>
         {
             IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
             ISecretScanner scanner = Providers.SecretScanner ?? throw new ProviderRefusedException("No secret scanner is registered.");
@@ -81,7 +86,7 @@ public sealed partial class EstateService
             string? kept = claim.Body["target"]!["basis"]?.GetValue<string>();
             if (kept is not null) covered = [.. covered.Where(c => c.Operation == kept)];
             string[] recorded = [.. covered.Select(c => c.Head)];
-            PushPlan plan = adapter.Prepare(directory, remote, request.Branch, claim.Configuration.Target, request.Head, recorded);
+            PushPlan plan = adapter.Prepare(directory, remote, request.Branch, claim.Configuration.Target, request.Head, recorded, request.Worktree);
             if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != claim.Configuration.Target
                 || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead))
                 throw new ProviderRefusedException("The adapter's push plan does not match the requested head and branches.");
@@ -104,9 +109,11 @@ public sealed partial class EstateService
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
             // The dispatch record precedes the push, which runs within its two-minute bound: the session must outlast it (ID-16).
             PresenceEffectAhead();
+            if (request.Worktree is not null && ChangeClone(claim.Configuration) != directory)
+                throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
-            adapter.Push(directory, remote, plan, scan, recorded);
+            adapter.Push(directory, remote, plan, scan, recorded, request.Worktree);
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
             string? observed = ObserveChange(claim, "push-head", observation =>
             {
@@ -119,7 +126,20 @@ public sealed partial class EstateService
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             return ChangeAnswer(claim, true, "The exact scanned head was pushed and observed." + (warned is null ? string.Empty : " " + warned)) with { Observation = receipt };
         }, stoppedOperation: stoppedOperation);
+        // A stopped push can resume from the same checkout on this machine. Paths stay out of records and are rechecked by the adapter.
+        if (request.Worktree is not null && response is { Status: "not-started", Operation: { } held }
+            && response.Problem?.Code is "operation.exposure" or "operation.exposure-unknown")
+        {
+            try { lock (gate) session.Live.SetMeta(StoppedWorktreeKey(held.Id), request.Worktree); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Data.Common.DbException)
+            {
+                return response with { Message = response.Message + " The worktree path could not be retained on this machine." };
+            }
+        }
+        return response;
     }
+
+    private static string StoppedWorktreeKey(string operation) => "change-worktree:" + operation;
 
     // CODE-81: every commit message the push carries, trailers included, is matched against the estate's blocked terms before anything
     // is pushed, and each carries every trailer line the estate requires. A blocked term refuses, or warns where the estate configures
@@ -299,11 +319,11 @@ public sealed partial class EstateService
     {
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes open", PresencePlan(request.By, () => OpenPresence("branch " + request.Branch)),
-            ChangeSession("changes open", request.Product, request.Head, new("change-open", request.Branch, null, null, 3, [])));
+            ChangeSession("changes open", request.Product, request.Repository, request.Head, stoppedOperation, new("change-open", request.Branch, null, null, 3, [])));
         if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200 || request.Body is not { Length: <= 20000 })
             return ChangeProblem("An opening needs a title of at most 200 characters and a body of at most 20000.");
         byte[] openingPayload = JsonSerializer.SerializeToUtf8Bytes(new { request.Title, request.Body });
-        return ChangeEffect(request.Product, request.By, "change-open", request.Branch, request.Head, request.Reconciliation, claim =>
+        return ChangeEffect(request.Product, request.Repository, request.By, "change-open", request.Branch, request.Head, request.Reconciliation, claim =>
         {
             lock (gate)
             {
@@ -332,8 +352,8 @@ public sealed partial class EstateService
     {
         ArgumentNullException.ThrowIfNull(request);
         using IDisposable counted = SessionAction("changes merge", PresencePlan(request.By, () => MergePresence("pull request " + request.PullRequest)),
-            ChangeSession("changes merge", request.Product, request.Head, new("change-merge", null, request.PullRequest, null, 3, [("pull-request", 3, true), ("target-run", 3, true)])));
-        return ChangeEffect(request.Product, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
+            ChangeSession("changes merge", request.Product, request.Repository, request.Head, stoppedOperation, new("change-merge", null, request.PullRequest, null, 3, [("pull-request", 3, true), ("target-run", 3, true)])));
+        return ChangeEffect(request.Product, request.Repository, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
         {
             if (claim.Configuration.Required.Count == 0) throw new ProviderRefusedException("No required checks are declared on the product.");
             // A retry keeps the route its earlier attempt recorded: a merge pinned to the merge queue goes through it again.
@@ -702,13 +722,24 @@ public sealed partial class EstateService
     // The identity a change's effect is reconciled under. A head whose recorded push of the branch was not complete, as a push before
     // 0.9.4 whose scan began at a remote head no checked push left, is pushed again under an identity of its own beside that push, so
     // its scan covers every commit the target does not hold and the merge gate can accept it (FIX-154). Caller holds the gate.
-    private static string ChangeIdentity(EstateModel model, ChangeConfiguration configuration, string action, string name, string head)
+    private static string ChangeIdentity(EstateModel model, ChangeConfiguration configuration, string action, string name, string head, bool legacyOnly = false)
     {
-        string identity = $"{configuration.Provider.Provider}:{configuration.Repository.Id}:{action}:{name}:{head}:{configuration.Product.ComputedHash[7..]}";
+        string identity = BaseChangeIdentity(configuration, action, name, head, legacyOnly);
+        if (!legacyOnly && configuration.Declaration.IsLegacy && !model.Current("operation").Any(o => EstateModel.BodyString(o, "identity") == identity))
+        {
+            string legacy = BaseChangeIdentity(configuration, action, name, head, legacy: true);
+            if (model.Current("operation").Any(o => EstateModel.BodyString(o, "identity") == legacy)) identity = legacy;
+        }
         if (action != "change-push") return identity;
         RecordEnvelope? prior = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
         return prior is not null && EstateModel.BodyString(prior, "status") == "observed-success" && !PushCoverage.Complete(model, prior, configuration.Target)
             ? identity + ":after:" + prior.Id : identity;
+    }
+
+    private static string BaseChangeIdentity(ChangeConfiguration configuration, string action, string name, string head, bool legacy = false)
+    {
+        string hash = legacy ? configuration.Product.ComputedHash : configuration.Declaration.Hash;
+        return $"{configuration.Provider.Provider}:{configuration.Repository.Id}:{action}:{name}:{head}:{hash[7..]}";
     }
 
     /// <summary>Observes an original change or acts on its stopped intent under its recorded pins.</summary>
@@ -745,7 +776,7 @@ public sealed partial class EstateService
                     return CancelStoppedChange(current, request.By, request.Cancel);
                 }
                 JsonElement target = current.Body.GetProperty("target");
-                ChangeConfiguration configuration = ChangeConfigurationFor(ChangeText(target, "product")!, currentDeclaration: false);
+                ChangeConfiguration configuration = ChangeConfigurationForOperation(model, current);
                 claim = new(configuration, request.By, JsonNode.Parse(current.Body.GetRawText())!.AsObject(),
                     new(current.ExpectedPath, current.Id, current.ComputedHash));
                 changeEffects.Add(claim.Identity);
@@ -834,7 +865,7 @@ public sealed partial class EstateService
         finally { if (claim is not null) lock (gate) changeEffects.Remove(claim.Identity); }
     }
 
-    private ChangeResponse ChangeEffect(string product, string by, string action, string name, string head, string? reconciliation,
+    private ChangeResponse ChangeEffect(string product, string? repository, string by, string action, string name, string head, string? reconciliation,
         Func<ChangeClaim, ChangeResponse> effect, byte[]? openingPayload = null, string? stoppedOperation = null)
     {
         ChangeClaim? claim = null;
@@ -845,15 +876,20 @@ public sealed partial class EstateService
                 RequireChangeAuthority(by);
                 if (string.IsNullOrEmpty(head) || !Patterns.Commit.IsMatch(head) || string.IsNullOrWhiteSpace(name) || name.Length > 200 || name.StartsWith('-'))
                     throw new ProviderRefusedException("An exact commit and an explicit branch or pull-request number are required.");
-                ChangeConfiguration configuration = ChangeConfigurationFor(product, currentDeclaration: true);
+                EstateModel model = session.Load();
+                RecordEnvelope? stopped = stoppedOperation is null ? null : FindStoppedChange(model, stoppedOperation);
+                ChangeConfiguration configuration = stopped is null
+                    ? ChangeConfigurationFor(model, product, repository, currentDeclaration: true)
+                    : ChangeConfigurationForOperation(model, stopped);
+                if (stopped is not null) RequireCurrentChangeDeclaration(model, configuration);
                 // A push to the declared target would land commits with no merge gate; nothing relaxes this (FIX-154).
                 if (action == "change-push" && string.Equals(name, configuration.Target, StringComparison.Ordinal))
                     return ChangeProblem(TargetPush, $"A checked push never goes to the declared target branch {configuration.Target} ({TargetPush}); push another branch, open its pull request and merge it with vericairn changes merge. Nothing was recorded or pushed.");
-                EstateModel model = session.Load();
-                string identity = ChangeIdentity(model, configuration, action, name, head);
-                if (stoppedOperation is not null)
+                bool legacyStop = stopped is not null && !stopped.Body.GetProperty("target").TryGetProperty("declaration", out _);
+                string identity = ChangeIdentity(model, configuration, action, name, head, legacyOnly: legacyStop);
+                if (stopped is not null)
                 {
-                    claim = ClaimStoppedChange(model, configuration, by, identity, action, name, head, stoppedOperation, openingPayload);
+                    claim = ClaimStoppedChange(model, configuration, by, identity, action, name, head, stopped.Id, openingPayload);
                 }
                 else
                 {
@@ -880,7 +916,13 @@ public sealed partial class EstateService
                         return OutwardExposure.IsStop(root) ? HeldChangeResponse(root, unresolved)
                             : ChangePriorRefusal(unresolved, "An earlier head of this change has an unresolved effect; reconcile that original identity first.");
                     }
+                    if (prior is not null) configuration = ChangeConfigurationForOperation(model, prior);
                     JsonObject body = ChangeIntent(configuration, action, identity, head);
+                    if (prior is not null && !prior.Body.GetProperty("target").TryGetProperty("declaration", out _))
+                    {
+                        body["target"]!.AsObject().Remove("declaration");
+                        body["target"]!.AsObject().Remove("declarationHash");
+                    }
                     body["target"]![action == "change-merge" ? "pullRequest" : "branch"] = name;
                     Problem? exposure = SetOutwardExposure(model, by, body, configuration.Product.Reference, prior);
                     if (exposure is not null)
@@ -916,8 +958,15 @@ public sealed partial class EstateService
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
         catch (ProviderRefusedException exception)
         {
-            if (claim is null) return ChangeProblem(exception.Message);
-            return TryFinishChange(claim, "known-failure", exception.Message);
+            // The detailed checkout refusal belongs to this machine. The operation receipt can be read by a remote caller too.
+            string summary = exception.SharedSummary ?? exception.Message;
+            string? detail = null;
+            if (exception.SharedSummary is not null)
+            {
+                ChangeLog?.Invoke(exception.Message);
+                if (PresenceProfile is EmbeddedProfile or LocalSocketProfile) detail = exception.Message;
+            }
+            return claim is null ? ChangeProblem(detail ?? summary) : TryFinishChange(claim, "known-failure", summary, detail);
         }
         catch (ProviderUncertainException)
         {
@@ -937,28 +986,55 @@ public sealed partial class EstateService
         finally { if (claim is not null) lock (gate) changeEffects.Remove(claim.Identity); }
     }
 
-    private ChangeConfiguration ChangeConfigurationFor(string product, bool currentDeclaration)
+    private ChangeConfiguration ChangeConfigurationFor(EstateModel model, string product, string? key, bool currentDeclaration)
     {
-        EstateModel model = session.Load();
-        if (!Ulid.IsValid(product) || !model.ById.TryGetValue(product, out RecordEnvelope? record) || record.Type != "product" || currentDeclaration && !model.IsCurrent(record)
-            || !record.Body.TryGetProperty("changes", out JsonElement declaration))
+        if (!Ulid.IsValid(product) || !model.ById.TryGetValue(product, out RecordEnvelope? record) || record.Type != "product"
+            || currentDeclaration && !model.IsCurrent(record))
             throw new ProviderRefusedException("Name a current product with a repository changes declaration.");
-        string repository = ChangeText(declaration, "repository")!;
-        if (!model.ById.TryGetValue(repository, out RecordEnvelope? resource) || resource.Type != "resource" || EstateModel.BodyString(resource, "kind") != "repository"
-            || currentDeclaration && !model.IsCurrent(resource))
+        if (ProductChanges.Read(record.Body) is not { Count: > 0 } declarations)
+            throw new ProviderRefusedException("The product has no readable repository changes declaration.");
+        if (key is null && declarations.Count != 1)
+            throw new ProviderRefusedException("The product declares multiple repositories. Select a declaration key with --repository.");
+        ProductChangeDeclaration declaration = key is null ? declarations[0] : declarations.SingleOrDefault(entry => entry.Key == key)
+            ?? throw new ProviderRefusedException("The selected repository declaration key is unavailable.");
+        if (!model.ById.TryGetValue(declaration.Repository, out RecordEnvelope? resource) || resource.Type != "resource"
+            || EstateModel.BodyString(resource, "kind") != "repository" || currentDeclaration && !model.IsCurrent(resource))
             throw new ProviderRefusedException("The declared repository resource is unavailable or superseded.");
-        IPullRequestProvider provider = Providers.PullRequests(ChangeText(declaration, "provider")!) ?? throw new ProviderRefusedException("The declared pull-request provider is unavailable.");
+        IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException("The declared pull-request provider is unavailable.");
         JsonElement location = resource.Body.GetProperty("location");
         string[] destinations = provider.Descriptor.ServedLocations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
         if (destinations.Length != 1) throw new ProviderRefusedException("The declared provider cannot identify exactly one destination from this repository resource.");
-        return new(record, resource, provider, destinations[0], ChangeText(declaration, "target")!,
-            declaration.GetProperty("requiredChecks").EnumerateArray().Select(n => n.GetString()!).ToArray());
+        return new(record, resource, provider, destinations[0], declaration);
+    }
+
+    private ChangeConfiguration ChangeConfigurationForOperation(EstateModel model, RecordEnvelope operation)
+    {
+        JsonElement target = operation.Body.GetProperty("target");
+        string? key = ChangeText(target, "declaration");
+        ChangeConfiguration configuration = ChangeConfigurationFor(model, ChangeText(target, "product")!, key ?? ProductChanges.DefaultKey, currentDeclaration: false);
+        if (configuration.Product.ComputedHash != ChangeText(target, "productHash")
+            || configuration.Repository.ComputedHash != ChangeText(target, "repositoryHash")
+            || configuration.Destination != ChangeText(target, "destination")
+            || (key is null ? !configuration.Declaration.IsLegacy : configuration.Declaration.Hash != ChangeText(target, "declarationHash")))
+            throw new ProviderRefusedException("The operation's pinned repository declaration is unavailable.");
+        return configuration;
+    }
+
+    private void RequireCurrentChangeDeclaration(EstateModel model, ChangeConfiguration original)
+    {
+        RecordEnvelope currentProduct = model.Latest(original.Product);
+        ChangeConfiguration current = ChangeConfigurationFor(model, currentProduct.Id, original.Declaration.Key, currentDeclaration: true);
+        if (current.Declaration.Hash != original.Declaration.Hash || current.Repository.Reference != original.Repository.Reference
+            || current.Destination != original.Destination)
+            throw new ProviderRefusedException("The repository declaration changed before the effect.");
     }
 
     private void RequireChangeAuthority(string by)
     {
         EstateModel model = session.Load();
         if (session.Manifest.RecordFormat < 2) throw new ProviderRefusedException("Repository changes require record format 2 so target failures can raise an operator ask.");
+        if (CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is not null)
+            throw new ProviderRefusedException(CheckedChangeUpgrade.InventoryRequired);
         // From 0.9.4 (FIX-159): no repository operation is admitted while the estate reports an error, and the refusal names the finding.
         if (ActingRefusal.BeforeActing(model, "the repository operation") is Problem invalid) throw new ProviderRefusedException(invalid.Message);
         DateTimeOffset at = DateTimeOffset.UtcNow;
@@ -979,7 +1055,8 @@ public sealed partial class EstateService
         ["intent"] = $"{action} at the pinned head, with the declared repository and checks.", ["status"] = "not-started",
         ["target"] = new JsonObject { ["product"] = configuration.Product.Id, ["productHash"] = configuration.Product.ComputedHash,
             ["repository"] = configuration.Repository.Id, ["repositoryHash"] = configuration.Repository.ComputedHash,
-            ["destination"] = configuration.Destination, ["target"] = configuration.Target, ["head"] = head },
+            ["destination"] = configuration.Destination, ["target"] = configuration.Target, ["head"] = head,
+            ["declaration"] = configuration.Declaration.Key, ["declarationHash"] = configuration.Declaration.Hash },
         ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()), ["evidence"] = new JsonArray(),
     };
 
@@ -990,8 +1067,7 @@ public sealed partial class EstateService
             RequireChangeAuthority(claim.By);
             if (checkDeclaration)
             {
-                if (ChangeConfigurationFor(claim.Configuration.Product.Id, true).Product.ComputedHash != claim.Configuration.Product.ComputedHash)
-                    throw new ProviderRefusedException("The product's declaration changed before the effect.");
+                RequireCurrentChangeDeclaration(session.Load(), claim.Configuration);
                 CheckChangeDispatchExposure(claim);
             }
             claim.Body["dispatchedAt"] = Now();
@@ -1273,11 +1349,11 @@ public sealed partial class EstateService
         SaveChange(claim, status);
     }
 
-    private ChangeResponse TryFinishChange(ChangeClaim claim, string status, string summary)
+    private ChangeResponse TryFinishChange(ChangeClaim claim, string status, string summary, string? detail = null)
     {
         // A later observation failure cannot turn an already confirmed effect into a failed effect.
         if (claim.Status == "observed-success") return ChangeAnswer(claim, false, "The effect succeeded; its follow-up observation is incomplete.") with { CheckStatus = "uncertain" };
-        try { FinishChange(claim, status, summary); return ChangeAnswer(claim, false, summary); }
+        try { FinishChange(claim, status, summary); return ChangeAnswer(claim, false, detail ?? summary); }
         catch (Exception exception) when (exception is ChangeWriteException or IOException or UnauthorizedAccessException)
         { return ChangeAnswer(claim, false, "The receipt could not be recorded; reconcile the original identity before any retry.") with { Status = "uncertain" }; }
     }

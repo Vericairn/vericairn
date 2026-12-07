@@ -229,7 +229,8 @@ public sealed partial class EstateService
         if (submission?.Repositories?.Contains(PolicyWork.Identity(model, resource), StringComparer.Ordinal) == true) return submission.Commit;
         if (submission?.Release is { } selected && model.ById.TryGetValue(selected.Id, out RecordEnvelope? release) &&
             (location is not null && location == EstateModel.BodyString(release, "repository") || resource.Subject?.Id == submission.Product ||
-             model.ById.TryGetValue(submission.Product, out RecordEnvelope? product) && model.Chain(resource).Contains(PolicyInputs.Text(PolicyInputs.Get(product.Body, "changes"), "repository") ?? "", StringComparer.Ordinal)))
+             model.ById.TryGetValue(submission.Product, out RecordEnvelope? product)
+                && ProductChanges.Read(model.Latest(product).Body)?.Any(entry => model.Chain(resource).Contains(entry.Repository, StringComparer.Ordinal)) == true))
             return submission.Commit;
         if (location is not null && model.Manifest is { Mode: "release", Version: { } version } pin && pin.Repository == location)
         {

@@ -1153,6 +1153,22 @@ public sealed record UpgradeRequest(string Version, string? By, bool Check)
 
     /// <summary>From 0.9.4 (FIX-145): the explicit confirmation of a one-way upgrade, which the previous release cannot read after; refused without it.</summary>
     public bool OneWay { get; init; }
+
+    /// <summary>The reviewed digest of a checked-change inventory recovery for the installed release.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConfirmCheckedChangeInventory { get; init; }
+
+    /// <summary>Held heads the root operator identified as revisions that arrived after the pin moved.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ExcludeCheckedChangeHeads { get; init; }
+
+    /// <summary>Held heads with a later claimed time that the root operator confirmed were present at the pin move.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? IncludeCheckedChangeHeads { get; init; }
+
+    /// <summary>Legacy heads whose shared repository declarations the root operator chose to remove.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RemoveCheckedChangeDeclarations { get; init; }
 }
 
 /// <summary>An upgrade plan, and whether it was applied.</summary>
@@ -1190,7 +1206,26 @@ public sealed record UpgradeResponse(string FromPin, string ToPin, long FromForm
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpgradeReturn? Return { get; init; }
+
+    /// <summary>The held revisions and the root operator's proposed choices for an interrupted checked-change upgrade.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CheckedChangeRecoveryPlan? CheckedChangeRecovery { get; init; }
 }
+
+/// <summary>A reviewed checked-change inventory proposal. Local basis differences are advisory.</summary>
+public sealed record CheckedChangeRecoveryPlan(string Confirmation, IReadOnlyList<CheckedChangeRecoveryProduct> Products,
+    IReadOnlyList<string> BasisDifferences, IReadOnlyList<string> Conflicts)
+{
+    /// <summary>Branches excluded by reconciliations claimed before the pin move.</summary>
+    public IReadOnlyList<CheckedChangeRecoveryWithdrawal> Withdrawals { get; init; } = [];
+}
+
+/// <summary>A held revision and its disposition in the proposed inventory.</summary>
+public sealed record CheckedChangeRecoveryProduct(string Name, string Revision, string Hash, JsonElement? Declaration, string Disposition);
+
+/// <summary>The root of an excluded branch and the exact reconciliation that withdrew it.</summary>
+public sealed record CheckedChangeRecoveryWithdrawal(string Name, string Revision, string Hash, string Reconciliation,
+    string ReconciliationHash, string By, string ClaimedAt);
 
 /// <summary>A reconcile task.</summary>
 /// <param name="Code">Code.</param>
