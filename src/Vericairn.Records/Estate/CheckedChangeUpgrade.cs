@@ -37,9 +37,9 @@ internal static partial class CheckedChangeUpgrade
             return model.Manifest?.Mode == "release" && IsList(replacement)
                 ? $"Upgrade the estate to {Version} or later before writing list-form checked changes." : null;
 
-        if (MissingInventoryMigration(model) is not null) return InventoryRequired;
+        if (InventoryRecoveryCandidate(model) is not null) return InventoryRequired;
         RecordEnvelope? previous = model.ById.GetValueOrDefault(supersedes ?? "");
-        if (previous is { Type: "product" } && !model.Counts(previous)) return "A withdrawn product revision cannot be revised.";
+        if (previous is { Type: "product" } && (!model.Counts(previous) || model.IsWithdrawnProduct(previous))) return "A withdrawn product revision cannot be revised.";
         return RevisionProblem(model, author, previous, replacement,
             PendingConversions(model), request => model.IsCurrent(request), record: null);
     }
@@ -59,7 +59,9 @@ internal static partial class CheckedChangeUpgrade
     // The first upgrade that enables lists records the product history already held, even if writing its requests is interrupted.
     // Use the existing migration changes field so older readers can still read the migration before the conversions are signed.
     internal static IEnumerable<string> MigrationProductPins(EstateModel model, string fromPin, string toPin) =>
-        ReadsList(fromPin) || !ReadsList(toPin) ? [] : InventoryChanges(ProductHeads(model, before: null));
+        ReadsList(fromPin) || !ReadsList(toPin) ? [] : InventoryChanges(UpgradeProductHeads(model));
+
+    internal static RecordEnvelope[] UpgradeProductHeads(EstateModel model) => ProductHeads(model, before: null);
 
     internal static RecordEnvelope[] RecoveryCandidates(EstateModel model, RecordEnvelope original, IReadOnlySet<string>? excluded = null,
         IReadOnlySet<string>? included = null) => ProductHeads(model, original, excluded, included);
@@ -73,7 +75,7 @@ internal static partial class CheckedChangeUpgrade
         HashSet<string> withdrawn = WithdrawnProductBranches(model, before);
         RecordEnvelope[] products = [.. model.OfType("product").Where(product => (allHeld || before is null || GoalRules.Before(product, before)
                 || included?.Contains(product.Id) == true)
-            && !withdrawn.Contains(product.Id) && excluded?.Contains(product.Id) != true
+            && !withdrawn.Contains(product.Id) && !model.IsWithdrawnProduct(product) && excluded?.Contains(product.Id) != true
             && !(before is not null && product.Subject == before.Reference && product.Supersedes is { } parent
                 && model.ById.GetValueOrDefault(parent) is { } head && IsSignedRecoveryRemoval(model, before, head, product)))];
         HashSet<string> predecessors = products.SelectMany(product => model.Chain(product).SkipLast(1)).ToHashSet(StringComparer.Ordinal);
@@ -121,43 +123,72 @@ internal static partial class CheckedChangeUpgrade
 
     internal static RecordEnvelope? OriginalInventoryMigration(EstateModel model)
     {
-        if (model.Manifest is not { } manifest) return null;
+        RecordEnvelope[] recoveries = [.. model.OfType("migration").Where(migration => RecoveryLinks(migration).Any())];
+        RecordEnvelope[] authorized = [.. EnablingMoves(model).Where(migration => IsRootSignedMigration(model, migration)
+            || recoveries.Any(recovery => IsRecovery(model, migration, recovery)))];
+        return authorized is [var original] ? original : null;
+    }
+
+    // A pre-existing 0.9.5 upgrade could use a principal other than the root. Until the root explicitly witnesses the
+    // unique original's exact digest, this record can be shown for review but supplies no inventory or conversion authority.
+    internal static RecordEnvelope? InventoryRecoveryCandidate(EstateModel model)
+    {
+        if (!ReadsList(model.Manifest?.Describe())) return null;
+        if (OriginalInventoryMigration(model) is not null) return MissingInventoryMigration(model);
+        IEnumerable<RecordEnvelope> held = model.Records.Where(record => record.Type == "migration" && model.ById.GetValueOrDefault(record.Id) == record);
+        RecordEnvelope[] authentic = [.. EnablingMoves(model, held).Where(migration => SignatureChecks.IsAuthentic(model, migration))];
+        return authentic is [var candidate] && !HasInventory(candidate) ? candidate : null;
+    }
+
+    internal static bool IsRootInventoryAuthor(EstateModel model, string? by, RecordEnvelope? record = null) =>
+        by is not null && by == model.RootOperator && GoalRules.IsPerson(model, by)
+        && (record is null ? model.HasRole(by, Roles.Operator) : model.HasRoleAt(by, Roles.Operator, record));
+
+    private static bool IsRootSignedMigration(EstateModel model, RecordEnvelope migration) =>
+        IsRootInventoryAuthor(model, migration.By, migration)
+        && (model.IsUpgradePreviewDraft(migration) || SignatureChecks.IsAuthentic(model, migration));
+
+    internal static HashSet<string> WithheldInventoryMigrations(EstateModel model)
+    {
+        RecordEnvelope? original = OriginalInventoryMigration(model);
+        RecordEnvelope? inventory = InventoryMigration(model);
+        return model.OfType("migration").Where(migration => IsInventoryMigrationDraft(migration.Body)
+            && migration.Id != original?.Id && migration.Id != inventory?.Id).Select(migration => migration.Id).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static IEnumerable<RecordEnvelope> EnablingMoves(EstateModel model, IEnumerable<RecordEnvelope>? migrations = null)
+    {
+        if (model.Manifest is not { } manifest) return [];
         string pin = manifest.Describe();
-        RecordEnvelope[] migrations = [.. model.OfType("migration").Where(migration => migration.Supersedes is null)
-            .OrderBy(migration => migration.At, StringComparer.Ordinal).ThenBy(migration => migration.Id, StringComparer.Ordinal)];
-        IEnumerable<RecordEnvelope> moves = migrations.Where(migration => !RecoveryLinks(migration).Any());
+        RecordEnvelope[] moves = [.. (migrations ?? model.OfType("migration")).Where(migration => migration.Supersedes is null
+            && !RecoveryLinks(migration).Any())];
         if (!ReadsList(pin))
         {
             string exact = manifest.Mode == "source" ? $"source {manifest.Repository}@{manifest.Commit}" + EstateManifest.FollowingSuffix(manifest.Line, manifest.Channel) : pin;
-            return moves.FirstOrDefault(migration => EnablesLists(migration) && EstateModel.BodyString(migration, "fromPin") is string from
-                && (from == pin || from == exact) && SignatureChecks.IsAuthentic(model, migration));
+            return moves.Where(migration => EnablesLists(migration) && EstateModel.BodyString(migration, "fromPin") is string from
+                && (from == pin || from == exact));
         }
 
-        // Newer published pins name the exact release observation. For an older pin without that subject, take the first
-        // matching move, irrespective of whether a subsequent record supplies an inventory. Follow later upgrades back to it.
-        RecordReference? release = manifest.Release;
-        RecordEnvelope? later = null;
-        while (ReadsList(pin))
+        // The installed release can name an exact observation. Later upgrades can point back to earlier pins, but none can
+        // supply authority for the original move. Follow the links that count and use the root's signature or witness to
+        // identify the enabling move. Neither the order of the files nor the dates they claim proves which move came first.
+        var pins = new Queue<(string Pin, RecordReference? Release)>();
+        var visited = new HashSet<(string Pin, RecordReference? Release)>();
+        var originals = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
+        pins.Enqueue((pin, manifest.Release));
+        while (pins.TryDequeue(out var target))
         {
-            RecordEnvelope[] matching = [.. moves.Where(migration => EstateModel.BodyString(migration, "toPin") == pin
-                && (release is null || migration.Subject == release) && (later is null || GoalRules.Before(migration, later)))];
-            if (matching.Length > 1)
+            if (!visited.Add(target)) continue;
+            foreach (RecordEnvelope move in moves.Where(migration => EstateModel.BodyString(migration, "toPin") == target.Pin
+                && (target.Release is null || migration.Subject == target.Release)))
             {
-                // A legacy manifest cannot pin the exact migration. A signed recovery witnesses which of the matching moves
-                // carried it forward, independently of a competing migration's claimed time.
-                foreach (RecordEnvelope recovery in migrations.Where(migration => RecoveryLinks(migration).Any()))
-                {
-                    RecordEnvelope? witnessed = matching.FirstOrDefault(candidate => EnablesLists(candidate) && IsRecovery(model, candidate, recovery));
-                    if (witnessed is not null) return witnessed;
-                }
+                if (EnablesLists(move)) originals.TryAdd(move.Id, move);
+                else if (!IsInventoryMigrationDraft(move.Body) && EstateModel.BodyString(move, "fromPin") is string from
+                    && ReadsList(from) && model.Counts(move))
+                    pins.Enqueue((from, null));
             }
-            RecordEnvelope? move = matching.FirstOrDefault(migration => SignatureChecks.IsAuthentic(model, migration)) ?? matching.FirstOrDefault();
-            if (move is null || EnablesLists(move)) return move;
-            later = move;
-            pin = EstateModel.BodyString(move, "fromPin")!;
-            release = null;
         }
-        return null;
+        return originals.Values;
     }
 
     internal static RecordEnvelope? InventoryMigration(EstateModel model)
@@ -173,8 +204,7 @@ internal static partial class CheckedChangeUpgrade
 
     private static bool IsRecovery(EstateModel model, RecordEnvelope original, RecordEnvelope recovery) =>
         !HasInventory(original) && RecoveryLinks(recovery).SequenceEqual([Pin(original)], StringComparer.Ordinal)
-        && recovery.By == model.RootOperator && model.HasRoleAt(recovery.By, Roles.Operator, recovery)
-        && GoalRules.IsPerson(model, recovery.By) && recovery.Supersedes is null && recovery.Subject == original.Subject
+        && IsRootInventoryAuthor(model, recovery.By, recovery) && recovery.Supersedes is null && recovery.Subject == original.Subject
         && GoalRules.Before(original, recovery) && SameWithout(original.Body, recovery.Body, "changes") && SignatureChecks.IsAuthentic(model, original)
         && HasInventory(recovery) && SignatureChecks.IsAuthentic(model, recovery) && ValidPins(model, recovery)
         && ValidRecoveryRemovals(model, original, recovery, PinnedProducts(model, recovery));
@@ -201,8 +231,8 @@ internal static partial class CheckedChangeUpgrade
 
     internal static IEnumerable<RecordEnvelope> PendingConversions(EstateModel model) =>
         InventoryMigration(model) is not null
-            ? InventoryHeads(model).Where(head => IsLegacy(head.Body)
-                && !model.OfType("product").Any(candidate => ProductSettled(model, head, candidate)))
+            ? InventoryHeads(model).Where(head => IsLegacy(head.Body) && !model.IsWithdrawnProduct(head)
+                && !model.OfType("product").Any(candidate => !model.IsWithdrawnProduct(candidate) && ProductSettled(model, head, candidate)))
             : model.Current("product").Where(product => IsLegacy(product.Body));
 
     internal static void ValidateMigration(ValidationContext context)
@@ -216,8 +246,8 @@ internal static partial class CheckedChangeUpgrade
                 context.Error(RefusalCode, "Only the root operator can sign one recovered inventory for the original checked-change migration.");
         }
         else if (IsInventoryMigrationDraft(migration.Body) && (OriginalInventoryMigration(model)?.Id != migration.Id
-            || RemovalPins(migration).Any() || HasInventory(migration) && (!SignatureChecks.IsAuthentic(model, migration) || !ValidPins(model, migration))))
-            context.Error(RefusalCode, "The migration that enables checked-change lists signs one inventory of the exact product revisions it carried forward.");
+            || RemovalPins(migration).Any() || HasInventory(migration) && !ValidPins(model, migration)))
+            context.Error(RefusalCode, "The migration that enables checked-change lists requires the root operator's signature or a signed recovery naming its exact digest, and can carry only one inventory of the exact product revisions.");
         else if (MissingInventoryMigration(model)?.Id == migration.Id)
             context.Warning(RefusalCode, InventoryRequired);
     }
@@ -226,7 +256,7 @@ internal static partial class CheckedChangeUpgrade
     {
         EstateModel model = context.Model;
         RecordEnvelope product = context.Record;
-        if (context.CheckingBody) return;
+        if (context.CheckingBody || model.IsWithdrawnProduct(product)) return;
         if (!ReadsList(model.Manifest?.Describe()))
         {
             if (model.Manifest?.Mode == "release" && IsList(product.Body))
@@ -235,7 +265,7 @@ internal static partial class CheckedChangeUpgrade
         }
         RecordEnvelope? previous = context.Find(product.Supersedes);
         RecordEnvelope? migration = InventoryMigration(model);
-        if (migration is not null && !HasInventory(migration))
+        if (migration is not null ? !HasInventory(migration) : InventoryRecoveryCandidate(model) is not null)
         {
             // The old migration has no portable product basis. Until the operator records it, keep the single-form
             // history readable and refuse every product write and checked change at their admission boundaries.
@@ -254,7 +284,8 @@ internal static partial class CheckedChangeUpgrade
         IReadOnlyList<string> chain = model.Chain(product);
         // Supersession establishes order within a product line. Other lines carry no reference to its conversion.
         IEnumerable<RecordEnvelope> pending = InventoryHeads(model).Where(head => IsLegacy(head.Body)
-            && !model.OfType("product").Any(candidate => (chain.Contains(candidate.Id, StringComparer.Ordinal) || GoalRules.Before(candidate, product))
+            && !model.OfType("product").Any(candidate => !model.IsWithdrawnProduct(candidate)
+                && (chain.Contains(candidate.Id, StringComparer.Ordinal) || GoalRules.Before(candidate, product))
                 && ProductSettled(model, head, candidate)));
         if (RevisionProblem(model, product.By, previous, product.Body, pending, request => GoalRules.Before(request, product), product) is string problem)
             context.Error(RefusalCode, problem);

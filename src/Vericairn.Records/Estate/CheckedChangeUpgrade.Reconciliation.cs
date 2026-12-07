@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 
@@ -21,9 +22,12 @@ internal static partial class CheckedChangeUpgrade
         return WithdrawnProductBranches(model, original, historical);
     }
 
-    private static HashSet<string> WithdrawnProductBranches(EstateModel model, RecordEnvelope? before, HashSet<string>? historical = null)
+    private static HashSet<string> WithdrawnProductBranches(EstateModel model, RecordEnvelope? before, HashSet<string>? historical = null) =>
+        ExpandWithdrawnBranches(model, ProductWithdrawals(model, before, historical).Select(withdrawal => withdrawal.Product.Id));
+
+    internal static IEnumerable<(RecordEnvelope Product, RecordEnvelope Reconciliation)> ProductWithdrawals(
+        EstateModel model, RecordEnvelope? before, HashSet<string>? historical = null)
     {
-        var roots = new List<string>();
         foreach (RecordEnvelope reconciliation in model.OfType("reconciliation"))
         {
             if (reconciliation.Subject is not { Type: "product" } subject || before is not null && !GoalRules.Before(reconciliation, before)
@@ -39,10 +43,25 @@ internal static partial class CheckedChangeUpgrade
             string kept = EstateModel.BodyString(reconciliation, "kept")!;
             if (before is not null && !withdrawn.Append(kept).All(id => GoalRules.Before(model.ById[id], before))) continue;
             if (historical is not null && (!historical.Contains(kept) || withdrawn.Any(historical.Contains))) continue;
-            roots.AddRange(withdrawn);
+            foreach (string id in withdrawn) yield return (model.ById[id], reconciliation);
         }
+    }
 
-        return ExpandWithdrawnBranches(model, roots);
+    internal static bool IsConversionReconciliation(EstateModel model, RecordEnvelope reconciliation, RecordEnvelope predecessor)
+    {
+        if (WasPinnedLegacyHead(model, predecessor)) return true;
+        if (!ReadsList(model.Manifest?.Describe()) || OriginalInventoryMigration(model) is not { } original) return false;
+
+        var protectedSuccessors = PinnedAncestors(model).Where(ancestor => ancestor.Predecessor == predecessor.Id && IsLegacy(ancestor.Head.Body))
+            .Select(ancestor => ancestor.Kept).ToHashSet(StringComparer.Ordinal);
+        if (protectedSuccessors.Count == 0) return false;
+
+        // A reconciliation already reflected in the inventory remains ordinary history. A backdated reconciliation
+        // that changes the pinned line or names a revision after the pin still needs conversion-repair authority.
+        string kept = EstateModel.BodyString(reconciliation, "kept") ?? "";
+        return !GoalRules.Before(reconciliation, original) || !protectedSuccessors.Contains(kept)
+            || WithdrawnSuccessors(reconciliation).Any(id => protectedSuccessors.Contains(id)
+                || model.ById.GetValueOrDefault(id) is { } withdrawn && !GoalRules.Before(withdrawn, original));
     }
 
     internal static string? ReconciliationProblem(EstateModel model, RecordEnvelope reconciliation, RecordEnvelope predecessor,
@@ -53,14 +72,24 @@ internal static partial class CheckedChangeUpgrade
             return "Only the root operator can reconcile a checked-change conversion, with an admitted-device signature.";
 
         RecordEnvelope? kept = model.ById.GetValueOrDefault(EstateModel.BodyString(reconciliation, "kept") ?? "");
-        if (reconciliation.Subject != predecessor.Reference || kept is not { Type: "product" } || !ProductSettled(model, predecessor, kept)
+        if (reconciliation.Subject != predecessor.Reference || kept is not { Type: "product" } || kept.Supersedes != predecessor.Id
             || withdrawn?.Any(id => model.ById.GetValueOrDefault(id) is not { Type: "product" } product || product.Supersedes != predecessor.Id) == true)
             return "Keep the signed conversion or recovery removal and withdraw the other revisions of the pinned legacy product.";
 
-        return null;
+        if (WasPinnedLegacyHead(model, predecessor) && ProductSettled(model, predecessor, kept)) return null;
+
+        var forks = AncestorForks(model).Where(fork => fork.Ancestor.Predecessor == predecessor.Id && fork.Ancestor.Kept == kept.Id)
+            .Where(fork => model.OfType("product").Any(revision => ProductSettled(model, fork.Ancestor.Head, revision)))
+            .Select(fork => fork.Stray).ToHashSet(StringComparer.Ordinal);
+        return withdrawn is not null && withdrawn.Count > 0 && withdrawn.All(forks.Contains) ? null
+            : "Keep the branch holding the signed checked-change conversion or recovery removal and withdraw its stray successors.";
     }
 
-    // Generic reconciliation only changes currency. A conversion repair excludes the withdrawn branch from all product readings.
+    private static IEnumerable<string> WithdrawnSuccessors(RecordEnvelope reconciliation) =>
+        reconciliation.Body.TryGetProperty("withdrawn", out JsonElement revisions) && revisions.ValueKind == JsonValueKind.Array
+            ? revisions.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!) : [];
+
+    // A checked-change reconciliation withdraws the stray's entire branch from currency and preserves its records for history.
     internal static (HashSet<string> Reconciliations, HashSet<string> Products) ReconciledProducts(EstateModel model)
     {
         HashSet<string> protectedReconciliations = new(StringComparer.Ordinal);
@@ -70,7 +99,7 @@ internal static partial class CheckedChangeUpgrade
         foreach (RecordEnvelope reconciliation in model.OfType("reconciliation"))
         {
             if (reconciliation.Subject is not { Type: "product" } subject || model.ById.GetValueOrDefault(subject.Id) is not { } predecessor
-                || !WasPinnedLegacyHead(model, predecessor)) continue;
+                || !IsConversionReconciliation(model, reconciliation, predecessor)) continue;
 
             protectedReconciliations.Add(reconciliation.Id);
             if (EstateLoader.CheckStoredRecord(model, reconciliation).HasErrors) continue;
@@ -110,18 +139,66 @@ internal static partial class CheckedChangeUpgrade
             RecordEnvelope predecessor = model.ById[listedChain[index]];
             if (!legacyChain.Contains(predecessor.Id, StringComparer.Ordinal) || !IsPinnedLegacyHead(model, predecessor)) continue;
 
-            if (model.ById.TryGetValue(listedChain[index + 1], out RecordEnvelope? conversion))
+            if (IsConversionOnLine(model, predecessor, listed, listedChain[index + 1])) return true;
+        }
+        return false;
+    }
+
+    private sealed record PinnedAncestor(RecordEnvelope Head, string Predecessor, string Kept);
+
+    private static IEnumerable<PinnedAncestor> PinnedAncestors(EstateModel model, RecordEnvelope? waiting = null)
+    {
+        RecordEnvelope[] heads = waiting is null ? InventoryHeads(model) : RecoveryCandidates(model, waiting);
+        foreach (RecordEnvelope head in heads)
+        {
+            IReadOnlyList<string> chain = model.Chain(head);
+            for (int index = 0; index < chain.Count - 1; index++)
+                yield return new(head, chain[index], chain[index + 1]);
+        }
+    }
+
+    private static IEnumerable<(PinnedAncestor Ancestor, string Stray)> AncestorForks(EstateModel model, RecordEnvelope? waiting = null)
+    {
+        if (!ReadsList(model.Manifest?.Describe()) || (waiting ?? OriginalInventoryMigration(model)) is not { } original) yield break;
+
+        PinnedAncestor[] ancestors = [.. PinnedAncestors(model, waiting)];
+        var pinnedBranches = ancestors.Select(ancestor => ancestor.Kept).ToHashSet(StringComparer.Ordinal);
+        var successors = model.OfType("product").ToLookup(product => product.Supersedes, StringComparer.Ordinal);
+        foreach (PinnedAncestor ancestor in ancestors.Where(candidate => IsLegacy(candidate.Head.Body)))
+        {
+            foreach (RecordEnvelope child in successors[ancestor.Predecessor])
             {
-                if (IsSignedConversion(model, predecessor, conversion)) return true;
+                if (!pinnedBranches.Contains(child.Id) && !IsList(child.Body) && GoalRules.Before(original, child))
+                    yield return (ancestor, child.Id);
             }
-            else if (listed.Supersedes == predecessor.Id && RevisionProblem(model, listed.By, predecessor, listed.Body, [],
-                request => GoalRules.Before(request, listed), record: null) is null)
+        }
+    }
+
+    internal static bool IsAncestorConversionForkPair(EstateModel model, RecordEnvelope legacy, RecordEnvelope retained)
+    {
+        if (!ReadsList(model.Manifest?.Describe())) return false;
+        IReadOnlyList<string> legacyChain = model.Chain(legacy);
+        IReadOnlyList<string> retainedChain = model.Chain(retained);
+        foreach (var (ancestor, stray) in AncestorForks(model))
+        {
+            if (!legacyChain.Contains(stray, StringComparer.Ordinal)) continue;
+            RecordEnvelope head = ancestor.Head;
+            if (retained.Id == head.Id) return true;
+            for (int index = 0; index < retainedChain.Count - 1; index++)
             {
-                // The draft has yet to pick up its signature. The store and reader check the signed form.
-                return true;
+                if (retainedChain[index] == head.Id && IsConversionOnLine(model, head, retained, retainedChain[index + 1])) return true;
             }
         }
         return false;
+    }
+
+    private static bool IsConversionOnLine(EstateModel model, RecordEnvelope head, RecordEnvelope retained, string successor)
+    {
+        if (model.ById.TryGetValue(successor, out RecordEnvelope? conversion)) return IsSignedConversion(model, head, conversion);
+
+        // The draft has yet to pick up its signature. The store and reader check the signed form.
+        return retained.Supersedes == head.Id && RevisionProblem(model, retained.By, head, retained.Body, [],
+            request => GoalRules.Before(request, retained), record: null) is null;
     }
 
     internal static RecordEnvelope? ConversionRepairPredecessor(EstateModel model, RecordEnvelope record)
@@ -130,7 +207,9 @@ internal static partial class CheckedChangeUpgrade
             || !IsPinnedLegacyHead(model, predecessor) || !IsSignedConversion(model, predecessor, record)) return null;
 
         RecordEnvelope[] otherSuccessors = [.. model.OfType("product").Where(product => product.Supersedes == predecessor.Id && product.Id != record.Id)];
-        return otherSuccessors.Length > 0 && !otherSuccessors.Any(product => IsSignedConversion(model, predecessor, product)) ? predecessor : null;
+        if (otherSuccessors.Any(product => IsSignedConversion(model, predecessor, product))) return null;
+        return otherSuccessors.Length > 0 || AncestorForks(model).Any(fork => fork.Ancestor.Head.Id == predecessor.Id
+            && !model.IsWithdrawnProduct(model.ById[fork.Stray])) ? predecessor : null;
     }
 
     // A stray can arrive before the conversion. Permit only its fork findings while preparing the records needed to reconcile it.
@@ -145,6 +224,19 @@ internal static partial class CheckedChangeUpgrade
                 candidate.Supersedes == product.Id && !ProductSettled(model, product, candidate));
 
         IReadOnlyList<string> chain = model.Chain(product);
+        var forks = AncestorForks(model, InventoryRecoveryCandidate(model)).Where(fork =>
+            (predecessor is null || fork.Ancestor.Head.Id == predecessor.Id) && !model.IsWithdrawnProduct(model.ById[fork.Stray]));
+        if (finding.Code == "reconcile.successors")
+        {
+            var atPredecessor = forks.Where(fork => fork.Ancestor.Predecessor == product.Id).ToArray();
+            if (atPredecessor.Length == 0) return false;
+            var repairable = atPredecessor.SelectMany(fork => new[] { fork.Ancestor.Kept, fork.Stray }).ToHashSet(StringComparer.Ordinal);
+            return model.OfType("product").Where(candidate => candidate.Supersedes == product.Id && !model.IsWithdrawnProduct(candidate))
+                .All(candidate => repairable.Contains(candidate.Id));
+        }
+
+        if (forks.Any(fork => chain.Contains(fork.Stray, StringComparer.Ordinal))) return true;
+
         for (int i = 0; i < chain.Count - 1; i++)
         {
             RecordEnvelope baseline = model.ById[chain[i]];

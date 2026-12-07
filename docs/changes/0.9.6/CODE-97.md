@@ -10,19 +10,23 @@
 > registered clone at the requested branch and head. The upgrade preview names
 > any products sharing a checked repository. Run the preview with the destination
 > command line and remove the duplicate declarations while the estate still uses
-> the older pin. Stop product revisions on every machine before moving the pin.
+> the older pin. The preview refuses an upgrade that would leave the estate invalid.
+> Stop product revisions on every machine before moving the pin. The root operator
+> signs the migration that enables the list form.
 > If an older command line moved the pin without recording the product inventory,
 > product writes, conversion requests and checked change operations including
 > `changes observe` wait for recovery. Run `estate upgrade --to <installed-version> --check`
 > with the installed release to review the candidate inventory from the held records.
+> The preview names each branch excluded as withdrawn and gives the reconciliation,
+> its author and its claimed time.
 > The root operator confirms the preview digest with
 > `--confirm-checked-change-inventory` and signs on any machine holding the estate
 > and their admitted device. When legacy products share a repository, the root
 > operator signs any removals of extra declarations as part of recovery.
-> A root operator reconciliation can keep the signed conversion and withdraw a
-> stray successor. An honest change already recorded against the stray still
-> validates against that exact revision. The stray cannot support a new product
-> revision or checked change.
+> A root operator reconciliation can keep the converted line and withdraw a stray
+> that forks the pinned head or an earlier revision. Withdrawn product revisions
+> count as history, so changes already recorded against them still validate. They
+> cannot support a new product revision or checked change.
 > See [Checked repository changes](changes.md#upgrading-an-existing-declaration).
 
 ## docs/api-v1.md
@@ -45,8 +49,9 @@
 > time, and `removeCheckedChangeDeclarations` for products relinquishing a shared
 > repository. The optional response `checkedChangeRecovery` gives the proposed
 > products and their revisions, hashes, declarations and dispositions, plus
-> `basisDifferences`, `conflicts` and a `confirmation` digest. To apply, carry
-> the same choices and set `confirmCheckedChangeInventory` to that digest.
+> `withdrawals`, `basisDifferences`, `conflicts` and a `confirmation` digest.
+> Each withdrawal includes the branch root, reconciliation, author and claimed time.
+> To apply, carry the same choices and set `confirmCheckedChangeInventory` to that digest.
 > The root operator signs with an admitted device.
 
 ## docs/api-compatibility-0.9.6.md
@@ -60,16 +65,17 @@
 > (`Worktree` in .NET). Existing requests can omit the new fields when the product
 > declares one repository. Readers that predate CODE-97 reject the list form and
 > refuse changes once it is recorded. Move the pin before signing the conversion.
-> The signed migration pins the product revisions it carries forward. When a
-> migration from an earlier command line lacks that inventory, earlier product
+> The root operator's signed migration pins the product revisions it carries forward.
+> When a migration from an earlier command line lacks that inventory, earlier product
 > revisions still validate. Product writes, conversion requests and all checked
-> change operations wait for the root operator's signed recovery of that same
-> migration. `UpgradeResponse` adds the optional `checkedChangeRecovery` proposal.
+> change operations wait for the root operator's signed recovery of that exact
+> migration digest. `UpgradeResponse` adds the optional `checkedChangeRecovery`
+> proposal, including the withdrawals bound by its confirmation digest.
 > `UpgradeRequest` adds the optional `excludeCheckedChangeHeads`, `includeCheckedChangeHeads`,
 > `removeCheckedChangeDeclarations` and `confirmCheckedChangeInventory` fields.
 > The recovery pins exact revisions from the held records. Estate
 > validation requires the operator's signed conversion to follow the request for
 > the exact legacy revision. A root operator reconciliation can keep the
-> conversion and withdraw a stray successor of that revision. Honest historical
+> converted line and withdraw a stray that forks that revision or its ancestor. Historical
 > operations against the withdrawn revision still validate. Existing single-form
 > re-push identities remain usable for observation and retry reconciliation.

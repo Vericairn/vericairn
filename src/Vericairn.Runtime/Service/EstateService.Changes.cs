@@ -1033,7 +1033,7 @@ public sealed partial class EstateService
     {
         EstateModel model = session.Load();
         if (session.Manifest.RecordFormat < 2) throw new ProviderRefusedException("Repository changes require record format 2 so target failures can raise an operator ask.");
-        if (CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
+        if (CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is not null)
             throw new ProviderRefusedException(CheckedChangeUpgrade.InventoryRequired);
         // From 0.9.4 (FIX-159): no repository operation is admitted while the estate reports an error, and the refusal names the finding.
         if (ActingRefusal.BeforeActing(model, "the repository operation") is Problem invalid) throw new ProviderRefusedException(invalid.Message);

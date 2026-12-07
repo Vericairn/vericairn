@@ -2039,11 +2039,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         lock (gate)
         {
             EstateModel model = session.Read();
+            RecordEnvelope? missingInventory = CheckedChangeUpgrade.InventoryRecoveryCandidate(model);
             bool repairingInstalledConversion = model.Manifest?.Version == request.Version
                 && CheckedChangeUpgrade.ReadsList(model.Manifest.Describe())
-                && (CheckedChangeUpgrade.MissingInventoryMigration(model) is not null || MissingConversionRequests(model).Length > 0);
+                && (missingInventory is not null || MissingConversionRequests(model).Length > 0);
             if (model.Findings.Any(finding => finding.Severity == Severity.Error
-                && !(repairingInstalledConversion && CheckedChangeUpgrade.IsConversionForkFinding(model, finding))))
+                && !(repairingInstalledConversion && (CheckedChangeUpgrade.IsConversionForkFinding(model, finding)
+                    || missingInventory is not null && finding.Code == CheckedChangeUpgrade.RefusalCode
+                        && finding.Location == missingInventory.ExpectedPath))))
                 return (null, new Problem("invalid", "The estate has errors; resolve them before upgrading.", ToFindings(model.Findings, "not upgraded").Findings));
 
             UpgradePlan plan;
@@ -2058,7 +2061,6 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             repairingInstalledConversion = repairingInstalledConversion && plan.FromPin == plan.ToPin;
-            RecordEnvelope? missingInventory = CheckedChangeUpgrade.MissingInventoryMigration(model);
             CheckedChangeRecoveryPlan? recoveryPlan = null;
             if (repairingInstalledConversion && missingInventory is not null)
             {
@@ -2069,10 +2071,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 || request.IncludeCheckedChangeHeads is { Count: > 0 }
                 || request.RemoveCheckedChangeDeclarations is { Count: > 0 })
                 return (null, CheckedChangeConversionProblem("The installed release has no missing checked-change inventory to recover."));
-            if (!repairingInstalledConversion && CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
+            if (!repairingInstalledConversion && missingInventory is not null)
                 return (null, new Problem("refused", CheckedChangeUpgrade.InventoryRequired, []));
 
-            if (!repairingInstalledConversion && CheckedChangeUpgrade.ReadsList(plan.ToPin) && model.CheckedRepositoryConflict() is { } conflict)
+            bool enablesCheckedChangeLists = !CheckedChangeUpgrade.ReadsList(plan.FromPin) && CheckedChangeUpgrade.ReadsList(plan.ToPin);
+            if (!repairingInstalledConversion && CheckedChangeUpgrade.ReadsList(plan.ToPin)
+                && model.CheckedRepositoryConflict(enablesCheckedChangeLists ? CheckedChangeUpgrade.UpgradeProductHeads(model) : null) is { } conflict)
             {
                 string products = string.Join(", ", conflict.Products.Select(product => $"'{EstateModel.BodyString(product, "name")}' ({product.Id})"));
                 string message = $"Repository '{conflict.Repository}' is declared for checked changes by {products}. "
@@ -2085,10 +2089,20 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             ImmutableArray<GeneratedMemberUpgrade> regenerated = GeneratedDocumentUpgrade.Prepare(model);
             // From 0.9.4 (FIX-145): whether the release pinned before reads the estate after, decided before anything is applied.
             // A migration recorded before its manifest moved names the move this upgrade continues.
-            RecordEnvelope? pending = UpgradeProgress.Pending(model.Manifest!, model.Records);
+            RecordEnvelope? pending = UpgradeProgress.Pending(model);
+            if (pending is not null && (EstateModel.BodyString(pending, "toPin") != plan.ToPin || EstateModel.BodyString(pending, "release") != plan.Release.Id))
+                return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
+
+            if (RefuseCheckedChangePinMove(model, plan, request) is Problem pinRefusal) return (null, pinRefusal);
+            bool movingToListRelease = CheckedChangeUpgrade.ReadsList(plan.ToPin) && plan.FromPin != plan.ToPin;
+            if (movingToListRelease && (request.Check || pending is not null)
+                && CheckFutureUpgradePin(model, plan, pending is null ? PreviewCheckedChangePinMove(model, plan, request, dependency) : [],
+                    preview: pending is null) is Problem invalidTarget)
+                return (null, invalidTarget);
+
             bool instructionRequestNeeded = NeedsInstructionRequest(model, plan.FromPin, plan.ToPin, plan.ToFormat, pending);
             bool conversionRequestsNeeded = CheckedChangeUpgrade.ReadsList(plan.ToPin)
-                && (CheckedChangeUpgrade.MissingInventoryMigration(model) is not null || MissingConversionRequests(model).Length > 0);
+                && (missingInventory is not null || MissingConversionRequests(model).Length > 0);
             if (!CheckedChangeUpgrade.ReadsList(plan.ToPin) && (model.OfType("product").Any(product => CheckedChangeUpgrade.IsList(product.Body))
                 || model.OfType("operator-request").Any(record => record.Subject?.Type == "migration" && CheckedChangeUpgrade.IsRequest(record))))
                 return (null, new Problem("refused", $"Release {request.Version} cannot read this estate's checked-change conversion. Choose release {CheckedChangeUpgrade.Version} or later. Nothing changed.", []));
@@ -2105,23 +2119,19 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             string manifestPath = Path.Combine(session.Root, EstateLayout.ManifestPath);
-            if (pending is not null && (EstateModel.BodyString(pending, "toPin") != plan.ToPin || EstateModel.BodyString(pending, "release") != plan.Release.Id))
-            {
-                return (null, new Problem("refused", $"Migration {pending.Id} to {EstateModel.BodyString(pending, "toPin")} is recorded and the manifest has not moved; finish that upgrade before upgrading to {plan.ToPin}. Nothing changed.", []));
-            }
-
             if (plan.Migrations.Count == 0 && EstateFiles.ReadAllBytes(session.Root, EstateLayout.ManifestPath).AsSpan().SequenceEqual(EstateUpgrade.ManifestAfter(session.Manifest, plan)))
             {
                 // Only an upgrade moves a manifest to a release, so a release pin that no migration record names was moved by a run
                 // that stopped before recording the move.
-                if (model.Manifest!.Mode == "release" && model.Manifest.Release is null && !model.OfType("migration").Any(m => EstateModel.BodyString(m, "toPin") == plan.ToPin))
+                if (model.Manifest!.Mode == "release" && model.Manifest.Release is null && missingInventory is null
+                    && !model.OfType("migration").Any(m => EstateModel.BodyString(m, "toPin") == plan.ToPin))
                 {
                     return (null, new Problem("refused", $"The manifest is pinned to {plan.ToPin}, and no migration record names that pin: an earlier upgrade stopped after it moved the manifest and before it recorded the move. Inspect the repository's last change to {EstateLayout.ManifestPath}, then record that migration with `vericairn records new migration`, naming its fromPin, toPin {plan.ToPin}, fromFormat, toFormat {plan.ToFormat}, the steps it ran and release {plan.Release.Id}. Nothing changed.", []));
                 }
 
                 if (conversionRequestsNeeded)
                 {
-                    RecordEnvelope? installed = CheckedChangeUpgrade.InventoryMigration(model) ?? model.OfType("migration").LastOrDefault(migration =>
+                    RecordEnvelope? installed = CheckedChangeUpgrade.InventoryMigration(model) ?? missingInventory ?? model.OfType("migration").LastOrDefault(migration =>
                         EstateModel.BodyString(migration, "toPin") == plan.ToPin && EstateModel.BodyString(migration, "release") == plan.Release.Id);
                     if (installed is null)
                         return (null, new Problem("refused", "The installed pin has no migration to pin the checked-change conversion request. Resolve the interrupted upgrade before converting the declaration.", []));
@@ -2307,6 +2317,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 if (JudgeProposedLocked(proposed, permitCheckedChangeInventory: true) is Problem rejected) return (null, rejected);
+                if (movingToListRelease && CheckFutureUpgradePin(model, plan, proposed) is Problem invalidPin) return (null, invalidPin);
                 DocumentChangePlan generated = PrepareDocuments(model, proposed);
                 if (generated.Status != DocumentGenerationStatus.Success)
                     return (null, new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));

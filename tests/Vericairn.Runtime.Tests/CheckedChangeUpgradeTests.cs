@@ -21,7 +21,7 @@ using Vericairn.Runtime.Upgrade;
 namespace Vericairn.Runtime.Tests;
 
 [Collection("upgrade")]
-public sealed class CheckedChangeUpgradeTests
+public sealed partial class CheckedChangeUpgradeTests
 {
     [Theory]
     [InlineData(false)]
@@ -309,7 +309,8 @@ public sealed class CheckedChangeUpgradeTests
             RecordEnvelope kept = service.Session.Load().ById[signed.Written.Id];
             WriteOutcome reconciled = ReconcileStray(service, f, legacy, kept, stray.Envelope);
             Assert.True(reconciled.Ok, reconciled.Problem?.Message);
-            Assert.False(service.Session.Load().Counts(stray.Envelope));
+            Assert.True(service.Session.Load().Counts(stray.Envelope));
+            Assert.False(service.Session.Load().IsCurrent(stray.Envelope));
         }
         EstateModel after = service.Session.Load();
         Assert.False(after.Findings.HasErrors, string.Join('\n', after.Findings));
@@ -317,6 +318,55 @@ public sealed class CheckedChangeUpgradeTests
         Assert.All(new[] { migration, formerDeclaration, retiredProduct }, record => Assert.True(after.Counts(record)));
         Assert.Null(service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem);
         Assert.Single(service.Session.Load().OfType("operator-request"));
+    }
+
+    [Fact]
+    public void RecoveryShowsTheWithdrawnBranchAndBindsItsReconciliation()
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.5");
+        StoreSigner signer = f.Estate.AdmitFileSigner();
+        StoreSigner builder = f.Estate.AdmitFileSigner(f.Estate.BuilderId, signer);
+        RecordEnvelope decision = f.Estate.Add("decision", f.Estate.OperatorId, $$"""
+            {"title":"Product administration","statement":"Grant administration.","summary":"Test grant.","synthesis":"A bounded grant.","effects":["Administer products."],"affects":[],"decidedBy":"{{f.Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":["publication"]}
+            """);
+        f.Estate.Add("authority", f.Estate.OperatorId, $$"""
+            {"grantee":"{{f.Estate.BuilderId}}","scope":["administer"],"reserved":["publication"],"conditions":[],"basis":"{{decision.Id}}"}
+            """, signer: signer);
+        RecordEnvelope predecessor = Declare(f, out _);
+        RecordEnvelope former = f.Releases.ReviseProduct(JsonNode.Parse(predecessor.Body.GetRawText())!.AsObject());
+        f.Publish("0.9.6");
+        f.Estate.SetClock(f.Estate.Clock.AddMinutes(1));
+        var (migration, _) = MovePinAs095(f, signer, commit: null, clean: false);
+        using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
+        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        Assert.Equal(former.Id, Assert.Single(RecoveryPreview(service, apply).CheckedChangeRecovery!.Products).Revision);
+
+        // These files arrive after the move, but claim to be an earlier revision and reconciliation.
+        f.Estate.SetClock(migration.AtTime.AddSeconds(-10));
+        JsonObject body = JsonNode.Parse(predecessor.Body.GetRawText())!.AsObject();
+        body["changes"]!["requiredChecks"] = new JsonArray("lint");
+        RecordEnvelope kept = f.Estate.Add("product", f.Estate.BuilderId, body.ToJsonString(), supersedes: predecessor.Id, signer: builder);
+        string settlement = JsonSerializer.Serialize(new
+        {
+            kept = kept.Id,
+            withdrawn = new[] { former.Id },
+            note = "Use the revised check.",
+        });
+        RecordEnvelope reconciliation = f.Estate.Add("reconciliation", f.Estate.BuilderId, settlement, predecessor.Reference, signer: builder);
+        CheckedChangeRecoveryPlan first = RecoveryPreview(service, apply).CheckedChangeRecovery!;
+        Assert.Equal(kept.Id, Assert.Single(first.Products).Revision);
+        Assert.Equal(new CheckedChangeRecoveryWithdrawal(EstateModel.BodyString(former, "name")!, former.Id, former.ComputedHash,
+            reconciliation.Id, reconciliation.ComputedHash, f.Estate.BuilderId, reconciliation.At), Assert.Single(first.Withdrawals));
+
+        File.Delete(Path.Combine(f.Estate.Root, reconciliation.ExpectedPath));
+        RecordEnvelope replacement = f.Estate.Add("reconciliation", f.Estate.BuilderId, settlement, predecessor.Reference, signer: builder);
+        CheckedChangeRecoveryPlan changed = RecoveryPreview(service, apply).CheckedChangeRecovery!;
+        Assert.Equal(kept.Id, Assert.Single(changed.Products).Revision);
+        Assert.Equal(replacement.Id, Assert.Single(changed.Withdrawals).Reconciliation);
+        Assert.NotEqual(first.Confirmation, changed.Confirmation);
+        Assert.Equal("product.changes-conversion", service.Upgrade(apply with { ConfirmCheckedChangeInventory = first.Confirmation }).Problem?.Code);
+        Assert.Equal(migration.Id, CheckedChangeUpgrade.MissingInventoryMigration(service.Session.Load())?.Id);
     }
 
     [Theory]
@@ -629,7 +679,8 @@ public sealed class CheckedChangeUpgradeTests
         Assert.False(repaired.Findings.HasErrors, string.Join('\n', repaired.Findings));
         Assert.True(SignatureChecks.IsAuthentic(repaired, repaired.ById[reconciled.Written!.Id]));
         Assert.Equal(kept.Id, Assert.Single(repaired.Current("product")).Id);
-        Assert.False(repaired.Counts(stray.Envelope));
+        Assert.True(repaired.Counts(stray.Envelope));
+        Assert.False(repaired.IsCurrent(stray.Envelope));
         Assert.Contains(stray.Envelope.Id, repaired.ById.Keys);
         WriteOutcome newChange = service.NewRecord(new("operation", f.Estate.OperatorId, JsonSerializer.SerializeToElement(new
         {
@@ -738,7 +789,7 @@ public sealed class CheckedChangeUpgradeTests
     }
 
     private static (RecordEnvelope Migration, RestorePoint Restore) MovePinAs095(EstateLineFixture f, StoreSigner signer,
-        string? commit, bool clean)
+        string? commit, bool clean, string? by = null)
     {
         EstateModel original = f.Estate.Load();
         Assert.False(original.Findings.HasErrors, string.Join('\n', original.Findings));
@@ -757,7 +808,7 @@ public sealed class CheckedChangeUpgradeTests
         JsonObject body = EstateUpgrade.MigrationBody(plan,
             [$"{EstateLayout.ManifestPath} pinned to {plan.ToPin} with the artifact hashes of release {plan.Release.Id}",
              $"restore point {restore.Id}: {state}, inventory {restore.StateHash}, kept on the machine that applied the upgrade; readability by {plan.FromPin}: Readable"]);
-        RecordEnvelope migration = f.Estate.Add("migration", f.Estate.OperatorId, body.ToJsonString(), signer: signer);
+        RecordEnvelope migration = f.Estate.Add("migration", by ?? f.Estate.OperatorId, body.ToJsonString(), signer: signer);
         File.WriteAllBytes(f.ManifestPath, EstateUpgrade.ManifestAfter(original.Manifest!, plan));
         return (migration, restore);
     }

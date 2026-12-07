@@ -27,6 +27,14 @@ public static class UpgradeProgress
             : null;
     }
 
+    internal static RecordEnvelope? Pending(EstateModel model)
+    {
+        if (model.Manifest is not { } manifest) return null;
+        if (!CheckedChangeUpgrade.ReadsList(manifest.Describe()) && CheckedChangeUpgrade.OriginalInventoryMigration(model) is { } original)
+            return original;
+        return Pending(manifest, model.Records.Where(record => record.Type != "migration" || !CheckedChangeUpgrade.IsInventoryMigrationDraft(record.Body)));
+    }
+
     /// <summary>Whether a record ahead of the manifest's format is the pending migration that moves the estate to exactly that format.</summary>
     public static bool MovesToItsOwnFormat(EstateManifest manifest, RecordEnvelope pending) =>
         pending.Format > manifest.RecordFormat

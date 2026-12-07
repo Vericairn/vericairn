@@ -452,6 +452,8 @@ internal sealed class EstateOperations(CommandContext context)
                 context.Output.WriteLine(check ? "Proposed checked-change inventory from held records" : "Signed checked-change inventory from held records");
                 foreach (CheckedChangeRecoveryProduct product in recovery.Products)
                     context.Output.WriteLine($"  {product.Name} ({product.Revision}, {product.Hash}) [{product.Disposition}] {product.Declaration?.GetRawText() ?? "no declaration"}");
+                foreach (CheckedChangeRecoveryWithdrawal withdrawal in recovery.Withdrawals)
+                    context.Output.WriteLine($"  {withdrawal.Name} ({withdrawal.Revision}, {withdrawal.Hash}) [withdrawn] by {withdrawal.By}, claimed {withdrawal.ClaimedAt}, reconciliation {withdrawal.Reconciliation} ({withdrawal.ReconciliationHash})");
                 foreach (string difference in recovery.BasisDifferences) context.Output.WriteLine("  " + difference);
                 foreach (string conflict in recovery.Conflicts) context.Output.WriteLine("  " + conflict);
                 if (check && recovery.Conflicts.Count == 0)

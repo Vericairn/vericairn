@@ -94,6 +94,9 @@ public sealed class DaemonVersionCommandTests
         string[] excluded = [estate.BuilderId, estate.Estate.Id];
         string[] included = [Ulid.NewUlid().Value, Ulid.NewUlid().Value];
         string[] removed = [estate.OperatorId];
+        string withdrawn = Ulid.NewUlid().Value;
+        string reconciliation = Ulid.NewUlid().Value;
+        const string claimedAt = "2026-10-13T12:00:00Z";
         var received = new List<UpgradeRequest>();
         using var client = Client(request =>
         {
@@ -105,7 +108,10 @@ public sealed class DaemonVersionCommandTests
             return Json(new UpgradeResponse("release 0.9.6", "release 0.9.6", 3, 3, [], "release", new Dictionary<string, string>(), false, null)
             {
                 CheckedChangeRecovery = new(digest, [new("Example product", removed[0], productHash, declaration.RootElement, "remove-declaration")],
-                    ["The retained export lacks this held revision."], []),
+                    ["The retained export lacks this held revision."], [])
+                {
+                    Withdrawals = [new("Example product", withdrawn, productHash, reconciliation, productHash, estate.BuilderId, claimedAt)],
+                },
             });
         });
         string[] arguments = ["--estate", estate.Root, "estate", "upgrade", "--to", "0.9.6",
@@ -118,6 +124,8 @@ public sealed class DaemonVersionCommandTests
         Assert.Contains($"Example product ({removed[0]}, {productHash})", preview.Out, StringComparison.Ordinal);
         Assert.Contains("[remove-declaration]", preview.Out, StringComparison.Ordinal);
         Assert.Contains("security", preview.Out, StringComparison.Ordinal);
+        Assert.Contains($"Example product ({withdrawn}, {productHash}) [withdrawn] by {estate.BuilderId}, claimed {claimedAt}, reconciliation {reconciliation} ({productHash})",
+            preview.Out, StringComparison.Ordinal);
         Assert.Contains("The retained export lacks this held revision.", preview.Out, StringComparison.Ordinal);
         Assert.Contains($"--confirm-checked-change-inventory {digest}", preview.Out, StringComparison.Ordinal);
 

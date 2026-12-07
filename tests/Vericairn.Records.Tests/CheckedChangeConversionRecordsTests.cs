@@ -241,7 +241,8 @@ public sealed partial class CheckedChangeConversionRecordsTests
 
         RecordEnvelope late = f.Convert(withdrawn);
         model = f.Estate.Load();
-        Assert.False(model.Counts(late));
+        Assert.True(model.Counts(late));
+        Assert.False(model.IsCurrent(late));
         Assert.Equal(conversion.Id, Assert.Single(model.Current("product")).Id);
         AssertValid(model);
     }
@@ -360,9 +361,10 @@ public sealed partial class CheckedChangeConversionRecordsTests
         if (kind == "operator")
         {
             AssertValid(model);
-            Assert.False(model.Counts(stray));
-            Assert.False(model.Counts(descendant));
-            Assert.DoesNotContain(model.OfType("product"), revision => revision.Id == stray.Id || revision.Id == descendant.Id);
+            Assert.True(model.Counts(stray));
+            Assert.True(model.Counts(descendant));
+            Assert.False(model.IsCurrent(stray));
+            Assert.False(model.IsCurrent(descendant));
             Assert.Equal(conversion.Id, Assert.Single(model.Current("product")).Id);
             return;
         }
@@ -405,7 +407,8 @@ public sealed partial class CheckedChangeConversionRecordsTests
         private readonly RecordEnvelope administrationDecision;
         private RecordEnvelope? recovered;
 
-        internal ConversionEstate(bool inventory = true, bool droppedChanges = false, bool fork = false, bool sharedRepository = false)
+        internal ConversionEstate(bool inventory = true, bool droppedChanges = false, bool fork = false, bool sharedRepository = false,
+            bool legacyEngineeringMigration = false)
         {
             line.Follow(version: "0.9.5");
             OperatorSigner = Estate.AdmitFileSigner();
@@ -416,6 +419,7 @@ public sealed partial class CheckedChangeConversionRecordsTests
                 {"title":"Administration","statement":"Grant administration.","summary":"Test grant.","synthesis":"A bounded grant.","effects":["Administer the estate."],"affects":[],"decidedBy":"{{Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":["publication"]}
                 """);
             Grant(Administrator.Id, Scopes.Administer);
+            if (legacyEngineeringMigration) Grant(Estate.BuilderId, Scopes.LocalEngineering);
 
             RecordEnvelope code = Repository("Example/code");
             Tools = Repository("Example/tools");
@@ -459,11 +463,11 @@ public sealed partial class CheckedChangeConversionRecordsTests
             Release = line.Publish("0.9.6");
             Estate.SetClock(Estate.Clock.AddSeconds(10));
             string[] changes = inventory ? [.. CheckedChangeUpgrade.MigrationProductPins(Estate.Load(), "release 0.9.5", "release 0.9.6")] : [];
-            Migration = Estate.Add("migration", Estate.OperatorId, JsonSerializer.Serialize(new
+            Migration = Estate.Add("migration", legacyEngineeringMigration ? Estate.BuilderId : Estate.OperatorId, JsonSerializer.Serialize(new
             {
                 fromPin = "release 0.9.5", toPin = "release 0.9.6", fromFormat = 3, toFormat = 3,
                 migrations = Array.Empty<string>(), changes, release = Release.Id,
-            }), signer: OperatorSigner);
+            }), signer: legacyEngineeringMigration ? BuilderSigner : OperatorSigner);
             line.Follow(version: "0.9.6");
         }
 

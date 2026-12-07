@@ -75,8 +75,8 @@ public sealed class ReconciliationType : IRecordType
         {
             if (!PolicyAuthority.OperatorAt(context.Model, context.Record)) context.Error("policy.authority", "Only the operator reconciles bounded policy grants and their revocations.");
         }
-        else if (checkedChangeConversion && subject is { Type: "product" } && CheckedChangeUpgrade.ReadsList(context.Model.Manifest?.Describe())
-            && CheckedChangeUpgrade.WasPinnedLegacyHead(context.Model, subject))
+        else if (checkedChangeConversion && subject is { Type: "product" }
+            && CheckedChangeUpgrade.IsConversionReconciliation(context.Model, context.Record, subject))
         {
             if (!context.CheckingBody && CheckedChangeUpgrade.ReconciliationProblem(context.Model, context.Record, subject, withdrawn) is string problem)
                 context.Error(CheckedChangeUpgrade.ReconciliationCode, problem);

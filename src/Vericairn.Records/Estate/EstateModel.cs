@@ -221,6 +221,19 @@ public sealed class EstateModel
 
     private EstateManifest? manifest;
 
+    // Exact unsigned drafts in an isolated upgrade preview, read as the records a successful apply would sign.
+    // This basis is never set in a model of the live estate.
+    internal RecordReference? ProjectedListMigration { get; init; }
+    internal RecordReference? ProjectedUpgradeDependency { get; init; }
+
+    internal bool IsUpgradePreviewDraft(RecordEnvelope record) =>
+        (ProjectedListMigration is not null || ProjectedUpgradeDependency is not null)
+        && (record.Reference == ProjectedListMigration || record.Reference == ProjectedUpgradeDependency);
+
+    internal IReadOnlySet<string> WithdrawnProducts { get; set; } = new HashSet<string>(StringComparer.Ordinal);
+
+    internal bool IsWithdrawnProduct(RecordEnvelope product) => WithdrawnProducts.Contains(product.Id);
+
     /// <summary>True when the record counts and no later counting record supersedes it.</summary>
     public bool IsCurrent(RecordEnvelope record) => record is not null && !notCounting.Contains(record.Id) && !SupersededBy.ContainsKey(record.Id);
 
@@ -269,19 +282,24 @@ public sealed class EstateModel
     internal bool AnotherCurrentProductDeclaresRepository(RecordEnvelope repository, string provider, RecordEnvelope product, bool legacy)
     {
         // The older release allowed shared legacy declarations. Keep the estate readable so the operator can repair them before upgrading.
-        bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe()) && CheckedChangeUpgrade.MissingInventoryMigration(this) is null;
+        bool enforceBetweenLegacyProducts = CheckedChangeUpgrade.ReadsList(Manifest?.Describe()) && CheckedChangeUpgrade.InventoryRecoveryCandidate(this) is null;
         var uses = CurrentProductRepositories();
         return ProductChanges.RepositoryKeys(this, repository, provider).Any(key => uses[key].Any(other => other.Product.Id != product.Id
             && (!legacy || !other.Legacy || enforceBetweenLegacyProducts) && !IsConversionFork(product, legacy, other.Product, other.Legacy)));
     }
 
     private bool IsConversionFork(RecordEnvelope product, bool legacy, RecordEnvelope other, bool otherLegacy) =>
-        legacy != otherLegacy && (legacy ? CheckedChangeUpgrade.IsConversionForkPair(this, product, other)
-            : CheckedChangeUpgrade.IsConversionForkPair(this, other, product));
+        (legacy && CheckedChangeUpgrade.IsAncestorConversionForkPair(this, product, other))
+        || (otherLegacy && CheckedChangeUpgrade.IsAncestorConversionForkPair(this, other, product))
+        || (legacy != otherLegacy && (legacy ? CheckedChangeUpgrade.IsConversionForkPair(this, product, other)
+            : CheckedChangeUpgrade.IsConversionForkPair(this, other, product)));
 
-    internal (string Repository, RecordEnvelope[] Products)? CheckedRepositoryConflict()
+    internal (string Repository, RecordEnvelope[] Products)? CheckedRepositoryConflict(IEnumerable<RecordEnvelope>? productHeads = null)
     {
-        foreach (var conflict in RepositoryConflicts(CurrentProductRepositories(), allowConversionForks: true)) return conflict;
+        var conflicts = productHeads is null
+            ? RepositoryConflicts(CurrentProductRepositories(), allowConversionForks: true)
+            : CheckedRepositoryConflicts(productHeads);
+        foreach (var conflict in conflicts) return conflict;
         return null;
     }
 

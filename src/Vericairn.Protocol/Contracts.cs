@@ -1214,10 +1214,18 @@ public sealed record UpgradeResponse(string FromPin, string ToPin, long FromForm
 
 /// <summary>A reviewed checked-change inventory proposal. Local basis differences are advisory.</summary>
 public sealed record CheckedChangeRecoveryPlan(string Confirmation, IReadOnlyList<CheckedChangeRecoveryProduct> Products,
-    IReadOnlyList<string> BasisDifferences, IReadOnlyList<string> Conflicts);
+    IReadOnlyList<string> BasisDifferences, IReadOnlyList<string> Conflicts)
+{
+    /// <summary>Branches excluded by reconciliations claimed before the pin move.</summary>
+    public IReadOnlyList<CheckedChangeRecoveryWithdrawal> Withdrawals { get; init; } = [];
+}
 
 /// <summary>A held revision and its disposition in the proposed inventory.</summary>
 public sealed record CheckedChangeRecoveryProduct(string Name, string Revision, string Hash, JsonElement? Declaration, string Disposition);
+
+/// <summary>The root of an excluded branch and the exact reconciliation that withdrew it.</summary>
+public sealed record CheckedChangeRecoveryWithdrawal(string Name, string Revision, string Hash, string Reconciliation,
+    string ReconciliationHash, string By, string ClaimedAt);
 
 /// <summary>A reconcile task.</summary>
 /// <param name="Code">Code.</param>

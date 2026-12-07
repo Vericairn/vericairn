@@ -26,18 +26,19 @@ public sealed partial class EstateService
             return CheckedChangeConversionProblem(reason);
         if (draft.Type == "operation" && ChangeOperationRules.IsChangeAction(ChangeText(draft.Body, "action")))
         {
-            if (CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
+            if (CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is not null)
                 return CheckedChangeConversionProblem(CheckedChangeUpgrade.InventoryRequired);
             if (draft.Supersedes is null && draft.Body.TryGetProperty("target", out JsonElement target) && target.ValueKind == JsonValueKind.Object
-                && model.ById.GetValueOrDefault(ChangeText(target, "product") ?? "") is { Type: "product" } product && !model.Counts(product)
+                && model.ById.GetValueOrDefault(ChangeText(target, "product") ?? "") is { Type: "product" } product
+                && (!model.Counts(product) || model.IsWithdrawnProduct(product))
                 && !ObservesExistingCheckedChange(model, draft, target, product))
                 return CheckedChangeConversionProblem("A withdrawn product revision cannot authorize a new checked change.");
         }
         if (draft.Type == "operator-request" && ChangeText(draft.Body, "destination") == CheckedChangeUpgrade.Destination
-            && CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
+            && CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is not null)
             return CheckedChangeConversionProblem(CheckedChangeUpgrade.InventoryRequired);
         if (draft.Type == "reconciliation" && draft.Subject is { Type: "product" }
-            && CheckedChangeUpgrade.MissingInventoryMigration(model) is not null)
+            && CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is not null)
             return CheckedChangeConversionProblem(CheckedChangeUpgrade.InventoryRequired);
         return null;
     }
@@ -50,7 +51,7 @@ public sealed partial class EstateService
         && ChangeText(pinned, "product") == product.Id && ChangeText(pinned, "productHash") == product.ComputedHash;
 
     private static bool IsRecoveryRemovalDraft(EstateModel model, RecordDraft draft) =>
-        CheckedChangeUpgrade.MissingInventoryMigration(model) is { } original
+        CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is { } original
         && model.ById.GetValueOrDefault(draft.Supersedes ?? "") is { Type: "product" } head
         && CheckedChangeUpgrade.IsRecoveryRemovalDraft(model, original, head, draft.By, draft.Subject, draft.Body);
 
@@ -112,13 +113,20 @@ public sealed partial class EstateService
             .Select(product => new CheckedChangeRecoveryProduct(ProductName(product), product.Id, product.ComputedHash,
                 product.Body.TryGetProperty("changes", out JsonElement changes) ? changes : null,
                 exclusions.Contains(product.Id) ? "exclude" : !selected.Contains(product.Id) ? "after-pin" : removals.Contains(product.Id) ? "remove-declaration" : "keep"))];
+        CheckedChangeRecoveryWithdrawal[] withdrawals = [.. CheckedChangeUpgrade.ProductWithdrawals(model, original)
+            .OrderBy(withdrawal => withdrawal.Product.Id, StringComparer.Ordinal)
+            .ThenBy(withdrawal => withdrawal.Reconciliation.Id, StringComparer.Ordinal)
+            .Select(withdrawal => new CheckedChangeRecoveryWithdrawal(ProductName(withdrawal.Product), withdrawal.Product.Id,
+                withdrawal.Product.ComputedHash, withdrawal.Reconciliation.Id, withdrawal.Reconciliation.ComputedHash,
+                withdrawal.Reconciliation.By, withdrawal.Reconciliation.At))];
         string confirmation = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
         {
             original = original.Reference,
             products = products.Select(product => new { product.Revision, product.Hash, product.Disposition }),
+            withdrawals,
         })));
         return (new CheckedChangeRecoveryPlan(confirmation, products,
-            compareBases ? CheckedChangeBasisDifferences(model, original, displayed) : [], conflicts), heads, null);
+            compareBases ? CheckedChangeBasisDifferences(model, original, displayed) : [], conflicts) { Withdrawals = withdrawals }, heads, null);
     }
 
     // The request is a separate write after the manifest moves. Reapplying the installed target can finish an interrupted write.
@@ -133,7 +141,7 @@ public sealed partial class EstateService
             var records = new List<AuthoredRecord>();
             Func<EstateModel, Problem?>? precondition = null;
             string? by = upgrade.By;
-            if (CheckedChangeUpgrade.MissingInventoryMigration(model) is { } original)
+            if (CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is { } original)
             {
                 if (!SignatureChecks.IsAuthentic(model, original))
                     return new("refused", "The migration that moved the pin requires an admitted-device signature before its product inventory can be recovered.", []);
@@ -174,7 +182,7 @@ public sealed partial class EstateService
                     return RecoverySignatureRequired();
                 records.Add(recovered);
                 model = LoadWith(records);
-                precondition = current => CheckedChangeUpgrade.MissingInventoryMigration(current)?.Reference == original.Reference
+                precondition = current => CheckedChangeUpgrade.InventoryRecoveryCandidate(current)?.Reference == original.Reference
                     && PlanCheckedChangeRecovery(current, original, upgrade, compareBases: false).Plan?.Confirmation == plan.Confirmation
                         ? null : CheckedChangeConversionProblem("The held inventory changed. Review the new proposal with estate upgrade --check before signing it.");
             }
