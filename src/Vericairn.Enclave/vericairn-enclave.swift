@@ -786,9 +786,9 @@ let changeActions: Set<String> = ["change-push", "change-open", "change-merge", 
 
 /// The names each kind entry's fixed values may carry: those it must and those it may.
 let fixedNames: [String: (required: [String], optional: [String])] = [
-    "change-push": (["provider", "repository", "product", "productHash", "branch"], ["head"]),
-    "change-open": (["provider", "repository", "product", "productHash", "branch"], ["head"]),
-    "change-merge": (["provider", "repository", "product", "productHash"], ["pullRequest", "head"]),
+    "change-push": (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
+    "change-open": (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
+    "change-merge": (["provider", "repository", "product", "productHash"], ["pullRequest", "head", "declaration", "declarationHash"]),
     "change-observe": ([], ["provider", "repository", "product", "productHash", "head"]),
     "dispatch-release-workflow": (["provider", "destination", "version", "product", "commit", "workflow"], []),
     "release": (["product", "version", "destination", "commit"], []),
@@ -799,7 +799,8 @@ func validFixed(_ name: String, _ value: [UInt8]?) -> Bool {
     switch name {
     case "provider": return isSlug(value)
     case "repository", "product": return isUlid(value)
-    case "productHash": return isHash(value)
+    case "productHash", "declarationHash": return isHash(value)
+    case "declaration": return isSlug(value, max: 24)
     case "branch", "destination", "workflow": return isBranch(value)
     case "pullRequest": return isPullRequest(value)
     case "head", "commit": return isCommit(value)
@@ -960,6 +961,9 @@ func readTerms(_ bytes: [UInt8]) throws -> Terms {
                 fixed[name] = pair.value.bytes
             }
             for name in names.required where fixed[name] == nil { throw refuse("terms.invalid", "\(at) does not fix its \(name).") }
+            if (fixed["declaration"] == nil) != (fixed["declarationHash"] == nil) {
+                throw refuse("terms.invalid", "\(at) must fix both the repository declaration key and hash together.")
+            }
         }
 
         var observation: [UInt8]?
@@ -1701,11 +1705,14 @@ final class PresenceSession {
             guard identity.count == prefix.count + 26, Array(identity[0..<prefix.count]) == prefix, isUlid(Array(identity[prefix.count...])) else {
                 return "An observation's identity is not its operation's followed by :observe: and a ULID."
             }
-            // The observation is of that operation's change: its provider, repository, product, product hash and head, and its branch
-            // or pull request where both state one, are the operation's, whatever the entry fixes.
+            // The observation is of that operation's change: its provider, repository, product, product hash and head, its pinned
+            // declaration if present, and its branch or pull request where both state one, are the operation's.
             guard same(record.field("provider"), operation.field("provider")) else { return "An observation's provider is not its operation's." }
             for name in ["repository", "product", "productHash", "head"] where record.target(name)?.bytes == nil || !same(record.target(name), operation.target(name)) {
                 return "An observation's repository, product, product hash or head is not its operation's."
+            }
+            for name in ["declaration", "declarationHash"] where operation.target(name) != nil && !same(record.target(name), operation.target(name)) {
+                return "An observation must keep the observed operation's repository declaration."
             }
             for name in ["branch", "pullRequest"] where record.target(name) != nil && operation.target(name) != nil && !same(record.target(name), operation.target(name)) {
                 return "An observation's branch or pull request is not its operation's."
@@ -1715,6 +1722,9 @@ final class PresenceSession {
                 return "The record's subject does not name the entry's product."
             }
             if let pinned = subject.hash, pinned != entry.fixed["productHash"] { return "The record's subject pins a product revision the entry does not fix." }
+            if record.target("declaration")?.bytes != entry.fixed["declaration"] || record.target("declarationHash")?.bytes != entry.fixed["declarationHash"] {
+                return "The record's repository declaration is outside the entry's fixed values."
+            }
             guard identity == composedIdentity(record, entry) else { return "The record's identity is not the one the entry's fixed values compose." }
         }
         if let previous = record.supersedes {
@@ -1730,7 +1740,7 @@ final class PresenceSession {
     }
 
     /// The identity the entry's fixed values compose: for a change, provider, repository, action, branch or pull request, head and
-    /// product hash joined by colons; for a release build, provider, destination and v-prefixed version.
+    /// declaration hash joined by colons (product hash on earlier terms); for a release build, provider, destination and v-prefixed version.
     private func composedIdentity(_ record: Record, _ entry: Entry) -> [UInt8] {
         let f = entry.fixed
         if entry.action == "dispatch-release-workflow" {
@@ -1738,8 +1748,8 @@ final class PresenceSession {
         }
         let name = entry.action == "change-merge" ? (f["pullRequest"] ?? record.target("pullRequest")?.bytes ?? []) : (f["branch"] ?? [])
         let headValue = f["head"] ?? head ?? record.target("head")?.bytes ?? []
-        let productHash = Array((f["productHash"] ?? []).dropFirst(7))
-        return (f["provider"] ?? []) + [0x3A] + (f["repository"] ?? []) + [0x3A] + Array((entry.action ?? "").utf8) + [0x3A] + name + [0x3A] + headValue + [0x3A] + productHash
+        let digest = Array((f["declarationHash"] ?? f["productHash"] ?? []).dropFirst(7))
+        return (f["provider"] ?? []) + [0x3A] + (f["repository"] ?? []) + [0x3A] + Array((entry.action ?? "").utf8) + [0x3A] + name + [0x3A] + headValue + [0x3A] + digest
     }
 
     /// Whether the screen is locked or the user's session is away from the console, read before each signature beside the lock,
@@ -1905,7 +1915,7 @@ func signRecord(_ blobPath: String, _ reason: String?) -> Never {
 // MARK: - Commands
 
 /// The helper's version (see the header): the release whose helper this is.
-let helperVersion = "0.9.5"
+let helperVersion = "0.9.6"
 
 /// The commands a release build of the helper serves, in the canonical order `version` lists them; a test build's hooks are not among them.
 let helperCommands = ["available", "create", "public", "session", "sign", "sign-record", "version"]

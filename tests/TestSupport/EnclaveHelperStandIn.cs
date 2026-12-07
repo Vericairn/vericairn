@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Runtime.Versioning;
+using Vericairn.Records.Signing;
 
 namespace Vericairn.TestSupport;
 
@@ -85,7 +86,7 @@ internal sealed class EnclaveHelperStandIn : IDisposable
     /// <summary>A current helper that fails only at the selected command. The version check can still succeed.</summary>
     [SupportedOSPlatform("macos")]
     internal static EnclaveHelperStandIn Failing(string command, string failure) =>
-        new(Usage094, ["available", "create", "public", "session", "sign", "sign-record", "version"], "0.9.5", command, failure);
+        new(Usage094, ["available", "create", "public", "session", "sign", "sign-record", "version"], SecureEnclaveCustody.HelperVersion, command, failure);
 
     public void Dispose()
     {

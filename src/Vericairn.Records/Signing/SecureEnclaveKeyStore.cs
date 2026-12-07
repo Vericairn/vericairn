@@ -27,7 +27,7 @@ public static class SecureEnclaveCustody
     /// the helper's in a release that changes the helper. Before its first signature through the helper the command line asks the helper
     /// its version, and refuses one that is older (<see cref="EnclaveHelperReport"/>).
     /// </summary>
-    internal const string HelperVersion = "0.9.5";
+    internal const string HelperVersion = "0.9.6";
 
     /// <summary>
     /// From 0.9.5: the SHA-256, in lowercase hex, of src/Vericairn.Enclave/vericairn-enclave.swift as it stands at
@@ -38,7 +38,7 @@ public static class SecureEnclaveCustody
     /// source's <c>helperVersion</c> both name the release in preparation, bumped together if they still name a released helper, and
     /// this hash is updated.
     /// </summary>
-    internal const string HelperSourceSha256 = "d2236b5a4197fedca147238b9c4337213fae8c934e3ab563f2b994777f802edd";
+    internal const string HelperSourceSha256 = "bd2e3e07f12c39f577e5f97b9865ccec49be4c451184d2b8e7448170ae7d6764";
 
     /// <summary>From 0.9.5 (FIX-169): the helper commands this command line calls, each of which a helper it signs through must serve.</summary>
     internal static readonly ImmutableArray<string> HelperCommands = ["available", "create", "public", "sign", "sign-record", "session"];
