@@ -10,6 +10,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Tests;
@@ -586,7 +587,8 @@ public partial class RelayTests
         Assert.Equal(relayed.Connection.LastCurrent, unavailable.Connection.LastCurrent);
     }
 
-    internal sealed class InProcessRelay(TimeProvider clock, RelayLimits? limits = null, string? gatewayDomain = null) : IAsyncDisposable
+    internal sealed class InProcessRelay(TimeProvider clock, RelayLimits? limits = null, string? gatewayDomain = null,
+        ILogger? gatewayLogger = null) : IAsyncDisposable
     {
         private readonly CancellationTokenSource stopped = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         private readonly List<Task> handlers = [];
@@ -621,7 +623,7 @@ public partial class RelayTests
         {
             using (transport)
             {
-                await Server.ForwardGatewayAsync(transport, sourceAddress, stopped.Token);
+                await Server.ForwardGatewayAsync(transport, sourceAddress, stopped.Token, gatewayLogger);
             }
         }
 
