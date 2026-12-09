@@ -26,10 +26,13 @@ public sealed partial class McpOAuthMetadataTests
     internal const string ChatGptRedirect = "https://chatgpt.com/connector_platform_oauth_redirect";
     internal const string ClaudeId = "https://claude.ai/oauth/claude-code-client-metadata";
     private const string ClaudeRedirect = "http://localhost:53641/callback";
+    private const string CodexId = "https://chatgpt.com/oauth/codex/client.json";
+    private const string CodexRedirect = "http://127.0.0.1:53641/callback";
 
     [Theory]
     [InlineData(ChatGptId, ChatGptRedirect, "ChatGPT", "https://chatgpt.com")]
     [InlineData(ClaudeId, ClaudeRedirect, "Claude Code", "https://claude.ai")]
+    [InlineData(CodexId, CodexRedirect, "Codex", "https://chatgpt.com")]
     public async Task PublishedClientAuthorizesExchangesRefreshesAndLosesAccessOnRevocation(
         string id, string redirect, string name, string origin)
     {
@@ -60,9 +63,10 @@ public sealed partial class McpOAuthMetadataTests
         Assert.Contains("<bdi>" + name + "</bdi>", consent.Body, StringComparison.Ordinal);
         Assert.Contains("<dt>Client origin</dt><dd>" + origin + "</dd>", consent.Body, StringComparison.Ordinal);
         Assert.Contains("<dt>Scope</dt><dd>contribute</dd>", consent.Body, StringComparison.Ordinal);
-        if (id == ClaudeId)
+        if (id is ClaudeId or CodexId)
         {
-            Assert.Contains("<dt>Local callback</dt><dd>http://localhost:53641</dd>", consent.Body, StringComparison.Ordinal);
+            Assert.Contains("<dt>Local callback</dt><dd>" + new Uri(redirect).GetLeftPart(UriPartial.Authority) + "</dd>",
+                consent.Body, StringComparison.Ordinal);
             Assert.Contains("Approve only if you started this client on this device.", consent.Body, StringComparison.Ordinal);
         }
 
@@ -86,9 +90,9 @@ public sealed partial class McpOAuthMetadataTests
         };
         AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
         exchange["code_verifier"] = verifier;
-        if (id == ClaudeId)
+        if (id is ClaudeId or CodexId)
         {
-            exchange["redirect_uri"] = "http://localhost:53642/callback";
+            exchange["redirect_uri"] = new UriBuilder(redirect) { Port = 53642 }.Uri.AbsoluteUri;
             AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
             exchange["redirect_uri"] = redirect;
         }
@@ -135,8 +139,59 @@ public sealed partial class McpOAuthMetadataTests
         await using DaemonHost host = CreateHost(estate);
         Reply response = await SendAsync(CreateOAuth(host, estate), "/oauth/authorize",
             query: AuthorizationQuery(id, redirect, McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16)));
-        AssertError(response, "invalid_request");
-        Assert.False(response.Headers.ContainsKey("Location"));
+        AssertAuthorizationError(response, StatusCodes.Status400BadRequest, "invalid_request");
+    }
+
+    [Fact]
+    public async Task FetchedMetadataAuthorizationErrorsStayOnTheRuntimePage()
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        string query = AuthorizationQuery(ChatGptId, ChatGptRedirect, McpTokenStore.RandomValue(32), "test-state", "invalid");
+        Reply response = await SendAsync(oauth, "/oauth/authorize", query: query);
+        AssertAuthorizationError(response, StatusCodes.Status400BadRequest, "invalid_scope");
+        Assert.False(response.Headers.ContainsKey("Set-Cookie"));
+    }
+
+    [Fact]
+    public async Task DynamicRegistrationCanRedirectErrorsOnlyToTheApprovedCallback()
+    {
+        const string Redirect = "https://client.example/callback";
+        const string Other = "https://other.example/callback";
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        Reply registered = await SendAsync(oauth, "/oauth/register", json: new
+        {
+            client_name = "Fixture client", redirect_uris = new[] { Redirect, Other },
+        });
+        Assert.Equal(StatusCodes.Status201Created, registered.Status);
+        string client = registered.Value("client_id");
+        string verifier = McpTokenStore.RandomValue(32);
+        string InvalidQuery(string redirect) => AuthorizationQuery(client, redirect, verifier, "test-state", "invalid");
+
+        Reply pending = await SendAsync(oauth, "/oauth/authorize", query: InvalidQuery(Redirect));
+        AssertAuthorizationError(pending, StatusCodes.Status400BadRequest, "invalid_scope");
+        Assert.False(pending.Headers.ContainsKey("Set-Cookie"));
+        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, Redirect, verifier, "test-state");
+        Reply completed = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "approve",
+        });
+        Assert.Equal(StatusCodes.Status302Found, completed.Status);
+
+        McpOAuth restarted = CreateOAuth(host, estate);
+        Reply approved = await SendAsync(restarted, "/oauth/authorize", query: InvalidQuery(Redirect));
+        Assert.Equal(StatusCodes.Status302Found, approved.Status);
+        Assert.StartsWith(Redirect + "?", approved.Headers.Location.ToString(), StringComparison.Ordinal);
+        var callback = CallbackValues(approved.Headers.Location.ToString());
+        Assert.Equal("invalid_scope", callback["error"].ToString());
+        Assert.Equal("test-state", callback["state"].ToString());
+        Assert.Equal(Issuer, callback["iss"].ToString());
+        AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", query: InvalidQuery(Other)),
+            StatusCodes.Status400BadRequest, "invalid_scope");
     }
 
     public static TheoryData<string> NonliteralHttpCallbacks => new()
@@ -266,10 +321,7 @@ public sealed partial class McpOAuthMetadataTests
         {
             ["transaction"] = transaction, ["action"] = "approve",
         });
-        Assert.Equal(StatusCodes.Status302Found, refused.Status);
-        var callback = CallbackValues(refused.Headers.Location.ToString());
-        Assert.Equal("access_denied", callback["error"].ToString());
-        Assert.False(callback.ContainsKey("code"));
+        AssertAuthorizationError(refused, StatusCodes.Status403Forbidden, "access_denied");
         Assert.DoesNotContain(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
         Assert.Equal(StatusCodes.Status429TooManyRequests, (await RegisterNativeAsync(oauth, Redirect)).Status);
         time.Advance(TimeSpan.FromDays(1));
@@ -283,7 +335,7 @@ public sealed partial class McpOAuthMetadataTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FailedRedirectLeavesTheApprovalRetryableWithTheSameDevice(bool failOnCompletion)
+    public async Task FailedRedirectRollsBackApprovalAndRequiresANewAuthorization(bool failOnCompletion)
     {
         using var estate = new TestEstate(3);
         await using DaemonHost host = CreateHost(estate);
@@ -302,11 +354,10 @@ public sealed partial class McpOAuthMetadataTests
         Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval,
             responseHeaders: failOnCompletion ? null : headers,
             prepareResponse: failOnCompletion ? http => http.Features.Set<IHttpResponseBodyFeature>(responseBody = new(http)) : null);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.Status);
-        Assert.Equal("temporarily_unavailable", refused.Value("error"));
-        Assert.False(refused.Headers.ContainsKey("Location"));
-        var admitted = Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
-        Assert.NotNull(new McpClientRegistry(OAuthState(estate), host.Time).Find(client));
+        AssertAuthorizationError(refused, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable");
+        var revoked = Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
+        Assert.Null(host.Service.CurrentMcpTokenDevice(revoked.Id));
+        Assert.Null(new McpClientRegistry(OAuthState(estate), host.Time).Find(client));
 
         var exchange = new Dictionary<string, string>
         {
@@ -317,29 +368,41 @@ public sealed partial class McpOAuthMetadataTests
         Assert.NotEmpty(exchange["code"]);
         AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
 
-        Reply retried = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval);
-        Assert.Equal(StatusCodes.Status302Found, retried.Status);
-        string retryCode = CallbackValues(retried.Headers.Location.ToString())["code"].ToString();
-        Assert.NotEqual(exchange["code"], retryCode);
-        exchange["code"] = retryCode;
+        AssertAuthorizationError(await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval),
+            StatusCodes.Status400BadRequest, "invalid_request");
+        (transaction, cookie) = await ProveApprovalAsync(oauth, estate, client, Redirect, verifier, McpTokenStore.RandomValue(16));
+        approval["transaction"] = transaction;
+        Reply completed = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval);
+        Assert.Equal(StatusCodes.Status302Found, completed.Status);
+        string newCode = CallbackValues(completed.Headers.Location.ToString())["code"].ToString();
+        Assert.NotEqual(exchange["code"], newCode);
+        exchange["code"] = newCode;
         Assert.Equal(StatusCodes.Status200OK, (await SendAsync(oauth, "/oauth/token", form: exchange)).Status);
         AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
-        AssertError(await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval), "invalid_request");
-        Assert.Equal(admitted.Id, Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true).Id);
+        AssertAuthorizationError(await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval),
+            StatusCodes.Status400BadRequest, "invalid_request");
+        Assert.NotNull(new McpClientRegistry(OAuthState(estate), host.Time).Find(client));
+        Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true
+            && host.Service.CurrentMcpTokenDevice(device.Id) is not null);
     }
 
     [Fact]
     public async Task FailedScopeDenialLocationLeavesTheLocalApprovalCodeUsable()
     {
+        const string Redirect = "https://client.example/callback";
         using var estate = new TestEstate(3);
         await using DaemonHost host = CreateHost(estate);
         AdmitAdministrator(estate, host.Service);
+        var registry = new McpClientRegistry(Directory.CreateDirectory(OAuthState(estate)).FullName, host.Time);
+        string client = McpTokenStore.RandomValue(24);
+        Assert.True(registry.Add(new McpClientMetadata(client, "Fixture client", [Redirect], "web"), IPAddress.Loopback));
+        registry.Use(client, host.Time.GetUtcNow().AddDays(1), Redirect);
         McpOAuth oauth = CreateOAuth(host, estate);
         (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "read", 1, null);
         Assert.True(issued is not null, problem);
         string verifier = McpTokenStore.RandomValue(32);
         string state = McpTokenStore.RandomValue(16);
-        (string transaction, string cookie) = await BeginApprovalAsync(oauth, ChatGptId, ChatGptRedirect, verifier, state, "contribute");
+        (string transaction, string cookie) = await BeginApprovalAsync(oauth, client, Redirect, verifier, state, "contribute");
         var proof = new Dictionary<string, string>
         {
             ["transaction"] = transaction, ["action"] = "prove", ["approval_code"] = issued.Code,
@@ -347,11 +410,10 @@ public sealed partial class McpOAuthMetadataTests
 
         var headers = new RefusedLocationHeaders();
         Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: proof, responseHeaders: headers);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.Status);
-        Assert.False(refused.Headers.ContainsKey("Location"));
+        AssertAuthorizationError(refused, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable");
         Assert.Equal("access_denied", CallbackValues(headers.AttemptedLocation!)["error"].ToString());
 
-        (transaction, cookie) = await BeginApprovalAsync(oauth, ChatGptId, ChatGptRedirect, verifier, state, "read");
+        (transaction, cookie) = await BeginApprovalAsync(oauth, client, Redirect, verifier, state, "read");
         proof["transaction"] = transaction;
         Reply consent = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: proof);
         Assert.Equal(StatusCodes.Status200OK, consent.Status);
@@ -419,8 +481,7 @@ public sealed partial class McpOAuthMetadataTests
         Reply response = await SendAsync(oauth, "/oauth/authorize",
             query: AuthorizationQuery(Id, Redirect, McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16)));
         Assert.True(fetched);
-        AssertError(response, "invalid_client");
-        Assert.False(response.Headers.ContainsKey("Location"));
+        AssertAuthorizationError(response, StatusCodes.Status400BadRequest, "invalid_client");
     }
 
     [Theory]
@@ -510,19 +571,17 @@ public sealed partial class McpOAuthMetadataTests
         using var estate = new TestEstate(3);
         await using DaemonHost host = CreateHost(estate);
         string directory = Directory.CreateDirectory(OAuthState(estate)).FullName;
-        var registry = new McpClientRegistry(directory, host.Time);
         string id = McpTokenStore.RandomValue(24);
         // Seed an approved registration without re-running today's registration validator.
-        Assert.True(registry.Add(new McpClientMetadata(id, "Stored client", [redirect], "native"), IPAddress.Loopback));
-        registry.Use(id, host.Time.GetUtcNow().AddDays(1));
+        var legacy = new Dictionary<string, McpClientMetadata> { [id] = new(id, "Stored client", [redirect], "native") };
+        File.WriteAllBytes(Path.Combine(directory, "mcp-registrations.json"), JsonSerializer.SerializeToUtf8Bytes(legacy, ProtocolJson.Options));
         var reloaded = new McpClientRegistry(directory, host.Time);
         McpClientMetadata stored = Assert.IsType<McpClientMetadata>(reloaded.Find(id));
         Assert.Equal(redirect, Assert.Single(stored.Redirects));
 
         Reply response = await SendAsync(CreateOAuth(host, estate), "/oauth/authorize",
             query: AuthorizationQuery(id, redirect, McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16)));
-        AssertError(response, "invalid_request");
-        Assert.False(response.Headers.ContainsKey("Location"));
+        AssertAuthorizationError(response, StatusCodes.Status400BadRequest, "invalid_request");
     }
 
     private static Dictionary<string, string> InvalidCodeRequest() => new()
@@ -537,6 +596,7 @@ public sealed partial class McpOAuthMetadataTests
         {
             ChatGptId => "chatgpt-client.json",
             ClaudeId => "claude-code-client.json",
+            CodexId => "codex-client.json",
             _ => null,
         };
         if (filename is null) return null;
@@ -623,6 +683,14 @@ public sealed partial class McpOAuthMetadataTests
     {
         Assert.Equal(StatusCodes.Status400BadRequest, response.Status);
         Assert.Equal(error, response.Value("error"));
+    }
+
+    private static void AssertAuthorizationError(Reply response, int status, string error)
+    {
+        Assert.Equal(status, response.Status);
+        Assert.Equal("text/html; charset=utf-8", response.Headers.ContentType.ToString());
+        Assert.Contains("<p>" + error + "</p>", response.Body, StringComparison.Ordinal);
+        Assert.False(response.Headers.ContainsKey("Location"));
     }
 
     [GeneratedRegex("name=\"transaction\" value=\"([A-Za-z0-9_-]+)\"", RegexOptions.CultureInvariant)]

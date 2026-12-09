@@ -94,7 +94,8 @@ public sealed class McpClientMetadataTests
 
     [Theory]
     [InlineData("grant_types", """["authorization_code"]""", true)]
-    [InlineData("grant_types", """["client_credentials","refresh_token"]""", true)]
+    [InlineData("grant_types", """["client_credentials","authorization_code","refresh_token"]""", true)]
+    [InlineData("grant_types", """["client_credentials","refresh_token"]""", false)]
     [InlineData("grant_types", """["client_credentials"]""", false)]
     [InlineData("grant_types", """["AUTHORIZATION_CODE"]""", false)]
     [InlineData("grant_types", "[]", false)]
@@ -105,7 +106,7 @@ public sealed class McpClientMetadataTests
     [InlineData("response_types", "[]", false)]
     [InlineData("response_types", "\"code\"", false)]
     [InlineData("response_types", """["code",null]""", false)]
-    public void MetadataDocumentsRequireOverlapWithEachExplicitGrantOrResponseDeclaration(string field, string value, bool accepted)
+    public void MetadataDocumentsRequireCodeInEachExplicitGrantOrResponseDeclaration(string field, string value, bool accepted)
     {
         JsonElement document = CreateDocument($$"""{"token_endpoint_auth_method":"none","{{field}}":{{value}}}""");
         Assert.Equal(accepted, McpClientMetadata.Parse(document, ClientId, dynamic: false) is not null);

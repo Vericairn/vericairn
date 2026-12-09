@@ -657,9 +657,9 @@ This allows a document to prefer another method such as `private_key_jwt`. A doc
 must declare `none`. The runtime refuses documents that omit both fields, name a `client_secret` method or carry client secret
 fields. Clients exchange authorization codes with S256 PKCE. The token endpoint returns `invalid_client` for an
 `Authorization` header. Without that header, a form with repeated keys returns `invalid_request`. A well-formed form
-with a client secret or an assertion field returns `invalid_client`. When a Client ID Metadata Document declares
-`grant_types` or `response_types`, each declared list must include at least one supported value. The supported grants are
-`authorization_code` and `refresh_token`. The supported response type is `code`.
+with a client secret or an assertion field returns `invalid_client`. A Client ID Metadata Document defaults to the
+`authorization_code` grant. If it declares `grant_types`, the list must include `authorization_code`. The runtime issues a
+refresh token only if the document declares `refresh_token`. A declared `response_types` list must include `code`.
 
 An HTTP loopback callback must use the literal host `localhost` (case-insensitive), `127.0.0.1` or `[::1]`. Other addresses
 in `127.0.0.0/8` are refused for HTTP callbacks. A metadata document without `application_type` is treated as native when every
@@ -670,11 +670,18 @@ Registered and requested redirect URIs must be ASCII. Punycode hostnames and per
 meets the other redirect rules. Redirect queries must omit the reserved response fields `code`, `state`, `iss`, `error`,
 `error_description` and `error_uri`, including case variants and percent-encoded spellings of those names.
 
+The runtime redirects authorization errors only to a callback whose registered URI was approved during a completed dynamic
+authorization. For all other callbacks, the runtime shows errors and denials on its own page. This includes callbacks from
+fetched metadata documents and saved registrations without an approval for that callback.
+
 An administrator issues one approval code for an agent or service principal. Consent shows the client, its origin and the
 callback origin as written in the redirect. For any loopback callback over HTTP or HTTPS, consent asks you to confirm that
-you started the client on this device. For either scheme, consent treats only the literal hosts `localhost` (case-insensitive),
-`127.0.0.1` and `[::1]` as loopback. A dynamic registration is saved after device admission succeeds. Until used, it expires
-after one day.
+you started the client on this device. This warning covers loopback IP literals and reserved names such as `localhost`,
+`localhost.` and `app.localhost`. The runtime saves a dynamic registration after authorization completes. An unused
+registration expires after one day. If sending the approval redirect fails, the runtime discards the authorization code
+and revokes any device created by that approval. It shows an error page when the browser connection permits. Start a new
+authorization from the client.
+
 Read scope exposes the read tools. Contribute scope also exposes the network contributor tools, whose records the runtime
 signs with that token device's key. A token is scoped to the listener's `/mcp` resource and lasts up to fifteen minutes.
 Refresh tokens rotate and reuse ends the family. Every request rechecks device standing, and revocation stops access.

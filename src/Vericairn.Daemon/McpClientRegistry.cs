@@ -43,7 +43,17 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
         }
     }
 
-    internal void Use(string id, DateTimeOffset until)
+    internal bool CanRedirectError(McpClientMetadata client, string redirect)
+    {
+        lock (gate)
+        {
+            Prune(clock.GetUtcNow());
+            return Load().GetValueOrDefault(client.Id)?.Redirects is { } accepted
+                && (client with { Redirects = accepted }).MatchesRedirect(redirect);
+        }
+    }
+
+    internal void Use(string id, DateTimeOffset until, string? redirect = null)
     {
         lock (gate)
         {
@@ -52,9 +62,26 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
             Dictionary<string, ApprovedRegistration> all = Load();
             ApprovedRegistration? existing = all.GetValueOrDefault(id);
             McpClientMetadata? client = existing?.Client ?? pending.GetValueOrDefault(id)?.Client;
-            if (client is null || until <= now || existing?.Until >= until) return;
+            if (client is null || until <= now) return;
 
-            var next = new Dictionary<string, ApprovedRegistration>(all, StringComparer.Ordinal) { [id] = new(client, until) };
+            string[] accepted = existing?.Redirects ?? [];
+            if (redirect is not null && client.RegisteredRedirect(redirect) is string registered
+                && !accepted.Contains(registered, StringComparer.Ordinal))
+            {
+                accepted = [.. accepted, registered];
+            }
+            else if (existing?.Until >= until)
+            {
+                return;
+            }
+
+            if (existing?.Until >= until)
+                until = existing.Until;
+
+            var next = new Dictionary<string, ApprovedRegistration>(all, StringComparer.Ordinal)
+            {
+                [id] = new(client, until, accepted),
+            };
             McpTokenStore.WriteState(path, new RegistrationFile(next));
             approved = next;
             pending.Remove(id);
@@ -96,6 +123,6 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
     }
 
     private sealed record PendingRegistration(McpClientMetadata Client, IPAddress Peer, DateTimeOffset Until);
-    private sealed record ApprovedRegistration(McpClientMetadata Client, DateTimeOffset Until);
+    private sealed record ApprovedRegistration(McpClientMetadata Client, DateTimeOffset Until, string[]? Redirects = null);
     private sealed record RegistrationFile(Dictionary<string, ApprovedRegistration> Registrations);
 }

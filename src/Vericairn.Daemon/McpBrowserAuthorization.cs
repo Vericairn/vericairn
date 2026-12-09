@@ -18,7 +18,6 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
     private readonly object gate = new();
     private readonly Dictionary<string, McpBrowserFlow> flows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, McpCodeExchange> exchanges = new(StringComparer.Ordinal);
-    private int reservedExchanges;
 
     internal string? Begin(HttpContext http, McpAuthorizationRequest request)
     {
@@ -45,7 +44,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         lock (gate)
         {
             Prune();
-            if (!flows.TryGetValue(id, out McpBrowserFlow? flow) || flow.Completing
+            if (!flows.TryGetValue(id, out McpBrowserFlow? flow)
                 || !context.Request.Cookies.TryGetValue(Cookie(id), out string? cookie)
                 || flow.Cookie != McpTokenStore.Hash(cookie))
             {
@@ -67,72 +66,75 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
-    internal bool Deny(HttpContext http, string id, McpBrowserFlow flow)
+    internal bool Consume(string id, McpBrowserFlow flow)
     {
         lock (gate)
         {
             Prune();
             if (flows.GetValueOrDefault(id) != flow) return false;
-            Redirect(http, flow.Request, null, "access_denied");
             flows.Remove(id);
             return true;
         }
     }
 
     internal async Task<string?> CompleteAsync(HttpContext http, string id, McpBrowserFlow flow,
-        Func<McpTokenGrant?> admit, Action register)
+        Func<McpTokenGrant?> admit, Action<McpTokenGrant> complete, Action<McpTokenGrant> rollback)
     {
+        var ready = new TaskCompletionSource<McpTokenGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
         string hash;
         string location;
         lock (gate)
         {
             Prune();
             if (flows.GetValueOrDefault(id) != flow) return "invalid_request";
-            if (exchanges.Count + reservedExchanges >= Limit) return "temporarily_unavailable";
+            if (exchanges.Count >= Limit) return "temporarily_unavailable";
 
+            http.RequestAborted.ThrowIfCancellationRequested();
             string secret = McpTokenStore.RandomValue(32);
             location = RedirectLocation(flow.Request, secret, null);
             hash = McpTokenStore.Hash(secret);
-            http.RequestAborted.ThrowIfCancellationRequested();
-            reservedExchanges++;
-            flows[id] = flow with { Completing = true };
+            // A pending exchange reserves its slot before admission. It expires only after delivery.
+            exchanges.Add(hash, new McpCodeExchange(flow.Request, ready.Task));
+            flows.Remove(id);
         }
 
-        McpTokenGrant? grant = flow.Grant;
-        bool published = false;
-        bool sent = false;
+        McpTokenGrant? grant = null;
         try
         {
-            grant ??= admit();
+            grant = admit();
             if (grant is null) return "access_denied";
-
-            register();
-            lock (gate)
-            {
-                exchanges.Add(hash, new McpCodeExchange(flow.Request, grant, clock.GetUtcNow() + TimeSpan.FromMinutes(5)));
-                reservedExchanges--;
-                published = true;
-            }
 
             http.RequestAborted.ThrowIfCancellationRequested();
             http.Response.Redirect(location);
             await http.Response.CompleteAsync().ConfigureAwait(false);
-            sent = true;
+            complete(grant);
+            lock (gate)
+            {
+                exchanges[hash] = exchanges[hash] with { Until = clock.GetUtcNow() + TimeSpan.FromMinutes(5) };
+                ready.SetResult(grant);
+            }
+
             return null;
         }
         finally
         {
-            lock (gate)
+            if (!ready.Task.IsCompleted)
             {
-                if (!published) reservedExchanges--;
-                // If the code disappeared during delivery, it may have already been exchanged.
-                if (sent || published && !exchanges.Remove(hash)) flows.Remove(id);
-                else flows[id] = flow with { Grant = grant };
+                lock (gate) exchanges.Remove(hash);
+                try
+                {
+                    if (grant is not null) rollback(grant);
+                }
+                finally
+                {
+                    ready.SetResult(null);
+                }
             }
         }
     }
 
-    internal McpTokenGrant? Exchange(string secret, string client, string redirect, string resource, string verifier)
+    internal async Task<McpTokenGrant?> ExchangeAsync(string secret, string client, string redirect, string resource, string verifier,
+        CancellationToken cancellationToken)
     {
         if (secret.Length != 43 || verifier.Length is < 43 or > 128 || verifier.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or '~')))
         {
@@ -140,18 +142,27 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
 
         string hash = McpTokenStore.Hash(secret);
+        McpCodeExchange found;
         lock (gate)
         {
             Prune();
-            if (!exchanges.TryGetValue(hash, out McpCodeExchange? found)
-                || found.Grant.Client != client || found.Grant.Resource != resource
-                || found.Request.Redirect != redirect || found.Request.Challenge != McpTokenStore.Hash(verifier))
+            if (!exchanges.TryGetValue(hash, out McpCodeExchange? exchange) || exchange.Request.Client.Id != client
+                || exchange.Request.Redirect != redirect || exchange.Request.Challenge != McpTokenStore.Hash(verifier))
             {
                 return null;
             }
 
-            exchanges.Remove(hash);
-            return found.Grant;
+            found = exchange;
+        }
+
+        // The browser can receive the callback before the listener reports delivery.
+        McpTokenGrant? grant = await found.Grant.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (grant is null || grant.Resource != resource) return null;
+
+        lock (gate)
+        {
+            Prune();
+            return exchanges.Remove(hash) ? grant : null;
         }
     }
 
@@ -170,13 +181,24 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         return QueryHelpers.AddQueryString(request.Redirect, values);
     }
 
+    internal static Task ErrorPageAsync(HttpContext http, int status, string error)
+    {
+        http.Response.Headers.Remove("Location");
+        http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+        http.Response.StatusCode = status;
+        http.Response.ContentType = "text/html; charset=utf-8";
+        return http.Response.WriteAsync("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>MCP authorization failed</title>"
+            + "<h1>MCP authorization failed</h1><p>" + WebUtility.HtmlEncode(error)
+            + "</p><p>Return to the client and start authorization again.</p></html>", http.RequestAborted);
+    }
+
     internal static Task PageAsync(HttpContext http, string id, PairingPlan? estate = null, McpApproval? approval = null, McpClientMetadata? client = null, string? redirect = null, bool denied = false)
     {
         static string Escape(string value) => WebUtility.HtmlEncode(value);
         static string Origin(Uri uri) => new UriBuilder(uri) { Host = uri.IdnHost }.Uri.GetLeftPart(UriPartial.Authority);
 
         string? callbackOrigin = redirect is null ? null : McpClientMetadata.RedirectOrigin(redirect);
-        bool loopback = redirect is not null && McpClientMetadata.IsLoopbackRedirect(redirect);
+        bool loopback = redirect is not null && McpClientMetadata.IsLocalConsentRedirect(redirect);
         string origin = client is not null && Uri.TryCreate(client.Id, UriKind.Absolute, out Uri? identifier)
             ? Origin(identifier)
             : callbackOrigin ?? string.Empty;
@@ -206,7 +228,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         DateTimeOffset now = clock.GetUtcNow();
         foreach ((string id, McpBrowserFlow flow) in flows)
         {
-            if (!flow.Completing && flow.Until <= now) flows.Remove(id);
+            if (flow.Until <= now) flows.Remove(id);
         }
 
         foreach ((string id, McpCodeExchange exchange) in exchanges)
@@ -219,7 +241,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
 }
 
 internal sealed record McpBrowserFlow(McpAuthorizationRequest Request, string Cookie, DateTimeOffset Until, IPAddress Peer,
-    McpApproval? Approval = null, bool Completing = false, McpTokenGrant? Grant = null);
-internal sealed record McpCodeExchange(McpAuthorizationRequest Request, McpTokenGrant Grant, DateTimeOffset Until);
+    McpApproval? Approval = null);
+internal sealed record McpCodeExchange(McpAuthorizationRequest Request, Task<McpTokenGrant?> Grant, DateTimeOffset? Until = null);
 internal sealed record McpAuthorizationRequest(
     McpClientMetadata Client, string Redirect, string Challenge, string? Scope, string? State, bool IncludesRead = false);

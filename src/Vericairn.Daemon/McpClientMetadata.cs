@@ -13,6 +13,8 @@ namespace Vericairn.Daemon;
 
 internal sealed record McpClientMetadata(string Id, string Name, string[] Redirects, string? ApplicationType)
 {
+    public bool AllowsRefresh { get; init; } = true;
+
     private const int MetadataLimit = 16 * 1024;
     private static readonly string[] ReservedResponseParameters = ["code", "state", "iss", "error", "error_description", "error_uri"];
     private static readonly HttpClient Client = new(new SocketsHttpHandler
@@ -89,12 +91,25 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
             || string.IsNullOrWhiteSpace(name) || name.Length > 120 || name.Any(c => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f'
                 or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069')
             || !SupportsPublicClient(document, dynamic)
-            || (!dynamic && (!HasCompatibleDeclaration(document, "grant_types", McpOAuth.GrantTypes)
-                || !HasCompatibleDeclaration(document, "response_types", McpOAuth.ResponseTypes)))
             || !document.TryGetProperty("redirect_uris", out JsonElement redirects) || redirects.ValueKind != JsonValueKind.Array
             || redirects.GetArrayLength() is < 1 or > 12)
         {
             return null;
+        }
+
+        bool allowsRefresh = dynamic;
+        if (!dynamic)
+        {
+            if (!TryReadDeclaration(document, "grant_types", out string[]? grants)
+                || grants is not null && !grants.Contains("authorization_code", StringComparer.Ordinal)
+                || !TryReadDeclaration(document, "response_types", out string[]? responses)
+                || responses is not null && !responses.Contains("code", StringComparer.Ordinal))
+            {
+                return null;
+            }
+
+            // RFC 7591 defaults an omitted grant_types declaration to authorization_code alone.
+            allowsRefresh = grants?.Contains("refresh_token", StringComparer.Ordinal) == true;
         }
 
         var validated = new List<string>();
@@ -105,40 +120,55 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
             validated.Add(text);
         }
 
-        if (!dynamic && !hasApplication && validated.All(redirect => TryHttpLoopbackAuthority(redirect, out _, out _)))
+        if (!dynamic && !hasApplication && validated.All(redirect => TryGetHttpLoopbackPortRange(redirect, out _, out _)))
             application = "native";
         if (application != "native" && validated.Any(redirect => redirect.StartsWith("http:", StringComparison.OrdinalIgnoreCase)))
             return null;
 
-        return new McpClientMetadata(id, name, [.. validated], application);
+        return new McpClientMetadata(id, name, [.. validated], application) { AllowsRefresh = allowsRefresh };
     }
 
-    private static bool HasCompatibleDeclaration(JsonElement document, string property, string[] supported)
+    private static bool TryReadDeclaration(JsonElement document, string property, out string[]? values)
     {
+        values = null;
         if (!document.TryGetProperty(property, out JsonElement declaration)) return true;
         if (declaration.ValueKind != JsonValueKind.Array) return false;
 
-        bool overlaps = false;
+        var declared = new string[declaration.GetArrayLength()];
+        int index = 0;
         foreach (JsonElement entry in declaration.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.String || entry.GetString() is not string value) return false;
-            overlaps |= supported.Contains(value, StringComparer.Ordinal);
+            declared[index++] = value;
         }
 
-        return overlaps;
+        values = declared;
+        return true;
     }
 
-    internal bool MatchesRedirect(string redirect)
+    internal bool MatchesRedirect(string redirect) => RegisteredRedirect(redirect) is not null;
+
+    internal string? RegisteredRedirect(string redirect)
     {
         // Previously approved dynamic registrations may predate the current redirect rules.
-        if (!SafeRedirect(redirect)) return false;
-        if (Redirects.Contains(redirect, StringComparer.Ordinal)) return true;
+        if (!SafeRedirect(redirect)) return null;
+        if (Redirects.Contains(redirect, StringComparer.Ordinal)) return redirect;
 
         string? loopback = LoopbackWithoutPort(redirect);
-        return loopback is not null && Redirects.Any(registered => LoopbackWithoutPort(registered) == loopback);
+        return loopback is null ? null : Redirects.FirstOrDefault(registered => LoopbackWithoutPort(registered) == loopback);
     }
 
-    internal static bool IsLoopbackRedirect(string redirect) => TryLoopbackAuthority(redirect, out _, out _);
+    internal static bool IsLocalConsentRedirect(string redirect)
+    {
+        // Compare the original host. Uri treats the unreserved name "loopback" as "localhost".
+        int authorityStart = redirect.IndexOf("://", StringComparison.Ordinal) + 3;
+        ReadOnlySpan<char> authority = redirect.AsSpan(authorityStart, AuthorityEnd(redirect, authorityStart) - authorityStart);
+        ReadOnlySpan<char> host = authority[..HostLength(authority)];
+        if (IPAddress.TryParse(host, out IPAddress? address)) return IPAddress.IsLoopback(McpEndpoint.Unscoped(address));
+
+        if (!host.IsEmpty && host[^1] == '.') host = host[..^1];
+        return Ascii.EqualsIgnoreCase(host, "localhost") || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+    }
 
     // The caller has already validated the redirect as an absolute HTTP or HTTPS URI.
     internal static string RedirectOrigin(string redirect) =>
@@ -146,33 +176,35 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
 
     // Preserve the original spelling of all parts except the port (RFC 8252 § 8.4).
     private static string? LoopbackWithoutPort(string redirect) =>
-        TryHttpLoopbackAuthority(redirect, out int hostEnd, out int end) ? redirect.Remove(hostEnd, end - hostEnd) : null;
+        TryGetHttpLoopbackPortRange(redirect, out int hostEnd, out int end) ? redirect.Remove(hostEnd, end - hostEnd) : null;
 
-    private static bool TryHttpLoopbackAuthority(string redirect, out int hostEnd, out int authorityEnd)
+    private static bool TryGetHttpLoopbackPortRange(string redirect, out int hostEnd, out int authorityEnd)
     {
-        hostEnd = authorityEnd = 0;
-        if (!redirect.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || !TryLoopbackAuthority(redirect, out hostEnd, out authorityEnd)) return false;
-
-        ReadOnlySpan<char> port = redirect.AsSpan(hostEnd, authorityEnd - hostEnd);
-        return port.IsEmpty || (!port[1..].ContainsAnyExceptInRange('0', '9')
-            && ushort.TryParse(port[1..], out ushort number) && number != 0);
-    }
-
-    private static bool TryLoopbackAuthority(string redirect, out int hostEnd, out int authorityEnd)
-    {
+        const string Scheme = "http://";
         const string Ipv6 = "[::1]";
-        int authorityStart = redirect.IndexOf("://", StringComparison.Ordinal) + 3;
+        hostEnd = authorityEnd = 0;
+        if (!redirect.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)) return false;
+
+        int authorityStart = Scheme.Length;
         authorityEnd = AuthorityEnd(redirect, authorityStart);
         ReadOnlySpan<char> authority = redirect.AsSpan(authorityStart, authorityEnd - authorityStart);
-        int hostLength = authority.StartsWith(Ipv6, StringComparison.Ordinal) ? Ipv6.Length : authority.IndexOf(':');
-        if (hostLength < 0) hostLength = authority.Length;
+        int hostLength = HostLength(authority);
         hostEnd = authorityStart + hostLength;
         ReadOnlySpan<char> host = authority[..hostLength];
         // Inspect the original authority. Uri canonicalizes aliases and alternate IP spellings.
         // Accept only the RFC 8252 literals and localhost for client compatibility.
-        return (host is "127.0.0.1" or Ipv6 || Ascii.EqualsIgnoreCase(host, "localhost"))
-            && (hostLength == authority.Length || authority[hostLength] == ':');
+        if (host is not ("127.0.0.1" or Ipv6) && !Ascii.EqualsIgnoreCase(host, "localhost")) return false;
+
+        ReadOnlySpan<char> port = authority[hostLength..];
+        return port.IsEmpty || (port[0] == ':' && !port[1..].ContainsAnyExceptInRange('0', '9')
+            && ushort.TryParse(port[1..], out ushort number) && number != 0);
+    }
+
+    private static int HostLength(ReadOnlySpan<char> authority)
+    {
+        if (!authority.IsEmpty && authority[0] == '[') return authority.IndexOf(']') + 1;
+        int colon = authority.IndexOf(':');
+        return colon < 0 ? authority.Length : colon;
     }
 
     private static int AuthorityEnd(string redirect, int start)
@@ -220,7 +252,7 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
             || !Uri.TryCreate(text, UriKind.Absolute, out Uri? uri)
             || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0
             || !(text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && uri.Host.Length > 0
-                || TryHttpLoopbackAuthority(text, out _, out _)))
+                || TryGetHttpLoopbackPortRange(text, out _, out _)))
         {
             return false;
         }
