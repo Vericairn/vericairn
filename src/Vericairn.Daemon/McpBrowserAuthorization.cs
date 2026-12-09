@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net;
-using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Vericairn.Records.Model;
@@ -39,19 +38,19 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
-    internal McpBrowserFlow? Flow(HttpContext context, string id, bool consume)
+    internal McpBrowserFlow? Flow(HttpContext context, string id)
     {
         if (id.Length != 24 || !McpTokenStore.IsUrlValue(id)) return null;
         lock (gate)
         {
             Prune();
-            if (!flows.TryGetValue(id, out McpBrowserFlow? flow) || !context.Request.Cookies.TryGetValue(Cookie(id), out string? cookie)
+            if (!flows.TryGetValue(id, out McpBrowserFlow? flow) || flow.Completing
+                || !context.Request.Cookies.TryGetValue(Cookie(id), out string? cookie)
                 || flow.Cookie != McpTokenStore.Hash(cookie))
             {
                 return null;
             }
 
-            if (consume) flows.Remove(id);
             return flow;
         }
     }
@@ -67,15 +66,57 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
-    internal string? Complete(McpAuthorizationRequest request, McpTokenGrant grant)
+    internal bool Deny(HttpContext http, string id, McpBrowserFlow flow)
     {
         lock (gate)
         {
             Prune();
-            if (exchanges.Count >= Limit) return null;
+            if (flows.GetValueOrDefault(id) != flow) return false;
+            Redirect(http, flow.Request, null, "access_denied");
+            flows.Remove(id);
+            return true;
+        }
+    }
+
+    internal string? Complete(HttpContext http, string id, McpBrowserFlow flow, Func<McpTokenGrant?> authorize)
+    {
+        string hash;
+        lock (gate)
+        {
+            Prune();
+            if (flows.GetValueOrDefault(id) != flow) return "invalid_request";
+            if (exchanges.Count >= Limit) return "temporarily_unavailable";
+
+            // Stage the actual headers while the approval is still retryable. The listener validates Location here.
             string secret = McpTokenStore.RandomValue(32);
-            exchanges.Add(McpTokenStore.Hash(secret), new McpCodeExchange(request, grant, clock.GetUtcNow() + TimeSpan.FromMinutes(5)));
-            return secret;
+            Redirect(http, flow.Request, secret, null);
+            hash = McpTokenStore.Hash(secret);
+            exchanges.Add(hash, new McpCodeExchange(flow.Request, null, DateTimeOffset.MaxValue));
+            flows[id] = flow with { Completing = true };
+        }
+
+        McpTokenGrant? grant = null;
+        try
+        {
+            grant = authorize();
+            return grant is null ? "access_denied" : null;
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (grant is null)
+                {
+                    exchanges.Remove(hash);
+                    flows[id] = flow;
+                    http.Response.Headers.Remove("Location");
+                }
+                else
+                {
+                    flows.Remove(id);
+                    exchanges[hash] = new McpCodeExchange(flow.Request, grant, clock.GetUtcNow() + TimeSpan.FromMinutes(5));
+                }
+            }
         }
     }
 
@@ -90,50 +131,47 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         lock (gate)
         {
             Prune();
-            if (!exchanges.TryGetValue(hash, out McpCodeExchange? found) || found.Grant.Client != client || found.Grant.Resource != resource
+            if (!exchanges.TryGetValue(hash, out McpCodeExchange? found) || found.Grant is not { } grant
+                || grant.Client != client || grant.Resource != resource
                 || found.Request.Redirect != redirect || found.Request.Challenge != McpTokenStore.Hash(verifier))
             {
                 return null;
             }
 
             exchanges.Remove(hash);
-            return found.Grant;
+            return grant;
         }
     }
 
-    internal Task RedirectAsync(HttpContext http, McpAuthorizationRequest request, string? code, string? error)
+    internal void Redirect(HttpContext http, McpAuthorizationRequest request, string? code, string? error)
     {
+        http.RequestAborted.ThrowIfCancellationRequested();
         var values = new Dictionary<string, string?> { ["iss"] = issuer };
         if (request.State is not null) values["state"] = request.State;
         if (code is not null) values["code"] = code;
         if (error is not null) values["error"] = error;
         http.Response.Redirect(QueryHelpers.AddQueryString(request.Redirect, values));
-        return Task.CompletedTask;
     }
 
     internal static Task PageAsync(HttpContext http, string id, PairingPlan? estate = null, McpApproval? approval = null, McpClientMetadata? client = null, string? redirect = null, bool denied = false)
     {
         static string Escape(string value) => WebUtility.HtmlEncode(value);
         static string Origin(Uri uri) => new UriBuilder(uri) { Host = uri.IdnHost }.Uri.GetLeftPart(UriPartial.Authority);
-        static string CallbackOrigin(string value)
-        {
-            string original = McpClientMetadata.RedirectOrigin(value);
-            return Ascii.IsValid(original) ? original : Origin(new Uri(value));
-        }
 
-        string? loopbackOrigin = redirect is null ? null : McpClientMetadata.HttpLoopbackOrigin(redirect);
+        string? callbackOrigin = redirect is null ? null : McpClientMetadata.RedirectOrigin(redirect);
+        bool loopback = redirect is not null && McpClientMetadata.IsLoopbackRedirect(redirect);
         string origin = client is not null && Uri.TryCreate(client.Id, UriKind.Absolute, out Uri? identifier)
             ? Origin(identifier)
-            : loopbackOrigin ?? (redirect is null ? string.Empty : CallbackOrigin(redirect));
-        string localCallback = loopbackOrigin is null || loopbackOrigin == origin
-            ? string.Empty : "<dt>Local callback</dt><dd>" + Escape(loopbackOrigin) + "</dd>";
-        string localWarning = loopbackOrigin is not null ? "<p>Approve only if you started this client on this device.</p>" : string.Empty;
+            : callbackOrigin ?? string.Empty;
+        string callback = callbackOrigin is null || callbackOrigin == origin
+            ? string.Empty : "<dt>" + (loopback ? "Local callback" : "Callback origin") + "</dt><dd>" + Escape(callbackOrigin) + "</dd>";
+        string localWarning = loopback ? "<p>Approve only if you started this client on this device.</p>" : string.Empty;
         string message = denied ? "<p>The approval code could not be used.</p>" : string.Empty;
         string prompt = estate is null || approval is null || client is null
             ? "<label>Approval code <input name=\"approval_code\" required autocomplete=\"off\"></label> <button name=\"action\" value=\"prove\">Continue</button>"
             : "<dl><dt>Estate</dt><dd>" + Escape(estate.EstateName ?? estate.Estate) + "</dd><dt>Principal</dt><dd>"
                 + Escape(estate.PrincipalName ?? estate.Principal) + "</dd><dt>Client</dt><dd><bdi>" + Escape(client.Name)
-                + "</bdi></dd><dt>Client origin</dt><dd>" + Escape(origin) + "</dd>" + localCallback
+                + "</bdi></dd><dt>Client origin</dt><dd>" + Escape(origin) + "</dd>" + callback
                 + "<dt>Scope</dt><dd>" + Escape(approval.Scope) + "</dd><dt>Expires</dt><dd>" + Escape(RecordParser.FormatTimestamp(approval.ExpiresAt))
                 + "</dd></dl>" + localWarning + "<p>Tool results go to this client and any model it uses.</p>"
                 + "<button name=\"action\" value=\"approve\">Approve</button> <button name=\"action\" value=\"deny\">Deny</button>";
@@ -151,7 +189,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         DateTimeOffset now = clock.GetUtcNow();
         foreach ((string id, McpBrowserFlow flow) in flows)
         {
-            if (flow.Until <= now) flows.Remove(id);
+            if (!flow.Completing && flow.Until <= now) flows.Remove(id);
         }
 
         foreach ((string id, McpCodeExchange exchange) in exchanges)
@@ -163,7 +201,8 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
     private static string Cookie(string id) => "__Host-vc-mcp-" + id;
 }
 
-internal sealed record McpBrowserFlow(McpAuthorizationRequest Request, string Cookie, DateTimeOffset Until, IPAddress Peer, McpApproval? Approval = null);
-internal sealed record McpCodeExchange(McpAuthorizationRequest Request, McpTokenGrant Grant, DateTimeOffset Until);
+internal sealed record McpBrowserFlow(McpAuthorizationRequest Request, string Cookie, DateTimeOffset Until, IPAddress Peer,
+    McpApproval? Approval = null, bool Completing = false);
+internal sealed record McpCodeExchange(McpAuthorizationRequest Request, McpTokenGrant? Grant, DateTimeOffset Until);
 internal sealed record McpAuthorizationRequest(
     McpClientMetadata Client, string Redirect, string Challenge, string? Scope, string? State, bool IncludesRead = false);

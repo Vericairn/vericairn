@@ -655,20 +655,24 @@ advertises only `none` for client authentication. When a metadata document suppl
 `token_endpoint_auth_methods_supported`, the list must include `none` and any method named by `token_endpoint_auth_method`.
 This allows a document to prefer another method such as `private_key_jwt`. A document that supplies only the singular field
 must declare `none`. The runtime refuses documents that omit both fields, name a `client_secret` method or carry client secret
-fields. Clients exchange authorization codes with S256 PKCE. The token endpoint returns `invalid_client` for unexpected
-client authentication, including a client assertion, a client secret or an `Authorization` header.
+fields. Clients exchange authorization codes with S256 PKCE. The token endpoint returns `invalid_client` for an
+`Authorization` header. Without that header, a form with repeated keys returns `invalid_request`. A well-formed form
+with a client secret or an assertion field returns `invalid_client`. When a Client ID Metadata Document declares
+`grant_types` or `response_types`, each declared list must include at least one supported value. The supported grants are
+`authorization_code` and `refresh_token`. The supported response type is `code`.
 
 An HTTP loopback callback must use the literal host `localhost` (case-insensitive), `127.0.0.1` or `[::1]`. Other addresses
 in `127.0.0.0/8` are refused for HTTP callbacks. A metadata document without `application_type` is treated as native when every
 registered redirect uses HTTP loopback. A document with both HTTP loopback and HTTPS redirects must declare `application_type`
 as `native`. During authorization, the port may vary for these HTTP loopback redirects. The rest of the registered URI must
-match exactly. The token request must repeat the authorization request's exact `redirect_uri`, including the port. Registered
-and requested redirect queries must omit the reserved response fields `code`, `state`, `iss`, `error`, `error_description`
-and `error_uri`, including case variants and percent-encoded spellings of those names.
+match exactly. The token request must repeat the authorization request's exact `redirect_uri`, including the port.
+Registered and requested redirect URIs must be ASCII. Punycode hostnames and percent-encoded paths are accepted when the URI
+meets the other redirect rules. Redirect queries must omit the reserved response fields `code`, `state`, `iss`, `error`,
+`error_description` and `error_uri`, including case variants and percent-encoded spellings of those names.
 
-An administrator issues one approval code for an agent or service principal. Consent shows the client and its origin. For an
-HTTP loopback callback, it also shows the callback origin as written in the redirect and asks you to confirm that you started
-the client on this device.
+An administrator issues one approval code for an agent or service principal. Consent shows the client, its origin and the
+callback origin as written in the redirect. For any loopback callback over HTTP or HTTPS, consent asks you to confirm that
+you started the client on this device.
 Read scope exposes the read tools. Contribute scope also exposes the network contributor tools, whose records the runtime
 signs with that token device's key. A token is scoped to the listener's `/mcp` resource and lasts up to fifteen minutes.
 Refresh tokens rotate and reuse ends the family. Every request rechecks device standing, and revocation stops access.

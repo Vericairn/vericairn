@@ -89,6 +89,8 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
             || string.IsNullOrWhiteSpace(name) || name.Length > 120 || name.Any(c => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f'
                 or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069')
             || !SupportsPublicClient(document, dynamic)
+            || (!dynamic && (!HasCompatibleDeclaration(document, "grant_types", McpOAuth.GrantTypes)
+                || !HasCompatibleDeclaration(document, "response_types", McpOAuth.ResponseTypes)))
             || !document.TryGetProperty("redirect_uris", out JsonElement redirects) || redirects.ValueKind != JsonValueKind.Array
             || redirects.GetArrayLength() is < 1 or > 12)
         {
@@ -111,6 +113,21 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         return new McpClientMetadata(id, name, [.. validated], application);
     }
 
+    private static bool HasCompatibleDeclaration(JsonElement document, string property, string[] supported)
+    {
+        if (!document.TryGetProperty(property, out JsonElement declaration)) return true;
+        if (declaration.ValueKind != JsonValueKind.Array) return false;
+
+        bool overlaps = false;
+        foreach (JsonElement entry in declaration.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.String || entry.GetString() is not string value) return false;
+            overlaps |= supported.Contains(value, StringComparer.Ordinal);
+        }
+
+        return overlaps;
+    }
+
     internal bool MatchesRedirect(string redirect)
     {
         // Previously approved dynamic registrations may predate the current redirect rules.
@@ -121,8 +138,16 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         return loopback is not null && Redirects.Any(registered => LoopbackWithoutPort(registered) == loopback);
     }
 
-    internal static string? HttpLoopbackOrigin(string redirect) =>
-        TryHttpLoopbackAuthority(redirect, out _, out int end) ? redirect[..end] : null;
+    // Consent identifies loopback destinations independently of the HTTP port-matching exception.
+    internal static bool IsLoopbackRedirect(string redirect)
+    {
+        var uri = new Uri(redirect);
+        string host = uri.Host.TrimEnd('.');
+        return uri.IsLoopback || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(uri.IdnHost, out IPAddress? address) && address.IsIPv4MappedToIPv6
+                && IPAddress.IsLoopback(address.MapToIPv4());
+    }
 
     // The caller has already validated the redirect as an absolute HTTP or HTTPS URI.
     internal static string RedirectOrigin(string redirect) =>
@@ -196,10 +221,12 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
 
     private static bool SafeRedirect(string text)
     {
-        if (text.Length > 2048 || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\')
+        // The browser response uses the registered spelling directly as an ASCII Location value.
+        if (text.Length > 2048 || !Ascii.IsValid(text) || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\')
             || !Uri.TryCreate(text, UriKind.Absolute, out Uri? uri)
             || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0
-            || !(uri.Scheme == "https" && uri.Host.Length > 0 || TryHttpLoopbackAuthority(text, out _, out _)))
+            || !(text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && uri.Host.Length > 0
+                || TryHttpLoopbackAuthority(text, out _, out _)))
         {
             return false;
         }

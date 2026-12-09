@@ -33,7 +33,7 @@ internal sealed class McpApprovalCodes(TimeProvider clock)
         }
     }
 
-    internal McpApproval? Prove(string text)
+    internal McpApproval? Prove(string text, Action<McpApproval>? beforeUse = null)
     {
         if (text.Length < 17 || text[16] != '.') return null;
 
@@ -45,6 +45,7 @@ internal sealed class McpApprovalCodes(TimeProvider clock)
             if (text.Length == 37 && text.AsSpan(17).IndexOfAnyExcept(Hex) < 0
                 && CryptographicOperations.FixedTimeEquals(pending.Secret, Convert.FromHexString(text.AsSpan(17))))
             {
+                beforeUse?.Invoke(pending.Approval);
                 codes.Remove(id);
                 return pending.Approval;
             }

@@ -115,7 +115,7 @@ public sealed class McpTokenStateTests
     }
 
     [Fact]
-    public async Task CodeExchangeChecksItsBindingAndAuthorizationResponsesIdentifyTheIssuer()
+    public void CodeExchangeChecksItsBindingAndAuthorizationResponsesIdentifyTheIssuer()
     {
         var clock = new TestClock();
         var server = new McpBrowserAuthorization(clock, Issuer);
@@ -123,7 +123,19 @@ public sealed class McpTokenStateTests
         string verifier = McpTokenStore.RandomValue(32);
         var client = new McpClientMetadata(Client, "Test client", [Redirect], null);
         var request = new McpAuthorizationRequest(client, Redirect, McpTokenStore.Hash(verifier), grant.Scope, "test-state");
-        string code = Assert.IsType<string>(server.Complete(request, grant));
+        var landing = new DefaultHttpContext();
+        string id = Assert.IsType<string>(server.Begin(landing, request));
+        var approved = new DefaultHttpContext();
+        approved.Request.Headers.Cookie = Assert.Single(landing.Response.Headers.SetCookie)!.Split(';', 2)[0];
+        McpBrowserFlow flow = Assert.IsType<McpBrowserFlow>(server.Flow(approved, id));
+        Assert.Null(server.Complete(approved, id, flow, () =>
+        {
+            string pending = QueryHelpers.ParseQuery(new Uri(approved.Response.Headers.Location.ToString()).Query)["code"].ToString();
+            Assert.NotEmpty(pending);
+            Assert.Null(server.Exchange(pending, Client, Redirect, Resource, verifier));
+            return grant;
+        }));
+        string code = QueryHelpers.ParseQuery(new Uri(approved.Response.Headers.Location.ToString()).Query)["code"].ToString();
         Assert.Null(server.Exchange(code, "different-client", Redirect, Resource, verifier));
         Assert.Null(server.Exchange(code, Client, Redirect, Resource, McpTokenStore.RandomValue(32)));
         Assert.Equal(grant, server.Exchange(code, Client, Redirect, Resource, verifier));
@@ -132,7 +144,7 @@ public sealed class McpTokenStateTests
         foreach (string? error in new[] { null, "access_denied" })
         {
             var http = new DefaultHttpContext();
-            await server.RedirectAsync(http, request, error is null ? code : null, error);
+            server.Redirect(http, request, error is null ? code : null, error);
             Assert.Equal(StatusCodes.Status302Found, http.Response.StatusCode);
             var values = QueryHelpers.ParseQuery(new Uri(http.Response.Headers.Location.ToString()).Query);
             Assert.Equal(Issuer, values["iss"].ToString());

@@ -93,6 +93,25 @@ public sealed class McpClientMetadataTests
     }
 
     [Theory]
+    [InlineData("grant_types", """["authorization_code"]""", true)]
+    [InlineData("grant_types", """["client_credentials","refresh_token"]""", true)]
+    [InlineData("grant_types", """["client_credentials"]""", false)]
+    [InlineData("grant_types", """["AUTHORIZATION_CODE"]""", false)]
+    [InlineData("grant_types", "[]", false)]
+    [InlineData("grant_types", "null", false)]
+    [InlineData("grant_types", """["authorization_code",1]""", false)]
+    [InlineData("response_types", """["token","code"]""", true)]
+    [InlineData("response_types", """["token"]""", false)]
+    [InlineData("response_types", "[]", false)]
+    [InlineData("response_types", "\"code\"", false)]
+    [InlineData("response_types", """["code",null]""", false)]
+    public void MetadataDocumentsRequireOverlapWithEachExplicitGrantOrResponseDeclaration(string field, string value, bool accepted)
+    {
+        JsonElement document = CreateDocument($$"""{"token_endpoint_auth_method":"none","{{field}}":{{value}}}""");
+        Assert.Equal(accepted, McpClientMetadata.Parse(document, ClientId, dynamic: false) is not null);
+    }
+
+    [Theory]
     [InlineData("{}", true)]
     [InlineData("""{"token_endpoint_auth_method":"none"}""", true)]
     [InlineData("""{"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none"]}""", false)]
@@ -150,9 +169,9 @@ public sealed class McpClientMetadataTests
     private static JsonDocument ReadFixture(string filename) =>
         JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", filename)));
 
-    private static JsonElement CreateDocument(string authentication, string[]? redirects = null, string? application = null)
+    private static JsonElement CreateDocument(string metadata, string[]? redirects = null, string? application = null)
     {
-        JsonObject document = JsonNode.Parse(authentication)!.AsObject();
+        JsonObject document = JsonNode.Parse(metadata)!.AsObject();
         document["client_id"] = ClientId;
         document["client_name"] = "Test client";
         document["redirect_uris"] = JsonSerializer.SerializeToNode(redirects ?? Redirects);

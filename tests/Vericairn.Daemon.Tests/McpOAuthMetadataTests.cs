@@ -7,7 +7,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Primitives;
 using Vericairn.Protocol;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
@@ -188,6 +190,123 @@ public sealed partial class McpOAuthMetadataTests
     [MemberData(nameof(ReservedCallbackQueries))]
     public Task AuthorizationRefusesReservedStoredCallbackQueryFields(string query) =>
         AssertStoredCallbackRefusedAsync("https://client.example/callback?" + query);
+
+    public static TheoryData<string> RawNonAsciiCallbacks => new()
+    {
+        "https://bücher.example/callback",
+        "https://client.example/café",
+        "https://client.example/callback?name=café",
+    };
+
+    [Theory]
+    [MemberData(nameof(RawNonAsciiCallbacks))]
+    public async Task RegistrationRefusesRawNonAsciiCallbacks(string redirect)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AssertError(await RegisterNativeAsync(CreateOAuth(host, estate), redirect), "invalid_client_metadata");
+    }
+
+    [Theory]
+    [MemberData(nameof(RawNonAsciiCallbacks))]
+    public Task AuthorizationRefusesRawNonAsciiStoredCallbacks(string redirect) => AssertStoredCallbackRefusedAsync(redirect);
+
+    [Theory]
+    [InlineData("https://xn--bcher-kva.example/callback")]
+    [InlineData("https://client.example/caf%C3%A9")]
+    public async Task AsciiCallbacksKeepTheirRegisteredSpellingThroughApproval(string redirect)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        Reply registered = await RegisterNativeAsync(oauth, redirect);
+        Assert.Equal(StatusCodes.Status201Created, registered.Status);
+        string client = registered.Value("client_id");
+        string state = "arrivée";
+        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, redirect, McpTokenStore.RandomValue(32), state);
+
+        Reply approved = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "approve",
+        });
+        Assert.Equal(StatusCodes.Status302Found, approved.Status);
+        Assert.StartsWith(redirect + "?", approved.Headers.Location.ToString(), StringComparison.Ordinal);
+        Assert.True(Ascii.IsValid(approved.Headers.Location.ToString()));
+        Assert.Equal(state, CallbackValues(approved.Headers.Location.ToString())["state"].ToString());
+    }
+
+    [Fact]
+    public async Task FailedLocationLeavesTheApprovalRetryableAndNoDeviceOrCodeCommitted()
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        const string Redirect = "https://client.example/callback";
+        Reply registered = await RegisterNativeAsync(oauth, Redirect);
+        Assert.Equal(StatusCodes.Status201Created, registered.Status);
+        string client = registered.Value("client_id");
+        string verifier = McpTokenStore.RandomValue(32);
+        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, Redirect, verifier, McpTokenStore.RandomValue(16));
+        var approval = new Dictionary<string, string> { ["transaction"] = transaction, ["action"] = "approve" };
+
+        var headers = new RefusedLocationHeaders();
+        Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval, responseHeaders: headers);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.Status);
+        Assert.Equal("temporarily_unavailable", refused.Value("error"));
+        Assert.False(refused.Headers.ContainsKey("Location"));
+        Assert.DoesNotContain(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
+        Assert.False(File.Exists(Path.Combine(OAuthState(estate), "mcp-registrations.json")));
+
+        var exchange = new Dictionary<string, string>
+        {
+            ["grant_type"] = "authorization_code", ["client_id"] = client, ["redirect_uri"] = Redirect,
+            ["resource"] = Resource, ["code_verifier"] = verifier, ["code"] = CallbackValues(headers.AttemptedLocation!)["code"].ToString(),
+        };
+        Assert.NotEmpty(exchange["code"]);
+        AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
+
+        Reply retried = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval);
+        Assert.Equal(StatusCodes.Status302Found, retried.Status);
+        string retryCode = CallbackValues(retried.Headers.Location.ToString())["code"].ToString();
+        Assert.NotEqual(exchange["code"], retryCode);
+        exchange["code"] = retryCode;
+        Assert.Equal(StatusCodes.Status200OK, (await SendAsync(oauth, "/oauth/token", form: exchange)).Status);
+        AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
+        AssertError(await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval), "invalid_request");
+        Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
+    }
+
+    [Fact]
+    public async Task FailedScopeDenialLocationLeavesTheLocalApprovalCodeUsable()
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "read", 1, null);
+        Assert.True(issued is not null, problem);
+        string verifier = McpTokenStore.RandomValue(32);
+        string state = McpTokenStore.RandomValue(16);
+        (string transaction, string cookie) = await BeginApprovalAsync(oauth, ChatGptId, ChatGptRedirect, verifier, state, "contribute");
+        var proof = new Dictionary<string, string>
+        {
+            ["transaction"] = transaction, ["action"] = "prove", ["approval_code"] = issued.Code,
+        };
+
+        var headers = new RefusedLocationHeaders();
+        Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: proof, responseHeaders: headers);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.Status);
+        Assert.False(refused.Headers.ContainsKey("Location"));
+        Assert.Equal("access_denied", CallbackValues(headers.AttemptedLocation!)["error"].ToString());
+
+        (transaction, cookie) = await BeginApprovalAsync(oauth, ChatGptId, ChatGptRedirect, verifier, state, "read");
+        proof["transaction"] = transaction;
+        Reply consent = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: proof);
+        Assert.Equal(StatusCodes.Status200OK, consent.Status);
+        Assert.Contains("<dt>Scope</dt><dd>read</dd>", consent.Body, StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task NativeRegistrationWithoutAuthenticationAuthorizesOnAnotherPortAndShowsTheRedirectOrigin()
@@ -374,19 +493,48 @@ public sealed partial class McpOAuthMetadataTests
         return McpClientMetadata.Parse(document.RootElement, id, dynamic: false);
     }
 
-    private static string AuthorizationQuery(string id, string redirect, string verifier, string state) =>
+    private static string AuthorizationQuery(string id, string redirect, string verifier, string state, string scope = "read contribute") =>
         QueryHelpers.AddQueryString(string.Empty, new Dictionary<string, string?>
         {
             ["client_id"] = id, ["redirect_uri"] = redirect, ["response_type"] = "code", ["resource"] = Resource,
-            ["scope"] = "read contribute", ["code_challenge"] = McpTokenStore.Hash(verifier),
+            ["scope"] = scope, ["code_challenge"] = McpTokenStore.Hash(verifier),
             ["code_challenge_method"] = "S256", ["state"] = state, ["ui_locales"] = "en-US",
         });
 
+    private static async Task<(string Transaction, string Cookie)> ProveApprovalAsync(McpOAuth oauth, TestEstate estate,
+        string client, string redirect, string verifier, string state)
+    {
+        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", 1, null);
+        Assert.True(issued is not null, problem);
+        (string transaction, string cookie) = await BeginApprovalAsync(oauth, client, redirect, verifier, state);
+        Reply consent = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "prove", ["approval_code"] = issued.Code,
+        });
+        Assert.Equal(StatusCodes.Status200OK, consent.Status);
+        Assert.Contains("value=\"approve\"", consent.Body, StringComparison.Ordinal);
+        return (transaction, cookie);
+    }
+
+    private static async Task<(string Transaction, string Cookie)> BeginApprovalAsync(McpOAuth oauth,
+        string client, string redirect, string verifier, string state, string scope = "read contribute")
+    {
+        Reply landing = await SendAsync(oauth, "/oauth/authorize", query: AuthorizationQuery(client, redirect, verifier, state, scope));
+        Assert.Equal(StatusCodes.Status200OK, landing.Status);
+        string transaction = Transaction().Match(landing.Body).Groups[1].Value;
+        Assert.NotEmpty(transaction);
+        return (transaction, Assert.Single(landing.Headers.SetCookie)!.Split(';', 2)[0]);
+    }
+
+    private static Dictionary<string, StringValues> CallbackValues(string location) => QueryHelpers.ParseQuery(new Uri(location).Query);
+
     private static async Task<Reply> SendAsync(McpOAuth oauth, string path, string? query = null, string? cookie = null,
-        Dictionary<string, string>? form = null, string? access = null, object? json = null, string[]? authorization = null)
+        Dictionary<string, string>? form = null, string? access = null, object? json = null, string[]? authorization = null,
+        IHeaderDictionary? responseHeaders = null)
     {
         CancellationToken stop = TestContext.Current.CancellationToken;
         var http = new DefaultHttpContext { RequestAborted = stop };
+        if (responseHeaders is not null) http.Features.GetRequiredFeature<IHttpResponseFeature>().Headers = responseHeaders;
         using var body = new MemoryStream();
         http.Response.Body = body;
         http.Request.Scheme = "https";
@@ -427,6 +575,21 @@ public sealed partial class McpOAuthMetadataTests
 
     [GeneratedRegex("name=\"transaction\" value=\"([A-Za-z0-9_-]+)\"", RegexOptions.CultureInvariant)]
     private static partial Regex Transaction();
+
+    private sealed class RefusedLocationHeaders : HeaderDictionary, IHeaderDictionary
+    {
+        internal string? AttemptedLocation { get; private set; }
+
+        StringValues IHeaderDictionary.Location
+        {
+            get => this["Location"];
+            set
+            {
+                AttemptedLocation = value.ToString();
+                throw new InvalidOperationException("The listener could not write Location.");
+            }
+        }
+    }
 
     private sealed record Reply(int Status, IHeaderDictionary Headers, string Body)
     {
