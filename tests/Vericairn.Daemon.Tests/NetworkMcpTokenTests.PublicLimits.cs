@@ -173,7 +173,8 @@ public sealed partial class NetworkMcpTokenTests
     [Fact]
     public async Task PublicIdleTimeoutReleasesConnectionsWithoutEndingAServerStream()
     {
-        TimeSpan idle = TimeSpan.FromSeconds(8);
+        // Long enough that filling every slot finishes before any held connection idles out, even on a slow runner.
+        TimeSpan idle = TimeSpan.FromSeconds(30);
         await using PublicHarness fixture = await PublicHarness.StartAsync(idleTimeout: idle);
         string clientId = await RegisterAsync(fixture.Http);
         TokenPair tokens = await AuthorizeAsync(fixture, clientId, "read");
@@ -208,7 +209,7 @@ public sealed partial class NetworkMcpTokenTests
             Assert.Equal(HttpStatusCode.TooManyRequests, last);
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Stop);
-            deadline.CancelAfter(TimeSpan.FromSeconds(12));
+            deadline.CancelAfter(idle + TimeSpan.FromSeconds(15));
             await AssertTransportClosedAsync(inactive, deadline.Token);
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests);
             Assert.Equal(1, fixture.Host.EventStreams.Total);
