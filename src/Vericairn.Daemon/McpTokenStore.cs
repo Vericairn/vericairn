@@ -25,7 +25,9 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
     private readonly string path = Path.Combine(directory, FileName);
     private Dictionary<string, McpTokenFamily>? families;
 
-    internal McpTokenResponse? Create(McpTokenGrant grant)
+    internal McpTokenResponse? Create(McpTokenGrant grant) => Create(grant, out _);
+
+    internal McpTokenResponse? Create(McpTokenGrant grant, out bool atCapacity)
     {
         lock (gate)
         {
@@ -35,7 +37,8 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
                 && p.Value.Grant.Device != grant.Device
                 && HasRefreshOrUnexpiredAccess(p.Value, now))
                 .ToDictionary(StringComparer.Ordinal);
-            if (next.Count >= FamilyLimit || grant.ExpiresAt <= now)
+            atCapacity = grant.ExpiresAt > now && next.Count >= FamilyLimit;
+            if (atCapacity || grant.ExpiresAt <= now)
             {
                 return null;
             }

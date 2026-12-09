@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -133,14 +134,16 @@ internal sealed class McpOAuth
             return;
         }
 
-        McpPublicThrottle throttle = path switch
+        (McpPublicThrottle throttle, string budget) = path switch
         {
-            McpEndpoint.Path => mcpThrottle,
-            TokenPath => tokenThrottle,
-            _ => oauthThrottle,
+            McpEndpoint.Path => (mcpThrottle, "mcp-requests"),
+            TokenPath => (tokenThrottle, "token-requests"),
+            _ => (oauthThrottle, "oauth-requests"),
         };
-        if (!throttle.Admit(McpPublicPeer.Of(http.Connection.RemoteIpAddress)))
+        IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
+        if (throttle.Refusal(peer, out McpPublicUsage usage) is string limit)
         {
+            host.PublicLimits.Write(budget + "-" + limit, peer, usage.Peer, usage.Total);
             http.Response.Headers.RetryAfter = "60";
             http.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             return;
@@ -275,8 +278,11 @@ internal sealed class McpOAuth
             return;
         }
 
-        if (!registrations.Add(client, McpPublicPeer.Of(http.Connection.RemoteIpAddress)))
+        IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
+        if (!registrations.Add(client, peer, out string? limit))
         {
+            if (limit is not null) host.PublicLimits.Write(limit, peer);
+            http.Response.Headers.RetryAfter = "60";
             await ErrorAsync(http, StatusCodes.Status429TooManyRequests, "temporarily_unavailable").ConfigureAwait(false);
             return;
         }
@@ -329,10 +335,10 @@ internal sealed class McpOAuth
             return;
         }
 
-        string? transaction = browser.Begin(http, new(client, redirect, challenge!, scope, state, includesRead));
+        string? transaction = browser.Begin(http, new(client, redirect, challenge!, scope, state, includesRead), out string? limit);
         if (transaction is null)
         {
-            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+            await AuthorizationCapacityAsync(http, limit!).ConfigureAwait(false);
             return;
         }
 
@@ -401,8 +407,14 @@ internal sealed class McpOAuth
             return;
         }
 
-        (string? location, McpTokenGrant? grant, string? error) = browser.Commit(transaction, flow,
+        (string? location, McpTokenGrant? grant, string? error, bool atCapacity) = browser.Commit(transaction, flow,
             () => CommitApproval(flow.Request.Client, accepted), http.RequestAborted);
+        if (atCapacity)
+        {
+            await AuthorizationCapacityAsync(http, "outstanding-code-exchanges").ConfigureAwait(false);
+            return;
+        }
+
         if (error is not null)
         {
             int status = error switch
@@ -419,6 +431,20 @@ internal sealed class McpOAuth
         http.RequestAborted.ThrowIfCancellationRequested();
         http.Response.Redirect(location!);
         await http.Response.CompleteAsync().ConfigureAwait(false);
+    }
+
+    private Task AuthorizationCapacityAsync(HttpContext http, string limit)
+    {
+        ReportCapacity(http, limit);
+        return McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable",
+            retryLater: true);
+    }
+
+    private void ReportCapacity(HttpContext http, string limit)
+    {
+        host.PublicLimits.Write(limit, McpPublicPeer.Of(http.Connection.RemoteIpAddress));
+        // An entry can outlive this backoff hint.
+        http.Response.Headers.RetryAfter = "60";
     }
 
     private McpTokenGrant? CommitApproval(McpClientMetadata client, McpApproval accepted)
@@ -525,14 +551,15 @@ internal sealed class McpOAuth
         switch (One(form["grant_type"]))
         {
             case "authorization_code":
-                McpTokenGrant? grant = browser.Exchange(One(form["code"]) ?? string.Empty, client, One(form["redirect_uri"]) ?? string.Empty,
-                    Resource, One(form["code_verifier"]) ?? string.Empty);
-                if (grant is not null)
+                (response, string? issuedDevice, bool atCapacity) = browser.Exchange(One(form["code"]) ?? string.Empty, client,
+                    One(form["redirect_uri"]) ?? string.Empty, Resource, One(form["code_verifier"]) ?? string.Empty, IssueTokenFamily);
+                if (atCapacity)
                 {
-                    response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
-                        device => HeldKey(device) is null ? null : tokens.Create(grant));
-                    if (response is not null) host.Mcp.Sessions.EndDevice(grant.Device);
+                    ReportCapacity(http, "token-families");
+                    await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+                    return;
                 }
+                if (issuedDevice is not null) host.Mcp.Sessions.EndDevice(issuedDevice);
                 break;
             case "refresh_token":
                 McpTokenRefresh? refresh = tokens.RefreshGrant(One(form["refresh_token"]) ?? string.Empty, client, Resource);
@@ -562,6 +589,14 @@ internal sealed class McpOAuth
 
         http.Response.Headers.Pragma = "no-cache";
         await http.Response.WriteAsJsonAsync(response, http.RequestAborted).ConfigureAwait(false);
+    }
+
+    private (McpTokenResponse? Response, bool AtCapacity) IssueTokenFamily(McpTokenGrant grant)
+    {
+        bool atCapacity = false;
+        McpTokenResponse? response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
+            device => HeldKey(device) is null ? null : tokens.Create(grant, out atCapacity));
+        return (response, atCapacity);
     }
 
     private static string? One(StringValues values) => values.Count == 1 && !string.IsNullOrEmpty(values[0]) ? values[0] : null;

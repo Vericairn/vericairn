@@ -22,6 +22,7 @@ internal sealed class RuntimeRelay : IDisposable
     private readonly EstateService service;
     private readonly TimeProvider clock;
     private readonly Action<string> log;
+    private readonly McpPublicLimitLog gatewayLimits;
     private readonly ECDsa key;
     private readonly State state;
     private readonly object gate = new();
@@ -34,7 +35,12 @@ internal sealed class RuntimeRelay : IDisposable
     private readonly string publicKey;
     private readonly int? gatewayAcmePort;
     private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
-    private const int GatewayStreamLimit = McpPublicConnections.TotalLimit;
+    // Leave room above the public listener's hard TLS cap while relay joins and stream shutdowns finish.
+    private const int GatewayStreamLimit = McpPublicConnections.HardTotalLimit + 8;
+    // ACME forwards directly to a loopback responder and keeps its own small bound on sockets and copy buffers.
+    private const int GatewayAcmeStreamLimit = 12;
+    // A single source can use at most a quarter of the pool while the validator connects from another source.
+    private const int GatewayAcmePeerStreamLimit = 3;
     private const int TicketIssueLimit = 3;
     private const int TicketIssueWindowSeconds = 60 * 60;
 
@@ -46,6 +52,7 @@ internal sealed class RuntimeRelay : IDisposable
         this.service = service;
         this.clock = clock;
         this.log = log;
+        gatewayLimits = new McpPublicLimitLog(clock, log);
         this.connect = connect ?? ConnectAsync;
         this.gatewayAcmePort = gatewayAcmePort;
         key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -112,7 +119,7 @@ internal sealed class RuntimeRelay : IDisposable
     internal RelayListener? GatewayListener { get; private set; }
     internal string? GatewayName { get; }
 
-    internal void EnableGatewayMcp() => GatewayListener = new RelayListener("relay-mcp-gateway");
+    internal void EnableGatewayMcp() => GatewayListener = new RelayListener("relay-mcp-gateway", GatewayStreamLimit);
 
     internal RelayRoute? Issue(string device)
     {
@@ -231,7 +238,7 @@ internal sealed class RuntimeRelay : IDisposable
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Channel<RelayMessage> messages = Channel.CreateBounded<RelayMessage>(128);
         var pairedStreams = new HashSet<Task>();
-        var gatewayStreams = new HashSet<Task>();
+        var gatewayStreams = new GatewayForwardings(gatewayAcmePort.HasValue, gatewayLimits);
         Task sending = Task.CompletedTask;
         Task working = Task.CompletedTask;
         try
@@ -299,11 +306,11 @@ internal sealed class RuntimeRelay : IDisposable
                         continue;
                     }
 
-                    gatewayStreams.RemoveWhere(task => task.IsCompleted);
-                    if (gatewayStreams.Count < GatewayStreamLimit && (GatewayListener is not null || gatewayAcmePort is not null))
+                    if (GatewayListener is null && gatewayAcmePort is null)
                     {
-                        gatewayStreams.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
+                        continue;
                     }
+                    gatewayStreams.Open(sourceAddress, () => OpenGatewayAsync(name, join, sourceAddress, stop.Token));
                 }
                 else
                 {
@@ -322,13 +329,44 @@ internal sealed class RuntimeRelay : IDisposable
             await stop.CancelAsync().ConfigureAwait(false);
             try
             {
-                await Task.WhenAll(pairedStreams.Concat(gatewayStreams).Append(sending).Append(working)).ConfigureAwait(false);
+                await Task.WhenAll(pairedStreams.Append(gatewayStreams.DrainAsync()).Append(sending).Append(working)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
                 // A control channel end closes every subordinate connection.
             }
         }
+    }
+
+    // The registration loop serializes admission. Completed forwards are pruned before each new admission.
+    internal sealed class GatewayForwardings(bool acme, McpPublicLimitLog limits)
+    {
+        private readonly List<(Task Forwarding, IPAddress Peer)> pending = [];
+
+        internal void Open(IPAddress sourceAddress, Func<Task> forward)
+        {
+            pending.RemoveAll(static stream => stream.Forwarding.IsCompleted);
+            IPAddress peer = McpPublicPeer.Of(sourceAddress);
+            if (pending.Count >= (acme ? GatewayAcmeStreamLimit : GatewayStreamLimit))
+            {
+                limits.Write(acme ? "gateway-acme-streams" : "gateway-streams", peer, totalCount: pending.Count);
+                return;
+            }
+
+            if (acme)
+            {
+                int count = pending.Count(stream => stream.Peer.Equals(peer));
+                if (count >= GatewayAcmePeerStreamLimit)
+                {
+                    limits.Write("gateway-acme-peer-streams", peer, count, pending.Count);
+                    return;
+                }
+            }
+
+            pending.Add((forward(), peer));
+        }
+
+        internal Task DrainAsync() => Task.WhenAll(pending.Select(stream => stream.Forwarding));
     }
 
     private static async Task SendAsync(WebSocket socket, ChannelReader<RelayMessage> messages, CancellationToken stop)

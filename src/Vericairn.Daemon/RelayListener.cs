@@ -9,10 +9,11 @@ using Microsoft.AspNetCore.Connections;
 namespace Vericairn.Daemon;
 
 /// <summary>A Kestrel listener backed only by admitted relay streams, with no socket another process can dial directly.</summary>
-internal sealed class RelayListener(string transportName = "relay") : IConnectionListenerFactory, IConnectionListenerFactorySelector, IConnectionListener
+internal sealed class RelayListener(string transportName = "relay", int pendingLimit = DaemonHost.ConcurrentConnections)
+    : IConnectionListenerFactory, IConnectionListenerFactorySelector, IConnectionListener
 {
     internal static readonly object TicketDevice = new();
-    private readonly Channel<RelayConnection> connections = Channel.CreateBounded<RelayConnection>(DaemonHost.ConcurrentConnections);
+    private readonly Channel<RelayConnection> connections = Channel.CreateBounded<RelayConnection>(pendingLimit);
 
     public EndPoint EndPoint { get; } = new RelayEndPoint(transportName);
 
